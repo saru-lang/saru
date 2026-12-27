@@ -107,7 +107,7 @@ impl Asks:
                         all_.push(' ')
                     match done:
                         case Ok: all_.append("done")
-                        case Err(why): all_.append(errors.text(why))
+                        case Err(why): all_.append(why.text())
         return http.Response(200, http.Plain, [], all_)
 
 fn site() -> routes.Table:
@@ -120,9 +120,9 @@ fn site() -> routes.Table:
     ])
 
 impl f(address: bytes, certificate: bytes, key: bytes) -> int:
-    match tls.identity(certificate, key):
+    match tls.parseIdentity(certificate, key):
         case Some(id):
-            return 0 if stream.listenAndServeSecure(address, tls.config([id], []), site()) is Ok else 1
+            return 0 if stream.listenAndServeSecure(address, tls.newConfig([id], []), site()) is Ok else 1
         case None:
             return 0 if stream.listenAndServe(address, site()) is Ok else 1
 `

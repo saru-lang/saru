@@ -11,13 +11,34 @@ use std::time
 # the name of the program. It starts in directory, or where this program is if
 # that is "". variables are such as "HOME=/root", and None stands for those that
 # this program has.
-pub type Command(name: bytes, args: List[bytes], directory: bytes, variables: Option[List[bytes]])
+pub type Command(name: bytes, args: List[bytes], directory: bytes, variables: Option[List[bytes]]):
+    # Starts the program, gives it input and waits for its end. data is what it wrote
+    # to its standard output, and errorOutput what it wrote to the standard error.
+    fn run(self, input: bytes) -> Result[Output, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err or result.value.end.isValid()
+
+    # The same with a limit. A program that still runs after so much time is
+    # killed, and the result is TimedOut. What it has started itself may go on.
+    fn runWithin(self, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err or result.value.end.isValid()
+
+    fn start(self, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err or result.value.end is None
 
 # How a program ended.
 pub type End = Code(code: int)  # 0 when all went well
-    | Signal(number: int)  # something ended it, such as 9 for being killed
+        | Signal(number: int):  # something ended it, such as 9 for being killed
+    fn isValid(self) -> bool:
+        match self:
+            case Code(code):
+                return 0 <= code < 256
+            case Signal(number):
+                return 0 < number < 128
 
-pub type Output(end: End, data: bytes, problems: bytes)
+pub type Output(end: End, data: bytes, errorOutput: bytes)
 
 # What a program has as its standard input, output or error.
 pub type Way = Nowhere  # it reads nothing, or what it writes is lost
@@ -31,10 +52,10 @@ pub type Process(
     id: int,
     input: Option[os.File],
     output: Option[os.File],
-    problems: Option[os.File],
+    errorOutput: Option[os.File],
     end: Option[End]
 ):
-    invariant 0 < self.id and (self.end is None or isEnd(self.end.value))
+    invariant 0 < self.id and (self.end is None or self.end.value.isValid())
 
     # These hand over this end of a pipe, such as to another coroutine, which
     # closes it by giving it up.
@@ -44,8 +65,8 @@ pub type Process(
     fn takeOutput(mut self) -> Option[os.File]:
         ensure result == old(self).output and self == old(self).with(output = None)
 
-    fn takeProblems(mut self) -> Option[os.File]:
-        ensure result == old(self).problems and self == old(self).with(problems = None)
+    fn takeErrorOutput(mut self) -> Option[os.File]:
+        ensure result == old(self).errorOutput and self == old(self).with(errorOutput = None)
 
     # Closes the input, so that the program sees the end of it.
     fn closeInput(mut self):
@@ -54,13 +75,13 @@ pub type Process(
     # Closes the input and waits until the program ends. It must not write more to a pipe than that holds, about
     # 16000 bytes, unless another coroutine reads that.
     fn wait(mut self) -> Result[End, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.end == Some(result.value)
         ensure self.id == old(self).id
 
     # The same without waiting. None says that the program still runs.
-    fn look(mut self) -> Result[Option[End], errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+    fn poll(mut self) -> Result[Option[End], errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.end == result.value
         ensure self.id == old(self).id
 
@@ -68,33 +89,10 @@ pub type Process(
     # its end nothing happens.
     fn signal(self, number: int) -> Result[Void, errors.Problem]:
         require 0 < number < 65
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
 
 fn command(name: bytes, args: List[bytes]) -> Command:
     return Command(name, args, "", None)
-
-fn isEnd(e: End) -> bool:
-    match e:
-        case Code(code):
-            return 0 <= code < 256
-        case Signal(number):
-            return 0 < number < 128
-
-# Starts the program, gives it input and waits for its end. data is what it wrote
-# to its standard output, and problems what it wrote to the standard error.
-fn run(c: Command, input: bytes) -> Result[Output, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or isEnd(result.value.end)
-
-# The same with a limit. A program that still runs after so much time is
-# killed, and the result is TimedOut. What it has started itself may go on.
-fn runWithin(c: Command, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or isEnd(result.value.end)
-
-fn start(c: Command, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or result.value.end is None
 
 # Where the program with a name is, if this program may start it.
 fn find(name: bytes) -> Option[bytes]:

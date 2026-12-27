@@ -26,7 +26,7 @@ This text is a `Config`:
 - A field has the name in the text that `as` gives it, or else its own. So has a case.
 - A case without fields is its name, as in `"login": "Open"`, and one with fields an object with that name for its only member.
 - A field that is an `Option` may be missing or `null`, and is `None` then. Every other field has to be there. What no field has the name of is passed over.
-- A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.text(why)` tells the place and the field: `at 40: servers[1].port is missing`.
+- A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.Problem.text(why)` tells the place and the field: `at 40: servers[1].port is missing`.
 - What `encode` gives is a `string`, so it is valid UTF-8. Text that is not is an error when it is read.
 - Text is a field of the type `string`. JSON and XML have no bytes, so a field of `bytes` is refused there. What is no text goes in a `string` with what `base64.encode(b, base64.Standard, true)` gives. A database has a kind for bytes, and `sql`, `flag` and `fmt` take them.
 - A field that is a `Map[string, V]` is an object with a member for each entry, in the order of the `Map`. A key that the text has twice is an error, as a field is. Other keys than a `string` are refused, and so is a type that contains itself and a `Map`.
@@ -53,7 +53,7 @@ The law `jsonComesBack` of the interface says that `T.ofJson(x.toJson()) == Ok(x
 
 ```python
 law keeps(c: Config):
-    require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
+    require c.isKeptInJson() and c.toJson().isValid(json.deepest)
     ensure json.decode[Config](json.encode(c)) == Ok(c)
 
 proof keeps(c: Config):
@@ -67,9 +67,9 @@ proof keeps(c: Config):
 | Write | For | Then use |
 | --- | --- | --- |
 | `implements xml.Coded` | an element for each field, and one named `item` for each element of a list; an attribute is read like an element | `xml.decode[T](text)`, `xml.encode(x, name)` |
-| `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `sql.records[C, T](mut session, command, args, most)`, `sql.record[T](names, cells)` |
+| `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `sql.Session.records[C, T](mut session, command, args, most)`, `sql.decodeRow[T](names, cells)` |
 | `implements sql.Cell` | a single place of a table, such as a choice without fields | as the type of a field |
-| `implements flag.Coded` | the options of a command, where a `bool` is a switch | `flag.typed(usual, args)`, `flag.help(usual, about)` |
+| `implements flag.Coded` | the options of a command, where a `bool` is a switch | `flag.parseAs(usual, args)`, `flag.help(usual, about)` |
 | `implements flag.Word` | a single option, such as a choice without fields | as the type of a field |
 | `implements fmt.Shown` | people, as in `Server(host: "a", port: 80)` | `fmt.show(x)` |
 

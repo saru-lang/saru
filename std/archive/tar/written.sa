@@ -146,7 +146,7 @@ lemma recordStep(s: bytes, m: int, size: int, first: Record, later: List[Record]
     assert s != ""
 
 lemma bigField(f: bytes, x: int, n: int):
-    require 8 <= n <= 12 and len(f) == n and 0 <= x < limit
+    require 8 <= n <= 12 and len(f) == n and 0 <= x < largest
     require f[0] == 128 and f[1:n] == bigDigits(x, n - 1)
     ensure numberAt(f, 0, n) == Some(x)
     assert pow256(7) == 0x100000000000000
@@ -325,7 +325,7 @@ fn pow8(k: int) -> int:
     return 8 * pow8(k - 1)
 
 lemma octalField(f: bytes, x: int, n: int):
-    require 2 <= n <= 12 and n <= len(f) <= 12 and 0 <= x < pow8(n - 1) and x < limit
+    require 2 <= n <= 12 and n <= len(f) <= 12 and 0 <= x < pow8(n - 1) and x < largest
     require f[:n - 1] == octalDigits(x, n - 1) and f[n - 1] == 0
     ensure numberAt(f, 0, len(f)) == Some(x)
     m = len(f)
@@ -346,7 +346,7 @@ lemma octalField(f: bytes, x: int, n: int):
     assert strings.trim(d, " ") == d
 
 lemma octalReads(x: int, k: int):
-    require 0 <= x < pow8(k) and x < limit and k >= 0
+    require 0 <= x < pow8(k) and x < largest and k >= 0
     ensure len(octalDigits(x, k)) == k and octal(octalDigits(x, k)) == Some(x)
     ensure all('0' <= c <= '7' for c in octalDigits(x, k))
     decreases k
@@ -950,7 +950,7 @@ fn found(
 
 # What the block of a member says, and the records ahead of it, give the header.
 lemma headerReads(one: bytes, rs: List[Record], h: Header, length: int, cut: int):
-    require isSound(h) and 0 <= length < limit and len(one) == 512
+    require h.isValid() and 0 <= length < largest and len(one) == 512
     require cut == 0
         or 0 < cut <= 155
             and len(h.name) > 100
@@ -960,16 +960,16 @@ lemma headerReads(one: bytes, rs: List[Record], h: Header, length: int, cut: int
     require len(shortOf(h.name, cut)) > 100 or textAt(one, 0, 100) == shortOf(h.name, cut)
     require textAt(one, 345, 155) == beforeOf(h.name, cut)
     require len(targetOf(h.kind)) > 100 or textAt(one, 157, 100) == targetOf(h.kind)
-    require len(h.owner) > 32 or textAt(one, 265, 32) == h.owner
-    require len(h.team) > 32 or textAt(one, 297, 32) == h.team
+    require len(h.userName) > 32 or textAt(one, 265, 32) == h.userName
+    require len(h.groupName) > 32 or textAt(one, 297, 32) == h.groupName
     require numberAt(one, 100, 8) == Some(h.permissions)
     require numberAt(one, 108, 8) == Some(h.user) and numberAt(one, 116, 8) == Some(h.group)
     require numberAt(one, 124, 12) == Some(length)
     require numberAt(one, 136, 12) == Some(millis(h) // 1000 if millis(h) >= 0 else 0)
     require valueOf(rs, "path") == kept(len(h.name) > 100 and cut == 0, h.name)
     require valueOf(rs, "linkpath") == kept(len(targetOf(h.kind)) > 100, targetOf(h.kind))
-    require valueOf(rs, "uname") == kept(len(h.owner) > 32, h.owner)
-    require valueOf(rs, "gname") == kept(len(h.team) > 32, h.team)
+    require valueOf(rs, "uname") == kept(len(h.userName) > 32, h.userName)
+    require valueOf(rs, "gname") == kept(len(h.groupName) > 32, h.groupName)
     require valueOf(rs, "uid") == kept(h.user >= 2097152, strconv.intText(h.user))
     require valueOf(rs, "gid") == kept(h.group >= 2097152, strconv.intText(h.group))
     require valueOf(rs, "size")
@@ -991,8 +991,8 @@ lemma headerReads(one: bytes, rs: List[Record], h: Header, length: int, cut: int
     changedReads(one, rs, millis(h))
     assert one[257:262] == one[257:265][:5]
     assert one[257:262] == "ustar"
-    assert textOf(rs, "uname", textAt(one, 265, 32)) == h.owner
-    assert textOf(rs, "gname", textAt(one, 297, 32)) == h.team
+    assert textOf(rs, "uname", textAt(one, 265, 32)) == h.userName
+    assert textOf(rs, "gname", textAt(one, 297, 32)) == h.groupName
     lowBits(h.permissions)
     remainder(0, h.permissions)
     assert h.permissions % 4096 == h.permissions
@@ -1003,9 +1003,9 @@ fn flagOf(k: Kind) -> int:
             return '0'
         case Directory:
             return '5'
-        case Symlink(_):
-            return '2'
         case Link(_):
+            return '2'
+        case HardLink(_):
             return '1'
         case Special:
             return '3'
@@ -1018,22 +1018,22 @@ fn beforeOf(name: bytes, cut: int) -> bytes:
 
 fn targetOf(k: Kind) -> bytes:
     match k:
-        case Symlink(to):
-            return to
         case Link(to):
+            return to
+        case HardLink(to):
             return to
         case _:
             return ""
 
 # When a member was changed, as an archive counts.
 fn millis(h: Header) -> int:
-    ensure not isSound(h) or -1000000000000000 < result < 1000000000000000
-    return time.unix(h.changed, time.millisecond)
+    ensure not h.isValid() or -1000000000000000 < result < 1000000000000000
+    return h.modified.toUnix(time.millisecond)
 
 lemma millisKeep(h: Header):
-    require isSound(h)
-    ensure time.ofUnix(millis(h), time.millisecond) == h.changed
-    time.unixKeeps(h.changed, time.millisecond)
+    require h.isValid()
+    ensure time.fromUnix(millis(h), time.millisecond) == h.modified
+    time.unixKeeps(h.modified, time.millisecond)
 
 fn timeSpec(changed: int) -> bytes:
     a = changed if changed >= 0 else -changed
@@ -1097,9 +1097,9 @@ lemma kindReads(one: bytes, rs: List[Record], k: Kind, name: bytes):
     require valueOf(rs, "linkpath") == kept(len(targetOf(k)) > 100, targetOf(k))
     ensure kindOf(flagOf(k), name, textOf(rs, "linkpath", textAt(one, 157, 100))) == k
     match k:
-        case Symlink(to):
-            assert textOf(rs, "linkpath", textAt(one, 157, 100)) == to
         case Link(to):
+            assert textOf(rs, "linkpath", textAt(one, 157, 100)) == to
+        case HardLink(to):
             assert textOf(rs, "linkpath", textAt(one, 157, 100)) == to
         case _:
             pass
@@ -1231,8 +1231,8 @@ lemma readsBack(
     require one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
     require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
     require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
-    require 0 <= length < limit and (h.kind is File or length == 0)
-    ensure headAt(w, 0) == Ok(Some(Head(h, length, len(w), len(w) + padded(length))))
+    require 0 <= length < largest and (h.kind is File or length == 0)
+    ensure decodeHeader(w, 0) == Ok(Some(Member(h, length, len(w), len(w) + padded(length))))
     ensure len(w) % 512 == 0 and len(w) < 0x10000000
     wholeBlocks(len(said))
     memberStep(w, at, rs, one, h, length)
@@ -1241,16 +1241,16 @@ lemma readsBack(
     else:
         assert records(said) == Ok([])
         assert rs == []
-    assert headAt(w, 0) == headAfter(w, 0, [])
+    assert decodeHeader(w, 0) == headAfter(w, 0, [])
 
 lemma memberStep(w: bytes, at: int, rs: List[Record], one: bytes, h: Header, length: int):
-    require len(one) == 512 and 0 <= at and at + 512 == len(w) and len(w) < limit
+    require len(one) == 512 and 0 <= at and at + 512 == len(w) and len(w) < largest
     require w[at:at + 512] == one and plain(rs)
     require one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
     require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
     require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
-    require 0 <= length < limit and (h.kind is File or length == 0)
-    ensure headAfter(w, at, rs) == Ok(Some(Head(h, length, at + 512, at + 512 + padded(length))))
+    require 0 <= length < largest and (h.kind is File or length == 0)
+    ensure headAfter(w, at, rs) == Ok(Some(Member(h, length, at + 512, at + 512 + padded(length))))
     assert all(w[at + k] == one[k] for k in range(len(one))):
         assert w[at:at + 512][k] == w[at + k]
     headerMoved(one, w, at, 0, rs)
@@ -1272,9 +1272,9 @@ lemma memberStep(w: bytes, at: int, rs: List[Record], one: bytes, h: Header, len
             assert flag == '0'
         case Directory:
             assert flag == '5'
-        case Symlink(_):
-            assert flag == '2'
         case Link(_):
+            assert flag == '2'
+        case HardLink(_):
             assert flag == '1'
         case Special:
             assert flag == '3'
@@ -1282,7 +1282,7 @@ lemma memberStep(w: bytes, at: int, rs: List[Record], one: bytes, h: Header, len
     assert not any(strings.hasPrefix(r.key, "GNU.sparse.") for r in rs)
 
 lemma paxStep(w: bytes, extra: bytes, said: bytes, rs: List[Record]):
-    require len(extra) == 512 and 0 < len(said) < 0x10000000 and len(w) < limit
+    require len(extra) == 512 and 0 < len(said) < 0x10000000 and len(w) < largest
     require 512 + padded(len(said)) <= len(w)
     require w[:512] == extra and w[512:512 + len(said)] == said
     require extra[156] == 'x' and not all(c == 0 for c in extra[0:512])

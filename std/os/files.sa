@@ -10,7 +10,7 @@ impl File:
     pub impl read(self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         into.reserve(most)
         came = syscall.read(self.id, mut into, most)
-        n = errors.given(came)
+        n = errors.toResult(came)
         proof:
             step: disk.Step = disk.Got(self.id, into[len(old(into)):], n == Ok(0))
             acts += did(step, "", problemOf(n))
@@ -20,7 +20,7 @@ impl File:
     pub impl readAt(self, mut into: bytes, most: int, start: int) -> Result[int, errors.Problem]:
         into.reserve(most)
         came = syscall.readAt(self.id, mut into, most, start)
-        n = errors.given(came)
+        n = errors.toResult(came)
         proof:
             step: disk.Step = disk.GotAt(self.id, start, into[len(old(into)):], n == Ok(0))
             acts += did(step, "", problemOf(n))
@@ -49,13 +49,13 @@ impl File:
         return Ok
 
     pub impl seek(self, place: int) -> Result[Void, errors.Problem]:
-        done = errors.done(syscall.seek(self.id, place))
+        done = errors.toVoid(syscall.seek(self.id, place))
         proof:
             acts += did(disk.Sought(self.id, place), "", problemOf(done))
         return done
 
-    pub impl length(self) -> Result[int, errors.Problem]:
-        n = errors.given(syscall.length(self.id))
+    pub impl size(self) -> Result[int, errors.Problem]:
+        n = errors.toResult(syscall.length(self.id))
         proof:
             acts += did(disk.Measured(self.id, n.value if n is Ok else 0), "", problemOf(n))
         return n
@@ -68,13 +68,13 @@ impl File:
         return Ok(infoOf(try found))
 
     pub impl truncate(self, length: int) -> Result[Void, errors.Problem]:
-        done = errors.done(syscall.truncate(self.id, length))
+        done = errors.toVoid(syscall.truncate(self.id, length))
         proof:
             acts += did(disk.Resized(self.id, length), "", problemOf(done))
         return done
 
     pub impl sync(self) -> Result[Void, errors.Problem]:
-        done = errors.done(syscall.sync(self.id))
+        done = errors.toVoid(syscall.sync(self.id))
         proof:
             step: disk.Step = disk.Synced(self.id) if done is Ok else disk.Broke(self.id)
             acts += [outside.Filed(step)]
@@ -87,7 +87,7 @@ impl File:
         return done
 
     pub impl unlock(self, start: int, count: int) -> Result[Void, errors.Problem]:
-        done = errors.done(syscall.lock(self.id, 2, start, count))
+        done = errors.toVoid(syscall.lock(self.id, 2, start, count))
         proof:
             acts += did(disk.Marked(""), "", problemOf(done))
         return done
@@ -119,7 +119,7 @@ impl File:
 
     fn locked(self, start: int, count: int, how: Lock, limit: time.Duration) -> Result[Void, errors.Problem]:
         require 0 <= start and 0 < count and start + count <= 0x7fffffffffffffff
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         kind = 0 if how is Shared else 1
         begun = time.ticks()
         mut pause = time.millisecond
@@ -127,7 +127,7 @@ impl File:
             done = syscall.lock(self.id, kind, start, count)
             left = limit - (time.ticks() - begun)
             if done != syscall.later or left <= time.zero:
-                return errors.done(done)
+                return errors.toVoid(done)
             try time.sleep(cmp.min(pause, left))
             pause = cmp.min(2 * pause, 25 * time.millisecond)
 
@@ -145,7 +145,7 @@ lemma aboutGot(id: int, came: bytes, ended: bool):
 
 # Writes all of data to an open file.
 fn poured(id: int, data: view bytes) -> Result[Void, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure result is Err or outside.written(id, acts) == Some(data)
     ensure acts == [outside.Filed(disk.Put(id, data))]
         if result is Ok
@@ -179,8 +179,8 @@ lemma aboutPut(id: int, data: bytes):
 # Why a write took nothing.
 fn stoppedBy(n: int) -> errors.Problem:
     require -4096 < n <= 0
-    ensure errors.possible(result)
-    match errors.done(n):
+    ensure result.isPossible()
+    match errors.toVoid(n):
         case Ok:
             return errors.Full
         case Err(why):
@@ -197,8 +197,8 @@ pub impl open(path: bytes) -> Result[File, errors.Problem]:
 # Opens a file as syscall.openTo does, for those who say themselves what this means.
 fn opening(path: bytes, how: int) -> Result[int, errors.Problem]:
     require 0 <= how <= 4
-    ensure result is Ok or errors.possible(result.why)
-    return errors.given(syscall.openTo(try named(path), how, anyone if how > 0 else 0))
+    ensure result is Ok or result.why.isPossible()
+    return errors.toResult(syscall.openTo(try named(path), how, anyone if how > 0 else 0))
 
 pub impl create(path: bytes) -> Result[File, errors.Problem]:
     id = opening(path, 1)
@@ -206,7 +206,7 @@ pub impl create(path: bytes) -> Result[File, errors.Problem]:
         acts += did(disk.Opened(path, disk.Anew, id.value if id is Ok else 0), path, problemOf(id))
     return Ok(File(try id))
 
-pub impl openEnd(path: bytes) -> Result[File, errors.Problem]:
+pub impl openToAppend(path: bytes) -> Result[File, errors.Problem]:
     id = opening(path, 2)
     proof:
         acts += did(disk.Opened(path, disk.AtEnd, id.value if id is Ok else 0), path, problemOf(id))
@@ -218,7 +218,7 @@ pub impl createNew(path: bytes) -> Result[File, errors.Problem]:
         acts += did(disk.Opened(path, disk.Fresh, id.value if id is Ok else 0), path, problemOf(id))
     return Ok(File(try id))
 
-pub impl edit(path: bytes) -> Result[File, errors.Problem]:
+pub impl openToEdit(path: bytes) -> Result[File, errors.Problem]:
     id = opening(path, 4)
     proof:
         acts += did(
@@ -232,5 +232,5 @@ pub impl input() -> File:
 pub impl output() -> File:
     return File(1)
 
-pub impl problems() -> File:
+pub impl errorOutput() -> File:
     return File(2)

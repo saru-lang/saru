@@ -2,7 +2,7 @@
 
 A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Only the standard library can use `syscall` and what is in `internal`.
+A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.parse`, so no two modules share that part. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
@@ -19,7 +19,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode |
 | `math` | Functions on floats |
 | `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
-| `math/cmplx` | Complex numbers |
+| `math/complex` | Complex numbers |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart |
@@ -89,7 +89,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf8` | Characters in bytes |
 | `unicode/utf16` | Characters in units of 16 bits |
 | `uuid` | Names that nobody else gives to anything |
-| `container/heap`, `container/list`, `container/tree` | The smallest value first; a queue with two ends; a table in the order of its keys |
+| `container/heap`, `container/deque`, `container/tree` | The smallest value first; a queue with two ends; a table in the order of its keys |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree |
 | `archive/zip` | Archives of files, read whole or as a tree, and written |
@@ -132,10 +132,10 @@ A module has the path of the package in Go that does the same. Code calls it by 
 All modules follow these rules.
 
 - What a promise means as text is a `string`, and one character a `char`: numbers that are written out, words with their letters changed, names that the library gives.
-- What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`, and `csv.read` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
+- What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`, and `csv.parse` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
 - An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. A function on `bytes` stands beside it, as `strings.trimSpace(b)`, only where there is such work on `bytes`. It often gives a view, and the method is made from it.
 - A question, such as `strings.contains` or the `find` of a regular expression, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes, as `unicode.isSameFolded`.
-- What a module tells a person is a `string`, which its function `text` gives, as `errors.text`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
+- What a module tells a person is a `string`, which its function `text` gives, as `errors.Problem.text`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
 - Ideas that only promises and proofs compute with stay `bytes`, as `strconv.digits`, because bytes have positions. `string.ofValid` makes the result a string, and the laws of `std::string` show that it is one. Where code goes through the bytes of a text and writes others for some of them, as `html.escape` does, `swappedIsText` shows it step by step.
 
 ## Where the rest of Go's library went
@@ -163,7 +163,7 @@ These packages have no module of their own, because something else does their wo
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
 | `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; `gob` and `net/rpc` speak formats of Go alone |
 | `reflect` | [`implements json.Coded`](../skills/saru/references/formats.md) and the like: the compiler writes and proves what a program in Go does with the types of its fields while it runs |
-| `crypto/subtle` | `hmac.same` |
+| `crypto/subtle` | `hmac.isSame` |
 | `crypto/des`, `crypto/dsa`, `crypto/rc4`, `crypto/md5` | left out, because they are broken |
 | `runtime` and what is below it, `unique`, `weak`, `structs`, `plugin` | left out: there is no garbage collector and no type at run time |
 | `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse`, `crypto/fips140` | left out: they are parts of Go's tools and builds |

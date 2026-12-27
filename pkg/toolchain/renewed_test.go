@@ -36,8 +36,8 @@ type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements h
             self.by.value.set(self.next.clone())
         return http.Response(200, http.Plain, [], r.body.clone())
 fn identity(certificates: bytes, key: bytes) -> Option[http.Secure]:
-    id = try tls.identity(certificates, key)
-    return Some(http.secure(tls.config([id], [])))
+    id = try tls.parseIdentity(certificates, key)
+    return Some(http.secure(tls.newConfig([id], [])))
 fn begin(first: http.Secure, next: http.Secure) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):

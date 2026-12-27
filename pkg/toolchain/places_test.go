@@ -20,7 +20,7 @@ use std::time
 
 fn told(mut out: bytes, why: errors.Problem):
     ensure true
-    out.append(errors.text(why))
+    out.append(why.text())
     out.push('\n')
 
 fn show(mut out: bytes, path: bytes, kind: fs.Kind):
@@ -36,9 +36,9 @@ fn show(mut out: bytes, path: bytes, kind: fs.Kind):
         case Special:
             out.append(" special")
 
-fn tell(mut out: bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
+fn tell(mut out: bytes, tree: os.Directory) -> Result[Void, errors.Problem]:
     ensure true
-    mut all_ = fs.walk(os.Folder(tree.path.clone()), ".")
+    mut all_ = fs.walk(os.Directory(tree.path.clone()), ".")
     for step in all_:
         match step:
             case Found(path, kind):
@@ -46,11 +46,11 @@ fn tell(mut out: bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
                 if kind is File:
                     about = try tree.info(path)
                     out.push(' ')
-                    out.append(strconv.intText(about.length))
+                    out.append(strconv.intText(about.size))
                     out.push(' ')
                     out.append(strconv.intText(about.permissions))
                     out.push(' ')
-                    out.append(strconv.intText(time.unix(about.changed, time.microsecond)))
+                    out.append(strconv.intText(about.modified.toUnix(time.microsecond)))
                     out.push(' ')
                     out.append(try tree.read(path))
                 out.push('\n')
@@ -68,9 +68,9 @@ fn tell(mut out: bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
 
 fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     ensure true
-    try os.makeDirectories("new/deep/er")
-    try os.makeDirectories("new/deep")
-    if os.makeDirectories("a/one.txt/x") is Ok:
+    try os.createDirectories("new/deep/er")
+    try os.createDirectories("new/deep")
+    if os.createDirectories("a/one.txt/x") is Ok:
         out.append("a directory below a file\n")
     mut file = try os.createNew("new/places")
     if os.createNew("new/places") is Ok:
@@ -89,20 +89,20 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     out.push('\n')
     try file.truncate(8)
     try os.setPermissions("new/places", 0o640)
-    try os.setChanged("new/places", time.ofUnix(1234567890123456, time.microsecond))
+    try os.setModified("new/places", time.fromUnix(1234567890123456, time.microsecond))
     try os.link("new/places", "new/second")
     try os.symlink("places", "new/link")
     out.append(try os.readLink("new/link"))
     out.push('\n')
-    if try os.isSame("new/link", "new/second"):
+    if try os.isSameFile("new/link", "new/second"):
         out.append("same\n")
-    if try os.isSame("a/one.txt", "new/second"):
+    if try os.isSameFile("a/one.txt", "new/second"):
         out.append("wrongly the same\n")
-    link = try os.infoOfLink("new/link")
+    link = try os.linkInfo("new/link")
     show(mut out, "link is a", link.kind)
     out.push('\n')
     about = try file.info()
-    out.append(strconv.intText(about.length))
+    out.append(strconv.intText(about.size))
     out.push('\n')
     if os.info("none") == Err(errors.NotFound):
         out.append("not there\n")
@@ -110,12 +110,12 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     try os.removeAll("a")
     out.append(try os.absolute("x/../new"))
     out.push('\n')
-    mut temporary = try os.createTemporary("saru-")
+    mut temporary = try os.createTemporaryFile("saru-")
     try temporary.file.write("kept")
     if (try os.read(temporary.path)) == "kept":
         out.append("temporary\n")
     try os.remove(temporary.path)
-    kept = try os.makeTemporary("saru-")
+    kept = try os.createTemporaryDirectory("saru-")
     if (try os.info(kept)).permissions == 0o700:
         out.append("own directory\n")
     try os.removeAll(kept)
@@ -128,8 +128,8 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
 
 fn all_(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
-    try os.enter(dir)
-    try tell(mut out, os.Folder("."))
+    try os.setCurrentDirectory(dir)
+    try tell(mut out, os.Directory("."))
     try change(mut out)
     return Ok
 

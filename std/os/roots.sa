@@ -9,14 +9,14 @@ use std::syscall
 # A name in an open directory.
 type Spot(directory: File, name: bytes)
 
-pub impl root(path: bytes) -> Result[Root, errors.Problem]:
+pub impl openRoot(path: bytes) -> Result[Root, errors.Problem]:
     made = rootAt(path)
     proof:
         acts += did(disk.Opened(path, disk.Reading, made.value.id if made is Ok else 0), path, problemOf(made))
     return made
 
 fn rootAt(path: bytes) -> Result[Root, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.path == path and path != ""
     if len(path) == 0:
         return Err(errors.NotFound)
@@ -42,7 +42,7 @@ impl Root:
             acts += opened(place, disk.Anew, file)
         return file
 
-    pub impl openEnd(self, path: bytes) -> Result[File, errors.Problem]:
+    pub impl openToAppend(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
         file = self.opening(path, 2)
         proof:
@@ -56,14 +56,14 @@ impl Root:
             acts += opened(place, disk.Fresh, file)
         return file
 
-    pub impl edit(self, path: bytes) -> Result[File, errors.Problem]:
+    pub impl openToEdit(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
         file = self.opening(path, 4)
         proof:
             acts += opened(place, disk.Editing, file)
         return file
 
-    pub impl makeDirectory(self, path: bytes) -> Result[Void, errors.Problem]:
+    pub impl createDirectory(self, path: bytes) -> Result[Void, errors.Problem]:
         place = try placed(self.path, path)
         done = self.makes(path)
         proof:
@@ -124,55 +124,55 @@ impl Root:
 
     fn opening(self, path: bytes, how: int) -> Result[File, errors.Problem]:
         require 0 <= how <= 4
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         return Ok(File(try self.opens(path, how)))
 
     fn opens(self, path: bytes, how: int) -> Result[int, errors.Problem]:
         require 0 <= how <= 5
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
-        return errors.given(syscall.openIn(spot.directory.id, try named(spot.name), how, anyone))
+        return errors.toResult(syscall.openIn(spot.directory.id, try named(spot.name), how, anyone))
 
     fn makes(self, path: bytes) -> Result[Void, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
-        return errors.done(syscall.makeIn(spot.directory.id, try named(spot.name)))
+        return errors.toVoid(syscall.makeIn(spot.directory.id, try named(spot.name)))
 
     # Removes a file or an empty directory, as cleared does.
     fn clears(self, path: bytes) -> Result[Void, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
         name = try named(spot.name)
         found = try known(syscall.aboutIn(spot.directory.id, name))
-        return errors.done(syscall.removeIn(spot.directory.id, name, found.mode // 4096 == 4))
+        return errors.toVoid(syscall.removeIn(spot.directory.id, name, found.mode // 4096 == 4))
 
     fn renames(self, path: bytes, to: bytes) -> Result[Void, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
         new = try self.reached(to)
-        return errors.done(
+        return errors.toVoid(
             syscall.renameIn(spot.directory.id, try named(spot.name), new.directory.id, try named(new.name))
         )
 
     fn about(self, path: bytes) -> Result[syscall.About, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
         return aboutIn(spot.directory.id, spot.name)
 
     fn has(self, path: bytes) -> Result[List[fs.Entry], errors.Problem]:
         ensure all(fs.isName(e.name) for e in result.value)
             if result is Ok
-            else errors.possible(result.why)
+            else result.why.isPossible()
         return entriesFrom(try self.opens(path, 5))
 
     # Opens each directory on the way to the last name of a path.
     fn reached(self, path: bytes) -> Result[Spot, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
-        mut directory = File(try errors.given(syscall.openIn(self.id, ".\0", 5, 0)))
+        ensure result is Ok or result.why.isPossible()
+        mut directory = File(try errors.toResult(syscall.openIn(self.id, ".\0", 5, 0)))
         mut names = strings.split(path, '/')
         last = names.pop()
         for name in names:
-            directory = File(try errors.given(syscall.openIn(directory.id, try named(name), 5, 0)))
+            directory = File(try errors.toResult(syscall.openIn(directory.id, try named(name), 5, 0)))
         return Ok(Spot(directory, last.clone()))
 
     fn drop(self):

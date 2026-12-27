@@ -293,8 +293,8 @@ type Connection(input: bytes, output: bytes, sent: int, ends: bool, open: bool, 
 type Part(socket: int, from: int, ends: bool)
 
 fn save(file: int, log: bytes) -> Result[Void, errors.Problem]:
-    try errors.done(syscall.put(file, log))
-    return errors.done(syscall.sync(file))
+    try errors.toVoid(syscall.put(file, log))
+    return errors.toVoid(syscall.sync(file))
 
 # The log has at least so many bytes before a new file begins, and as many as what is
 # saved then. So a state is written about as often as its size has gone to the log.
@@ -324,10 +324,10 @@ fn begin(path: bytes, saved: bytes, at: time.Time) -> Result[Option[int], errors
     if slash is Some:
         place = path[:slash.value + 1].clone()
         place.push(0)
-    folder = try errors.given(syscall.openTo(place, 0, 0))
+    folder = try errors.toResult(syscall.openTo(place, 0, 0))
     failed = syscall.sync(folder)
     _ = syscall.close(folder)
-    try errors.done(failed)
+    try errors.toVoid(failed)
     return Ok(Some(file))
 
 fn fine(c: Connection) -> bool:
@@ -485,11 +485,11 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
     where = placeOf(place)
     if where is None:
         return Err(Lost(errors.Invalid))
-    mut file = try errors.given(syscall.open(path)) else why: Err(Lost(why))
+    mut file = try errors.toResult(syscall.open(path)) else why: Err(Lost(why))
     mut held: bytes = []
     held.reserve(1048576)
     failed = syscall.readAll(file, mut held)
-    try errors.done(failed) else why: Err(Lost(why))
+    try errors.toVoid(failed) else why: Err(Lost(why))
     begins = logStart(held)
     if begins is None:
         return Err(Unreadable(0))
@@ -508,7 +508,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
     if not done.ended:
         return Err(Unreadable(from + whole))
     if whole < len(held) - from:
-        try errors.done(syscall.truncate(file, from + whole)) else why: Err(Lost(why))
+        try errors.toVoid(syscall.truncate(file, from + whole)) else why: Err(Lost(why))
     proof:
         mut disk: bytes = held[from:][:whole]
     mut left = longest
@@ -519,9 +519,9 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
 
     proof:
         acts += [outside.Other]
-    listener = try errors.given(syscall.listen(where.value.address, where.value.port)) else why: Err(Lost(why))
-    queue = try errors.given(syscall.queue()) else why: Err(Lost(why))
-    try errors.done(syscall.watch(queue, listener, 0)) else why: Err(Lost(why))
+    listener = try errors.toResult(syscall.listen(where.value.address, where.value.port)) else why: Err(Lost(why))
+    queue = try errors.toResult(syscall.queue()) else why: Err(Lost(why))
+    try errors.toVoid(syscall.watch(queue, listener, 0)) else why: Err(Lost(why))
     mut allOf: List[Connection] = []
     mut events: List[int] = []
     events.reserve(1024)
@@ -537,10 +537,10 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
         invariant log == "" and intact(disk) and app.after(saved, logged(disk)) and all(fine(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
-            try errors.done(n) else why: Err(Lost(why))
+            try errors.toVoid(n) else why: Err(Lost(why))
         # The log counts milliseconds, and a request has the time that it finds there.
         came = time.now()
-        at = time.floor(came, time.millisecond)
+        at = came.floor(time.millisecond)
         proof:
             wholeIsStamp(came)
         out.clear()
@@ -584,8 +584,8 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
 pub impl text(s: Stop) -> string
 
 lemma wholeIsStamp(t: time.Time):
-    require time.isTime(t) and time.epoch <= t
-    ensure isStamp(time.floor(t, time.millisecond))
+    require t.isValid() and time.epoch <= t
+    ensure isStamp(t.floor(time.millisecond))
     assert t.nanos - t.nanos % 1000000 == t.nanos // 1000000 * 1000000
     assert t.nanos // 1000000 * 1000000 % 1000000 == 0
     assert 0 <= t.seconds

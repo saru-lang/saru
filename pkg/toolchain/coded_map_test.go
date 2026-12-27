@@ -75,7 +75,7 @@ type Limits(of: Map[string, int]) implements json.Coded
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 
 law keeps(x: ` + of + `):
-    require x.keepsJson() and json.isSound(x.toJson(), json.deepest)
+    require x.isKeptInJson() and x.toJson().isValid(json.deepest)
     ensure json.decode[` + of + `](json.encode(x)) == Ok(x)
 `,
 				"a.sa": "use std::encoding::json\n\nproof keeps(x: " + of + "):\n    json.isDecoded(x)\n",
@@ -143,7 +143,7 @@ fn again[T: json.Coded](mut out: bytes, text: bytes):
         case Ok(x):
             if x.hasJson():
                 out.append(json.encode(x))
-        case Err(why): out.append(json.text(why))
+        case Err(why): out.append(why.text())
     out.push('\n')
 
 impl run(n: int) -> bytes:
@@ -215,7 +215,7 @@ fn again[T: json.Coded](mut out: bytes, text: bytes):
         case Ok(x):
             if x.hasJson():
                 out.append(json.encode(x))
-        case Err(why): out.append(json.text(why))
+        case Err(why): out.append(why.text())
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -327,7 +327,7 @@ fn again[T: xml.Coded](mut out: bytes, text: bytes):
                 match xml.encode(x, "c"):
                     case Some(s): out.append(s)
                     case None: out.append("no XML")
-            case Err(why): out.append(xml.text(why))
+            case Err(why): out.append(why.text())
     out.push('\n')
 
 impl run(n: int) -> bytes:

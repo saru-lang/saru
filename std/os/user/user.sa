@@ -5,14 +5,60 @@ use std::strconv
 use std::strings
 use std::syscall
 
+impl User:
+    pub impl groupIds(self) -> Result[List[int], errors.Problem]:
+        mut out: List[int] = [self.group]
+        name = syscall.ended(self.name)
+        if name is None or self.group < 0 or self.group >= 0x100000000:
+            return Err(errors.NotFound)
+        mut found: List[int] = []
+        done = syscall.groupsOf(name.value, self.group, mut found)
+        if done == syscall.noLibrary:
+            text = try readOnly("/etc/group")
+            lines = strings.split(text, '\n')
+            for line in lines:
+                one = parseGroup(line)
+                match one:
+                    case Some(g):
+                        for member in g.members:
+                            if member == self.name:
+                                found.push(g.id)
+                    case None:
+                        pass
+        elif done < 0:
+            return Err(errors.fromNumber(-done))
+        for x in found:
+            invariant len(out) > 0 and out[0] == self.group
+            if not isAmong(x, out):
+                out.push(x)
+        return Ok(out)
+
+# Reads a file that has the users or the groups.
+fn readOnly(path: bytes) -> Result[bytes, errors.Problem]:
+    ensure (result is Ok or result.why.isPossible()) and onlyReads(path, acts)
+    text = os.read(path)
+    proof:
+        outside.onlyFiled(acts)
+        s = outside.steps(acts)
+        assert len(acts) == len(s)
+        assert all(isReading(path, x) for x in s)
+        assert all(acts[i] == outside.Filed(s[i]) for i in range(len(s)))
+    return text
+
+fn isAmong(x: int, xs: List[int]) -> bool:
+    for y in xs:
+        if y == x:
+            return true
+    return false
+
 pub impl current() -> Result[User, errors.Problem]:
-    return withId(syscall.user())
+    return findById(syscall.user())
 
 pub impl find(name: bytes) -> Result[User, errors.Problem]:
     text = try usersFor(name, 0)
     lines = strings.split(text, '\n')
     for line in lines:
-        one = userIn(line)
+        one = parseUser(line)
         match take one:
             case Some(u):
                 if u.name == name:
@@ -24,7 +70,7 @@ pub impl find(name: bytes) -> Result[User, errors.Problem]:
 # Lines about a user, among which the right one is if there is one. If name is
 # empty, id says who is meant.
 fn usersFor(name: bytes, id: int) -> Result[bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure onlyReads("/etc/passwd", acts)
     mut whom: bytes = []
     if len(name) > 0:
@@ -39,25 +85,13 @@ fn usersFor(name: bytes, id: int) -> Result[bytes, errors.Problem]:
     done = syscall.userLine(whom, id, mut out)
     if done == syscall.noLibrary:
         return readOnly("/etc/passwd")
-    return Ok(out) if done == 0 else Err(errors.problem(-done))
+    return Ok(out) if done == 0 else Err(errors.fromNumber(-done))
 
-# Reads a file that has the users or the groups.
-fn readOnly(path: bytes) -> Result[bytes, errors.Problem]:
-    ensure (result is Ok or errors.possible(result.why)) and onlyReads(path, acts)
-    text = os.read(path)
-    proof:
-        outside.onlyFiled(acts)
-        s = outside.steps(acts)
-        assert len(acts) == len(s)
-        assert all(isReading(path, x) for x in s)
-        assert all(acts[i] == outside.Filed(s[i]) for i in range(len(s)))
-    return text
-
-pub impl withId(id: int) -> Result[User, errors.Problem]:
+pub impl findById(id: int) -> Result[User, errors.Problem]:
     text = try usersFor("", id)
     lines = strings.split(text, '\n')
     for line in lines:
-        one = userIn(line)
+        one = parseUser(line)
         match take one:
             case Some(u):
                 if u.id == id:
@@ -70,7 +104,7 @@ pub impl findGroup(name: bytes) -> Result[Group, errors.Problem]:
     text = try groupsFor(name, 0)
     lines = strings.split(text, '\n')
     for line in lines:
-        one = groupIn(line)
+        one = parseGroup(line)
         match take one:
             case Some(g):
                 if g.name == name:
@@ -80,7 +114,7 @@ pub impl findGroup(name: bytes) -> Result[Group, errors.Problem]:
     return Err(errors.NotFound)
 
 fn groupsFor(name: bytes, id: int) -> Result[bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure onlyReads("/etc/group", acts)
     mut whom: bytes = []
     if len(name) > 0:
@@ -95,13 +129,13 @@ fn groupsFor(name: bytes, id: int) -> Result[bytes, errors.Problem]:
     done = syscall.groupLine(whom, id, mut out)
     if done == syscall.noLibrary:
         return readOnly("/etc/group")
-    return Ok(out) if done == 0 else Err(errors.problem(-done))
+    return Ok(out) if done == 0 else Err(errors.fromNumber(-done))
 
-pub impl groupWithId(id: int) -> Result[Group, errors.Problem]:
+pub impl findGroupById(id: int) -> Result[Group, errors.Problem]:
     text = try groupsFor("", id)
     lines = strings.split(text, '\n')
     for line in lines:
-        one = groupIn(line)
+        one = parseGroup(line)
         match take one:
             case Some(g):
                 if g.id == id:
@@ -110,40 +144,7 @@ pub impl groupWithId(id: int) -> Result[Group, errors.Problem]:
                 pass
     return Err(errors.NotFound)
 
-pub impl groupsOf(u: User) -> Result[List[int], errors.Problem]:
-    mut out: List[int] = [u.group]
-    name = syscall.ended(u.name)
-    if name is None or u.group < 0 or u.group >= 0x100000000:
-        return Err(errors.NotFound)
-    mut found: List[int] = []
-    done = syscall.groupsOf(name.value, u.group, mut found)
-    if done == syscall.noLibrary:
-        text = try readOnly("/etc/group")
-        lines = strings.split(text, '\n')
-        for line in lines:
-            one = groupIn(line)
-            match one:
-                case Some(g):
-                    for member in g.members:
-                        if member == u.name:
-                            found.push(g.id)
-                case None:
-                    pass
-    elif done < 0:
-        return Err(errors.problem(-done))
-    for x in found:
-        invariant len(out) > 0 and out[0] == u.group
-        if not isAmong(x, out):
-            out.push(x)
-    return Ok(out)
-
-fn isAmong(x: int, xs: List[int]) -> bool:
-    for y in xs:
-        if y == x:
-            return true
-    return false
-
-pub impl userIn(line: bytes) -> Option[User]:
+pub impl parseUser(line: bytes) -> Option[User]:
     parts = strings.split(line, ':')
     if len(parts) != 7 or len(parts[0]) == 0 or not isId(parts[2]) or not isId(parts[3]):
         return None
@@ -167,7 +168,7 @@ fn idOf(s: bytes) -> int:
 impl isId(s: bytes) -> bool:
     return len(s) <= 10 and strconv.isNumber(s)
 
-pub impl groupIn(line: bytes) -> Option[Group]:
+pub impl parseGroup(line: bytes) -> Option[Group]:
     parts = strings.split(line, ':')
     if len(parts) != 4 or len(parts[0]) == 0 or not isId(parts[2]):
         return None

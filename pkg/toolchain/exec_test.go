@@ -20,7 +20,7 @@ use std::time
 
 fn shell(line: bytes, input: bytes) -> Result[exec.Output, errors.Problem]:
     c = exec.command("sh", ["-c", line.clone(), "sh", "two words", ""])
-    return exec.run(c, input)
+    return c.run(input)
 
 fn code(out: Result[exec.Output, errors.Problem]) -> int:
     match out:
@@ -36,7 +36,7 @@ fn code(out: Result[exec.Output, errors.Problem]) -> int:
 fn says(out: Result[exec.Output, errors.Problem], end: int, data: bytes, problems: bytes) -> bool:
     if out is Err:
         return false
-    return code(out) == end and out.value.data == data and out.value.problems == problems
+    return code(out) == end and out.value.data == data and out.value.errorOutput == problems
 
 fn many() -> int:
     out = shell("cat; exit 3", "some text")
@@ -44,8 +44,8 @@ fn many() -> int:
 
 fn talks() -> Result[int, errors.Problem]:
     pCommand = exec.command("cat", [])
-    mut p = try exec.start(pCommand, exec.Pipe, exec.Pipe, exec.Same)
-    first = try p.look()
+    mut p = try pCommand.start(exec.Pipe, exec.Pipe, exec.Same)
+    first = try p.poll()
     if first is Some or p.input is None or p.output is None:
         return Ok(1)
     try p.input.value.write("one ")
@@ -65,14 +65,14 @@ fn talks() -> Result[int, errors.Problem]:
         return Ok(3)
     try p.signal(9)
     sleeperCommand = exec.command("sleep", ["60"])
-    mut sleeper = try exec.start(sleeperCommand, exec.Nowhere, exec.Nowhere, exec.Nowhere)
+    mut sleeper = try sleeperCommand.start(exec.Nowhere, exec.Nowhere, exec.Nowhere)
     try sleeper.signal(15)
     killed = try sleeper.wait()
     if killed != exec.Signal(15):
         return Ok(4)
     file = try os.create("out")
     writerCommand = exec.command("echo", ["hello"])
-    mut writer = try exec.start(writerCommand, exec.Nowhere, exec.To(file.id), exec.Same)
+    mut writer = try writerCommand.start(exec.Nowhere, exec.To(file.id), exec.Same)
     _ = try writer.wait()
     mut back = try os.open("out")
     told = try io.readAll(mut back, 100)
@@ -84,21 +84,21 @@ fn talks() -> Result[int, errors.Problem]:
 # goes on, and one that takes no input.
 fn limits() -> bool:
     ensure true
-    quick = exec.runWithin(exec.command("cat", []), "some text", 10 * time.second)
+    quick = exec.command("cat", []).runWithin("some text", 10 * time.second)
     if not says(quick, 0, "some text", ""):
         return false
     for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
         begun = time.ticks()
-        late = exec.runWithin(exec.command("sh", ["-c", line.clone()]), "text", 100 * time.millisecond)
+        late = exec.command("sh", ["-c", line.clone()]).runWithin("text", 100 * time.millisecond)
         took = time.ticks() - begun
         if late is Ok or late.why is not TimedOut or not 90 * time.millisecond <= took < 5 * time.second:
             return false
-    none = exec.runWithin(exec.command("sleep", ["60"]), "", time.zero)
+    none = exec.command("sleep", ["60"]).runWithin("", time.zero)
     return none is Err and none.why is TimedOut
 
 impl f(s: bytes) -> int:
     cat = exec.command("cat", [])
-    whole = exec.run(cat, s)
+    whole = cat.run(s)
     if not says(whole, 0, s, ""):
         return 1
     both = shell("cat >&2; echo \"$1:$2:$#\"; exit 7", s)
@@ -112,15 +112,15 @@ impl f(s: bytes) -> int:
     if not says(quick, 0, "", ""):
         return 4
     unknown = exec.command("no such program", [])
-    none = exec.run(unknown, "")
+    none = unknown.run("")
     if none is Ok or none.why != errors.NotFound:
         return 5
     halves = exec.command("echo", ["a\0b"])
-    odd = exec.run(halves, "")
+    odd = halves.run("")
     if odd is Ok or odd.why != errors.Invalid:
         return 6
     place = exec.Command("sh", ["-c", "pwd; echo $WORD; echo $HOME"], "/", Some(["WORD=a b"]))
-    there = exec.run(place, "")
+    there = place.run("")
     if not says(there, 0, "/\na b\n\n", ""):
         return 7
     given = shell("echo $SARU_WORD", "")

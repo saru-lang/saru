@@ -21,16 +21,16 @@ impl f(s: bytes) -> bytes:
     while at + 5 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        mut order = lzw.High
+        mut order = lzw.HighBitsFirst
         if s[at] == 'L':
-            order = lzw.Low
+            order = lzw.LowBitsFirst
         width = s[at + 1] - '0'
         n = s[at + 2] * 65536 + s[at + 3] * 256 + s[at + 4]
         start = at + 5
         if width < 2 or width > 8 or n < 0 or n > len(s) - start:
             break
         data = s[start:start + n]
-        match lzw.read(data, order, width, 1000000):
+        match lzw.decompress(data, order, width, 1000000):
             case Ok(whole):
                 out.append("ok ")
                 out.append(whole)
@@ -47,8 +47,8 @@ impl f(s: bytes) -> bytes:
     if len(s) < 1 or len(s) > 1000000 or s[0] >= 128 or not isData(s[1:]):
         return []
     if s[0] == 'L':
-        return lzw.write(s[1:], lzw.Low, 7)
-    return lzw.write(s[1:], lzw.High, 7)
+        return lzw.compress(s[1:], lzw.LowBitsFirst, 7)
+    return lzw.compress(s[1:], lzw.HighBitsFirst, 7)
 
 fn isData(s: bytes) -> bool:
     ensure result == all(b < 128 for b in s)

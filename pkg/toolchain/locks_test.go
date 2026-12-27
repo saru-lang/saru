@@ -24,8 +24,8 @@ fn timedOut(r: Result[Void, errors.Problem]) -> bool:
     return r is Err and r.why is errors.TimedOut
 
 fn basic() -> Result[int, errors.Problem]:
-    a = try os.edit("a")
-    b = try os.edit("a")
+    a = try os.openToEdit("a")
+    b = try os.openToEdit("a")
     if a.lock(0, 10, os.Shared, time.zero) is Err:
         return Ok(1)
     if b.lock(0, 10, os.Shared, time.zero) is Err:
@@ -54,13 +54,13 @@ fn basic() -> Result[int, errors.Problem]:
         return Ok(10)
     if b.lock(20, 10, os.Exclusive, time.zero) is Err:
         return Ok(11)
-    c = try os.edit("c")
+    c = try os.openToEdit("c")
     if c.lock(0, 10, os.Shared, time.zero) is Err:
         return Ok(12)
     if c.lock(0, 10, os.Exclusive, time.zero) is Err:
         return Ok(13)
-    s1 = try os.edit("s")
-    s2 = try os.edit("s")
+    s1 = try os.openToEdit("s")
+    s2 = try os.openToEdit("s")
     if s1.lock(0, 10, os.Shared, time.zero) is Err:
         return Ok(14)
     if s2.lock(0, 10, os.Shared, time.zero) is Err:
@@ -71,10 +71,10 @@ fn basic() -> Result[int, errors.Problem]:
         return Ok(17)
     if s1.lock(0, 10, os.Exclusive, time.zero) is Err:
         return Ok(18)
-    e = try os.edit("e")
+    e = try os.openToEdit("e")
     if e.lock(100, 5, os.Exclusive, time.zero) is Err:
         return Ok(19)
-    f = try os.edit("e")
+    f = try os.openToEdit("e")
     if not timedOut(f.lock(100, 5, os.Exclusive, time.zero)):
         return Ok(20)
     if f.lock(105, 5, os.Exclusive, time.zero) is Err:
@@ -93,8 +93,8 @@ fn release(take f: os.File, ms: int) -> int:
     return 0
 
 fn handoff() -> Result[int, errors.Problem]:
-    a = try os.edit("h")
-    b = try os.edit("h")
+    a = try os.openToEdit("h")
+    b = try os.openToEdit("h")
     if a.lock(0, 10, os.Exclusive, time.zero) is Err:
         return Ok(1)
     t = spawn release(a, 50)
@@ -109,21 +109,21 @@ fn handoff() -> Result[int, errors.Problem]:
     return Ok(0)
 
 fn lockAndLeave(path: bytes, start: int, count: int) -> Result[Void, errors.Problem]:
-    f = try os.edit(path)
+    f = try os.openToEdit(path)
     return f.lock(start, count, os.Exclusive, time.zero)
 
 fn lifetime() -> Result[int, errors.Problem]:
     if lockAndLeave("d", 0, 10) is Err:
         return Ok(1)
-    g = try os.edit("d")
+    g = try os.openToEdit("d")
     if g.lock(0, 10, os.Exclusive, time.zero) is Err:
         return Ok(2)
-    h = try os.edit("g")
+    h = try os.openToEdit("g")
     if h.lock(0, 10, os.Exclusive, time.zero) is Err:
         return Ok(3)
     if lockAndLeave("g", 20, 10) is Err:
         return Ok(4)
-    probe = try os.edit("g")
+    probe = try os.openToEdit("g")
     if not timedOut(probe.lock(0, 10, os.Exclusive, time.zero)):
         return Ok(5)
     if probe.lock(20, 10, os.Exclusive, time.zero) is Err:
@@ -138,35 +138,35 @@ fn failed(out: exec.Output) -> bool:
             return true
 
 fn says(out: exec.Output, text: bytes) -> bool:
-    return strings.contains(out.data, text) or strings.contains(out.problems, text)
+    return strings.contains(out.data, text) or strings.contains(out.errorOutput, text)
 
 fn writerBlocks() -> Result[int, errors.Problem]:
-    f = try os.edit("db")
+    f = try os.openToEdit("db")
     if f.lock(0x40000000, 1, os.Exclusive, time.zero) is Err:
         return Ok(1)
     if f.lock(0x40000001, 1, os.Exclusive, time.zero) is Err:
         return Ok(2)
     if f.lock(0x40000002, 510, os.Exclusive, time.zero) is Err:
         return Ok(3)
-    read = try exec.run(exec.command("sqlite3", ["db", "SELECT * FROM t"]), "")
+    read = try exec.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
     if not failed(read) or not says(read, "database is locked"):
         return Ok(4)
     return Ok(0)
 
 fn sharedAllowsRead() -> Result[int, errors.Problem]:
-    f = try os.edit("db")
+    f = try os.openToEdit("db")
     if f.lock(0x40000002, 510, os.Shared, time.zero) is Err:
         return Ok(1)
-    read = try exec.run(exec.command("sqlite3", ["db", "SELECT * FROM t"]), "")
+    read = try exec.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
     if failed(read) or not says(read, "1"):
         return Ok(2)
-    write = try exec.run(exec.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]), "")
+    write = try exec.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]).run("")
     if not failed(write) or not says(write, "locked"):
         return Ok(3)
     return Ok(0)
 
 fn sqliteBlocks() -> Result[int, errors.Problem]:
-    mut p = try exec.start(exec.command("sqlite3", ["db"]), exec.Pipe, exec.Pipe, exec.Nowhere)
+    mut p = try exec.command("sqlite3", ["db"]).start(exec.Pipe, exec.Pipe, exec.Nowhere)
     if p.input is None or p.output is None:
         return Ok(1)
     try p.input.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
@@ -174,7 +174,7 @@ fn sqliteBlocks() -> Result[int, errors.Problem]:
     n = try p.output.value.read(mut answer, 100)
     if n <= 0 or not strings.contains(answer, "1"):
         return Ok(2)
-    f = try os.edit("db")
+    f = try os.openToEdit("db")
     if not timedOut(f.lock(0x40000002, 510, os.Shared, time.zero)):
         return Ok(3)
     try p.input.value.write("COMMIT;\n")

@@ -22,7 +22,7 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) >= 0x1000000:
         return out
-    match zip.read(s):
+    match zip.decode(s):
         case Ok(members):
             for i in range(len(members)):
                 m = members[i].clone()
@@ -30,13 +30,13 @@ impl f(s: bytes) -> bytes:
                 out.push(' ')
                 strconv.appendInt(mut out, m.header.permissions)
                 out.push(' ')
-                strconv.appendInt(mut out, time.unix(m.header.changed, time.millisecond))
+                strconv.appendInt(mut out, m.header.modified.toUnix(time.millisecond))
                 out.push(' ')
                 out.append(m.header.comment)
                 out.push('\n')
         case Err(_):
             return "broken".clone()
-    opened = zip.open(io.Buffer.of(s))
+    opened = zip.open(io.Buffer.from(s))
     match opened:
         case Ok(tree):
             walk(tree, ".", 10, mut out)
@@ -76,25 +76,25 @@ const zipWrites = `use std::archive::zip
 impl f(s: bytes) -> bytes:
     if len(s) >= 0x1000000:
         return []
-    mut files: List[zip.Content] = []
-    match zip.read(s):
+    mut files: List[zip.Input] = []
+    match zip.decode(s):
         case Ok(members):
             for i in range(len(members)):
-                invariant all(zip.isSound(f.header) for f in files) and len(files) <= i
+                invariant all(f.header.isValid() for f in files) and len(files) <= i
                 m = members[i].clone()
-                if m.at < 0 or m.packed < 0 or m.length < 0 or not zip.isSound(m.header):
+                if m.at < 0 or m.compressedSize < 0 or m.size < 0 or not m.header.isValid():
                     return "strange".clone()
-                data = zip.dataOf(s, m, 0x1000000)
+                data = zip.extract(s, m, 0x1000000)
                 match take data:
                     case Ok(whole):
-                        files.push(zip.Content(m.header.clone(), whole))
+                        files.push(zip.Input(m.header.clone(), whole))
                     case Err(_):
                         return "broken".clone()
         case Err(_):
             return "no archive".clone()
     if len(files) >= 0x100000000:
         return []
-    return zip.write(files)
+    return zip.encode(files)
 `
 
 type zipped struct {
@@ -194,11 +194,11 @@ use std::time
 impl f(s: bytes) -> bytes:
     if len(s) >= 0x1000000:
         return []
-    mut to = zip.Packing.new(io.Buffer.new())
-    mut done = to.add(zip.Header("one", zip.File, 0o644, time.ofUnix(1700000000, time.second), ""), s)
-    done = to.finish()
-    done = to.add(zip.Header("two", zip.File, 0o600, time.ofUnix(1700000000, time.second), ""), s)
-    done = to.finish()
+    mut to = zip.Writer.new(io.Buffer.new())
+    mut done = to.add(zip.Header("one", zip.File, 0o644, time.fromUnix(1700000000, time.second), ""), s)
+    done = to.close()
+    done = to.add(zip.Header("two", zip.File, 0o600, time.fromUnix(1700000000, time.second), ""), s)
+    done = to.close()
     if done is Err:
         return "not written".clone()
     mut out: bytes = []

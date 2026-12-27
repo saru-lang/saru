@@ -274,7 +274,7 @@ pub impl Client:
 
     fn follow(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e)
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.limit == old(self).limit
@@ -382,7 +382,7 @@ pub impl Client:
 
     fn more(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
-        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
         ensure self.hops == old(self).hops
@@ -435,7 +435,7 @@ pub impl Client:
             if self.over or isAtOver(self.body):
                 return Ok(0)
             if isAtWrong(self.body):
-                return Err(errors.Garbled)
+                return Err(errors.Malformed)
             if self.at < len(self.got):
                 left = len(self.got) - self.at
                 n = most if most < left else left
@@ -493,7 +493,7 @@ pub impl Client:
                             if isAtEndless(self.body):
                                 self.over = true
                                 return Ok(0)
-                            return Err(errors.Cut)
+                            return Err(errors.Truncated)
                     case Err(why):
                         self.link = None
                         return Err(why)
@@ -501,7 +501,7 @@ pub impl Client:
     # Reads what comes next of an HTTP/2 answer that is being streamed.
     fn flowMore(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most and self.flow > 0
-        ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+        ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
         ensure self.hops == old(self).hops
@@ -698,7 +698,7 @@ pub impl Client:
 
     fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e) and self.link is None and self.flow == 0 and self.given == ""
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
             and self.limit == old(self).limit
@@ -822,7 +822,7 @@ pub impl Client:
     # that the connection had waited, and that the server has closed it since.
     fn attempt(mut self, e: Errand, port: int, c: Call, reuse: bool) -> Attempt:
         require isReady(e) and isSound(c) and 0 <= port < 65536
-        ensure result is Failed implies errors.possible(result.why)
+        ensure result is Failed implies result.why.isPossible()
         ensure result is Answered implies result.reply.body == ""
         ensure self.hops == old(self).hops
             and self.limit == old(self).limit
@@ -974,7 +974,7 @@ pub impl Client:
                                 return Retry
                             case H2Bad(why):
                                 self.link = None
-                                if waited and (why is Closed or why is Cut):
+                                if waited and (why is Closed or why is Truncated):
                                     return Retry
                                 return Failed(why)
                     case Clear(conn):
@@ -1056,14 +1056,14 @@ pub impl Client:
                     self.link = None
                     proof:
                         assert self.got != "" and outside.hasHeard(acts)
-                        isWhy(old(self).proxy, e.method, c, acts, errors.Garbled)
-                    return Failed(errors.Garbled)
+                        isWhy(old(self).proxy, e.method, c, acts, errors.Malformed)
+                    return Failed(errors.Malformed)
             # Replies that only say that another one is to come count as well.
             if len(self.got) >= replyLimit:
                 self.link = None
                 proof:
-                    isWhy(old(self).proxy, e.method, c, acts, errors.Garbled)
-                return Failed(errors.Garbled)
+                    isWhy(old(self).proxy, e.method, c, acts, errors.Malformed)
+                return Failed(errors.Malformed)
             proof:
                 before = acts
                 waits = self.link
@@ -1091,11 +1091,11 @@ pub impl Client:
                             return Retry
                         proof:
                             assert self.got == seen and answerIn(acts) == seen
-                            isWhy(old(self).proxy, e.method, c, acts, errors.Cut)
-                        return Failed(errors.Cut)
+                            isWhy(old(self).proxy, e.method, c, acts, errors.Truncated)
+                        return Failed(errors.Truncated)
                 case Err(why):
                     self.link = None
-                    if waited and len(self.got) == 0 and (why is Closed or why is Cut):
+                    if waited and len(self.got) == 0 and (why is Closed or why is Truncated):
                         return Retry
                     proof:
                         assert self.got == seen and answerIn(acts) == seen
@@ -1128,7 +1128,7 @@ fn linkRead(
     ensure result is Ok and result.value > 0 or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or result.value == 0
         or len(acts) == 1 and acts[0] is outside.Came and acts[0].reply == into[len(old(into)):]
-    ensure into[:len(old(into))] == old(into) and (result is Ok or errors.possible(result.why))
+    ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
     ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
     ensure result is Err or 0 <= result.value <= most
     ensure isEnded(acts) == (result is Ok and result.value == 0) and not outside.hasSent(acts)
@@ -1354,7 +1354,7 @@ fn linkWrite(mut link: Option[Link], limit: time.Duration, data: bytes) -> Resul
     ensure result is Ok or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or len(acts) == 1 and acts[0] is outside.Sent and acts[0].data == data
     ensure not outside.hasHeard(acts) and (isPlain(old(link)) implies outside.hasSent(acts))
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     held = link.replace(None)
     match take held:
         case Some(open):
@@ -1903,7 +1903,7 @@ lemma answersWell(t: Trip, rest: List[outside.Act], coded: bool, most: int, kind
 
 lemma unpacksOr(r: Reply, most: int):
     require 0 <= most < 0x1000000000000 and len(r.body) < 0x1000000000000
-    ensure unpacked(r, most) is Ok or errors.possible(unpacked(r, most).why)
+    ensure unpacked(r, most) is Ok or unpacked(r, most).why.isPossible()
 
 lemma endsNow(a: List[outside.Act], b: List[outside.Act]):
     require not isEnded(a)

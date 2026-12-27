@@ -11,7 +11,7 @@ pub impl Int:
         else worthOf(self.limbs, len(self.limbs))
     invariant full(self.limbs) and (self.below implies len(self.limbs) > 0)
 
-    pub impl of(n: int) -> Int:
+    pub impl from(n: int) -> Int:
         if n >= 0:
             m: u64 = n
             return Int(false, single(m))
@@ -29,7 +29,7 @@ pub impl Int:
 
     impl minus(self, b: Int) -> Int:
         mut left = self.clone()
-        left.sub(b)
+        left.subtract(b)
         return left
 
     impl times(self, b: Int) -> Int:
@@ -49,20 +49,20 @@ pub impl Int:
         mut d = self.dividedBy(b)
         proof:
             restIs(self, b, d.quotient, d.rest)
-        return d.quotient.replace(Int.of(0))
+        return d.quotient.replace(Int.from(0))
 
     impl rest(self, b: Int) -> Int:
         mut d = self.dividedBy(b)
         proof:
             restIs(self, b, d.quotient, d.rest)
-        return d.rest.replace(Int.of(0))
+        return d.rest.replace(Int.from(0))
 
     impl negative(self) -> Int:
         mut turned = self.clone()
         turned.negate()
         return turned
 
-    pub impl value(self) -> Option[int]:
+    pub impl toInt(self) -> Option[int]:
         proof:
             assert all(0 <= w < word for w in self.limbs)
             facts(self.limbs)
@@ -114,7 +114,7 @@ pub impl Int:
     pub impl add(mut self, b: Int):
         addSigned(mut self.below, mut self.limbs, b.below, b.limbs)
 
-    pub impl sub(mut self, b: Int):
+    pub impl subtract(mut self, b: Int):
         proof:
             assert all(0 <= w < word for w in b.limbs)
             facts(b.limbs)
@@ -205,7 +205,7 @@ pub impl Int:
             self.below = false
         self.limbs = t
 
-    pub impl bits(self) -> int:
+    pub impl bitLength(self) -> int:
         proof:
             assert all(0 <= w < word for w in self.limbs)
             facts(self.limbs)
@@ -214,7 +214,7 @@ pub impl Int:
         if n == 0:
             return 0
         top = self.limbs[n - 1]
-        l = bits.len64(top)
+        l = bits.bitLength64(top)
         proof:
             assert top != 0
             if l < 1:
@@ -223,7 +223,7 @@ pub impl Int:
             topBits(self.limbs, l)
         return 64 * (n - 1) + l
 
-    pub impl bit(self, i: int) -> bool:
+    pub impl hasBit(self, i: int) -> bool:
         proof:
             assert all(0 <= w < word for w in self.limbs)
             facts(self.limbs)
@@ -252,6 +252,217 @@ pub impl Int:
             oneBit(self.limbs, k, s, i)
             assert y % 2 == a % 2
         return y % 2 == 1
+
+    pub impl divide(self, b: Int) -> Division:
+        return self.dividedBy(b)
+
+    pub impl powerModulo(self, n: Int, m: Int) -> Int:
+        one = Int.from(1)
+        first = self.divide(m)
+        base = first.rest.clone()
+        if m.hasBit(0):
+            proof:
+                restIs(self, m, first.quotient, base)
+                bits.bothLow(m, 1)
+                assert bits.two(1) == 2 and bits.two(0) == 1 and m >> 0 == m
+            answer = base.powerOdd(n, m)
+            proof:
+                powerRest(self, base, n, m)
+            return answer
+        start = one.divide(m)
+        mut r = start.rest.clone()
+        proof:
+            restIs(self, m, first.quotient, base)
+            restIs(1, m, start.quotient, r)
+        mut i = n.bitLength()
+        proof:
+            assert (1 << i) == bits.two(i)
+            bits.divided(n, bits.two(i), 0, n)
+            assert n >> i == 0
+            assert raised(self, 0) == 1
+        while i > 0:
+            invariant 0 <= i and r == raised(self, n >> i) % m
+            decreases i
+            i -= 1
+            set = n.hasBit(i)
+            proof:
+                k = n >> (i + 1)
+                b = 1 if set else 0
+                v = n >> i
+                twoHalves(n, i)
+                bits.bothLow(v, 1)
+                assert bits.two(1) == 2
+                powerStep(self, k, b, m, r)
+            square = r * r
+            d = square.divide(m)
+            r = d.rest.clone()
+            proof:
+                restIs(square, m, d.quotient, r)
+            if set:
+                times = r * base
+                e = times.divide(m)
+                r = e.rest.clone()
+                proof:
+                    restIs(times, m, e.quotient, r)
+        proof:
+            assert bits.two(0) == 1
+            assert n >> 0 == n
+        return r
+
+    pub impl gcd(self, b: Int) -> Int:
+        mut x = sizeOf(self)
+        mut y = sizeOf(b)
+        while y.sign() != 0:
+            invariant x >= 0 and y >= 0 and gcdOf(x, y) == gcdOf(magnitude(self), magnitude(b))
+            decreases y
+            d = x.divide(y)
+            proof:
+                restIs(x, y, d.quotient, d.rest)
+            x = y.clone()
+            y = d.rest.clone()
+        proof:
+            gcdDivides(magnitude(self), magnitude(b))
+            if x > 0:
+                turned(self, x)
+                turned(b, x)
+        return x
+
+    pub impl inverse(self, m: Int) -> Option[Int]:
+        first = self.divide(m)
+        mut r0 = m.clone()
+        mut r1 = first.rest.clone()
+        mut s0 = Int.from(0)
+        mut s1 = Int.from(1)
+        proof:
+            restIs(self, m, first.quotient, r1)
+            mut k0 = 1
+            mut k1 = -first.quotient
+            start = r1
+        while r1.sign() != 0:
+            invariant r0 >= 0 and r1 >= 0 and gcdOf(r0, r1) == gcdOf(m, start)
+            invariant r0 == s0 * self + k0 * m and r1 == s1 * self + k1 * m
+            decreases r1
+            d = r0.divide(r1)
+            mut next = s0.clone()
+            step = d.quotient * s1
+            next.subtract(step)
+            proof:
+                q = d.quotient
+                restIs(r0, r1, q, d.rest)
+                again(r0, r1, q, d.rest, s0, s1, k0, k1, self, m)
+                old0 = k0
+                k0 = k1
+                k1 = old0 - q * k1
+            r0 = r1.clone()
+            r1 = d.rest.clone()
+            s0 = s1.clone()
+            s1 = next.clone()
+        proof:
+            gcdDivides(m, start)
+            assert gcdOf(r0, r1) == r0
+        one = Int.from(1)
+        if one.before(r0):
+            proof:
+                sumOfMultiples(self, m, first.quotient, start, r0)
+                turned(self, r0)
+                gcdTakes(magnitude(self), m, r0)
+                gcdDivides(magnitude(self), m)
+                if gcdOf(magnitude(self), m) == 1:
+                    bits.divided(1, r0, 0, 1)
+            return None
+        proof:
+            assert r0 == 1
+        last = s0.divide(m)
+        v = last.rest.clone()
+        proof:
+            restIs(s0, m, last.quotient, v)
+            w = last.quotient
+            times = self * v
+            assert s0 == w * m + v
+            assert self * s0 == self * v + self * w * m
+            assert times == 1 - (k0 + self * w) * m
+            sameRest(times, 1, -(k0 + self * w), m)
+            bits.divided(1, m, 0, 1)
+            if v == 0:
+                assert times == 0
+                bits.divided(0, m, 0, 0)
+        return Some(v)
+
+    pub impl sqrt(self) -> Int:
+        if self.sign() == 0:
+            return Int.from(0)
+        b = self.bitLength()
+        proof:
+            assert bits.two(0) == 1 and (1 << b) == bits.two(b)
+            assert b >= 1
+        half = (b - 1) // 2
+        mut x = self.clone()
+        x.shiftRight(half)
+        x.add(Int.from(1))
+        proof:
+            startsAbove(self, b, half, x)
+        while true:
+            invariant x >= 1 and self < (x + 1) * (x + 1)
+            decreases x
+            d = self.divide(x)
+            mut y = x.clone()
+            y.add(d.quotient)
+            y.shiftRight(1)
+            proof:
+                q = d.quotient
+                assert bits.two(1) == 2
+                assert y == (x + q) // 2
+                atLeastOne(self, x, q, d.rest)
+                newton(self, x, q, d.rest, y)
+            if not y.before(x):
+                proof:
+                    atLeast(q, x, x)
+                break
+            x = y.clone()
+        return x
+
+    pub impl isProbablyPrime(self, rounds: int) -> bool:
+        two = Int.from(2)
+        if self.before(two):
+            return false
+        for p in range(2, 1000):
+            invariant self >= p
+            small = Int.from(p)
+            if not small.before(self):
+                return true
+            d = self.divide(small)
+            if d.rest.sign() == 0:
+                proof:
+                    restIs(self, p, d.quotient, 0)
+                    composite(self, p)
+                return false
+        proof:
+            assert self > 4
+        mut s = 0
+        mut d = self.clone()
+        d.subtract(Int.from(1))
+        bitsOfA = self.bitLength()
+        proof:
+            assert bits.two(0) == 1
+            assert (1 << bitsOfA) == bits.two(bitsOfA)
+        while d.sign() > 0 and not d.hasBit(0):
+            invariant d > 0 and 0 <= s <= bitsOfA and d * bits.two(s) == self - 1
+            decreases d
+            proof:
+                halved(d, s, self - 1, bitsOfA)
+            d.shiftRight(1)
+            s += 1
+        if s == 0:
+            return true
+        mut from = rand.Rand.random()
+        for _ in range(rounds):
+            b = anyBase(self, mut from)
+            if shows(self, b, d, s):
+                return false
+        return true
+
+    pub impl toBytes(self, n: int) -> bytes:
+        return self.written(n)
 
     proof oneWay(self, b: Int):
         pass
@@ -373,7 +584,7 @@ pub impl Int:
             carried0(B, A, V, size, M)
             carried0(worthOf(r, len(r)), 1, V, size, M)
             assert bits.two(0) == 1
-        mut i = n.bits()
+        mut i = n.bitLength()
         proof:
             assert (1 << i) == bits.two(i)
             bits.divided(n, bits.two(i), 0, n)
@@ -384,7 +595,7 @@ pub impl Int:
             invariant (worthOf(r, len(r)) - raised(A, n >> i) * R) % M == 0
             decreases i
             i -= 1
-            set = n.bit(i)
+            set = n.hasBit(i)
             proof:
                 k = n >> (i + 1)
                 v = n >> i

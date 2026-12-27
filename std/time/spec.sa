@@ -56,6 +56,10 @@ pub type Duration(nanos: int) implements cmp.Ordered, ops.Minus, ops.Negative, o
     fn text(self) -> string:
         return string.ofValid(durationText(self))
 
+    # Whole minutes, and less than a day.
+    fn isOffset(self) -> bool:
+        return -day < self < day and self % minute == zero
+
 const mostNanos = 0x7fffffffffffffff
 
 pub const zero = Duration(0)
@@ -94,10 +98,10 @@ pub type Time(seconds: int, nanos: int) implements cmp.Ordered, ops.Minus, ops.P
         return self.seconds < b.seconds or self.seconds == b.seconds and self.nanos < b.nanos
 
     fn plus(self, d: Duration) -> Time:
-        return ofTotal(self.total() + d.nanos)
+        return fromTotal(self.total() + d.nanos)
 
     fn minus(self, d: Duration) -> Time:
-        return ofTotal(self.total() - d.nanos)
+        return fromTotal(self.total() - d.nanos)
 
     fn minus(self, b: Time) -> Duration:
         return lasting(self.total() - b.total())
@@ -106,6 +110,26 @@ pub type Time(seconds: int, nanos: int) implements cmp.Ordered, ops.Minus, ops.P
     fn text(self) -> string:
         return moment(self, zero).format(rfc3339)
 
+    # What every Time is that code has.
+    fn isValid(self) -> bool:
+        return firstSecond <= self.seconds <= lastSecond and 0 <= self.nanos < giga
+
+    # How many whole units have passed since 1970 began, as many formats and other programs
+    # count time: t.toUnix(time.second), or with time.millisecond.
+    fn toUnix(self, unit: Duration) -> int:
+        require isUnit(unit)
+        return self.total() // unit.nanos
+
+    # The start of the unit in which t lies.
+    fn floor(self, unit: Duration) -> Time:
+        require isUnit(unit)
+        return Time(self.seconds, self.nanos - self.nanos % unit.nanos)
+
+    # Where the offset leads beyond the calendar, in its first or last day, UTC is shown.
+    fn toMoment(self, offset: Duration) -> Moment:
+        require offset.isOffset()
+        return moment(self, offset)
+
 const firstSecond = -62135596800  # 0001-01-01 00:00:00
 const lastSecond = 253402300799  # 9999-12-31 23:59:59
 
@@ -113,12 +137,8 @@ pub const epoch = Time(0, 0)  # 1970-01-01 00:00 UTC
 pub const first = Time(firstSecond, 0)
 pub const last = Time(lastSecond, giga - 1)
 
-# What every Time is that code has.
-fn isTime(t: Time) -> bool:
-    return firstSecond <= t.seconds <= lastSecond and 0 <= t.nanos < giga
-
 # The moment so many nanoseconds after 1970 began, or the first or the last one there is.
-pub fn ofTotal(nanos: int) -> Time:
+pub fn fromTotal(nanos: int) -> Time:
     n = within(nanos, firstSecond * giga, lastSecond * giga + giga - 1)
     return Time(n // giga, n % giga)
 
@@ -126,36 +146,30 @@ pub fn isInReach(nanos: int) -> bool:
     return firstSecond * giga <= nanos < lastSecond * giga + giga
 
 pub law thereAndBack(t: Time, d: Duration):
-    require isTime(t) and isInReach(t.total() + d.nanos) and -longest <= d <= longest
+    require t.isValid() and isInReach(t.total() + d.nanos) and -longest <= d <= longest
     ensure (t + d) - t == d and (t + d) - d == t
 
 pub law betweenThem(t: Time, u: Time):
-    require isTime(t) and isTime(u) and -longest < t - u < longest
+    require t.isValid() and u.isValid() and -longest < t - u < longest
     ensure u + (t - u) == t
 
 pub law laterByMore(t: Time, d: Duration):
-    require isTime(t) and t < last and zero < d
+    require t.isValid() and t < last and zero < d
     ensure t < t + d
 
 # Whoever comes first has the smaller total, and nobody shares one.
 pub law earlier(t: Time, u: Time):
-    require isTime(t) and isTime(u)
+    require t.isValid() and u.isValid()
     ensure (t < u) == (t.total() < u.total())
 
 pub law sameTotal(t: Time, u: Time):
-    require isTime(t) and isTime(u) and t.total() == u.total()
+    require t.isValid() and u.isValid() and t.total() == u.total()
     ensure t == u
 
-# How many whole units have passed since 1970 began, as many formats and other programs
-# count time: unix(t, time.second), or with time.millisecond.
-fn unix(t: Time, unit: Duration) -> int:
-    require isUnit(unit)
-    return t.total() // unit.nanos
-
 # The moment after so many of them.
-fn ofUnix(n: int, unit: Duration) -> Time:
+fn fromUnix(n: int, unit: Duration) -> Time:
     require isUnit(unit)
-    return ofTotal(n * unit.nanos)
+    return fromTotal(n * unit.nanos)
 
 # A second, or a part of one that 1000 or 1000000 of make one.
 pub fn isUnit(d: Duration) -> bool:
@@ -163,16 +177,11 @@ pub fn isUnit(d: Duration) -> bool:
 
 pub law unixComesBack(n: int, unit: Duration):
     require isUnit(unit) and isInReach(n * unit.nanos)
-    ensure unix(ofUnix(n, unit), unit) == n
+    ensure fromUnix(n, unit).toUnix(unit) == n
 
 pub law unixKeeps(t: Time, unit: Duration):
-    require isUnit(unit) and isTime(t) and t.nanos % unit.nanos == 0
-    ensure ofUnix(unix(t, unit), unit) == t and (unit == second implies unix(t, unit) == t.seconds)
-
-# The start of the unit in which t lies.
-fn floor(t: Time, unit: Duration) -> Time:
-    require isUnit(unit)
-    return Time(t.seconds, t.nanos - t.nanos % unit.nanos)
+    require isUnit(unit) and t.isValid() and t.nanos % unit.nanos == 0
+    ensure fromUnix(t.toUnix(unit), unit) == t and (unit == second implies t.toUnix(unit) == t.seconds)
 
 # Clocks
 
@@ -187,24 +196,43 @@ fn ticks() -> Duration:
 
 # Goes on when so much time has passed, which is at once if d is not above zero.
 fn sleep(d: Duration) -> Result[Void, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
 
 # Dates
 
-pub type Date(year: int, month: int, day: int)
+pub type Date(year: int, month: int, day: int):
+    fn isValid(self) -> bool:
+        return 1 <= self.year <= 9999 and 1 <= self.month <= 12 and 1 <= self.day <= monthLength(self.year, self.month)
 
-fn isLeap(year: int) -> bool:
+    # The day of the year, which begins with 1.
+    fn yearDay(self) -> int:
+        require self.isValid()
+        return daysBefore(self.year, self.month) + self.day
+
+    # The date so many years, months and days later. The 31st of a month that has
+    # none becomes the 1st of the next one, and so on.
+    fn add(self, years: int, months: int, days: int) -> Date:
+        require self.isValid() and monthAt(self, years, months).isValid()
+        require firstDay <= dayNumber(monthAt(self, years, months)) + self.day - 1 + days <= lastDay
+        first = monthAt(self, years, months)
+        ensure result.isValid() and dayNumber(result) == dayNumber(first) + self.day - 1 + days
+
+    fn isoWeek(self) -> Week:
+        require self.isValid() and 1 < self.year < 9999
+        thursday = dayNumber(self) - (dayNumber(self) + 3) % 7 + 3
+        ensure self.year - 1 <= result.year <= self.year + 1 and 1 <= result.number <= 53
+        ensure thursday < dayNumber(Date(result.year + 1, 1, 1))
+        ensure 0 <= thursday - dayNumber(Date(result.year, 1, 1)) - 7 * (result.number - 1) < 7
+
+fn isLeapYear(year: int) -> bool:
     require 0 <= year
     return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
 fn monthLength(year: int, month: int) -> int:
     require 0 <= year
     if month == 2:
-        return 29 if isLeap(year) else 28
+        return 29 if isLeapYear(year) else 28
     return 30 if month in [4, 6, 9, 11] else 31
-
-fn isDate(d: Date) -> bool:
-    return 1 <= d.year <= 9999 and 1 <= d.month <= 12 and 1 <= d.day <= monthLength(d.year, d.month)
 
 # The days of the months ahead of this one.
 fn daysBefore(year: int, month: int) -> int:
@@ -214,31 +242,26 @@ fn daysBefore(year: int, month: int) -> int:
         return 0
     return daysBefore(year, month - 1) + monthLength(year, month - 1)
 
-# The day of the year, which begins with 1.
-fn yearDay(d: Date) -> int:
-    require isDate(d)
-    return daysBefore(d.year, d.month) + d.day
-
 # Days since 1970-01-01, which is day 0.
 opaque fn dayNumber(d: Date) -> n: int:
-    require isDate(d)
+    require d.isValid()
     y = d.year - 1
-    return 365 * y + y // 4 - y // 100 + y // 400 + yearDay(d) - 719163
+    return 365 * y + y // 4 - y // 100 + y // 400 + d.yearDay() - 719163
 
 const firstDay = -719162  # 0001-01-01
 const lastDay = 2932896  # 9999-12-31
 
 pub law dayNumberFits(d: Date) for dayNumber:
-    require isDate(d)
+    require d.isValid()
     ensure firstDay <= dayNumber(d) <= lastDay
 
-fn dateOf(n: int) -> d: Date:
+fn fromDayNumber(n: int) -> d: Date:
     require firstDay <= n <= lastDay
-    ensure isDate(d) and dayNumber(d) == n
+    ensure d.isValid() and dayNumber(d) == n
 
-# No two dates have the same number, so dateOf has only one answer.
+# No two dates have the same number, so fromDayNumber has only one answer.
 pub law oneDate(a: Date, b: Date):
-    require isDate(a) and isDate(b) and dayNumber(a) == dayNumber(b)
+    require a.isValid() and b.isValid() and dayNumber(a) == dayNumber(b)
     ensure a == b
 
 # 0 is Sunday. 1970-01-01 was a Thursday.
@@ -270,32 +293,28 @@ pub type Moment(date: Date, hour: int, minute: int, second: int, nanos: int, off
     # They mean what they do in C, Python and the chrono of Rust, except for %:Z, which only
     # Saru has. A moment does not know the name of its zone, so there is no %Z.
     fn format(self, layout: string) -> string:
-        require isMoment(self) and isLayout(layout)
+        require self.isValid() and isLayout(layout)
         return string.ofValid(formatFrom(self, layout, 0))
 
-fn isMoment(m: Moment) -> bool:
-    return isDate(m.date) and 0 <= m.hour < 24 and 0 <= m.minute < 60 and 0 <= m.second < 60 and 0 <= m.nanos < giga and isOffset(m.offset)
+    fn isValid(self) -> bool:
+        return self.date.isValid() and 0 <= self.hour < 24 and 0 <= self.minute < 60 and 0 <= self.second < 60 and 0 <= self.nanos < giga and self.offset.isOffset()
 
-# Whole minutes, and less than a day.
-fn isOffset(d: Duration) -> bool:
-    return -day < d < day and d % minute == zero
-
-# The first or the last moment there is if the offset leads beyond it.
-fn timeOf(m: Moment) -> Time:
-    require isMoment(m)
-    return ofTotal(secondOf(m) * giga + m.nanos)
+    # The first or the last moment there is if the offset leads beyond it.
+    fn toTime(self) -> Time:
+        require self.isValid()
+        return fromTotal(secondOf(self) * giga + self.nanos)
 
 # The seconds since 1970 of the second that m shows.
 fn secondOf(m: Moment) -> int:
-    require isMoment(m)
+    require m.isValid()
     return dayNumber(m.date) * daySeconds + (m.hour * 60 + m.minute) * 60 + m.second - m.offset // second
 
 const daySeconds = 86400
 
 # Where the offset leads beyond the calendar, in its first or last day, UTC is shown.
 fn moment(t: Time, offset: Duration) -> m: Moment:
-    require isOffset(offset)
-    ensure isMoment(m) and timeOf(m) == t
+    require offset.isOffset()
+    ensure m.isValid() and m.toTime() == t
     ensure m.offset == (offset if firstSecond <= t.seconds + offset // second <= lastSecond else zero)
 
 # Moments as text
@@ -342,7 +361,7 @@ fn pieces() -> List[bytes]:
 
 # What a piece stands for, or the piece if it is none.
 fn shown(m: Moment, piece: bytes) -> bytes:
-    require isMoment(m)
+    require m.isValid()
     hour = (m.hour + 11) % 12 + 1
     offset = m.offset // minute
     size = -offset if offset < 0 else offset
@@ -366,7 +385,7 @@ fn shown(m: Moment, piece: bytes) -> bytes:
     if piece == "%-d":
         return strconv.intText(m.date.day)
     if piece == "%j":
-        return padded(yearDay(m.date), 3)
+        return padded(m.date.yearDay(), 3)
     if piece == "%A":
         return weekdayName((dayNumber(m.date) + 4) % 7)
     if piece == "%a":
@@ -419,7 +438,7 @@ fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
 
 # What is written with signs that all can print has no others, so it can stand in a header.
 pub law plainStays(m: Moment, layout: string):
-    require isMoment(m) and isLayout(layout) and all(' ' <= c <= '~' for c in layout.bytes)
+    require m.isValid() and isLayout(layout) and all(' ' <= c <= '~' for c in layout.bytes)
     ensure all(' ' <= c <= '~' for c in m.format(layout).bytes)
 
 # The moment that s shows in this layout, or None if no moment looks so. What the layout
@@ -428,13 +447,13 @@ pub law plainStays(m: Moment, layout: string):
 # after the ninth are left out, and %:Z reads +00:00 too.
 fn parse(s: bytes, layout: string) -> Option[Moment]:
     require isLayout(layout)
-    ensure result is None or isMoment(result.value)
+    ensure result is None or result.value.isValid()
     ensure layout == rfc3339 implies result == rfcMoment(s)
     ensure result is None or layout == rfc3339 or result.value.format(layout).bytes == s
         or isFree(layout, 0) and isShown(result.value, layout, 0, s, 0)
 
 pub law parseReadsFormat(m: Moment):
-    require isMoment(m)
+    require m.isValid()
     ensure parse(m.format(rfc3339), rfc3339) == Some(m)
 
 # Whether a piece from i on reads more than it writes.
@@ -448,7 +467,7 @@ fn isFree(layout: bytes, i: int) -> bool:
 # Whether s from j on shows m as the layout from i on says.
 fn isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
     decreases len(layout) - i
-    require isMoment(m)
+    require m.isValid()
     if i < 0 or i >= len(layout):
         return j == len(s)
     piece = pieceAt(layout, i)
@@ -457,7 +476,7 @@ fn isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
 
 # Where the text ends that shows this piece of m and begins at j.
 fn shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> end: Option[int]:
-    require isMoment(m)
+    require m.isValid()
     ensure 0 <= j <= len(s) and end is Some implies j <= end.value <= len(s)
     if j < 0 or j > len(s):
         return None
@@ -542,26 +561,18 @@ fn rfcMoment(s: bytes) -> Option[Moment]:
     nanos = nanosOf(s[20:end])
     date = Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10]))
     m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), nanos, (try offsetOf(s[end:])) * minute)
-    return Some(m) if isMoment(m) else None
+    return Some(m) if m.isValid() else None
 
 # Reads what text() of a Time writes, and such a text with any offset. JSON and the other
 # formats have times so.
 fn parseTime(s: bytes) -> Option[Time]:
-    return Some(timeOf(try rfcMoment(s)))
+    return Some((try rfcMoment(s)).toTime())
 
 pub law timeComesBack(t: Time):
-    require isTime(t)
+    require t.isValid()
     ensure parseTime(t.text()) == Some(t)
 
 # Dates further on
-
-# The date so many years, months and days later. The 31st of a month that has
-# none becomes the 1st of the next one, and so on.
-fn addDate(d: Date, years: int, months: int, days: int) -> Date:
-    require isDate(d) and isDate(monthAt(d, years, months))
-    require firstDay <= dayNumber(monthAt(d, years, months)) + d.day - 1 + days <= lastDay
-    first = monthAt(d, years, months)
-    ensure isDate(result) and dayNumber(result) == dayNumber(first) + d.day - 1 + days
 
 # The first day of the month that is so many years and months later.
 pub fn monthAt(d: Date, years: int, months: int) -> Date:
@@ -571,13 +582,6 @@ pub fn monthAt(d: Date, years: int, months: int) -> Date:
 # A week of ISO 8601. It begins with a Monday and belongs to the year that has
 # its Thursday, whose weeks are counted from 1.
 pub type Week(year: int, number: int)
-
-fn isoWeek(d: Date) -> Week:
-    require isDate(d) and 1 < d.year < 9999
-    thursday = dayNumber(d) - (dayNumber(d) + 3) % 7 + 3
-    ensure d.year - 1 <= result.year <= d.year + 1 and 1 <= result.number <= 53
-    ensure thursday < dayNumber(Date(result.year + 1, 1, 1))
-    ensure 0 <= thursday - dayNumber(Date(result.year, 1, 1)) - 7 * (result.number - 1) < 7
 
 fn monthName(month: int) -> string:
     require 1 <= month <= 12
@@ -708,33 +712,32 @@ fn unitSize(s: bytes, i: int) -> int:
 # Places and their clocks
 
 # A place where clocks change at certain moments, and what they show from each on.
-pub type Zone(name: bytes, changes: List[Change])
+pub type Zone(name: bytes, changes: List[Change]):
+    fn isInOrder(self) -> bool:
+        return all(self.changes[i - 1].at < self.changes[i].at for i in range(1, len(self.changes)))
 
-# From at on, the clocks are offset ahead of UTC, and short is what people there call
+    # What the clocks of the zone show at a time: the last change that is not after
+    # it. Before the first one, and without any, that is UTC.
+    fn changeAt(self, t: Time) -> Change:
+        require self.isInOrder()
+        return lastChange(self.changes, t, len(self.changes))
+
+# From at on, the clocks are offset ahead of UTC, and abbreviation is what people there call
 # that, such as "CEST".
-pub type Change(at: Time, offset: Duration, short: bytes):
-    invariant isOffset(self.offset)
+pub type Change(at: Time, offset: Duration, abbreviation: bytes):
+    invariant self.offset.isOffset()
 
 fn utc() -> Zone:
     ensure result == Zone("UTC", [])
 
 # The zone of a name such as "Europe/Berlin", from the data of the system.
 fn zone(name: bytes) -> Result[Zone, errors.Problem]:
-    ensure result is Err or result.value.name == name and isInOrder(result.value)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.name == name and result.value.isInOrder()
+    ensure result is Ok or result.why.isPossible()
 
 # That of this computer.
 fn local() -> Zone:
-    ensure isInOrder(result)
-
-fn isInOrder(z: Zone) -> bool:
-    return all(z.changes[i - 1].at < z.changes[i].at for i in range(1, len(z.changes)))
-
-# What the clocks of the zone show at a time: the last change that is not after
-# it. Before the first one, and without any, that is UTC.
-fn changeAt(z: Zone, t: Time) -> Change:
-    require isInOrder(z)
-    return lastChange(z.changes, t, len(z.changes))
+    ensure result.isInOrder()
 
 fn lastChange(changes: List[Change], t: Time, n: int) -> Change:
     decreases n

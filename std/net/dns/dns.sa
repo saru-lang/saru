@@ -88,12 +88,12 @@ impl recordAt(s: bytes, at: int, stop: int, kind: Kind) -> Option[Record]:
             if stop - at < 3:
                 return None
             name = try nameAt(s, at + 2, longest)
-            return Some(MailServer(binary.big16(s, at), name))
+            return Some(MailServer(binary.readBig16(s, at), name))
         case Services:
             if stop - at < 7:
                 return None
             name = try nameAt(s, at + 6, longest)
-            return Some(Service(binary.big16(s, at), binary.big16(s, at + 2), binary.big16(s, at + 4), name))
+            return Some(Service(binary.readBig16(s, at), binary.readBig16(s, at + 2), binary.readBig16(s, at + 4), name))
         case Texts:
             return Some(Text(try textAt(s, at, stop)))
         case _:
@@ -123,18 +123,18 @@ impl recordsFrom(
         decreases left
         match nameEnd(s, i):
             case None:
-                return Err(errors.Garbled)
+                return Err(errors.Malformed)
             case Some(end):
                 if len(s) - end < 10:
-                    return Err(errors.Garbled)
-                size = binary.big16(s, end + 8)
+                    return Err(errors.Malformed)
+                size = binary.readBig16(s, end + 8)
                 if size > len(s) - end - 10:
-                    return Err(errors.Garbled)
+                    return Err(errors.Malformed)
                 next = end + 10 + size
-                if binary.big16(s, end) == number and binary.big16(s, end + 2) == 1:
+                if binary.readBig16(s, end) == number and binary.readBig16(s, end + 2) == 1:
                     match take recordAt(s, end + 10, next, kind):
                         case None:
-                            return Err(errors.Garbled)
+                            return Err(errors.Malformed)
                         case Some(r):
                             out.push(r)
                 i = next
@@ -143,14 +143,14 @@ impl recordsFrom(
 
 pub impl answer(asked: bytes, reply: bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
     if not isReply(asked, reply):
-        return Err(errors.Garbled)
+        return Err(errors.Malformed)
     if reply[2] // 2 % 2 == 1:
-        return Err(errors.Cut)
+        return Err(errors.Truncated)
     if reply[3] % 16 == 3:
         return Err(errors.UnknownHost)
     if reply[3] % 16 != 0:
         return Err(errors.Refused)
-    return recordsFrom(reply, len(asked), binary.big16(reply, 6), kind, [])
+    return recordsFrom(reply, len(asked), binary.readBig16(reply, 6), kind, [])
 
 impl isReply(asked: bytes, reply: bytes) -> bool:
     if len(asked) < 12 or len(reply) < len(asked):
@@ -235,7 +235,7 @@ pub impl ask(server: net.Addr, name: bytes, kind: Kind, limit: time.Duration) ->
             for _ in range(3):
                 said = byDatagram(server, asked, kind, limit // 3)
                 match take said:
-                    case Err(Cut):
+                    case Err(Truncated):
                         return byStream(server, asked, kind, limit - (time.ticks() - began))
                     case Err(TimedOut):
                         pass
@@ -248,7 +248,7 @@ pub impl ask(server: net.Addr, name: bytes, kind: Kind, limit: time.Duration) ->
 # Others can send a datagram as well, so one that is no reply does not count.
 fn byDatagram(server: net.Addr, asked: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
     require len(asked) >= 12
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     mut c = try net.dialPacket(server.text())
     c.setReadDeadline(time.now() + limit)
     try c.write(asked)
@@ -258,12 +258,12 @@ fn byDatagram(server: net.Addr, asked: bytes, kind: Kind, limit: time.Duration) 
         _ = try c.readFrom(mut reply)
         if isReply(asked, reply):
             return answer(asked, reply, kind)
-    return Err(errors.Garbled)
+    return Err(errors.Malformed)
 
 # In a stream, the length comes before each message.
 fn byStream(server: net.Addr, asked: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
     require 12 <= len(asked) < 65536
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     mut c = try net.dialWithin(server.text(), limit)
     c.setTimeout(limit)
     mut whole: bytes = [len(asked) // 256, len(asked) % 256]
@@ -276,13 +276,13 @@ fn byStream(server: net.Addr, asked: bytes, kind: Kind, limit: time.Duration) ->
                 return answer(asked, came[2:].clone(), kind)
         n = try c.read(mut came, 65536)
         if n == 0:
-            return Err(errors.Cut)
-    return Err(errors.Garbled)
+            return Err(errors.Truncated)
+    return Err(errors.Malformed)
 
 pub impl lookUp(name: bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
     mut last = errors.NotFound
     for server in servers():
-        invariant errors.possible(last)
+        invariant last.isPossible()
         if (len(server.ip) == 4 or len(server.ip) == 16) and 0 < server.port < 65536:
             said = ask(server, name, kind, 5 * time.second)
             match take said:

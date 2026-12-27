@@ -67,7 +67,7 @@ fn makeTables(lengths: List[int], distances: List[int]) -> Tables:
         lengths.clone(), distances.clone(), lcode, lfirsts, ltable, dcode, dfirsts, dtable
     )
 
-pub impl Unpacking:
+pub impl Decompressor:
     ghost seen: bytes
     ghost given: bytes
     ghost skipped: bytes  # the input that was dropped
@@ -84,7 +84,7 @@ pub impl Unpacking:
     last: bool
     failed: bool
 
-    represents Unpacking(
+    represents Decompressor(
         self.seen,
         self.given,
         len(self.skipped) + (self.at + 7) // 8,
@@ -113,10 +113,10 @@ pub impl Unpacking:
     invariant self.mode != 2
         or finished(self.seen, self.pre + self.window, len(self.skipped) + (self.at + 7) // 8)
 
-    pub impl new() -> Unpacking:
+    pub impl new() -> Decompressor:
         tables = makeTables(fixedLengthsFast(), fixedDistancesFast())
         assert reachB("", 0, "", 0, "")
-        return Unpacking("", "", "", "", 0, "", 0, "", 0, "", 0, tables, 0, false, false)
+        return Decompressor("", "", "", "", 0, "", 0, "", 0, "", 0, tables, 0, false, false)
 
     pub impl isEnded(self) -> bool:
         return self.mode == 2 and self.taken == len(self.window)
@@ -169,7 +169,7 @@ pub impl Unpacking:
     pub impl read(mut self, mut into: bytes, most: int) -> Result[int, Problem]:
         if self.failed or len(self.input) >= 0x800000000000:
             self.failed = true
-            return Err(Bad)
+            return Err(Malformed)
         while self.taken == len(self.window) and self.mode != 2:
             invariant into == old(into)
             invariant self.seen == old(self).seen and self.given == old(self).given
@@ -209,7 +209,7 @@ pub impl Unpacking:
                         return Ok(0)
                 case Err(_):
                     self.failed = true
-                    return Err(Bad)
+                    return Err(Malformed)
         left = len(self.window) - self.taken
         n = left if left < most else most
         from = self.taken
@@ -291,7 +291,7 @@ pub impl Unpacking:
                 return Ok(false)
             n = self.input[from] + 256 * self.input[from + 1]
             if n + self.input[from + 2] + 256 * self.input[from + 3] != 0xffff:
-                return Err(Bad)
+                return Err(Malformed)
             if from + 4 + n > len(self.input):
                 return Ok(false)
             end = 8 * (from + 4 + n)
@@ -322,9 +322,9 @@ pub impl Unpacking:
         elif kind == 2:
             match codesFast(self.input, at + 3):
                 case Err(why):
-                    if why is Cut:
+                    if why is Truncated:
                         return Ok(false)
-                    return Err(Bad)
+                    return Err(Malformed)
                 case Ok(coded):
                     proof:
                         codesLift(self.skipped, self.input, at + 3)
@@ -337,7 +337,7 @@ pub impl Unpacking:
                     from = coded.next
                     self.tables = makeTables(coded.lengths, coded.distances)
         else:
-            return Err(Bad)
+            return Err(Malformed)
         proof:
             self.start = pos
             self.before = made
@@ -435,13 +435,13 @@ pub impl Unpacking:
                         self.mode = 2 if self.last else 0
                         return Ok(true)
                     case Err(why):
-                        if why is Bad:
-                            return Err(Bad)
+                        if why is Malformed:
+                            return Err(Malformed)
                         return Ok(to > at)
 
 # The data is all there, and used bytes of s hold it.
 fn finished(s: bytes, out: bytes, used: int) -> bool:
-    return blocks(s, 0, "", len(out)) == Ok(Whole(out, used))
+    return blocks(s, 0, "", len(out)) == Ok(Decompressed(out, used))
 
 # The block that begins at start has been read up to at.
 fn inside(
@@ -465,21 +465,21 @@ fn inside(
 # The codes of a block that has its own.
 fn codesAt(s: bytes, at: int) -> Result[Coded, Problem]:
     if at + 14 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     n = bits(s, at, 5) + 257
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        return Err(Bad)
+        return Err(Malformed)
     if at + 14 + 3 * k > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     code = third(s, at + 14, k)
     if not isCode(code):
-        return Err(Bad)
+        return Err(Malformed)
     match try sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Sizes(sizes, next):
             if sizes[256] == 0 or not isCode(sizes[:n]) or not isCode(sizes[n:]):
-                return Err(Bad)
+                return Err(Malformed)
             return Ok(Coded(sizes[:n], sizes[n:], next))
 
 fn head(s: bytes, at: int) -> Option[Coded]:
@@ -669,7 +669,7 @@ lemma symbolFromLift(
         assert symbolFrom(sizes, h + s, far, size, number, first)
             == symbolFrom(sizes, h + s, far + 1, size + 1, 2 * now, 2 * (first + here))
         if size == longest:
-            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Bad)
+            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Malformed)
             assert false
         symbolFromLift(h, s, sizes, at + 1, size + 1, 2 * now, 2 * (first + here))
         assert far + 1 == 8 * len(h) + (at + 1)
@@ -1110,7 +1110,7 @@ lemma endBlockOf(s: bytes, at: int, out: bytes, most: int):
 lemma reachBlocks(s: bytes, at: int, out: bytes, mid: int, made: bytes, now: bytes, next: int):
     require 0 <= at and reachB(s, at, out, mid, made)
     require blockEnd(s, mid, made) == Some(Step(now, next)) and mid < next and bit(s, mid) == 1
-    ensure blocks(s, at, out, len(now)) == Ok(Whole(now, (next + 7) // 8))
+    ensure blocks(s, at, out, len(now)) == Ok(Decompressed(now, (next + 7) // 8))
     decreases mid - at
     if at == mid:
         assert out == made
@@ -1235,17 +1235,17 @@ lemma codesForward(s: bytes, at: int):
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     code = third(s, at + 14, k)
     if not isCode(code):
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -1254,7 +1254,7 @@ lemma codesForward(s: bytes, at: int):
         case Ok(sz):
             sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
             if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert codesAt(s, at) == Err(Bad)
+                assert codesAt(s, at) == Err(Malformed)
                 assert false
             assert codesAt(s, at) == Ok(Coded(sz.sizes[:n], sz.sizes[n:], sz.next))
 
@@ -1265,13 +1265,13 @@ lemma codesMore(s: bytes, more: bytes, at: int):
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     bitsMore(s, more, at, 5)
     bitsMore(s, more, at + 5, 5)
@@ -1279,7 +1279,7 @@ lemma codesMore(s: bytes, more: bytes, at: int):
     thirdMore(s, more, at + 14, k)
     code = third(s, at + 14, k)
     if not isCode(code):
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -1330,10 +1330,10 @@ lemma sizesFromLift(h: bytes, s: bytes, at: int, code: List[int], done: List[int
                 else:
                     more = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
                     if found.next + more > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert sizesFrom(s, at, code, done, total) == Err(Truncated)
                         assert false
                     if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert sizesFrom(s, at, code, done, total) == Err(Malformed)
                         assert false
                     bitsLift(h, s, found.next, more)
                     n = bits(s, found.next, more) + (11 if found.symbol == 18 else 3)
@@ -1346,7 +1346,7 @@ lemma sizesFromLift(h: bytes, s: bytes, at: int, code: List[int], done: List[int
                         assert sizesFrom(
                             s, found.next + more, code, repeated(done, val, n), total
                         )
-                            == Err(Bad)
+                            == Err(Malformed)
                         assert false
                     sizesFromLift(h, s, found.next + more, code, repeated(done, val, n), total)
                     assert 8 * len(h) + (found.next + more) == there + more
@@ -1363,13 +1363,13 @@ lemma codesLift(h: bytes, s: bytes, at: int):
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
         assert false
     far = 8 * len(h) + at
     bitsLift(h, s, at, 5)
@@ -1381,7 +1381,7 @@ lemma codesLift(h: bytes, s: bytes, at: int):
     assert 8 * len(h) + (at + 14) == far + 14
     code = third(s, at + 14, k)
     if not isCode(code):
-        assert codesAt(s, at) == Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -1392,7 +1392,7 @@ lemma codesLift(h: bytes, s: bytes, at: int):
             sizesFromLift(h, s, at + 14 + 3 * k, code, [], n + m)
             assert 8 * len(h) + (at + 14 + 3 * k) == far + 14 + 3 * k
             if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert codesAt(s, at) == Err(Bad)
+                assert codesAt(s, at) == Err(Malformed)
                 assert false
             assert codesAt(s, at) == Ok(Coded(sz.sizes[:n], sz.sizes[n:], sz.next))
 

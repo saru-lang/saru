@@ -23,7 +23,7 @@ impl run(s: bytes) -> int:
     while at + 8 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        x = binary.little64(s, at)
+        x = binary.readLittle64(s, at)
         sum = (sum * 31 + (x * 0xffffffffffffffff) % wide) % wide
         sum = (sum * 31 + (x * 0xfffffffffffffffe) % wide) % wide
         sum = (sum * 31 + (x * 0xffffffff00000000) % wide) % wide

@@ -3,10 +3,10 @@
 # each written with a code that is short if the symbol is frequent.
 
 # The data, and how many bytes of the input it took.
-pub type Whole(data: bytes, used: int)
+pub type Decompressed(data: bytes, used: int)
 pub type Problem =
-      Cut  # the input ends too early
-    | Bad  # it is not compressed data
+      Truncated  # the input ends too early
+    | Malformed  # it is not compressed data
     | TooLong  # there is more than most
 
 fn bit(s: bytes, at: int) -> b: int:
@@ -71,9 +71,9 @@ type Found(symbol: int, next: int)
 fn symbolFrom(sizes: List[int], s: bytes, at: int, size: int, number: int, first: int) -> Result[Found, Problem]:
     decreases longest + 1 - size
     if size > longest:
-        return Err(Bad)
+        return Err(Malformed)
     if at >= 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     now = number + bit(s, at)
     here = howMany(sizes, size)
     if now - first < here:
@@ -125,24 +125,24 @@ fn symbols(s: bytes, at: int, lengths: List[int], distances: List[int], out: byt
     if sym.symbol < 256:
         return Err(TooLong) if len(out) >= most else symbols(s, sym.next, lengths, distances, out + [sym.symbol], most)
     if sym.symbol > 285:
-        return Err(Bad)
+        return Err(Malformed)
     after = sym.next + lengthMore(sym.symbol)
     if after > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     n = lengthBase(sym.symbol) + bits(s, sym.next, lengthMore(sym.symbol))
     far = try symbol(distances, s, after)
     if far.symbol > 29:
-        return Err(Bad)
+        return Err(Malformed)
     end = far.next + distanceMore(far.symbol)
     if end > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     distance = distanceBase(far.symbol) + bits(s, far.next, distanceMore(far.symbol))
     if distance > len(out):
-        return Err(Bad)
+        return Err(Malformed)
     if len(out) + n > most:
         return Err(TooLong)
     if end <= at:
-        return Err(Bad)
+        return Err(Malformed)
     return symbols(s, end, lengths, distances, copied(out, distance, n), most)
 
 # The code that is used when a block has none of its own.
@@ -176,36 +176,36 @@ type Sizes(sizes: List[int], next: int)
 fn sizesFrom(s: bytes, at: int, code: List[int], done: List[int], total: int) -> Result[Sizes, Problem]:
     decreases total - len(done)
     if len(done) >= total:
-        return Ok(Sizes(done, at)) if len(done) == total else Err(Bad)
+        return Ok(Sizes(done, at)) if len(done) == total else Err(Malformed)
     match try symbol(code, s, at):
         case Found(sym, next):
             if sym < 16:
                 return sizesFrom(s, next, code, done + [sym], total)
             more = 2 if sym == 16 else 3 if sym == 17 else 7
             if next + more > 8 * len(s):
-                return Err(Cut)
+                return Err(Truncated)
             if sym == 16 and len(done) == 0:
-                return Err(Bad)
+                return Err(Malformed)
             n = bits(s, next, more) + (11 if sym == 18 else 3)
             return sizesFrom(s, next + more, code, repeated(done, done[len(done) - 1] if sym == 16 else 0, n), total)
 
 fn ownCodes(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
     if at + 14 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     n = bits(s, at, 5) + 257
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        return Err(Bad)
+        return Err(Malformed)
     if at + 14 + 3 * k > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     code = third(s, at + 14, k)
     if not isCode(code):
-        return Err(Bad)
+        return Err(Malformed)
     match try sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Sizes(sizes, next):
             if sizes[256] == 0 or not isCode(sizes[:n]) or not isCode(sizes[n:]):
-                return Err(Bad)
+                return Err(Malformed)
             return symbols(s, next, sizes[:n], sizes[n:], out, most)
 
 # Bytes as they are start at a whole byte, with their number written twice, the
@@ -213,12 +213,12 @@ fn ownCodes(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
 fn plain(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
     start = (at + 7) // 8
     if start + 4 > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     n = s[start] + 256 * s[start + 1]
     if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        return Err(Bad)
+        return Err(Malformed)
     if start + 4 + n > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if len(out) + n > most:
         return Err(TooLong)
     return Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
@@ -231,56 +231,56 @@ fn block(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
         return symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
     if kind == 2:
         return ownCodes(s, at + 3, out, most)
-    return Err(Bad)
+    return Err(Malformed)
 
 # The blocks from at on. The first bit of the last one is 1.
-fn blocks(s: bytes, at: int, out: bytes, most: int) -> Result[Whole, Problem]:
+fn blocks(s: bytes, at: int, out: bytes, most: int) -> Result[Decompressed, Problem]:
     decreases 8 * len(s) - at
     if at + 3 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     match try block(s, at, out, most):
         case Step(now, next):
             if bit(s, at) == 1:
-                return Ok(Whole(now, (next + 7) // 8))
-            return blocks(s, next, now, most) if next > at else Err(Bad)
+                return Ok(Decompressed(now, (next + 7) // 8))
+            return blocks(s, next, now, most) if next > at else Err(Malformed)
 
 # most is how long the data may get, so that a few bytes cannot fill the memory.
-opaque fn read(s: bytes, most: int) -> Result[Whole, Problem]:
+opaque fn decompress(s: bytes, most: int) -> Result[Decompressed, Problem]:
     require 0 <= most < 0x1000000000000 and len(s) < 0x1000000000000
     return blocks(s, 0, "", most)
 
-pub law staysWithin(s: bytes, most: int) for read:
+pub law staysWithin(s: bytes, most: int) for decompress:
     require 0 <= most < 0x1000000000000 and len(s) < 0x1000000000000
-    ensure read(s, most) is Err or 0 < read(s, most).value.used <= len(s) and len(read(s, most).value.data) <= most
+    ensure decompress(s, most) is Err or 0 < decompress(s, most).value.used <= len(s) and len(decompress(s, most).value.data) <= most
 
 # What comes after the data makes no difference, so formats can put more there.
 pub law readsNoMore(s: bytes, more: bytes, most: int):
     require 0 <= most < 0x1000000000000 and len(s) + len(more) < 0x1000000000000
-    require read(s, most) is Ok
-    ensure read(s + more, most) == read(s, most)
+    require decompress(s, most) is Ok
+    ensure decompress(s + more, most) == decompress(s, most)
 
 # Nor does it that the data might be longer.
 pub law leavesRoom(s: bytes, most: int, room: int):
     require 0 <= most <= room < 0x1000000000000 and len(s) < 0x1000000000000
-    require read(s, most) is Ok
-    ensure read(s, room) == read(s, most)
+    require decompress(s, most) is Ok
+    ensure decompress(s, room) == decompress(s, most)
 
-# Any way to write data is right if read gives the data back.
-fn write(data: bytes) -> s: bytes:
+# Any way to write data is right if decompress gives the data back.
+fn compress(data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
-    ensure blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
+    ensure blocks(s, 0, "", len(data)) == Ok(Decompressed(data, len(s)))
 
 # How long to look for what has come before. Fast gives up soon, and Best looks
 # longest and gives the shortest result.
-pub type Effort = Fast | Usual | Best
+pub type Effort = Fast | Default | Best
 
-# The same as write, which makes the usual effort.
-fn writeWith(data: bytes, effort: Effort) -> s: bytes:
+# The same as compress, which makes the default effort.
+fn compressWith(data: bytes, effort: Effort) -> s: bytes:
     require len(data) < 0x1000000000000
-    ensure blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
+    ensure blocks(s, 0, "", len(data)) == Ok(Decompressed(data, len(s)))
 
 # Data in parts. Each part can be made without the others, and all of them, one after
-# the other and then what write gives for the rest, are compressed data as a whole.
+# the other and then what compress gives for the rest, are compressed data as a whole.
 
 # Blocks of which none is the last one, up to the end of s.
 fn part(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
@@ -288,19 +288,19 @@ fn part(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
     if at >= 8 * len(s):
         return Ok(Step(out, at))
     if at + 3 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     match try block(s, at, out, most):
         case Step(now, next):
-            return part(s, next, now, most) if bit(s, at) == 0 and next > at else Err(Bad)
+            return part(s, next, now, most) if bit(s, at) == 0 and next > at else Err(Malformed)
 
 pub fn isPart(s: bytes, data: bytes) -> bool:
     return part(s, 0, "", len(data)) == Ok(Step(data, 8 * len(s)))
 
-fn writePart(data: bytes) -> s: bytes:
+fn compressPart(data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure isPart(s, data)
 
-fn writePartWith(data: bytes, effort: Effort) -> s: bytes:
+fn compressPartWith(data: bytes, effort: Effort) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure isPart(s, data)
 
@@ -310,18 +310,18 @@ pub law partsJoin(a: bytes, x: bytes, b: bytes, y: bytes):
 
 pub law partsEnd(a: bytes, x: bytes, b: bytes, most: int):
     require isPart(a, x) and 0 <= most and len(x) + most < 0x1000000000000 and len(a) + len(b) < 0x1000000000000
-    require read(b, most) is Ok
-    ensure read(a + b, len(x) + most)
-        == Ok(Whole(x + read(b, most).value.data, len(a) + read(b, most).value.used))
+    require decompress(b, most) is Ok
+    ensure decompress(a + b, len(x) + most)
+        == Ok(Decompressed(x + decompress(b, most).value.data, len(a) + decompress(b, most).value.used))
 
 # Reads data whose input comes in pieces. seen is the input so far, of which used
 # bytes have been taken, and given the data that came of it.
-type Unpacking(ghost seen: bytes, ghost given: bytes, ghost used: int, ended: bool):
+type Decompressor(ghost seen: bytes, ghost given: bytes, ghost used: int, ended: bool):
     invariant 0 <= self.used <= len(self.seen)
-    invariant self.ended implies blocks(self.seen, 0, "", len(self.given)) == Ok(Whole(self.given, self.used))
+    invariant self.ended implies blocks(self.seen, 0, "", len(self.given)) == Ok(Decompressed(self.given, self.used))
 
-    fn new() -> Unpacking:
-        ensure result == Unpacking("", "", 0, false)
+    fn new() -> Decompressor:
+        ensure result == Decompressor("", "", 0, false)
 
     # Whether the last block has come to its end.
     fn isEnded(self) -> bool:
@@ -338,7 +338,7 @@ type Unpacking(ghost seen: bytes, ghost given: bytes, ghost used: int, ended: bo
         ensure into[:len(old(into))] == old(into) and self.seen == old(self).seen
         ensure self.given == old(self).given + into[len(old(into)):]
         ensure result is Err or result.value == len(into) - len(old(into)) and result.value <= most
-        ensure result is Ok or result.why is Bad
+        ensure result is Ok or result.why is Malformed
 
     # What has come after the end.
     fn rest(self) -> bytes:

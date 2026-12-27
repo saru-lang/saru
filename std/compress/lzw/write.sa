@@ -6,7 +6,7 @@ const tableSize = 32768
 # What the reader knows before it reads a code. Only proofs use it.
 type Step(w: int, codes: Codes, out: bytes)
 
-pub impl write(data: bytes, order: Order, width: int) -> bytes:
+pub impl compress(data: bytes, order: Order, width: int) -> bytes:
     first = 1 << width
     proof:
         twoSmall()
@@ -345,7 +345,7 @@ lemma bitsValue(before: List[int], c: int, w: int, order: Order):
         assert bits.two(w) == 2 * bits.two(w - 1)
         assert bits.two(1) == 2
         all_ = before + bitsOf(c, w, order)
-        if order is Low:
+        if order is LowBitsFirst:
             head = before + [c % 2]
             assert all_ == head + rest
             bitsValue(head, c // 2, w - 1, order)
@@ -372,7 +372,7 @@ fn emit(
     ensure flushed(out, all_ + bitsOf(c, w, order), order)
     ensure acc == val(all_ + bitsOf(c, w, order), 8 * len(out), n, order)
     ensure len(out) <= len(old(out)) + 3
-    low = order is Low
+    low = order is LowBitsFirst
     proof:
         full = all_ + bitsOf(c, w, order)
         base = 8 * len(out)
@@ -406,7 +406,7 @@ fn emit(
             before = out
         if low:
             proof:
-                assert order is Low
+                assert order is LowBitsFirst
                 assert acc == val(full, at, 8, order) + 256 * val(full, at + 8, n - 8, order)
                 assert acc // 256 == val(full, at + 8, n - 8, order)
                 assert acc - acc // 256 * 256 == val(full, at, 8, order)
@@ -418,7 +418,7 @@ fn emit(
             acc = acc >> 8
         else:
             proof:
-                assert order is High
+                assert order is HighBitsFirst
                 part = bits.two(n - 8)
                 whole = val(full, at, 8, order)
                 rest = val(full, at + 8, n - 8, order)
@@ -445,7 +445,7 @@ fn bitsOf(c: int, w: int, order: Order) -> r: List[int]:
     ensure w < 0 or len(r) == w
     if w <= 0:
         return []
-    if order is Low:
+    if order is LowBitsFirst:
         return [c % 2] + bitsOf(c // 2, w - 1, order)
     return bitsOf(c // 2, w - 1, order) + [c % 2]
 
@@ -480,7 +480,7 @@ fn close(
         and steps[0] == Step(width + 1, Codes([], ""), "")
         and poss[len(vals)] == len(all_)
     require steps[len(vals)].w == w and steps[len(vals)].out == data
-    ensure read(out, order, width, len(data)) == Ok(data)
+    ensure decompress(out, order, width, len(data)) == Ok(data)
     end_ = (1 << width) + 1
     proof:
         twoSmall()
@@ -494,7 +494,7 @@ fn close(
     if n > 0:
         proof:
             padding(total, base, n, acc, order)
-        if order is Low:
+        if order is LowBitsFirst:
             out.push(acc)
             proof:
                 lastByte(ended, out, total, acc, order)
@@ -509,8 +509,8 @@ fn close(
 lemma padding(all_: List[int], base: int, n: int, acc: int, order: Order):
     require 0 < n < 8 and base >= 0 and len(all_) == base + n and acc == val(all_, base, n, order)
     ensure 0 <= acc < 128
-    ensure order is High or val(all_, base, 8, order) == acc
-    ensure order is Low or val(all_, base, 8, order) == acc * bits.two(8 - n) < 256
+    ensure order is HighBitsFirst or val(all_, base, 8, order) == acc
+    ensure order is LowBitsFirst or val(all_, base, 8, order) == acc * bits.two(8 - n) < 256
     split(all_, base, n, 8 - n, order)
     zerosBeyond(all_, base + n, 8 - n, order)
     valBound(all_, base, 8, order)
@@ -565,7 +565,7 @@ lemma finish(
     require 0 <= bits.two(width) + 1 < bits.two(w)
     require len(all_ + bitsOf(bits.two(width) + 1, w, order)) <= 8 * len(out)
     require flushed(out, all_ + bitsOf(bits.two(width) + 1, w, order), order)
-    ensure read(out, order, width, len(data)) == Ok(data)
+    ensure decompress(out, order, width, len(data)) == Ok(data)
     end_ = bits.two(width) + 1
     more = bitsOf(end_, w, order)
     total = all_ + more
@@ -641,7 +641,7 @@ lemma agrees(s: bytes, all_: List[int], at: int, n: int, order: Order):
 
 lemma byteBit(all_: List[int], q: int, r: int, order: Order):
     require 0 <= q and 0 <= r < 8
-    ensure val(all_, 8 * q, 8, order) // bits.two(r if order is Low else 7 - r) % 2
+    ensure val(all_, 8 * q, 8, order) // bits.two(r if order is LowBitsFirst else 7 - r) % 2
         == bitAt(all_, 8 * q + r)
     at = 8 * q
     b0 = bitAt(all_, at)
@@ -656,7 +656,7 @@ lemma byteBit(all_: List[int], q: int, r: int, order: Order):
     assert bits.two(0) == 1 and bits.two(1) == 2 and bits.two(2) == 4 and bits.two(3) == 8
     assert bits.two(4) == 16 and bits.two(5) == 32 and bits.two(6) == 64 and bits.two(7) == 128
     sum8(all_, at, order)
-    if order is Low:
+    if order is LowBitsFirst:
         digits8(x, b0, b1, b2, b3, b4, b5, b6, b7)
         if r == 0:
             assert bits.two(r) == 1

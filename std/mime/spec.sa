@@ -11,10 +11,17 @@ use std::unicode::utf8
 
 # A value in quotes can have any bytes, so nothing promises that it is text.
 pub type Parameter(name: string, value: bytes)
-pub type Media(kind: string, parameters: List[Parameter])
+pub type Media(kind: string, parameters: List[Parameter]):
+    fn toBytes(self) -> bytes:
+        return self.kind.bytes + written(self.parameters, len(self.parameters))
 
-# The kind of a file by what its name ends with, which path.ext gives.
-fn typeOf(ending: bytes) -> Option[string]:
+    # Whether toBytes makes something of m that parse can read.
+    fn isValid(self) -> bool:
+        return isKind(self.kind) and all(isSmallWord(p.name) for p in self.parameters)
+            and all(all(i == j or self.parameters[i].name != self.parameters[j].name for j in range(len(self.parameters))) for i in range(len(self.parameters)))
+
+# The kind of a file by what its name ends with, which path.extension gives.
+fn typeByEnding(ending: bytes) -> Option[string]:
     match strings.toLower(ending):
         case ".html" | ".htm": return Some("text/html; charset=utf-8")
         case ".css": return Some("text/css; charset=utf-8")
@@ -58,7 +65,7 @@ fn mediumOf(e: bytes) -> Option[string]:
 # looks like text is "text/plain; charset=utf-8", and all else "application/octet-stream".
 # Whoever serves what others have sent must not take "text/html" from here, because
 # then their scripts run.
-fn guess(data: bytes) -> string:
+fn guessType(data: bytes) -> string:
     start = data[:512]
     text = strings.trimLeft(start, " \t\n\r\x0c")
     if isPage(text):
@@ -75,8 +82,8 @@ fn guess(data: bytes) -> string:
 
 # So these can stand in a header.
 pub law kindsArePlain(ending: bytes, data: bytes):
-    ensure typeOf(ending) is None or isPlainText(typeOf(ending).value)
-    ensure isPlainText(guess(data))
+    ensure typeByEnding(ending) is None or isPlainText(typeByEnding(ending).value)
+    ensure isPlainText(guessType(data))
 
 pub fn isPlainText(s: bytes) -> bool:
     return all(' ' <= c <= '~' for c in s)
@@ -230,23 +237,15 @@ fn written(ps: List[Parameter], n: int) -> bytes:
         return ""
     return written(ps, n - 1) + parameterText(ps[n - 1])
 
-fn write(m: Media) -> bytes:
-    return m.kind.bytes + written(m.parameters, len(m.parameters))
-
 fn isSmallWord(s: bytes) -> bool:
     return isWord(s) and strings.toLower(s) == s
 
 fn isKind(s: bytes) -> bool:
     return isSmallWord(s) or any(s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]) for i in range(len(s)))
 
-# Whether write makes something of m that parse can read.
-fn isSound(m: Media) -> bool:
-    return isKind(m.kind) and all(isSmallWord(p.name) for p in m.parameters)
-        and all(all(i == j or m.parameters[i].name != m.parameters[j].name for j in range(len(m.parameters))) for i in range(len(m.parameters)))
-
 pub law comesBack(m: Media):
-    require isSound(m)
-    ensure parse(write(m)) == Some(m)
+    require m.isValid()
+    ensure parse(m.toBytes()) == Some(m)
 
 # Words with other characters than those of ASCII, as the headers of mail write
 # them after RFC 2047: "Zoë" is "=?utf-8?q?Zo=C3=AB?=".
@@ -356,9 +355,9 @@ pub law wordsComeBack(s: bytes):
     require all(0 <= c < 256 for c in s) and utf8.isValid(s)
     ensure decodeWords(encodeWords(s)) == s
 
-# What write makes of values without control signs can stand as the value of a header.
+# What toBytes makes of values without control signs can stand as the value of a header.
 pub law writtenIsValue(m: Media):
-    require isSound(m)
+    require m.isValid()
     require all(all(c >= ' ' and c != 127 or c == '\t' for c in p.value) for p in m.parameters)
-    ensure all(c >= ' ' and c != 127 or c == '\t' for c in write(m))
-    ensure strings.trim(write(m), " \t") == write(m)
+    ensure all(c >= ' ' and c != 127 or c == '\t' for c in m.toBytes())
+    ensure strings.trim(m.toBytes(), " \t") == m.toBytes()

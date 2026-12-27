@@ -1682,12 +1682,12 @@ fn put(mut out: List[int], x: u64):
 
 fn note(mut out: List[int], x: u64, k: int):
     ensure true
-    put(mut out, bits.len64(x))
+    put(mut out, bits.bitLength64(x))
     put(mut out, bits.leadingZeros64(x))
     put(mut out, bits.leadingZeros8(x % 256))
     put(mut out, bits.trailingZeros64(x))
     put(mut out, bits.trailingZeros16(x % 65536))
-    put(mut out, bits.onesCount64(x))
+    put(mut out, bits.countOnes64(x))
     put(mut out, bits.reverse64(x))
     put(mut out, bits.reverse8(x % 256))
     put(mut out, bits.reverseBytes16(x % 65536))

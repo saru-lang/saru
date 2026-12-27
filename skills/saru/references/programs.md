@@ -75,7 +75,7 @@ Several programs that share code are directories next to each other, whose `saru
 
 ## Files in a program
 
-`embed("logo.png")` in code is what a file of the package holds, as `view bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std::archive::tar` makes a tree of such a directory, where `read` and `list` find its files.
+`embed("logo.png")` in code is what a file of the package holds, as `view bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.from(embed("assets/")))` from `std::archive::tar` makes a tree of such a directory, where `read` and `list` find its files.
 
 A proof knows how many bytes there are, but not which. `spec.sa` cannot name such a file.
 
@@ -118,14 +118,14 @@ What was done with files is a list of steps, `outside.steps(acts)`, and `std::ou
 ```python
 fn add(mut log: Log, record: bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
     require isOpen(log, before) and not '\n' in record
-    ensure disk.commits(log.file.id, record + "\n", result is Ok, outside.steps(acts))
+    ensure disk.isCommit(log.file.id, record + "\n", result is Ok, outside.steps(acts))
     ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
 ```
 
 - `examples/log` has all of it: a log that adds records, the law that they survive, and how it opens what a loss of power has left.
 - `os.write` replaces a whole file. `disk.replacedWhole` says that the old or the new content is there at any time. The new one is sure to be there once the directory is synced too, by `sync` of a file that `os.open` gives for it, as `disk.directoryKeeps` says. A directory that you made needs the same for the one above it.
 - After a `sync` that failed, a second one proves nothing. Read the file anew.
-- What was read is what the disk has only if nobody else changed the file. A promise about it says so with `disk.explains`.
+- What was read is what the disk has only if nobody else changed the file. A promise about it says so with `disk.canExplain`.
 
 ## Time
 
@@ -149,11 +149,11 @@ fn measured(xs: List[int]) -> string:
 ```
 
 - `d // time.millisecond` is how many whole milliseconds `d` has, and `d / time.second` its seconds as a float. A number becomes a length by a product: `n * time.millisecond`.
-- `time.unix(t, time.second)` counts the seconds since 1970, and `time.ofUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
+- `time.Time.toUnix(t, time.second)` counts the seconds since 1970, and `time.fromUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
 - Sums need no proof that they fit. A `Time` lies in the years 1 to 9999 and a `Duration` has at most 292 years, and what would lie beyond is the last value there is. So `(t + d) - t == d` has a condition, which the law `time.thereAndBack` states.
 - `time.now()` is a `Time` and may jump when somebody sets the clock. `time.ticks()` measures, so it gives a `Duration`, and the check refuses to compare the two.
 - As a limit, `time.zero` or less has already passed, and `time.longest` never does. `c.setDeadline(time.last)` takes a deadline away.
-- `time.Moment` is what clocks and calendars show at a place: `time.moment(t, 2 * time.hour)`, and `time.timeOf(m)` back.
+- `time.Moment` is what clocks and calendars show at a place: `time.Time.toMoment(t, 2 * time.hour)`, and `time.Moment.toTime(m)` back.
 - `m.format("%-d. %B %Y, %H:%M")` writes a moment, and `time.parse(text, layout)` gives an `Option` of one. The layouts are those of C and Python, and `saru doc DIR std::time` lists the pieces. `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
 - `t.text()` and `d.text()` write a `Time` and a `Duration` as `f"{t}"` does, and `time.parseTime` and `time.parseDuration` read that.
 
@@ -210,7 +210,7 @@ Several pages and more than whole answers are a [web application](#web-applicati
 
 To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookiejar`.
 
-For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.config` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
+For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
 
 When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which answers one request after the other.
 
@@ -240,7 +240,7 @@ fn about(r: http.Request) -> http.Response:
 - `http.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(limit, handler)`, which answers 503 after so long.
-- `static` above is `try files.directory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
+- `static` above is `try files.directory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 

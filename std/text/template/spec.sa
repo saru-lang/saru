@@ -121,14 +121,14 @@ fn isZero(digits: bytes, i: int) -> bool:
 
 # A value in the text that a template gives. Null shows nothing, and arrays and
 # objects show as JSON.
-fn shown(v: json.Value) -> string:
+fn textOf(v: json.Value) -> string:
     match v:
         case json.Null:
             return ""
         case json.Text(s):
             return s
         case _:
-            return json.write(v)
+            return v.text()
 
 # Functions
 
@@ -183,7 +183,7 @@ fn one(
         case Text(value):
             return Ok(State(s.out + value, s.vars, Onward))
         case Show(value):
-            return Ok(State(s.out + shown(try valueOf(value, dot, s.vars)), s.vars, Onward))
+            return Ok(State(s.out + textOf(try valueOf(value, dot, s.vars)), s.vars, Onward))
         case Declare(name, value):
             return Ok(State(s.out, declared(s.vars, name, try valueOf(value, dot, s.vars)), Onward))
         case Assign(name, value):
@@ -256,7 +256,7 @@ fn lookup(vars: List[Binding], name: string, n: int) -> Result[json.Value, Probl
 
 # A name that an object does not have gives null, and so does any name of null.
 fn fieldOf(v: json.Value, name: string) -> Result[json.Value, Problem]:
-    return Ok(json.member(v, name)) if v is json.Object or v is json.Null else Err(NoField(name))
+    return Ok(v.member(name)) if v is json.Object or v is json.Null else Err(NoField(name))
 
 # The first argument that decides an "and" or an "or", or the last one. Those after
 # it are not looked at.
@@ -306,7 +306,7 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
     if len(vs) == 0:
         return None
     if name == "printf":
-        return Some(json.Text(string.ofValid(try formatted(try json.asText(vs[0]), vs[1:], 0, 0))))
+        return Some(json.Text(string.ofValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -317,7 +317,7 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         if name == "len":
             return Some(number(try lengthOf(vs[0])))
         if name == "json":
-            written = json.write(vs[0]).bytes
+            written = vs[0].text().bytes
             return Some(json.Text(string.ofValid(inScript(written, len(written)))))
         return None
     if name == "slice":
@@ -403,7 +403,7 @@ fn padded(h: Hole, v: json.Value) -> Option[bytes]:
 # rounded to six digits after the point if nothing else is said.
 fn written(h: Hole, v: json.Value) -> Option[bytes]:
     if h.way == 'v' or h.way == 's':
-        return Some(shown(v)) if h.places is None else None
+        return Some(textOf(v)) if h.places is None else None
     match v:
         case json.Number(digits):
             if h.way == 'd':
@@ -411,7 +411,7 @@ fn written(h: Hole, v: json.Value) -> Option[bytes]:
             if h.way != 'f':
                 return None
             x = try big.parseFraction(digits)
-            return Some(x.decimal(h.places.value if h.places is Some else 6))
+            return Some(x.format(h.places.value if h.places is Some else 6))
         case _:
             return None
 
@@ -424,13 +424,13 @@ fn printed(vs: List[json.Value], n: int) -> string:
     if n <= 0 or n > len(vs):
         return ""
     apart = n > 1 and not (vs[n - 1] is json.Text) and not (vs[n - 2] is json.Text)
-    return printed(vs, n - 1) + (" " if apart else "") + shown(vs[n - 1])
+    return printed(vs, n - 1) + (" " if apart else "") + textOf(vs[n - 1])
 
 fn line(vs: List[json.Value], n: int) -> string:
     decreases n
     if n <= 0 or n > len(vs):
         return ""
-    return line(vs, n - 1) + (" " if n > 1 else "") + shown(vs[n - 1])
+    return line(vs, n - 1) + (" " if n > 1 else "") + textOf(vs[n - 1])
 
 # The first n bytes of an address, of which those that cannot stand in one become
 # a percent sign and two digits. So does a percent sign that has none after it.
@@ -481,7 +481,7 @@ fn inside(v: json.Value, key: json.Value) -> Option[json.Value]:
         case json.Object(_):
             match key:
                 case json.Text(name):
-                    return Some(json.member(v, name))
+                    return Some(v.member(name))
                 case _:
                     return None
         case _:
@@ -689,7 +689,7 @@ fn filled(
 
 # The template that a text is, by the name given, and those that it defines. What it
 # writes and the names in it have to be UTF-8.
-fn read(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
+fn parse(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
     b = try body(s, 0, false, deepest, [], [])
     return Ok(b.more + [Template(name, b.nodes)]) if b.ending is AtEnd else Err(SyntaxError(b.end))
 
@@ -747,7 +747,7 @@ fn plain(nodes: List[Node], value: string) -> List[Node]:
 
 pub law plainStays(name: string, s: string):
     require strings.index(s, "{{") is None and texts.isText(s.bytes)
-    ensure read(name, s) == Ok([Template(name, plain([], s))])
+    ensure parse(name, s) == Ok([Template(name, plain([], s))])
 
 fn tag(
     s: bytes, here: int, depth: int, nodes: List[Node], more: List[Template]
@@ -943,7 +943,7 @@ fn operand(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
         return fields(s, end + 1, f.value) if has(s, end, ")") else Err(SyntaxError(end))
     if c == '-' or '0' <= c <= '9':
         end = numberEnd(s, at)
-        match json.read(s[at:end]):
+        match json.parse(s[at:end]):
             case Ok(value):
                 return Ok(Found(Constant(value), end)) if end > at else Err(SyntaxError(at))
             case Err(_):

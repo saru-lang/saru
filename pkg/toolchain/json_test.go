@@ -25,15 +25,15 @@ fn user(v: json.Value, deep: int) -> Option[User]:
     decreases deep
     mut friends: List[User] = []
     if deep > 0:
-        given = json.member(v, "friends")
+        given = v.member("friends")
         if not (given is json.Null):
-            items = try json.asList(given)
+            items = try given.toList()
             for i in range(len(items)):
                 friends.push(try user(items[i], deep - 1))
-    name = try json.asText(json.member(v, "name"))
-    age = try json.asInt(json.member(v, "age"))
-    height = try json.asFloat(json.member(v, "height"))
-    admin = try json.asBool(json.member(v, "admin"))
+    name = try v.member("name").toString()
+    age = try v.member("age").toInt()
+    height = try v.member("height").toFloat()
+    admin = try v.member("admin").toBool()
     return Some(User(name.clone(), age, height, admin, friends))
 
 fn show(mut out: bytes, u: User, deep: int):
@@ -55,7 +55,7 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) >= 0x100000000:
         return out
-    match json.read(s):
+    match json.parse(s):
         case Ok(v):
             match user(v, 10):
                 case Some(u):
@@ -136,16 +136,16 @@ impl f(s: bytes) -> bytes:
             row = json.encode(texts)
             out.append(row)
             out.push(0)
-            out.append(csv.write([texts.clone()], ';'))
+            out.append(csv.format([texts.clone()], ';'))
             out.push(0)
-            if csv.read(csv.write([texts.clone()], ';'), ';') != Ok([texts.clone()]) and len(texts) > 0:
+            if csv.parse(csv.format([texts.clone()], ';'), ';') != Ok([texts.clone()]) and len(texts) > 0:
                 out.append("another table")
             for text in texts:
                 match xml.encode(Doc(text.clone()), "é"):
                     case Some(doc): out.append(doc)
                     case None: out.append("none")
                 out.push(0)
-        case Err(why): out.append(json.text(why))
+        case Err(why): out.append(why.text())
     return out
 `
 

@@ -57,14 +57,14 @@ impl Fake:
             self.said = self.said + [driver.Finished(Ok)]
         return Ok
 
-    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Changes, driver.Problem]:
         done = self.ran(command)
         proof:
             self.said = self.said + [driver.Executed(command, args, done)]
         return done
 
-    fn ran(mut self, command: string) -> Result[driver.Done, driver.Problem]:
-        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
+    fn ran(mut self, command: string) -> Result[driver.Changes, driver.Problem]:
+        ensure (result is Ok or result.why.isPossible()) and self.said == old(self).said
         if command == "break":
             return Err(driver.Lost(errors.Closed, None))
         if command == "wrong":
@@ -75,7 +75,7 @@ impl Fake:
             _ = time.sleep(20 * time.millisecond)
         if self.count < 1000000:
             self.count += 1
-        return Ok(driver.Done(self.count, Some(1) if self.open else None))
+        return Ok(driver.Changes(self.count, Some(1) if self.open else None))
 
     fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Void, driver.Problem]:
         self.open = true
@@ -114,7 +114,7 @@ fn deep(n: int) -> int:
     r = deep(n - 1)
     return r + 1 if text.countBytes() > 3 and r < 1000 else r
 
-fn told(r: Result[driver.Done, driver.Problem]) -> bytes:
+fn told(r: Result[driver.Changes, driver.Problem]) -> bytes:
     ensure true
     match r:
         case Ok(d):
@@ -169,7 +169,7 @@ impl f(s: bytes) -> bytes:
             out.append(strconv.formatInt(len(rows), 10))
         case Err(_):
             pass
-    match p.first("q", []):
+    match p.firstRow("q", []):
         case Ok(row):
             out.append(" none " if row is None else " some ")
         case Err(_):
@@ -268,7 +268,7 @@ impl Wordy:
         return r
 
     fn following(mut self) -> Result[bool, driver.Problem]:
-        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
+        ensure (result is Ok or result.why.isPossible()) and self.said == old(self).said
         if self.rows > 0:
             self.rows -= 1
             return Ok(true)
@@ -276,7 +276,7 @@ impl Wordy:
         return Ok(false)
 
     fn ended(mut self) -> Result[Void, driver.Problem]:
-        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
+        ensure (result is Ok or result.why.isPossible()) and self.said == old(self).said
         self.rows = 0
         if self.wrong:
             self.wrong = false
@@ -290,10 +290,10 @@ impl Wordy:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Changes, driver.Problem]:
         say(command)
         self.gone = self.gone or command == "leave"
-        r: Result[driver.Done, driver.Problem] = Ok(driver.Done(0, None))
+        r: Result[driver.Changes, driver.Problem] = Ok(driver.Changes(0, None))
         proof:
             self.said = self.said + [driver.Executed(command, args, r)]
         return r
@@ -352,10 +352,10 @@ fn part(name: bytes):
 impl f(s: bytes) -> bytes:
     p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20 * time.millisecond, 7 * time.second, time.minute, time.minute))
     part("ok")
-    say(code(p.first("good", [])))
+    say(code(p.firstRow("good", [])))
     say(code(p.rows("good", [], 9)))
     part("refused")
-    say(code(p.first("refused", [])))
+    say(code(p.firstRow("refused", [])))
     say(code(p.rows("refused", [], 1)))
     say(code(p.rows("refused", [], 2)))
     say(code(p.rows("refused", [], 3)))
@@ -382,7 +382,7 @@ fn records(p: sql.Pool[Wordy]):
     match take p.session():
         case Ok(session):
             mut s = session
-            found = sql.records[Wordy, One](mut s, "refused", [], 0)
+            found = s.records[Wordy, One]("refused", [], 0)
             match found:
                 case Err(sql.Failed(driver.Rejected(code, _))):
                     say(code)
@@ -395,7 +395,7 @@ fn transaction(p: sql.Pool[Wordy], keep: bool):
     match take p.session():
         case Ok(session):
             mut s = session
-            _ = s.begin(driver.Usual, false)
+            _ = s.begin(driver.Default, false)
             if keep:
                 done = s.commit()
                 say(code(done))

@@ -63,14 +63,14 @@ impl run(s: bytes) -> int:
     while at + 64 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        a = binary.little64(s, at)
-        b = binary.little64(s, at + 8)
-        c = binary.little64(s, at + 16)
-        d = binary.little64(s, at + 24)
-        e = binary.little64(s, at + 32)
-        f = binary.little64(s, at + 40)
-        g = binary.little64(s, at + 48)
-        h = binary.little64(s, at + 56)
+        a = binary.readLittle64(s, at)
+        b = binary.readLittle64(s, at + 8)
+        c = binary.readLittle64(s, at + 16)
+        d = binary.readLittle64(s, at + 24)
+        e = binary.readLittle64(s, at + 32)
+        f = binary.readLittle64(s, at + 40)
+        g = binary.readLittle64(s, at + 48)
+        h = binary.readLittle64(s, at + 56)
         mut out: List[u64] = []
         # Four words and the carry.
         p0 = plus(a, e, 0)

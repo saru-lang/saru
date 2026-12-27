@@ -14,24 +14,45 @@ use std::time
 
 pub type Kind = File
     | Directory
-    | Symlink(to: bytes)
-    | Link(to: bytes)  # one more name of an earlier member
+    | Link(to: bytes)
+    | HardLink(to: bytes)  # one more name of an earlier member
     | Special  # a device or a pipe
 
-# An archive keeps when a member was changed to the millisecond. owner and team are the names that go
-# with the numbers user and group, or "".
-pub type Header(name: bytes, kind: Kind, permissions: int, changed: time.Time, user: int, group: int, owner: bytes, team: bytes)
+# An archive keeps when a member was changed to the millisecond. userName and groupName are the names
+# that go with the numbers user and group, or "".
+pub type Header(name: bytes, kind: Kind, permissions: int, modified: time.Time, user: int, group: int, userName: bytes, groupName: bytes):
+    # Whether an archive can say this. t.floor(time.millisecond) makes a time that it can.
+    fn isValid(self) -> bool:
+        return isText(self.name) and self.name != "" and isText(self.userName) and isText(self.groupName) and leadsToText(self.kind)
+            and 0 <= self.permissions < 4096 and self.modified.isValid() and self.modified.nanos % 1000000 == 0
+            and 0 <= self.user < 1000000000000000 and 0 <= self.group < 1000000000000000
 
-# What stands before the data of a member. The data are length bytes from start
+    # The head of a member. It is one block, as every tar reads it, unless something
+    # is too long or too large for that or the time is no whole second. Then blocks
+    # for pax go ahead of it.
+    fn encode(self, length: int) -> s: bytes:
+        require self.isValid() and 0 <= length < largest and (self.kind is File or length == 0)
+        ensure decodeHeader(s, 0) == Ok(Some(Member(self, length, len(s), len(s) + padded(length))))
+        ensure len(s) % 512 == 0 and len(s) < 0x10000000
+
+    # A member with its data, which stand at the end but for the zeros that fill the
+    # last block.
+    fn encodeMember(self, data: bytes) -> s: bytes:
+        require self.isValid() and len(data) < largest and (self.kind is File or data == "")
+        ensure 0 <= dataStart(s, len(data)) < 0x10000000
+        ensure decodeHeader(s[:dataStart(s, len(data))], 0) == Ok(Some(Member(self, len(data), dataStart(s, len(data)), len(s))))
+        ensure s[dataStart(s, len(data)):dataStart(s, len(data)) + len(data)] == data
+
+# What stands before the data of a member. The data are size bytes from start
 # on, and next is where another head begins.
-pub type Head(header: Header, length: int, start: int, next: int)
+pub type Member(header: Header, size: int, start: int, next: int)
 
-pub type Problem = Cut  # the archive ends too early
-    | Bad  # it is no archive, or a damaged one
+pub type Problem = Truncated  # the archive ends too early
+    | Malformed  # it is no archive, or a damaged one
     | Sparse  # a file with holes, which GNU tar writes in ways of its own
 
 # What is larger does not count as an archive.
-pub const limit = 0x10000000000000
+pub const largest = 0x10000000000000
 
 # The first of n bytes from at on up to one that is zero.
 fn textAt(s: bytes, at: int, n: int) -> bytes:
@@ -46,7 +67,7 @@ fn numberAt(s: bytes, at: int, n: int) -> Option[int]:
     require 0 <= at and 0 < n and at + n <= len(s)
     if s[at] >= 128:
         x = bitsAt(s, at, n) - (0 if s[at] < 192 else (1 << 8 * n - 1))
-        return Some(x) if -limit < x < limit else None
+        return Some(x) if -largest < x < largest else None
     return octal(strings.trim(textAt(s, blanksEnd(s, at, at + n), at + n - blanksEnd(s, at, at + n)), " "))
 
 fn blanksEnd(s: bytes, at: int, end: int) -> r: int:
@@ -68,7 +89,7 @@ fn octal(s: bytes) -> Option[int]:
     n = len(s) - 1
     before = try octal(s[:n])
     x = 8 * before + s[n] - '0'
-    return Some(x) if '0' <= s[n] <= '7' and x < limit else None
+    return Some(x) if '0' <= s[n] <= '7' and x < largest else None
 
 # The sum of the bytes of a block, of which those that hold the sum count as
 # spaces.
@@ -95,13 +116,13 @@ fn records(s: bytes) -> Result[List[Record], Problem]:
         return Ok([])
     space = strings.index(s, " ")
     if space is None or space.value > 15 or not strconv.isNumber(s[:space.value]):
-        return Err(Bad)
+        return Err(Malformed)
     n = strconv.number(s[:space.value])
     if n <= space.value + 1 or n > len(s) or s[n - 1] != '\n':
-        return Err(Bad)
+        return Err(Malformed)
     parts = strings.cut(s[space.value + 1:n - 1], "=")
     if parts is None or parts.value.before == "":
-        return Err(Bad)
+        return Err(Malformed)
     rest = try records(s[n:])
     return Ok([Record(parts.value.before, parts.value.after)] + rest)
 
@@ -123,9 +144,9 @@ fn numberOf(rs: List[Record], key: bytes, s: bytes, at: int, n: int) -> Result[i
     require 0 <= at and 0 < n and at + n <= len(s)
     x = valueOf(rs, key)
     if x is Some:
-        return Ok(strconv.number(x.value)) if len(x.value) <= 15 and strconv.isNumber(x.value) else Err(Bad)
+        return Ok(strconv.number(x.value)) if len(x.value) <= 15 and strconv.isNumber(x.value) else Err(Malformed)
     y = numberAt(s, at, n)
-    return Ok(y.value) if y is Some else Err(Bad)
+    return Ok(y.value) if y is Some else Err(Malformed)
 
 # Seconds with places after a point, in milliseconds.
 fn millisecondsOf(s: bytes) -> Option[int]:
@@ -146,15 +167,15 @@ fn changedOf(rs: List[Record], s: bytes, at: int) -> Result[int, Problem]:
     x = valueOf(rs, "mtime")
     if x is Some:
         ms = millisecondsOf(x.value)
-        return Ok(ms.value) if ms is Some else Err(Bad)
+        return Ok(ms.value) if ms is Some else Err(Malformed)
     y = numberAt(s, at, 12)
-    return Ok(1000 * y.value) if y is Some and -limit < 1000 * y.value < limit else Err(Bad)
+    return Ok(1000 * y.value) if y is Some and -largest < 1000 * y.value < largest else Err(Malformed)
 
 fn kindOf(flag: int, name: bytes, to: bytes) -> Kind:
     if flag == '1':
-        return Link(to)
+        return HardLink(to)
     if flag == '2':
-        return Symlink(to)
+        return Link(to)
     if flag == '3' or flag == '4' or flag == '6':
         return Special
     # Before POSIX, a "/" at the end was all that told a directory from a file.
@@ -169,42 +190,42 @@ fn headerAt(s: bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
     kind = kindOf(s[at + 156], name, textOf(rs, "linkpath", textAt(s, at + 157, 100)))
     permissions = numberAt(s, at + 100, 8)
     if permissions is None:
-        return Err(Bad)
+        return Err(Malformed)
     user = try numberOf(rs, "uid", s, at + 108, 8)
     group = try numberOf(rs, "gid", s, at + 116, 8)
     changed = try changedOf(rs, s, at + 136)
     owner = textOf(rs, "uname", textAt(s, at + 265, 32) if named else "")
     team = textOf(rs, "gname", textAt(s, at + 297, 32) if named else "")
-    return Ok(Header(name, kind, permissions.value % 4096, time.ofUnix(changed, time.millisecond), user, group, owner, team))
+    return Ok(Header(name, kind, permissions.value % 4096, time.fromUnix(changed, time.millisecond), user, group, owner, team))
 
 # The head from at on, or None at the end of the archive, which is a block of
 # zeros or the end of s. The data need not be in s.
-opaque fn headAt(s: bytes, at: int) -> Result[Option[Head], Problem]:
-    require 0 <= at <= len(s) < limit
+opaque fn decodeHeader(s: bytes, at: int) -> Result[Option[Member], Problem]:
+    require 0 <= at <= len(s) < largest
     return headAfter(s, at, [])
 
-fn headAfter(s: bytes, at: int, rs: List[Record]) -> Result[Option[Head], Problem]:
+fn headAfter(s: bytes, at: int, rs: List[Record]) -> Result[Option[Member], Problem]:
     require 0 <= at <= len(s) < limit
     decreases len(s) - at
     if at == len(s) and len(rs) == 0:
         return Ok(None)
     start = at + 512
     if start > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if all(c == 0 for c in s[at:start]):
         return Ok(None)
     if numberAt(s, at + 148, 8) != Some(sumTo(s, at, 512)):
-        return Err(Bad)
+        return Err(Malformed)
     flag = s[at + 156]
     if flag == 'S' or any(strings.hasPrefix(r.key, "GNU.sparse.") for r in rs):
         return Err(Sparse)
     if flag == 'x' or flag == 'g' or flag == 'L' or flag == 'K':
         length = numberAt(s, at + 124, 12)
         if length is None or length.value < 0:
-            return Err(Bad)
+            return Err(Malformed)
         next = start + padded(length.value)
         if next > len(s):
-            return Err(Cut)
+            return Err(Truncated)
         # What "g" says of all that follows is a comment in practice.
         if flag == 'g':
             return headAfter(s, next, rs)
@@ -216,28 +237,22 @@ fn headAfter(s: bytes, at: int, rs: List[Record]) -> Result[Option[Head], Proble
     header = try headerAt(s, at, rs)
     length = try numberOf(rs, "size", s, at + 124, 12)
     if length < 0:
-        return Err(Bad)
+        return Err(Malformed)
     if header.kind is not File:
-        return Ok(Some(Head(header, 0, start, start)))
-    return Ok(Some(Head(header, length, start, start + padded(length))))
+        return Ok(Some(Member(header, 0, start, start)))
+    return Ok(Some(Member(header, length, start, start + padded(length))))
 
-pub law headStaysWithin(s: bytes, at: int) for headAt:
-    require 0 <= at <= len(s) < limit
-    ensure headAt(s, at) is Err or headAt(s, at).value is None or at < headAt(s, at).value.value.start <= len(s)
-        and 0 <= headAt(s, at).value.value.length < limit
-        and headAt(s, at).value.value.start <= headAt(s, at).value.value.next
-
-# Whether an archive can say this. time.floor(t, time.millisecond) makes a time that it can.
-fn isSound(h: Header) -> bool:
-    return isText(h.name) and h.name != "" and isText(h.owner) and isText(h.team) and leadsToText(h.kind)
-        and 0 <= h.permissions < 4096 and time.isTime(h.changed) and h.changed.nanos % 1000000 == 0
-        and 0 <= h.user < 1000000000000000 and 0 <= h.group < 1000000000000000
+pub law headStaysWithin(s: bytes, at: int) for decodeHeader:
+    require 0 <= at <= len(s) < largest
+    ensure decodeHeader(s, at) is Err or decodeHeader(s, at).value is None or at < decodeHeader(s, at).value.value.start <= len(s)
+        and 0 <= decodeHeader(s, at).value.value.size < largest
+        and decodeHeader(s, at).value.value.start <= decodeHeader(s, at).value.value.next
 
 fn leadsToText(k: Kind) -> bool:
     match k:
-        case Symlink(to):
-            return isText(to)
         case Link(to):
+            return isText(to)
+        case HardLink(to):
             return isText(to)
         case _:
             return true
@@ -245,107 +260,91 @@ fn leadsToText(k: Kind) -> bool:
 fn isText(s: bytes) -> bool:
     return not 0 in s and len(s) < 1000000
 
-# The head of a member. It is one block, as every tar reads it, unless something
-# is too long or too large for that or the time is no whole second. Then blocks
-# for pax go ahead of it.
-fn head(h: Header, length: int) -> s: bytes:
-    require isSound(h) and 0 <= length < limit and (h.kind is File or length == 0)
-    ensure headAt(s, 0) == Ok(Some(Head(h, length, len(s), len(s) + padded(length))))
-    ensure len(s) % 512 == 0 and len(s) < 0x10000000
-
-# A member with its data, which stand at the end but for the zeros that fill the
-# last block.
-fn member(h: Header, data: bytes) -> s: bytes:
-    require isSound(h) and len(data) < limit and (h.kind is File or data == "")
-    ensure 0 <= dataStart(s, len(data)) < 0x10000000
-    ensure headAt(s[:dataStart(s, len(data))], 0) == Ok(Some(Head(h, len(data), dataStart(s, len(data)), len(s))))
-    ensure s[dataStart(s, len(data)):dataStart(s, len(data)) + len(data)] == data
-
 fn dataStart(s: bytes, length: int) -> int:
     return len(s) - padded(length)
 
 # What stands after the last member.
-fn ending() -> bytes:
+fn encodeEnd() -> bytes:
     ensure len(result) == 1024 and all(c == 0 for c in result)
 
 # What is before the head of a member and after it makes no difference.
-pub law headsStandAnywhere(before: bytes, s: bytes, after: bytes, h: Head):
-    require len(before) + len(s) + len(after) < limit
-    require headAt(s, 0) == Ok(Some(h)) and h.start == len(s)
-    ensure headAt(before + s + after, len(before))
-        == Ok(Some(Head(h.header, h.length, len(before) + h.start, len(before) + h.next)))
+pub law headsStandAnywhere(before: bytes, s: bytes, after: bytes, h: Member):
+    require len(before) + len(s) + len(after) < largest
+    require decodeHeader(s, 0) == Ok(Some(h)) and h.start == len(s)
+    ensure decodeHeader(before + s + after, len(before))
+        == Ok(Some(Member(h.header, h.size, len(before) + h.start, len(before) + h.next)))
 
 # Whether s is all that stands before the data of a member, and nothing more.
 pub fn isHead(s: bytes, header: Header, length: int) -> bool:
-    return len(s) < limit and headAt(s, 0) == Ok(Some(Head(header, length, len(s), len(s) + padded(length))))
+    return len(s) < largest and decodeHeader(s, 0) == Ok(Some(Member(header, length, len(s), len(s) + padded(length))))
 
 # Reading and writing archives that need not fit into the memory. A damaged
-# archive gives errors.Garbled, and one with a Sparse file errors.Invalid.
+# archive gives errors.Malformed, and one with a Sparse file errors.Invalid.
 
-pub type Entry(header: Header, length: int)
+pub type Entry(header: Header, size: int)
 
 # Goes through an archive. After next, read gives the data of that member and
 # then its end. taken is all that it has read of from.
-type Unpacking[R: io.Reader](from: R, left: int, padding: int, ghost taken: bytes) implements io.Reader:
-    invariant 0 <= self.left < limit and 0 <= self.padding < 512
+type Reader[R: io.Reader](from: R, left: int, padding: int, ghost taken: bytes) implements io.Reader:
+    invariant 0 <= self.left < largest and 0 <= self.padding < 512
 
-    fn new(from: R) -> Unpacking[R]:
-        ensure result == Unpacking(from, 0, 0, "")
+    fn new(from: R) -> Reader[R]:
+        ensure result == Reader(from, 0, 0, "")
 
-    pub fn gave(self, was: Unpacking[R], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Reader[R], did: List[outside.Act], got: bytes) -> bool:
         return self.left == was.left - len(got) and self.padding == was.padding
             and self.taken == was.taken + got
-            and self.from.gave(was.from, did, got)
+            and self.from.hasGiven(was.from, did, got)
 
     pub fn isOver(self, did: List[outside.Act]) -> bool:
         return self.left == 0
 
     # Whether these acts gave just what taken has grown by.
-    fn grew(self, was: Unpacking[R], did: List[outside.Act]) -> bool:
+    fn grew(self, was: Reader[R], did: List[outside.Act]) -> bool:
         return len(was.taken) <= len(self.taken)
             and self.taken[:len(was.taken)] == was.taken
-            and self.from.gave(was.from, did, self.taken[len(was.taken):])
+            and self.from.hasGiven(was.from, did, self.taken[len(was.taken):])
 
     # Passes over what is left of the last member. None is the end.
     fn next(mut self) -> Result[Option[Entry], errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         # What is new in taken came from below: the rest of the last member and the
         # zeros after it, and then the head.
         ensure result is Err or len(old(self).taken) + old(self).left + old(self).padding <= len(self.taken)
         ensure result is Err or self.grew(old(self), acts)
         ensure result is Err or result.value is None
-            or isHead(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], result.value.value.header, result.value.value.length)
-        ensure result is Err or result.value is None or self.left == result.value.value.length
+            or isHead(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], result.value.value.header, result.value.value.size)
+        ensure result is Err or result.value is None or self.left == result.value.value.size
             and self.left + self.padding == padded(self.left)
         ensure result is Err or result.value is Some
-            or self.left == 0 and headAt(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], 0) == Ok(None)
+            or self.left == 0 and decodeHeader(self.taken[len(old(self).taken) + old(self).left + old(self).padding:], 0) == Ok(None)
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure self.left == old(self).left - (result.value if result is Ok else 0)
 
 # Makes an archive. After start, write takes the data of that member. More than
-# start was told gives errors.TooLong, and an end before that errors.Cut. given is
+# start was told gives errors.TooLong, and an end before that errors.Truncated. given is
 # all that it has written.
-type Packing[W: io.Writer](to: W, left: int, padding: int, ghost given: bytes) implements io.Writer:
-    invariant 0 <= self.left < limit and 0 <= self.padding < 512
+type Writer[W: io.Writer](to: W, left: int, padding: int, ghost given: bytes) implements io.Writer:
+    invariant 0 <= self.left < largest and 0 <= self.padding < 512
 
-    fn new(to: W) -> Packing[W]:
-        ensure result == Packing(to, 0, 0, "")
+    fn new(to: W) -> Writer[W]:
+        ensure result == Writer(to, 0, 0, "")
 
-    pub fn took(self, was: Packing[W], did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Writer[W], did: List[outside.Act], data: bytes) -> bool:
         return self.left == was.left - len(data) and self.padding == was.padding
             and self.given == was.given + data
-            and self.to.took(was.to, did, data)
+            and self.to.hasTaken(was.to, did, data)
 
     # Whether these acts gave the zeros after the last member to the writer, and then
     # just this.
-    fn began(self, was: Packing[W], did: List[outside.Act], more: bytes) -> bool:
+    fn began(self, was: Writer[W], did: List[outside.Act], more: bytes) -> bool:
         return self.given == was.given + [0 for i in range(was.padding)] + more
-            and self.to.took(was.to, did, self.given[len(was.given):])
+            and self.to.hasTaken(was.to, did, self.given[len(was.given):])
 
     fn start(mut self, header: Header, length: int) -> Result[Void, errors.Problem]:
-        require isSound(header) and 0 <= length < limit and (header.kind is File or length == 0)
-        ensure result is Ok or errors.possible(result.why)
+        require header.isValid() and 0 <= length < largest and (header.kind is File or length == 0)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.left == length and self.left + self.padding == padded(length)
         ensure result is Err or old(self).left == 0
             and self.began(old(self), acts, self.given[len(old(self).given) + old(self).padding:])
@@ -355,8 +354,8 @@ type Packing[W: io.Writer](to: W, left: int, padding: int, ghost given: bytes) i
         ensure result is Err or self.left == old(self).left - len(data)
 
     # Writes the end of the archive.
-    fn finish(mut self) -> Result[Void, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+    fn close(mut self) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or old(self).left == 0 and self.left == 0 and self.padding == 0
         ensure result is Err or self.began(old(self), acts, [0 for i in range(1024)])
 
@@ -371,5 +370,5 @@ type Archive[R: io.ReaderAt](from: R, inside: trees.Index) implements fs.Tree:
 
 # Reads the heads. Members whose names lead out of the archive are left out.
 fn open[R: io.ReaderAt](from: R) -> Result[Archive[R], errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.from == from

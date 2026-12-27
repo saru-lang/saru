@@ -91,11 +91,11 @@ fn run(n: int) -> bytes:
     require n == 7
     ensure true
 law comesBack(p: Pet):
-    require p.keepsJson()
-    ensure Pet.ofJson(p.toJson()) == Ok(p)
+    require p.isKeptInJson()
+    ensure Pet.fromJson(p.toJson()) == Ok(p)
 law listsComeBack(xs: List[string]):
-    require xs.keepsJson() and json.isSound(xs.toJson(), json.deepest)
-    ensure json.decode[List[string]](json.write(xs.toJson())) == Ok(xs)
+    require xs.isKeptInJson() and xs.toJson().isValid(json.deepest)
+    ensure json.decode[List[string]](xs.toJson().text()) == Ok(xs)
 `
 	const code = `use std::encoding::json
 use std::encoding::xml
@@ -116,10 +116,10 @@ impl run(n: int) -> bytes:
     bad: bytes = "[\"a\", \"\xff\"]"
     match json.decode[List[string]](bad):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.text(why)}\n")
+        case Err(why): out.append(f"{why.text()}\n")
     match json.decode[Pet]("{\"name\": \"\xc3\", \"tags\": []}"):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.text(why)}\n")
+        case Err(why): out.append(f"{why.text()}\n")
     return out
 `
 	runsAlike(t, spec, code, "{\"name\":\"Zoë\",\"tags\":[\"é\",\"\\\"漢\\\"\"],\"nick\":\"z\"}\n"+
@@ -172,7 +172,7 @@ type Pages(one: Page[string], two: Page[List[string]]) implements json.Coded
     bad: bytes = "{\"tags\": [\"a\", \"\xff\"]}"
     match json.decode[User](bad):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.text(why)}\n")
+        case Err(why): out.append(f"{why.text()}\n")
 `, `{"a":[["é"],[]],"b":["漢",null],"c":["😀"],"e":[{"tags":["a","b"]}]}
 deep
 ["Empty",{"One":{"name":"é"}},{"Many":{"names":["漢",""],"more":"x"}}]
@@ -185,7 +185,7 @@ at 15: this is no JSON
 
 type Doc(name: string, tags: List[string], rows: List[List[string]], more: Option[string], some: Option[List[string]], inner: List[Inner]) implements xml.Coded
 `, `    d = Doc("é", ["漢", "b"], [["a"], ["😀", "c"]], Some("x"), Some(["y"]), [Inner(["é"])])
-    if Doc.ofXml(d.clone().toXml()) == Ok(d.clone()):
+    if Doc.fromXml(d.clone().toXml()) == Ok(d.clone()):
         out.append("same\n")
     match xml.encode(d.clone(), "doc"):
         case Some(text):
@@ -205,23 +205,23 @@ refused
 `},
 		{"sql", `type Pet(id: int, name: string, nick: Option[string]) implements sql.Coded
 `, `    for p in [Pet(1, "é漢", None), Pet(2, "", Some("😀"))]:
-        if Pet.ofRow(p.clone().toRow()) == Ok(p.clone()):
+        if Pet.fromRow(p.clone().toRow()) == Ok(p.clone()):
             out.append("same\n")
     names: List[bytes] = ["id", "name", "nick"]
-    if sql.record[Pet](names, [driver.Integer(1), driver.Text("é"), driver.Null]) == Ok(Pet(1, "é", None)):
+    if sql.decodeRow[Pet](names, [driver.Integer(1), driver.Text("é"), driver.Null]) == Ok(Pet(1, "é", None)):
         out.append("read\n")
     bad: bytes = "\xff"
-    if sql.record[Pet](names, [driver.Integer(1), driver.Text(bad.clone()), driver.Null]) is Err:
+    if sql.decodeRow[Pet](names, [driver.Integer(1), driver.Text(bad.clone()), driver.Null]) is Err:
         out.append("refused\n")
-    if sql.record[Pet](names, [driver.Integer(1), driver.Text("a"), driver.Text(bad)]) is Err:
+    if sql.decodeRow[Pet](names, [driver.Integer(1), driver.Text("a"), driver.Text(bad)]) is Err:
         out.append("refused\n")
 `, "same\nsame\nread\nrefused\nrefused\n"},
 		{"flag", `type Choices(name: string, more: Option[string], port: int) implements flag.Coded
 `, `    for c in [Choices("é", None, 1), Choices("漢", Some("😀"), 2)]:
-        if Choices.ofFlags(c.clone().toFlags()) == Ok(c.clone()):
+        if Choices.fromFlags(c.clone().toFlags()) == Ok(c.clone()):
             out.append("same\n")
     bad: bytes = "\xff"
-    if Choices.ofFlags(flag.Settings(["name", "more", "port"], [Some(flag.Setting(bad, false)), None, Some(flag.Setting("1", false))])) is Err:
+    if Choices.fromFlags(flag.Settings(["name", "more", "port"], [Some(flag.Setting(bad, false)), None, Some(flag.Setting("1", false))])) is Err:
         out.append("refused\n")
 `, "same\nsame\nrefused\n"},
 		{"fmt", `type Look(a: List[string], b: List[List[string]], c: Option[string], d: List[Option[string]], e: Option[List[string]]) implements fmt.Shown

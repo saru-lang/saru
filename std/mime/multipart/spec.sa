@@ -1,37 +1,47 @@
 # Several texts or files in one body, after RFC 2046 and RFC 7578, as a browser
-# sends the fields and files of a form. A line that begins with "--" and a mark
-# stands before each part, and one with "--" after the mark too stands at the end.
+# sends the fields and files of a form. A line that begins with "--" and a boundary
+# stands before each part, and one with "--" after the boundary too stands at the end.
 
 use std::encoding::hex
 use std::mime
 use std::net::textproto
 use std::strings
 
-pub type Part(headers: List[textproto.Header], data: bytes)
+pub type Part(headers: List[textproto.Header], data: bytes):
+    # The name of the field that a part belongs to.
+    fn name(self) -> Option[bytes]:
+        return formValue(self, "name")
 
-pub type Problem = Cut  # the body ends too early
-    | Bad  # it is something else
+    # What the file in a part was called, without the folders before it, which only
+    # the sender knows.
+    fn fileName(self) -> Option[bytes]:
+        called = try formValue(self, "filename")
+        cut = strings.lastIndexAny(called, "/\\")
+        return Some(called[cut.value + 1:]) if cut is Some else Some(called)
 
-# Whether s can be the mark of a body.
-fn isMark(s: bytes) -> bool:
+pub type Problem = Truncated  # the body ends too early
+    | Malformed  # it is something else
+
+# Whether s can be the boundary of a body.
+fn isBoundary(s: bytes) -> bool:
     return 0 < len(s) <= 70 and mime.isWord(s)
 
-# A mark from at least 16 bytes that nobody can foresee, as rand.bytes gives
+# A boundary from at least 16 bytes that nobody can foresee, as rand.bytes gives
 # them, so that no part can hold it.
-fn mark(chance: bytes) -> string:
+fn newBoundary(chance: bytes) -> string:
     require 16 <= len(chance) <= 35
     return hex.encode(chance)
 
 pub law madeMarksAreMarks(chance: bytes):
     require 16 <= len(chance) <= 35 and all(0 <= c < 256 for c in chance)
-    ensure isMark(mark(chance))
+    ensure isBoundary(newBoundary(chance))
 
 # What the header Content-Type says of a body with a form.
-fn kindOf(mark: string) -> string:
-    return "multipart/form-data; boundary=" + mark
+fn contentType(boundary: string) -> string:
+    return "multipart/form-data; boundary=" + boundary
 
-# The mark that this header gives, of a form or of another body with parts.
-fn markOf(kind: bytes) -> Option[bytes]:
+# The boundary that this header gives, of a form or of another body with parts.
+fn boundaryOf(kind: bytes) -> Option[bytes]:
     m = try mime.parse(kind)
     if m.kind.bytes[:10] != "multipart/":
         return None
@@ -43,9 +53,9 @@ fn value(ps: List[mime.Parameter], name: bytes) -> Option[bytes]:
         return None
     return Some(ps[0].value) if ps[0].name == name else value(ps[1:], name)
 
-pub law markComesBack(mark: string):
-    require isMark(mark)
-    ensure markOf(kindOf(mark)) == Some(mark.bytes)
+pub law markComesBack(boundary: string):
+    require isBoundary(boundary)
+    ensure boundaryOf(contentType(boundary)) == Some(boundary.bytes)
 
 # What stands before a part, or at the end. next is where the part begins.
 type Edge(last: bool, next: int)
@@ -55,10 +65,10 @@ fn blankEnd(s: bytes, i: int) -> at: int:
     ensure i <= at and (at <= len(s) or at == i)
     return blankEnd(s, i + 1) if 0 <= i < len(s) and (s[i] == ' ' or s[i] == '\t') else i
 
-fn edge(s: bytes, mark: bytes, i: int) -> e: Option[Edge]:
+fn edge(s: bytes, boundary: bytes, i: int) -> e: Option[Edge]:
     ensure e is None or i < e.value.next <= len(s)
-    start = i + 2 + len(mark)
-    if i < 0 or s[i:start] != "--" + mark:
+    start = i + 2 + len(boundary)
+    if i < 0 or s[i:start] != "--" + boundary:
         return None
     if start + 2 > len(s):
         return None
@@ -70,91 +80,80 @@ fn edge(s: bytes, mark: bytes, i: int) -> e: Option[Edge]:
 # The data of a part ends before the line break in front of the edge.
 type Found(end: int, edge: Edge)
 
-fn find(s: bytes, mark: bytes, i: int) -> f: Option[Found]:
+fn find(s: bytes, boundary: bytes, i: int) -> f: Option[Found]:
     decreases len(s) - i
     ensure f is None or i <= f.value.end < f.value.edge.next <= len(s)
     if i < 0 or i + 2 > len(s):
         return None
-    if s[i:i + 2] == "\r\n" and edge(s, mark, i + 2) is Some:
-        return Some(Found(i, edge(s, mark, i + 2).value))
-    return find(s, mark, i + 1)
+    if s[i:i + 2] == "\r\n" and edge(s, boundary, i + 2) is Some:
+        return Some(Found(i, edge(s, boundary, i + 2).value))
+    return find(s, boundary, i + 1)
 
-fn parts(s: bytes, mark: bytes, e: Edge) -> Result[List[Part], Problem]:
+fn parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
     decreases len(s) - e.next
     if e.last:
         return Ok([])
     if e.next < 0 or e.next > len(s):
-        return Err(Bad)
+        return Err(Malformed)
     match textproto.read(s, e.next):
         case Err(why):
-            return Err(Cut if why is textproto.Cut else Bad)
+            return Err(Truncated if why is textproto.Cut else Malformed)
         case Ok(head):
-            f = find(s, mark, head.next)
+            f = find(s, boundary, head.next)
             if f is None:
-                return Err(Cut)
-            rest = try parts(s, mark, f.value.edge)
+                return Err(Truncated)
+            rest = try parts(s, boundary, f.value.edge)
             return Ok([Part(head.headers, s[head.next:f.value.end])] + rest)
 
 # The parts of a body. What stands before the first and after the last is no
 # part of it.
-fn read(s: bytes, mark: bytes) -> Result[List[Part], Problem]:
-    require isMark(mark)
-    first = edge(s, mark, 0)
+fn decode(s: bytes, boundary: bytes) -> Result[List[Part], Problem]:
+    require isBoundary(boundary)
+    first = edge(s, boundary, 0)
     if first is Some:
-        return parts(s, mark, first.value)
-    f = find(s, mark, 0)
-    return parts(s, mark, f.value.edge) if f is Some else Err(Cut)
+        return parts(s, boundary, first.value)
+    f = find(s, boundary, 0)
+    return parts(s, boundary, f.value.edge) if f is Some else Err(Truncated)
 
 # The first n parts.
-fn written(ps: List[Part], mark: bytes, n: int) -> bytes:
+fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
-    return written(ps, mark, n - 1) + "--" + mark + "\r\n" + textproto.write(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
+    return written(ps, boundary, n - 1) + "--" + boundary + "\r\n" + textproto.write(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
 
-fn write(ps: List[Part], mark: bytes) -> bytes:
-    return written(ps, mark, len(ps)) + "--" + mark + "--\r\n"
+fn encode(ps: List[Part], boundary: bytes) -> bytes:
+    return written(ps, boundary, len(ps)) + "--" + boundary + "--\r\n"
 
-pub law comesBack(ps: List[Part], mark: bytes):
-    require isMark(mark)
-    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + mark) for p in ps)
-    ensure read(write(ps, mark), mark) == Ok(ps)
+pub law comesBack(ps: List[Part], boundary: bytes):
+    require isBoundary(boundary)
+    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
+    ensure decode(encode(ps, boundary), boundary) == Ok(ps)
 
 # The parts of a form.
 
 fn field(name: bytes, value: bytes) -> Part:
     require textproto.isText(name)
     form = mime.Media("form-data", [mime.Parameter("name", name)])
-    return Part([textproto.Header("Content-Disposition", mime.write(form))], value)
+    return Part([textproto.Header("Content-Disposition", form.toBytes())], value)
 
-# kind is what mime.typeOf gives, for example.
+# kind is what mime.typeByEnding gives, for example.
 fn file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
     form = mime.Media("form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)])
-    return Part([textproto.Header("Content-Disposition", mime.write(form)), textproto.Header("Content-Type", kind)], data)
+    return Part([textproto.Header("Content-Disposition", form.toBytes()), textproto.Header("Content-Type", kind)], data)
 
 fn formValue(p: Part, name: bytes) -> Option[bytes]:
     m = try mime.parse(try textproto.get(p.headers, "Content-Disposition"))
     return value(m.parameters, name) if m.kind == "form-data" else None
 
-# The name of the field that a part belongs to.
-fn nameOf(p: Part) -> Option[bytes]:
-    return formValue(p, "name")
-
-# What the file in a part was called, without the folders before it, which only
-# the sender knows.
-fn fileOf(p: Part) -> Option[bytes]:
-    called = try formValue(p, "filename")
-    cut = strings.lastIndexAny(called, "/\\")
-    return Some(called[cut.value + 1:]) if cut is Some else Some(called)
-
 pub law fieldComesBack(name: bytes, value: bytes):
     require textproto.isText(name)
     ensure textproto.isSound(field(name, value).headers)
-    ensure nameOf(field(name, value)) == Some(name) and fileOf(field(name, value)) is None
+    ensure field(name, value).name() == Some(name) and field(name, value).fileName() is None
 
 pub law fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
     ensure textproto.isSound(file(name, called, kind, data).headers)
-    ensure nameOf(file(name, called, kind, data)) == Some(name)
-    ensure all(c != '/' and c != '\\' for c in called) == (fileOf(file(name, called, kind, data)) == Some(called))
+    ensure file(name, called, kind, data).name() == Some(name)
+    ensure all(c != '/' and c != '\\' for c in called) == (file(name, called, kind, data).fileName() == Some(called))

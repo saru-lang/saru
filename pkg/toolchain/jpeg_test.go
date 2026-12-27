@@ -25,18 +25,18 @@ impl f(s: bytes) -> bytes:
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        n = binary.big(s, at, 4)
+        n = binary.readBig(s, at, 4)
         if n < 0 or n > len(s) - at - 4:
             return out
-        match jpeg.read(s[at + 4:at + 4 + n], 10000000):
+        match jpeg.decode(s[at + 4:at + 4 + n], 10000000):
             case Err(_):
                 out.append("bad")
             case Ok(p):
                 out.append("ok ")
                 out.append(p.pixels)
                 if 0 < p.width and p.width < 65536 and 0 < p.height and p.height < 65536:
-                    again = jpeg.write(p, 90)
-                    out.append(binary.asBig64(len(again), 4))
+                    again = jpeg.encode(p, 90)
+                    out.append(binary.toBig64(len(again), 4))
                     out.append(again)
         at += 4 + n
     return out

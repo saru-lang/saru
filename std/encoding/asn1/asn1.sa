@@ -44,7 +44,7 @@ fn lengthAt(s: bytes, at: int, wide: int) -> int:
         return s[at + 1]
     proof:
         bits.twoGrows(8 * (wide - 1), 24)
-    return binary.big(s, at + 2, wide - 1)
+    return binary.readBig(s, at + 2, wide - 1)
 
 impl itemEnd(s: bytes, at: int) -> Option[int]:
     ensure result is None or at + 1 + width(s, at).value <= result.value
@@ -71,10 +71,10 @@ fn collect(s: bytes, at: int) -> Option[List[Item]]:
         pos = end
     return Some(out)
 
-pub impl items(s: bytes) -> Option[List[Item]]:
+pub impl decode(s: bytes) -> Option[List[Item]]:
     return collect(s, 0)
 
-pub impl within(s: bytes, kind: int) -> Option[List[Item]]:
+pub impl decodeWithin(s: bytes, kind: int) -> Option[List[Item]]:
     if len(s) == 0:
         return None
     if itemEnd(s, 0) != Some(len(s)) or s[0] != kind:
@@ -200,28 +200,28 @@ lemma sizedGood(kind: int, n: int):
         assert width([kind] + sized(n), 0) == Some(2)
         assert length([kind] + sized(n), 0, 2) == n
     elif n < 0x10000:
-        assert sized(n) == [0x82] + binary.asBig(n, 2)
-        assert len(binary.asBig(n, 2)) == 2
-        assert all(0 <= b < 256 for b in binary.asBig(n, 2))
+        assert sized(n) == [0x82] + binary.toBig(n, 2)
+        assert len(binary.toBig(n, 2)) == 2
+        assert all(0 <= b < 256 for b in binary.toBig(n, 2))
         assert all(0 <= b < 256 for b in sized(n))
-        assert binary.asBig(n, 2)[0] == n // 256
-        assert binary.asBig(n, 2)[0] >= 1
+        assert binary.toBig(n, 2)[0] == n // 256
+        assert binary.toBig(n, 2)[0] >= 1
         assert width([kind] + sized(n), 0) == Some(3)
-        assert ([kind] + sized(n))[2:4] == binary.asBig(n, 2)
+        assert ([kind] + sized(n))[2:4] == binary.toBig(n, 2)
         binary.comesBack(n, 2)
-        assert binary.big([kind] + sized(n), 2, 2) == n
+        assert binary.readBig([kind] + sized(n), 2, 2) == n
         assert length([kind] + sized(n), 0, 3) == n
     else:
-        assert sized(n) == [0x83] + binary.asBig(n, 3)
-        assert len(binary.asBig(n, 3)) == 3
-        assert all(0 <= b < 256 for b in binary.asBig(n, 3))
+        assert sized(n) == [0x83] + binary.toBig(n, 3)
+        assert len(binary.toBig(n, 3)) == 3
+        assert all(0 <= b < 256 for b in binary.toBig(n, 3))
         assert all(0 <= b < 256 for b in sized(n))
-        assert binary.asBig(n, 3)[0] == n // 65536
-        assert binary.asBig(n, 3)[0] >= 1
+        assert binary.toBig(n, 3)[0] == n // 65536
+        assert binary.toBig(n, 3)[0] >= 1
         assert width([kind] + sized(n), 0) == Some(4)
-        assert ([kind] + sized(n))[2:5] == binary.asBig(n, 3)
+        assert ([kind] + sized(n))[2:5] == binary.toBig(n, 3)
         binary.comesBack(n, 3)
-        assert binary.big([kind] + sized(n), 2, 3) == n
+        assert binary.readBig([kind] + sized(n), 2, 3) == n
         assert length([kind] + sized(n), 0, 4) == n
 
 lemma widthAppend(a: bytes, b: bytes, at: int):
@@ -272,17 +272,17 @@ lemma itemEndAppend(a: bytes, b: bytes, at: int):
 
 lemma writeGood(kind: int, body: bytes):
     require len(body) < 0x1000000
-    ensure len(write(kind, body)) == 1 + len(sized(len(body))) + len(body)
-    ensure write(kind, body)[0] == kind
-    ensure width(write(kind, body), 0) == Some(len(sized(len(body))))
-    ensure length(write(kind, body), 0, len(sized(len(body)))) == len(body)
-    ensure itemEnd(write(kind, body), 0) == Some(len(write(kind, body)))
-    ensure write(kind, body)[1 + len(sized(len(body))):] == body
-    ensure write(kind, body)[1:1 + len(sized(len(body)))] == sized(len(body))
+    ensure len(encode(kind, body)) == 1 + len(sized(len(body))) + len(body)
+    ensure encode(kind, body)[0] == kind
+    ensure width(encode(kind, body), 0) == Some(len(sized(len(body))))
+    ensure length(encode(kind, body), 0, len(sized(len(body)))) == len(body)
+    ensure itemEnd(encode(kind, body), 0) == Some(len(encode(kind, body)))
+    ensure encode(kind, body)[1 + len(sized(len(body))):] == body
+    ensure encode(kind, body)[1:1 + len(sized(len(body)))] == sized(len(body))
     n = len(body)
     sizedGood(kind, n)
     w = len(sized(n))
-    s = write(kind, body)
+    s = encode(kind, body)
     assert s == [kind] + sized(n) + body
     assert len(s) == 1 + w + n
     assert s[0] == kind
@@ -296,12 +296,12 @@ lemma writeGood(kind: int, body: bytes):
     assert itemEnd(s, 0) == Some(len(s))
 
 proof readsBack(kind: int, body: bytes, rest: bytes):
-    s = write(kind, body)
+    s = encode(kind, body)
     writeGood(kind, body)
     w = len(sized(len(body)))
     assert s[0] == kind
     assert len(s) == 1 + w + len(body)
-    assert items(rest) == itemsFrom(rest, 0)
+    assert decode(rest) == itemsFrom(rest, 0)
     assert itemsFrom(rest, 0) is Some
     assert len(s + rest) == len(s) + len(rest)
     suffixItems(s, rest, 0)
@@ -315,24 +315,24 @@ proof readsBack(kind: int, body: bytes, rest: bytes):
     assert (s + rest)[1 + w:len(s)] == body
     assert Item((s + rest)[0], (s + rest)[0:len(s)], (s + rest)[1 + w:len(s)]) == Item(kind, s, body)
     itemsFromSome(s + rest, 0, len(s), w)
-    assert itemsFrom(s + rest, 0) == Some([Item(kind, s, body)] + items(rest).value)
-    assert items(s + rest) == itemsFrom(s + rest, 0)
-    assert items(s + rest) == Some([Item(kind, s, body)] + items(rest).value)
+    assert itemsFrom(s + rest, 0) == Some([Item(kind, s, body)] + decode(rest).value)
+    assert decode(s + rest) == itemsFrom(s + rest, 0)
+    assert decode(s + rest) == Some([Item(kind, s, body)] + decode(rest).value)
 
 proof readsWithin(kind: int, body: bytes):
-    s = write(kind, body)
+    s = encode(kind, body)
     writeGood(kind, body)
     w = len(sized(len(body)))
     assert s[0] == kind
     assert itemEnd(s, 0) == Some(len(s))
     assert width(s, 0) == Some(w)
     assert s[1 + w:] == body
-    assert within(s, kind) == items(s[1 + w:])
+    assert decodeWithin(s, kind) == decode(s[1 + w:])
     assert s[1 + w:] == body
-    assert items(s[1 + w:]) == items(body)
-    assert within(s, kind) == items(body)
+    assert decode(s[1 + w:]) == decode(body)
+    assert decodeWithin(s, kind) == decode(body)
 
-pub impl write(kind: int, body: bytes) -> bytes:
+pub impl encode(kind: int, body: bytes) -> bytes:
     n = len(body)
     mut out: bytes = []
     out.reserve(n + 5)
@@ -355,12 +355,12 @@ pub impl write(kind: int, body: bytes) -> bytes:
 
 lemma twoPlaces(n: int):
     require 0 <= n < 0x10000
-    ensure binary.asBig(n, 2) == [n // 256, n % 256]
+    ensure binary.toBig(n, 2) == [n // 256, n % 256]
     assert 0 <= n // 256 < 256 and n // 256 % 256 == n // 256
-    assert binary.asBig(n // 256 // 256, 0) == ""
-    assert binary.asBig(n // 256, 1) == [n // 256]
+    assert binary.toBig(n // 256 // 256, 0) == ""
+    assert binary.toBig(n // 256, 1) == [n // 256]
 
 lemma threePlaces(n: int):
     require 0 <= n < 0x1000000
-    ensure binary.asBig(n, 3) == [n // 0x10000, n // 256 % 256, n % 256]
+    ensure binary.toBig(n, 3) == [n // 0x10000, n // 256 % 256, n % 256]
     twoPlaces(n // 256)

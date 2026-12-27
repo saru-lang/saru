@@ -7,10 +7,10 @@ const longest = 12  # bits of a code
 
 # Which bits of a byte come first: the low ones, as in GIF, or the high ones, as
 # in TIFF and PDF.
-pub type Order = Low | High
+pub type Order = LowBitsFirst | HighBitsFirst
 
-pub type Problem = Cut  # the input ends too early
-    | Bad  # it is not compressed data
+pub type Problem = Truncated  # the input ends too early
+    | Malformed  # it is not compressed data
     | TooLong  # there is more than most
 
 # What the codes stand for that come after the bytes. The first two of them are no
@@ -20,7 +20,7 @@ type Codes(meanings: List[bytes], last: bytes)
 
 # width is how many bits each byte of the data has, 8 or fewer. most is how long
 # the data may get, so that a few bytes cannot fill the memory.
-fn read(s: bytes, order: Order, width: int, most: int) -> Result[bytes, Problem]:
+fn decompress(s: bytes, order: Order, width: int, most: int) -> Result[bytes, Problem]:
     require 2 <= width <= 8 and len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     return readFrom(s, 0, order, width, width + 1, Codes([], ""), "", most)
 
@@ -29,7 +29,7 @@ fn readFrom(
 ) -> Result[bytes, Problem]:
     decreases 8 * len(s) - at
     if at < 0 or w <= 0 or at + w > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     first = bits.two(width)
     c = code(s, at, w, order)
     if c == first:
@@ -38,7 +38,7 @@ fn readFrom(
         return Ok(out)
     text = meaning(codes, first, c)
     if text is None or text.value == "":
-        return Err(Bad)
+        return Err(Malformed)
     if len(out) + len(text.value) > most:
         return Err(TooLong)
     now = learned(codes, first, text.value)
@@ -52,11 +52,11 @@ fn code(s: bytes, at: int, n: int, order: Order) -> c: int:
         return 0
     b = bit(s, at + n - 1, order)
     before = code(s, at, n - 1, order)
-    return before + b * bits.two(n - 1) if order is Low else 2 * before + b
+    return before + b * bits.two(n - 1) if order is LowBitsFirst else 2 * before + b
 
 fn bit(s: bytes, at: int, order: Order) -> b: int:
     ensure 0 <= b <= 1
-    return s[at // 8] // bits.two(at % 8 if order is Low else 7 - at % 8) % 2
+    return s[at // 8] // bits.two(at % 8 if order is LowBitsFirst else 7 - at % 8) % 2
 
 # What a code stands for. It may be the one that comes about only with it, which
 # is what came last and the first byte of that.
@@ -82,6 +82,6 @@ fn learned(codes: Codes, first: int, text: bytes) -> Codes:
 fn widened(codes: Codes, first: int, w: int) -> int:
     return w + 1 if w < longest and next(codes, first) >= bits.two(w) else w
 
-fn write(data: bytes, order: Order, width: int) -> s: bytes:
+fn compress(data: bytes, order: Order, width: int) -> s: bytes:
     require 2 <= width <= 8 and len(data) < 0x1000000000 and all(b < bits.two(width) for b in data)
-    ensure read(s, order, width, len(data)) == Ok(data)
+    ensure decompress(s, order, width, len(data)) == Ok(data)

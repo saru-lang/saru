@@ -20,12 +20,12 @@ fn all_(path: bytes, form: slog.Form) -> Result[Void, errors.Problem]:
     log.debug("nobody sees this")
     log.info("a \"new\" user\n")
     log.print(slog.Warn, "slow", [slog.number("ms", -12), slog.text("path", "/a b"), slog.group("in", [slog.number("x", 1), slog.group("deep", [json.Member("ok", json.Bool(true))])])])
-    mine = try log.more([slog.text("request", "17")])
+    mine = try log.withFields([slog.text("request", "17")])
     mine.error("gone")
     return Ok
 
 impl f(s: bytes) -> int:
-    try_ = os.enter(s)
+    try_ = os.setCurrentDirectory(s)
     if try_ is Err or all_("plain", slog.Plain) is Err or all_("json", slog.Json) is Err:
         return 1
     return 0

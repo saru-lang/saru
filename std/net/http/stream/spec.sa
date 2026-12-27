@@ -19,7 +19,7 @@ pub interface Handler:
     # so that the client can tell that something is missing.
     fn serve(self, r: http.Request, client: net.Addr, mut talk: Talk) -> Result[Void, errors.Problem]:
         require talk.state is Asked and talk.given == ""
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
 
 pub type State = Asked  # nothing has been answered
     | Answering(status: int)  # begin has begun an answer
@@ -30,14 +30,14 @@ pub type State = Asked  # nothing has been answered
 # that the answer has none. In HTTP/2 another coroutine talks to the client, so nothing is
 # promised there of what came and was sent.
 type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool, ghost kind: bodies.Stage, ghost came: bytes, ghost given: bytes) implements io.Reader, io.Writer:
-    pub fn gave(self, was: Talk, did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Talk, did: List[outside.Act], got: bytes) -> bool:
         return self == was.with(came = self.came, given = was.given + got) and outside.dials(did) == 0
             and (self.overH2 or self.came == was.came + outside.received(did))
 
     pub fn isOver(self, did: List[outside.Act]) -> bool:
         return self.overH2 or bodies.after(self.kind, self.came) is bodies.Over and self.given == bodies.given(self.kind, self.came)
 
-    pub fn took(self, was: Talk, did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Talk, did: List[outside.Act], data: bytes) -> bool:
         return self == was and outside.dials(did) == 0
             and (self.overH2 or isCarried(outside.delivered(did), data, self.chunks, self.bare))
 
@@ -63,7 +63,7 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
     # Sends a whole answer.
     fn answer(mut self, r: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r)
-        ensure self == old(self).with(state = Answered(r.status)) and (result is Ok or errors.possible(result.why))
+        ensure self == old(self).with(state = Answered(r.status)) and (result is Ok or result.why.isPossible())
         ensure result is Err or self.overH2 or isWhole(outside.delivered(acts), r, self.bare)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
@@ -71,7 +71,7 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
     fn begin(mut self, r: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r)
         ensure self == old(self).with(state = Answering(r.status), bare = old(self).bare or http.hasNoBody(r.status))
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.overH2 or isStart(outside.delivered(acts), r, self.chunks)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 2 and outside.areNoFiles(acts)
 
@@ -82,7 +82,7 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
     fn beginSized(mut self, r: http.Response, length: int) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r) and 0 <= length
         ensure self == old(self).with(state = Answering(r.status), chunks = false, bare = old(self).bare or http.hasNoBody(r.status))
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.overH2 or isSizedStart(outside.delivered(acts), r, length)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
@@ -92,7 +92,7 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
     fn switch(mut self, protocol: string, headers: List[textproto.Header]) -> Result[Switched, errors.Problem]:
         require self.state is Asked and textproto.isText(protocol) and all(http.isFree(h) for h in headers)
         ensure self == old(self).with(state = Answered(101)) or result == Err(errors.Invalid) and self == old(self)
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.overH2 or outside.delivered(acts) == http.writeSwitch(protocol, headers)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
@@ -137,11 +137,11 @@ fn serveWithin[H: Handler](l: net.Listener, h: H, limits: http.Limits):
     ensure outside.areLeft(acts)
 
 fn listenAndServe[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
+    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)
 
 fn serveSecure[H: Handler](l: net.Listener, by: Latest[http.Secure], h: H, limits: http.Limits):
     ensure outside.areLeft(acts)
 
 fn listenAndServeSecure[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
-    require tls.isReady(by)
-    ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
+    require by.isValid()
+    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)

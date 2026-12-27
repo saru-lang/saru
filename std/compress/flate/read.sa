@@ -1,6 +1,6 @@
 use std::math::bits
 
-pub impl read(s: bytes, most: int) -> Result[Whole, Problem]:
+pub impl decompress(s: bytes, most: int) -> Result[Decompressed, Problem]:
     mut out: bytes = []
     if most < len(s) * 4 + 64:
         out.reserve(most)
@@ -13,14 +13,14 @@ pub impl read(s: bytes, most: int) -> Result[Whole, Problem]:
         invariant blocks(s, at, out, most) == blocks(s, 0, "", most)
         decreases 8 * len(s) - at
         if at + 3 > 8 * len(s):
-            assert blocks(s, at, out, most) == Err(Cut)
-            return Err(Cut)
+            assert blocks(s, at, out, most) == Err(Truncated)
+            return Err(Truncated)
         proof:
             curAt = at
             curOut = out
         kind = bitsAt(s, at + 1, 2)
         assert kind == bits(s, at + 1, 2)
-        mut res: Result[Step, Problem] = Err(Bad)
+        mut res: Result[Step, Problem] = Err(Malformed)
         if kind == 1:
             flens = fixedLengthsFast()
             flcode = makeCode(flens)
@@ -52,11 +52,11 @@ pub impl read(s: bytes, most: int) -> Result[Whole, Problem]:
             case Step(now, next):
                 assert block(s, curAt, curOut, most) == Ok(Step(now, next))
                 if bitAt(s, at) == 1:
-                    assert blocks(s, curAt, curOut, most) == Ok(Whole(now, (next + 7) // 8))
-                    return Ok(Whole(now, (next + 7) // 8))
+                    assert blocks(s, curAt, curOut, most) == Ok(Decompressed(now, (next + 7) // 8))
+                    return Ok(Decompressed(now, (next + 7) // 8))
                 if next <= at:
-                    assert blocks(s, curAt, curOut, most) == Err(Bad)
-                    return Err(Bad)
+                    assert blocks(s, curAt, curOut, most) == Err(Malformed)
+                    return Err(Malformed)
                 out = now
                 at = next
 
@@ -165,8 +165,8 @@ fn blockFast(
         assert stepOk(res, s, most)
         return res
     assert kind == 3
-    assert block(s, at, old(out), most) == Err(Bad)
-    return Err(Bad)
+    assert block(s, at, old(out), most) == Err(Malformed)
+    return Err(Malformed)
 
 fn blockOther(
     take out: bytes, s: bytes, at: int, most: int
@@ -194,8 +194,8 @@ fn blockOther(
         assert stepOk(res, s, most)
         return res
     assert kind == 3
-    assert block(s, at, old(out), most) == Err(Bad)
-    return Err(Bad)
+    assert block(s, at, old(out), most) == Err(Malformed)
+    return Err(Malformed)
 
 fn stepOk(r: Result[Step, Problem], s: bytes, most: int) -> bool:
     return r is Err or 0 <= r.value.next <= 8 * len(s) and len(r.value.out) <= most
@@ -210,15 +210,15 @@ fn plainFast(take out: bytes, s: bytes, at: int, most: int) -> Result[Step, Prob
     mut buf = out
     start = (at + 7) // 8
     if start + 4 > len(s):
-        assert plain(s, at, old(out), most) == Err(Cut)
-        return Err(Cut)
+        assert plain(s, at, old(out), most) == Err(Truncated)
+        return Err(Truncated)
     n = s[start] + 256 * s[start + 1]
     if n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, old(out), most) == Err(Bad)
-        return Err(Bad)
+        assert plain(s, at, old(out), most) == Err(Malformed)
+        return Err(Malformed)
     if start + 4 + n > len(s):
-        assert plain(s, at, old(out), most) == Err(Cut)
-        return Err(Cut)
+        assert plain(s, at, old(out), most) == Err(Truncated)
+        return Err(Truncated)
     if len(buf) + n > most:
         assert plain(s, at, old(out), most) == Err(TooLong)
         return Err(TooLong)
@@ -321,7 +321,7 @@ fn symbolsRun(
     if at >= 8 * len(s):
         proof:
             symbolsCut(lengths, distances, s, at0, old(out), most)
-        return Run(bufout, at0, Err(Cut))
+        return Run(bufout, at0, Err(Truncated))
     startByte = at0 // 8
     skip = at0 % 8
     proof:
@@ -482,16 +482,16 @@ fn symbolsRun(
                 reachSnoc(s, lengths, distances, at0, old(out), curAt, curOut, at, bufout)
         else:
             if sym > 285:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Run(bufout, startAt, Err(Bad))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
+                return Run(bufout, startAt, Err(Malformed))
             lm = lengthMoreFast(sym)
             assert lm == lengthMore(sym)
             after = next + lm
             if after > 8 * len(s):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Cut)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Cut)
-                return Run(bufout, startAt, Err(Cut))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Truncated)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Truncated)
+                return Run(bufout, startAt, Err(Truncated))
             while nbits < 16 and loaded < len(s):
                 invariant 0 <= at and at <= 8 * len(s)
                 invariant 0 <= loaded and loaded <= len(s)
@@ -664,16 +664,16 @@ fn symbolsRun(
             assert at == more
             assert symbol(distances, s, after) == Ok(Found(far, more))
             if far > 29:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Run(bufout, startAt, Err(Bad))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
+                return Run(bufout, startAt, Err(Malformed))
             dm = distanceMoreFast(far)
             assert dm == distanceMore(far)
             end = more + dm
             if end > 8 * len(s):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Cut)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Cut)
-                return Run(bufout, startAt, Err(Cut))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Truncated)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Truncated)
+                return Run(bufout, startAt, Err(Truncated))
             while nbits < 16 and loaded < len(s):
                 invariant 0 <= at and at <= 8 * len(s)
                 invariant 0 <= loaded and loaded <= len(s)
@@ -740,17 +740,17 @@ fn symbolsRun(
             distance = db + dextra
             assert distance == distanceBase(far) + bits(s, more, dm)
             if distance > len(bufout):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Run(bufout, startAt, Err(Bad))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
+                return Run(bufout, startAt, Err(Malformed))
             if len(bufout) + n > most:
                 assert symbols(s, curAt, lengths, distances, curOut, most) == Err(TooLong)
                 assert symbols(s, at0, lengths, distances, old(out), most) == Err(TooLong)
                 return Run(bufout, startAt, Err(TooLong))
             if end <= startAt:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Bad)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Bad)
-                return Run(bufout, startAt, Err(Bad))
+                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
+                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
+                return Run(bufout, startAt, Err(Malformed))
             assert symbols(s, curAt, lengths, distances, curOut, most)
                 == symbols(s, end, lengths, distances, copied(curOut, distance, n), most)
             copyMatch(mut bufout, distance, n)
@@ -767,21 +767,21 @@ fn symbolsRun(
         symbolsCut(lengths, distances, s, at, bufout, most)
     assert symbols(s, at, lengths, distances, bufout, most)
         == symbols(s, at0, lengths, distances, old(out), most)
-    return Run(bufout, at, Err(Cut))
+    return Run(bufout, at, Err(Truncated))
 
 lemma symbolsCut(
     lengths: List[int], distances: List[int], data: bytes, at: int, out: bytes, most: int
 ):
     require at >= 8 * len(data)
-    ensure symbols(data, at, lengths, distances, out, most) == Err(Cut)
+    ensure symbols(data, at, lengths, distances, out, most) == Err(Truncated)
     symbolCut(lengths, data, at)
-    assert symbols(data, at, lengths, distances, out, most) == Err(Cut)
+    assert symbols(data, at, lengths, distances, out, most) == Err(Truncated)
 
 lemma symbolCut(sizes: List[int], data: bytes, at: int):
     require 0 <= at and at >= 8 * len(data)
-    ensure symbol(sizes, data, at) == Err(Cut)
+    ensure symbol(sizes, data, at) == Err(Truncated)
     assert symbol(sizes, data, at) == symbolFrom(sizes, data, at, 1, 0, 0)
-    assert symbolFrom(sizes, data, at, 1, 0, 0) == Err(Cut)
+    assert symbolFrom(sizes, data, at, 1, 0, 0) == Err(Truncated)
 
 lemma bitsFromByte(data: bytes, i: int, skip: int):
     require 0 <= i and i < len(data)
@@ -1090,25 +1090,25 @@ fn codesFast(s: bytes, at: int) -> Result[Coded, Problem]:
         or 0 <= result.value.next and result.value.next <= 8 * len(s)
             and len(result.value.lengths) <= 1000 and len(result.value.distances) <= 1000
     if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
-        return Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
+        return Err(Truncated)
     n = bitsAt(s, at, 5) + 257
     m = bitsAt(s, at + 5, 5) + 1
     k = bitsAt(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Bad)
-        return Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
+        return Err(Malformed)
     if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Cut)
-        return Err(Cut)
+        assert codesAt(s, at) == Err(Truncated)
+        return Err(Truncated)
     codeSizes = thirdFast(s, at + 14, k)
     assert codeSizes == third(s, at + 14, k)
     thirdCode = makeCode(codeSizes)
     codeOk = isCodeFast(codeSizes, thirdCode.counts)
     if not codeOk:
         assert not isCode(third(s, at + 14, k))
-        assert codesAt(s, at) == Err(Bad)
-        return Err(Bad)
+        assert codesAt(s, at) == Err(Malformed)
+        return Err(Malformed)
     assert isCode(third(s, at + 14, k))
     empty: List[int] = []
     match try sizesFromFast(empty, s, at + 14 + 3 * k, codeSizes, thirdCode, n + m):
@@ -1118,8 +1118,8 @@ fn codesFast(s: bytes, at: int) -> Result[Coded, Problem]:
             assert n >= 257 and m >= 1 and len(sizes) >= 258
             assert n <= 286 and m <= 30 and len(sizes) <= 316
             if sizes[256] == 0:
-                assert codesAt(s, at) == Err(Bad)
-                return Err(Bad)
+                assert codesAt(s, at) == Err(Malformed)
+                return Err(Malformed)
             lpart = sizes[:n]
             dpart = sizes[n:]
             lc = makeCode(lpart)
@@ -1127,8 +1127,8 @@ fn codesFast(s: bytes, at: int) -> Result[Coded, Problem]:
             ok1 = isCodeFast(lpart, lc.counts)
             ok2 = isCodeFast(dpart, dc.counts)
             if not ok1 or not ok2:
-                assert codesAt(s, at) == Err(Bad)
-                return Err(Bad)
+                assert codesAt(s, at) == Err(Malformed)
+                return Err(Malformed)
             assert isCode(sizes[:n]) and isCode(sizes[n:])
             assert codesAt(s, at) == Ok(Coded(sizes[:n], sizes[n:], next))
             return Ok(Coded(lpart.clone(), dpart.clone(), next))
@@ -1210,15 +1210,15 @@ fn sizesFromFast(
                     elif sym == 17:
                         more = 3
                     if next + more > 8 * len(s):
-                        assert sizesFrom(s, curAt, codeSizes, curD, total) == Err(Cut)
+                        assert sizesFrom(s, curAt, codeSizes, curD, total) == Err(Truncated)
                         assert sizesFrom(s, curAt, codeSizes, curD, total)
                             == sizesFrom(s, at0, codeSizes, old(done), total)
-                        return Err(Cut)
+                        return Err(Truncated)
                     if sym == 16 and len(d) == 0:
-                        assert sizesFrom(s, curAt, codeSizes, curD, total) == Err(Bad)
+                        assert sizesFrom(s, curAt, codeSizes, curD, total) == Err(Malformed)
                         assert sizesFrom(s, curAt, codeSizes, curD, total)
                             == sizesFrom(s, at0, codeSizes, old(done), total)
-                        return Err(Bad)
+                        return Err(Malformed)
                     mut val = 0
                     if sym == 16:
                         val = d[len(d) - 1]
@@ -1244,8 +1244,8 @@ fn sizesFromFast(
         assert sizesFrom(s, at, codeSizes, d, total) == Ok(Sizes(d, at))
         return Ok(Sizes(d, at))
     assert len(d) > total
-    assert sizesFrom(s, at, codeSizes, d, total) == Err(Bad)
-    return Err(Bad)
+    assert sizesFrom(s, at, codeSizes, d, total) == Err(Malformed)
+    return Err(Malformed)
 
 fn sizesOk(r: Result[Sizes, Problem], total: int, s: bytes) -> bool:
     return r is Err or len(r.value.sizes) == total and 0 <= r.value.next <= 8 * len(s)

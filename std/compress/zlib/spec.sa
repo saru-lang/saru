@@ -6,38 +6,38 @@ use std::encoding::binary
 use std::hash::adler32
 
 # The data, and how many bytes of the input it took.
-pub type Whole(data: bytes, used: int)
+pub type Decompressed(data: bytes, used: int)
 
-pub type Problem = Cut  # the input ends too early
-    | Bad  # it is not compressed data, or needs a dictionary
+pub type Problem = Truncated  # the input ends too early
+    | Malformed  # it is not compressed data, or needs a dictionary
     | TooLong  # there is more than most
     | Damaged  # the sum is another one
 
 # most is how long the data may get, so that a few bytes cannot fill the memory.
-fn read(s: bytes, most: int) -> Result[Whole, Problem]:
+fn decompress(s: bytes, most: int) -> Result[Decompressed, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     if len(s) < 2:
-        return Err(Cut)
+        return Err(Truncated)
     if s[0] % 16 != 8 or s[0] >= 128 or (s[0] * 256 + s[1]) % 31 != 0 or s[1] & 32 != 0:
-        return Err(Bad)
-    match flate.read(s[2:], most):
+        return Err(Malformed)
+    match flate.decompress(s[2:], most):
         case Err(why):
             return Err(problem(why))
         case Ok(whole):
             end = 2 + whole.used
             if end + 4 > len(s):
-                return Err(Cut)
-            if binary.big(s, end, 4) != adler32.sum(whole.data):
+                return Err(Truncated)
+            if binary.readBig(s, end, 4) != adler32.sum(whole.data):
                 return Err(Damaged)
-            return Ok(Whole(whole.data, end + 4))
+            return Ok(Decompressed(whole.data, end + 4))
 
 fn problem(why: flate.Problem) -> Problem:
-    return Cut if why is flate.Cut else TooLong if why is flate.TooLong else Bad
+    return Truncated if why is flate.Truncated else TooLong if why is flate.TooLong else Malformed
 
-fn writeWith(data: bytes, effort: flate.Effort) -> s: bytes:
+fn compressWith(data: bytes, effort: flate.Effort) -> s: bytes:
     require len(data) < 0x1000000000000
-    ensure len(s) >= 0x1000000000000 or read(s, len(data)) == Ok(Whole(data, len(s)))
+    ensure len(s) >= 0x1000000000000 or decompress(s, len(data)) == Ok(Decompressed(data, len(s)))
 
-fn write(data: bytes) -> s: bytes:
+fn compress(data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
-    ensure len(s) >= 0x1000000000000 or read(s, len(data)) == Ok(Whole(data, len(s)))
+    ensure len(s) >= 0x1000000000000 or decompress(s, len(data)) == Ok(Decompressed(data, len(s)))

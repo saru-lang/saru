@@ -7,13 +7,13 @@ use std::strings
 
 # What a server reads.
 
-pub impl identity(certificates: bytes, key: bytes) -> Option[Identity]:
-    chain = pem.read(certificates, "CERTIFICATE")
-    own = try x509.readKey(key)
+pub impl parseIdentity(certificates: bytes, key: bytes) -> Option[Identity]:
+    chain = pem.decode(certificates, "CERTIFICATE")
+    own = try x509.decodeKey(key)
     if len(chain) == 0 or not areShort(chain):
         return None
-    first = try x509.read(chain[0])
-    if first.key == x509.public(own) and x509.isOwner(own):
+    first = try x509.decode(chain[0])
+    if first.key == own.publicKey() and own.isValid():
         return Some(Identity(chain, own, first.hosts.clone()))
     return None
 
@@ -24,14 +24,14 @@ impl firstOf(s: bytes, at: int, got: bytes) -> First:
         invariant 0 <= i <= len(s) and firstOf(s, at, got) == firstOf(s, i, have)
         decreases len(s) - i
         if len(have) >= 4:
-            length = 4 + binary.big(have, 1, 3)
+            length = 4 + binary.readBig(have, 1, 3)
             if have[0] != 1 or length >= longest or len(have) > length:
                 return Other(unexpected)
             if len(have) == length:
                 return Whole(have, i)
         if i + 5 > len(s):
             return Part
-        end = i + 5 + binary.big(s, i + 3, 2)
+        end = i + 5 + binary.readBig(s, i + 3, 2)
         says = not (s[i] == 20 and len(have) == 0 and end == i + 6)
         if says and (s[i] != greetingKind or end <= i + 5 or end > i + 5 + pieceLimit):
             return Other(unexpected)
@@ -45,8 +45,8 @@ impl reading(m: bytes) -> Reading:
     if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
         return Unfit(unreadable)
     ways = 41 + m[38]
-    end = ways + binary.big(m, ways - 2, 2)
-    if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0] or binary.big(m, end + 2, 2) != len(m) - end - 4:
+    end = ways + binary.readBig(m, ways - 2, 2)
+    if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0] or binary.readBig(m, end + 2, 2) != len(m) - end - 4:
         return Unfit(unreadable)
     return chosen(m[39:39 + m[38]], m[ways:end], m[end + 4:])
 
@@ -117,7 +117,7 @@ impl hostOf(value: Option[view bytes]) -> bytes:
     if value is None:
         return ""
     s = value.value
-    if 5 < len(s) <= 258 and s[2] == 0 and binary.big(s, 3, 2) == len(s) - 5:
+    if 5 < len(s) <= 258 and s[2] == 0 and binary.readBig(s, 3, 2) == len(s) - 5:
         return strings.toLower(s[5:])
     return ""
 
@@ -139,7 +139,7 @@ impl namesOf(s: bytes, at: int) -> List[bytes]:
 impl identityFor(ids: List[Identity], kinds: bytes, host: bytes, i: int) -> Option[Identity]:
     for k in range(i, len(ids)):
         invariant identityFor(ids, kinds, host, i) == identityFor(ids, kinds, host, k)
-        if has(kinds, kindOf(x509.public(ids[k].key))) and (len(host) == 0 or isFor(ids[k].hosts, host)):
+        if has(kinds, kindOf(ids[k].key.publicKey())) and (len(host) == 0 or isFor(ids[k].hosts, host)):
             return Some(ids[k].clone())
     return None
 
@@ -185,8 +185,8 @@ impl areShort(chain: List[bytes]) -> bool:
 
 impl has(s: bytes, x: int) -> bool:
     for i in range(len(s) // 2):
-        invariant all(binary.big(s, 2 * k, 2) != x for k in range(i))
-        if binary.big(s, 2 * i, 2) == x:
+        invariant all(binary.readBig(s, 2 * k, 2) != x for k in range(i))
+        if binary.readBig(s, 2 * i, 2) == x:
             return true
     return false
 
@@ -195,10 +195,10 @@ impl visitOf(value: Option[view bytes], ways: Option[view bytes]) -> Option[Visi
     known = try ways
     if not hasOneAfter(known) or len(v) < 2:
         return None
-    at = 2 + binary.big(v, 0, 2)
-    if at < 8 or at + 3 > len(v) or at + 2 + binary.big(v, at, 2) != len(v):
+    at = 2 + binary.readBig(v, 0, 2)
+    if at < 8 or at + 3 > len(v) or at + 2 + binary.readBig(v, at, 2) != len(v):
         return None
-    n = binary.big(v, 2, 2)
+    n = binary.readBig(v, 2, 2)
     if n < 0 or 8 + n > at or n > mostTicket or at + 3 + v[at + 2] > len(v):
         return None
     return Some(Visit(v[4:4 + n].clone(), v[at + 3:at + 3 + v[at + 2]].clone(), len(v) - at))
@@ -228,5 +228,6 @@ fn hasByte(s: bytes, x: int) -> bool:
     assert not (x in s)
     return false
 
-pub impl isFit(id: Identity) -> bool:
-    return areShort(id.chain) and x509.isOwner(id.key)
+impl Identity:
+    pub impl isValid(self) -> bool:
+        return areShort(self.chain) and self.key.isValid()

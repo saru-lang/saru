@@ -59,7 +59,7 @@ impl f(s: bytes) -> bytes:
         if len(words) == 2 and words[0] == "ip":
             address(mut out, words[1])
         if len(words) == 3 and words[0] == "rel":
-            put(mut out, "rel ", path.rel(words[1], words[2]))
+            put(mut out, "rel ", path.relative(words[1], words[2]))
         if len(words) == 3 and words[0] == "url":
             u = url.parse(words[1])
             if u is Some and url.isClean(words[2]) and not strings.contains(words[2], "?") and not strings.contains(words[2], "#"):
@@ -68,7 +68,7 @@ impl f(s: bytes) -> bytes:
     for i in range(140):
         if i <= len(s):
             out.append(hex.dump(s[:i]))
-            out.append(pem.write(s[:i], "SOME DATA"))
+            out.append(pem.encode(s[:i], "SOME DATA"))
     return out
 `
 

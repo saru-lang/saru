@@ -31,15 +31,15 @@ impl f(s: bytes) -> bytes:
         at = end
         size = size % 17 + 1
         whole = csv.wholeRows(left).clone()
-        match csv.read(whole, ','):
+        match csv.parse(whole, ','):
             case Ok(rows):
-                out.append(csv.write(rows, ','))
+                out.append(csv.format(rows, ','))
             case Err(_):
                 out.append("bad\n")
         left = left[len(whole):].clone()
-    match csv.read(left, ','):
+    match csv.parse(left, ','):
         case Ok(rows):
-            out.append(csv.write(rows, ','))
+            out.append(csv.format(rows, ','))
         case Err(_):
             out.append("bad\n")
     return out
@@ -77,12 +77,12 @@ impl f(s: bytes) -> bytes:
     w = strings.fields(s)
     if len(w) < 7:
         return out
-    k = rsa.Private(rsa.Key(some(w[0]), some(w[1])), some(w[2]), some(w[3]), some(w[4]), some(w[5]), some(w[6]))
+    k = rsa.PrivateKey(rsa.PublicKey(some(w[0]), some(w[1])), some(w[2]), some(w[3]), some(w[4]), some(w[5]), some(w[6]))
     for word in w[7:]:
-        match rsa.decrypt(k, some(word), "label"):
+        match k.decrypt(some(word), "label"):
             case Some(found):
                 out.append(hex.encode(found.message))
-                match rsa.encrypt(k.key, found.message, "label", rand.read(32)):
+                match k.public.encrypt(found.message, "label", rand.read(32)):
                     case Some(again):
                         out.push(' ')
                         out.append(hex.encode(again))
@@ -91,7 +91,7 @@ impl f(s: bytes) -> bytes:
             case None:
                 out.append("none")
         out.push('\n')
-    match rsa.encrypt(k.key, some(w[0]), "", rand.read(32)):
+    match k.public.encrypt(some(w[0]), "", rand.read(32)):
         case Some(_):
             out.append("too much")
         case None:
@@ -183,13 +183,13 @@ impl f(s: bytes) -> bytes:
         case Ok(got):
             out.append(got)
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     out.push('\n')
     match heard("[::]:0", [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0x84], "[::]:0"):
         case Ok(got):
             out.append(got)
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     return out
 `
 

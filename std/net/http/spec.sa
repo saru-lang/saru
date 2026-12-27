@@ -37,7 +37,7 @@ fn place(r: Request) -> string:
 fn query(r: Request) -> List[url.Field]:
     return url.fields(r.path.bytes[url.find(r.path, '?', 0) + 1:])
 
-# What the body of an answer is. Other is a type as mime.typeOf gives it.
+# What the body of an answer is. Other is a type as mime.typeByEnding gives it.
 pub type Kind = Plain | Json | Html | Other(name: string)
 
 # headers are those that the server does not write itself, such as Location. An
@@ -350,12 +350,12 @@ fn kindText(k: Kind) -> string:
 # A time as the headers of HTTP have it, which is always that of GMT, as in
 # Wed, 23 Dec 2026 19:04:05 GMT.
 fn formatDate(t: time.Time) -> string:
-    require time.isTime(t)
-    return time.moment(t, time.zero).format("%a, %d %b %Y %H:%M:%S GMT")
+    require t.isValid()
+    return t.toMoment(time.zero).format("%a, %d %b %Y %H:%M:%S GMT")
 
 # So it can stand in a header.
 pub law dateIsPlain(t: time.Time):
-    require time.isTime(t)
+    require t.isValid()
     ensure all(' ' <= c <= '~' for c in formatDate(t).bytes)
 
 # Whether a header is one that a program may add. Those that say where a message
@@ -434,13 +434,13 @@ fn checksum(s: bytes, start: int, n: int) -> int:
 
 # The log counts milliseconds since 1970, so a server takes the time of a request as that.
 pub fn isStamp(at: time.Time) -> bool:
-    return time.epoch <= at and at.nanos % 1000000 == 0 and time.isTime(at)
+    return time.epoch <= at and at.nanos % 1000000 == 0 and at.isValid()
 
 pub fn stamp(n: int) -> time.Time:
-    return time.ofUnix(n, time.millisecond)
+    return time.fromUnix(n, time.millisecond)
 
 pub fn record(s: bytes, at: time.Time) -> bytes:
-    return recordOf(s, time.unix(at, time.millisecond))
+    return recordOf(s, at.toUnix(time.millisecond))
 
 fn recordOf(s: bytes, at: int) -> bytes:
     return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
@@ -550,16 +550,16 @@ fn serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
 
 # The same for a new listener at an address, as net.listen takes it.
 fn listenAndServe[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
+    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)
 
 # What a server says of itself over TLS.
 pub type Secure(config: tls.Config):
-    invariant tls.isReady(self.config)
+    invariant self.config.isValid()
 
-# by holds what tls.identity makes of the files with the certificate and its key. If it
+# by holds what tls.parseIdentity makes of the files with the certificate and its key. If it
 # names no protocols, the server offers HTTP/2 and HTTP/1.1.
 fn secure(by: tls.Config) -> Secure:
-    require tls.isReady(by)
+    require by.isValid()
     return Secure(tls.Config(by.identities, by.protocols if len(by.protocols) > 0 else ["h2", "http/1.1"], by.clients, by.keys))
 
 # The same with TLS. Each new connection takes what by has at that time, so another
@@ -575,12 +575,12 @@ fn serveSecure[H: Handler](l: net.Listener, by: Latest[Secure], h: H, limits: Li
 
 # Agrees on keys with a client that has just come, by what a server says of itself now.
 fn greeted(c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Problem]:
-    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
     ensure acts == outside.greeted(c.to.address, "", result is Err)
 
 fn listenAndServeSecure[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
-    require tls.isReady(by)
-    ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
+    require by.isValid()
+    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)
 
 # Requests and answers in HTTP/2, after RFC 9113.
 
@@ -801,11 +801,11 @@ fn unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
     coding = textproto.get(r.headers, "content-encoding")
     if coding is None or not strings.equalFold(coding.value, "gzip") or r.body == "":
         return Ok(r)
-    match gzip.read(r.body, most):
+    match gzip.decompress(r.body, most):
         case Ok(body):
             return Ok(Reply(r.status, [h for h in r.headers if not isOneOf(h, ["content-encoding", "content-length"])], body))
         case Err(why):
-            return Err(errors.TooLong if why is gzip.TooLong else errors.Garbled)
+            return Err(errors.TooLong if why is gzip.TooLong else errors.Malformed)
 
 # Servers that pass on what a client asks of others.
 
@@ -1187,7 +1187,7 @@ pub fn isStartOf(t: Tour, given: bytes) -> bool:
 type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, proxy: Proxy, terms: net.Terms, ghost open: List[Site], ghost tour: Tour, ghost given: bytes) implements io.Reader:
     invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
-    pub fn gave(self, was: Client, did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Client, did: List[outside.Act], got: bytes) -> bool:
         return self.tour == was.tour.with(rest = was.tour.rest + did) and self.given == was.given + got
             and outside.dials(did) == 0 and asks(did) == []
 
@@ -1198,7 +1198,7 @@ type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, prox
     # way.
     fn send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e)
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure acts == actsOf(self.tour)
         ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
         ensure isTour(self.tour, askedFor(e), old(self).jar, old(self).open, self.proxy, self.hops)
@@ -1212,7 +1212,7 @@ type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, prox
     # was sent. The next errand gives up what is left of it.
     fn open(mut self, e: Errand) -> Result[Reply, errors.Problem]:
         require isReady(e)
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
         ensure acts == actsOf(self.tour) and self.tour.rest == [] and self.given == ""
         ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
@@ -1291,7 +1291,7 @@ fn clientWith(hops: int, limit: time.Duration, most: int, proxy: Proxy, jar: coo
 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: bytes) -> Result[Reply, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure errand("GET", address, "", "") is Some or result is Err and acts == []
     ensure result is Err or outside.hasHeard(acts)
 
@@ -1350,6 +1350,6 @@ pub type Stop = Lost(why: errors.Problem) | Unreadable(at: int)
 fn text(s: Stop) -> string:
     match s:
         case Lost(why):
-            return errors.text(why)
+            return why.text()
         case Unreadable(at):
             return f"the file of the server cannot be read from byte {at} on, and stays as it is"

@@ -34,16 +34,16 @@ use std::strconv
 use std::syscall
 impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     mut ids: List[tls.Identity] = []
-    match tls.identity(certificates, key):
+    match tls.parseIdentity(certificates, key):
         case Some(id):
             ids.push(id)
         case None:
             return -2
-    mut by = tls.config(ids, ["one"])
+    mut by = tls.newConfig(ids, ["one"])
     if asks == 1:
-        by.clients = tls.Welcome(x509.readAll(trusted))
+        by.clients = tls.Welcome(x509.decodeAll(trusted))
     if asks == 2:
-        by.clients = tls.Named(x509.readAll(trusted))
+        by.clients = tls.Named(x509.decodeAll(trusted))
     by.keys.push(tls.zeros(32))
     l = net.listen("127.0.0.1:0")
     match l:
@@ -62,7 +62,7 @@ impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
                     by.keys.swap(0, 1)
                 if n == 7:
                     _ = by.keys.pop()
-                if not tls.isReady(by):
+                if not by.isValid():
                     return -3
                 match net.secured(c, by):
                     case Ok(safe):

@@ -26,16 +26,16 @@ impl f(s: bytes) -> bytes:
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        n = binary.big(s, at, 4)
+        n = binary.readBig(s, at, 4)
         if n < 0 or n > len(s) - at - 4 or len(s) >= 0x1000000000000:
             return out
-        match png.read(s[at + 4:at + 4 + n], 10000000):
+        match png.decode(s[at + 4:at + 4 + n], 10000000):
             case Err(_):
                 out.append("bad ")
             case Ok(p):
                 if p.width <= 0 or p.height <= 0 or p.width >= 5000 or p.height >= 5000:
                     return out
-                again = png.write(p)
+                again = png.encode(p)
                 out.append("ok  ")
                 out.append(p.pixels)
                 out.push(len(again) >> 24 & 255)

@@ -42,6 +42,9 @@ impl Duration:
     proof decides(self, b: Duration):
         pass
 
+    pub impl isOffset(self) -> bool:
+        return -86400000000000 < self.nanos and self.nanos < 86400000000000 and self.nanos % 60000000000 == 0
+
 fn added(a: int, b: int) -> Duration:
     require -mostNanos <= a <= mostNanos and -mostNanos <= b <= mostNanos
     ensure result == lasting(a + b)
@@ -130,6 +133,25 @@ impl Time:
     proof decides(self, b: Time):
         pass
 
+    pub impl toUnix(self, unit: Duration) -> int:
+        if unit == second:
+            proof:
+                decomposed(self)
+            return self.seconds
+        n = 1000000000 // unit.nanos
+        proof:
+            assert n * unit.nanos == giga
+            bits.divided(self.total(), unit.nanos, self.seconds * n + self.nanos // unit.nanos, self.nanos % unit.nanos)
+        return self.seconds * n + self.nanos // unit.nanos
+
+    pub impl floor(self, unit: Duration) -> Time:
+        return Time(self.seconds, self.nanos - self.nanos % unit.nanos)
+
+    pub impl isValid(self) -> bool:
+        return firstSecond <= self.seconds and self.seconds <= lastSecond and 0 <= self.nanos and self.nanos < 1000000000
+
+    pub impl toMoment(self, offset: Duration) -> Moment
+
 lemma shifted(total: int, d: int):
     ensure total + d == total + d // giga * giga + d % giga
     pass
@@ -137,7 +159,7 @@ lemma shifted(total: int, d: int):
 # The moment nanos after a second, or the first or the last one there is.
 fn nearest(seconds: int, nanos: int) -> Time:
     require 0 <= nanos < giga
-    ensure result == ofTotal(seconds * giga + nanos)
+    ensure result == fromTotal(seconds * giga + nanos)
     if seconds < firstSecond:
         proof:
             decomposed(Time(firstSecond, 0))
@@ -158,14 +180,14 @@ lemma decomposed(t: Time):
 proof thereAndBack(t: Time, d: Duration):
     decomposed(t)
     n = t.total() + d.nanos
-    assert ofTotal(n).total() == n
+    assert fromTotal(n).total() == n
 
 proof betweenThem(t: Time, u: Time):
     decomposed(t)
 
 proof laterByMore(t: Time, d: Duration):
     n = within(t.total() + d.nanos, firstSecond * giga, lastSecond * giga + giga - 1)
-    assert ofTotal(n).total() == n
+    assert fromTotal(n).total() == n
     assert t.total() < last.total()
 
 proof earlier(t: Time, u: Time):
@@ -175,18 +197,7 @@ proof sameTotal(t: Time, u: Time):
     decomposed(t)
     decomposed(u)
 
-pub impl unix(t: Time, unit: Duration) -> int:
-    if unit == second:
-        proof:
-            decomposed(t)
-        return t.seconds
-    n = 1000000000 // unit.nanos
-    proof:
-        assert n * unit.nanos == giga
-        bits.divided(t.total(), unit.nanos, t.seconds * n + t.nanos // unit.nanos, t.nanos % unit.nanos)
-    return t.seconds * n + t.nanos // unit.nanos
-
-pub impl ofUnix(n: int, unit: Duration) -> Time:
+pub impl fromUnix(n: int, unit: Duration) -> Time:
     if unit == second:
         return nearest(n, 0)
     parts = 1000000000 // unit.nanos
@@ -196,24 +207,18 @@ pub impl ofUnix(n: int, unit: Duration) -> Time:
     return nearest(n // parts, n % parts * unit.nanos)
 
 proof unixComesBack(n: int, unit: Duration):
-    t = ofUnix(n, unit)
+    t = fromUnix(n, unit)
     assert t.total() == n * unit.nanos
 
 proof unixKeeps(t: Time, unit: Duration):
-    u = ofUnix(unix(t, unit), unit)
+    u = fromUnix(t.toUnix(unit), unit)
     parts = giga // unit.nanos
     assert parts * unit.nanos == giga
     bits.divided(t.total(), unit.nanos, t.seconds * parts + t.nanos // unit.nanos, 0)
-    assert unix(t, unit) * unit.nanos == t.total()
+    assert t.toUnix(unit) * unit.nanos == t.total()
     decomposed(t)
     assert u.total() == t.total()
     sameTotal(t, u)
-
-pub impl floor(t: Time, unit: Duration) -> Time:
-    return Time(t.seconds, t.nanos - t.nanos % unit.nanos)
-
-pub impl isTime(t: Time) -> bool:
-    return firstSecond <= t.seconds and t.seconds <= lastSecond and 0 <= t.nanos and t.nanos < 1000000000
 
 pub impl now() -> Time:
     n = syscall.now()
@@ -223,4 +228,4 @@ pub impl ticks() -> Duration:
     return Duration(syscall.ticks())
 
 pub impl sleep(d: Duration) -> Result[Void, errors.Problem]:
-    return errors.done(syscall.sleep(d.nanos if d.nanos > 0 else 0))
+    return errors.toVoid(syscall.sleep(d.nanos if d.nanos > 0 else 0))

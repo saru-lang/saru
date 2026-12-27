@@ -2,7 +2,7 @@ use std::crypto::sha3
 use std::internal::modular
 use std::math::bits
 
-pub impl Key:
+pub impl PrivateKey:
     kind: Kind
     seed: bytes
     publicBytes: bytes
@@ -10,7 +10,7 @@ pub impl Key:
     matrix: List[u16]
     secretBytes: bytes
 
-    represents Key(self.kind, self.seed)
+    represents PrivateKey(self.kind, self.seed)
     invariant len(self.seed) == 64
     invariant self.publicBytes == publicOf(self.kind, self.seed[:32])
     invariant len(self.secretHat) == 256 * count(self.kind)
@@ -30,13 +30,13 @@ pub impl Key:
     )
     invariant self.secretBytes == secretOf(self.kind, self.seed[:32])
 
-    pub impl public(self) -> bytes:
+    pub impl publicKey(self) -> bytes:
         proof:
             assert self.publicBytes == publicOf(self.kind, self.seed[:32])
         return self.publicBytes.clone()
 
-    pub impl shared(self, sent: bytes) -> Option[bytes]:
-        if len(sent) != sentWidth(self.kind):
+    pub impl decapsulate(self, sent: bytes) -> Option[bytes]:
+        if len(sent) != self.kind.ciphertextSize():
             return None
         k = self.kind
         proof:
@@ -58,10 +58,10 @@ pub impl Key:
                 match k:
                     case Kem768:
                         assert count(k) == 3 and wide(k) == 10 and narrow(k) == 4
-                        assert sentWidth(k) == 1088
+                        assert k.ciphertextSize() == 1088
                     case Kem1024:
                         assert count(k) == 4 and wide(k) == 11 and narrow(k) == 5
-                        assert sentWidth(k) == 1568
+                        assert k.ciphertextSize() == 1568
         mut other = self.seed[32:].clone()
         other.append(sent)
         reject = sha3.shake256(other, 32)
@@ -77,7 +77,7 @@ pub impl Key:
         take secretHat: List[u16],
         take matrix: List[u16],
         take secretBytes: bytes
-    ) -> Key:
+    ) -> PrivateKey:
         require len(s) == 64 and publicBytes == publicOf(k, s[:32])
         require len(secretHat) == 256 * count(k)
         require all(
@@ -93,8 +93,8 @@ pub impl Key:
             for idx in range(256 * count(k) * count(k))
         )
         require secretBytes == secretOf(k, s[:32])
-        ensure result == Key(k, s)
-        return Key(k, s, publicBytes, secretHat, matrix, secretBytes)
+        ensure result == PrivateKey(k, s)
+        return PrivateKey(k, s, publicBytes, secretHat, matrix, secretBytes)
 
 lemma countMax(k: Kind):
     ensure 1 <= count(k) and count(k) <= 4
@@ -106,7 +106,7 @@ lemma countMax(k: Kind):
 
 lemma publicOfLen(k: Kind, seed: bytes):
     require len(seed) == 32
-    ensure len(publicOf(k, seed)) == publicWidth(k)
+    ensure len(publicOf(k, seed)) == k.publicSize()
     publicOfDef(k, seed)
     writtenLen(publicAt(k, seed, 0), 12)
     writtenLen(publicAt(k, seed, 1), 12)
@@ -117,10 +117,10 @@ lemma publicOfLen(k: Kind, seed: bytes):
     if k is Kem1024:
         writtenLen(publicAt(k, seed, 3), 12)
         publicAtLen(k, seed, 3)
-        assert publicWidth(k) == 384 * count(k) + 32
+        assert k.publicSize() == 384 * count(k) + 32
     else:
         assert count(k) == 3
-        assert publicWidth(k) == 384 * count(k) + 32
+        assert k.publicSize() == 384 * count(k) + 32
 
 lemma publicOfDef(k: Kind, seed: bytes):
     require len(seed) == 32
@@ -179,7 +179,7 @@ lemma secretOfDef(k: Kind, seed: bytes):
     pass
 
 fn openedFast(k: Kind, secret: bytes, sent: bytes) -> bytes:
-    require len(secret) == 384 * count(k) and len(sent) == sentWidth(k)
+    require len(secret) == 384 * count(k) and len(sent) == k.ciphertextSize()
     ensure result == opened(k, secret, sent)
     ensure len(result) == 32
     proof:
@@ -274,7 +274,7 @@ fn zeros() -> List[u16]:
     return out
 
 lemma withKeyDef(k: Kind, secret: bytes, sent: bytes, n: int):
-    require 1 <= n and n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
+    require 1 <= n and n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == k.ciphertextSize()
     ensure withKey(k, secret, sent, n)
         == plus(
             withKey(k, secret, sent, n - 1),
@@ -306,7 +306,7 @@ lemma twoTwelve():
     assert bits.two(6) == 64
 
 fn encryptedFast(k: Kind, public: bytes, m: bytes, chance: bytes, matrix: List[u16]) -> bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
+    require len(public) == k.publicSize() and len(chance) == 32 and len(m) == 32
     require len(matrix) == 256 * count(k) * count(k)
     require all(
         matrix[idx]
@@ -316,7 +316,7 @@ fn encryptedFast(k: Kind, public: bytes, m: bytes, chance: bytes, matrix: List[u
         for idx in range(256 * count(k) * count(k))
     )
     ensure result == encrypted(k, public, m, chance)
-    ensure len(result) == sentWidth(k)
+    ensure len(result) == k.ciphertextSize()
     proof:
         countMax(k)
         widthMax(k)
@@ -410,7 +410,7 @@ fn buildSecret(k: Kind, sigma: bytes) -> List[u16]:
 fn firstFast(
     k: Kind, public: bytes, chance: bytes, i: int, matrix: List[u16], hats: List[u16]
 ) -> bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and 0 <= i and i < count(k)
+    require len(public) == k.publicSize() and len(chance) == 32 and 0 <= i and i < count(k)
     require len(matrix) == 256 * count(k) * count(k) and len(hats) == 256 * count(k)
     require all(
         matrix[idx]
@@ -613,7 +613,7 @@ lemma downColumnDef(public: bytes, k: Kind, chance: bytes, i: int, n: int):
     pass
 
 fn secondFast(k: Kind, public: bytes, m: bytes, chance: bytes, hats: List[u16]) -> bytes:
-    require len(public) == publicWidth(k) and len(chance) == 32 and len(m) == 32
+    require len(public) == k.publicSize() and len(chance) == 32 and len(m) == 32
     require len(hats) == 256 * count(k)
     require all(
         hats[idx] == turned(small(chance, idx // 256))[idx % 256] for idx in range(256 * count(k))
@@ -805,44 +805,6 @@ impl halves(k: Kind, seed: bytes) -> bytes:
         assert part == seed + [count(k)]
     return sha3.sum512(part)
 
-pub impl publicWidth(k: Kind) -> int
-pub impl sentWidth(k: Kind) -> int
-
-pub impl key(k: Kind, seed: bytes) -> Key:
-    proof:
-        countMax(k)
-    h = halves(k, seed[:32])
-    rho = h[:32]
-    sigma = h[32:]
-    matrix = buildMatrix(k, rho)
-    secretHat = buildSecret(k, sigma)
-    publicBytes = publicBytesFast(k, seed[:32], matrix, secretHat, sigma)
-    secretBytes = secretBytesFast(k, seed[:32], secretHat)
-    s2 = seed.clone()
-    proof:
-        assert sigma == halves(k, seed[:32])[32:]
-        assert rho == halves(k, seed[:32])[:32]
-        assert len(publicBytes) == publicWidth(k)
-        assert all(
-            secretHat[idx] == secretAt(k, seed[:32], idx // 256)[idx % 256]
-            for idx in range(256 * count(k))
-        ):
-            assert idx < len(secretHat)
-            secretAtDef(k, seed[:32], idx // 256)
-            assert secretAt(k, seed[:32], idx // 256)
-                == turned(small(halves(k, seed[:32])[32:], idx // 256))
-        assert all(
-            matrix[idx]
-                == even(
-                    halves(k, seed[:32])[:32], idx // (256 * count(k)), (idx // 256) % count(k)
-                )[idx % 256]
-            for idx in range(256 * count(k) * count(k))
-        ):
-            assert idx < len(matrix)
-        assert secretBytes == secretOf(k, seed[:32])
-        assert s2 == seed
-    return Key.made(k, s2, publicBytes, secretHat, matrix, secretBytes)
-
 fn buildMatrix(k: Kind, rho: bytes) -> List[u16]:
     require len(rho) == 32
     ensure len(result) == 256 * count(k) * count(k)
@@ -929,7 +891,7 @@ fn publicBytesFast(
     h = halves(k, seed)
     rho = h[:32]
     mut out: bytes = []
-    out.reserve(publicWidth(k))
+    out.reserve(k.publicSize())
     if k is Kem768:
         b0 = writtenFast(publicAtFast(k, seed, 0, matrix, secretHat, sigma), 12)
         b1 = writtenFast(publicAtFast(k, seed, 1, matrix, secretHat, sigma), 12)
@@ -1139,87 +1101,22 @@ lemma secretAtDef(k: Kind, seed: bytes, i: int):
     ensure secretAt(k, seed, i) == turned(small(halves(k, seed)[32:], i))
     pass
 
-pub impl send(k: Kind, public: bytes, chance: bytes) -> Option[Sent]:
-    if len(public) != publicWidth(k):
-        return None
-    proof:
-        countMax(k)
-    c = count(k)
-    mut pair = 0
-    while pair < 128 * c:
-        invariant 0 <= pair and pair <= 128 * c
-        invariant all(number(public, 12, j) < prime for j in range(2 * pair))
-        decreases 128 * c - pair
-        q = 3 * pair
-        proof:
-            countMax(k)
-            assert 0 <= pair and pair < 128 * c
-            assert 12 * (2 * pair) + 12 <= 8 * len(public)
-            assert q == 3 * ((2 * pair) // 2) + (2 * pair) % 2
-            assert q + 1 == 3 * ((2 * pair + 1) // 2) + (2 * pair + 1) % 2
-            assert 0 == 4 * ((2 * pair) % 2)
-            assert 4 == 4 * ((2 * pair + 1) % 2)
-            chunk12Lemma(public, 2 * pair, q, 0)
-            chunk12Lemma(public, 2 * pair + 1, q + 1, 4)
-        little0 = public[q] + 256 * public[q + 1]
-        x0 = little0 & 4095
-        little1 = public[q + 1] + 256 * public[q + 2]
-        x1 = (little1 >> 4) & 4095
-        proof:
-            assert x0 == number(public, 12, 2 * pair)
-            assert x1 == number(public, 12, 2 * pair + 1)
-        if x0 >= p:
-            proof:
-                assert not all(number(public, 12, j) < prime for j in range(256 * count(k))):
-                    assert 2 * pair < 256 * count(k)
-            return None
-        proof:
-            assert all(number(public, 12, j) < prime for j in range(2 * pair + 1)):
-                if j < 2 * pair:
-                    assert number(public, 12, j) < prime
-                else:
-                    assert j == 2 * pair
-        if x1 >= p:
-            proof:
-                assert not all(number(public, 12, j) < prime for j in range(256 * count(k))):
-                    assert 2 * pair + 1 < 256 * count(k)
-            return None
-        proof:
-            assert all(number(public, 12, j) < prime for j in range(2 * pair + 2)):
-                if j < 2 * pair + 1:
-                    assert number(public, 12, j) < prime
-                else:
-                    assert j == 2 * pair + 1
-        pair += 1
-    rho = public[384 * c:]
-    proof:
-        assert len(rho) == 32
-    matrix = buildMatrix(k, rho)
-    mut part = chance.clone()
-    part.append(sha3.sum256(public))
-    both = sha3.sum512(part)
-    proof:
-        assert both == sha3.sum512(chance + sha3.sum256(public))
-        assert len(both) == 64
-    sent = encryptedFast(k, public, chance, both[32:], matrix)
-    return Some(Sent(both[:32].clone(), sent))
-
 proof shape(k: Kind, seed: bytes, public: bytes, chance: bytes):
     publicOfLen(k, seed[:32])
-    assert Key(k, seed).public() == publicOf(k, seed[:32])
-    if len(public) == publicWidth(k)
+    assert PrivateKey(k, seed).publicKey() == publicOf(k, seed[:32])
+    if len(public) == k.publicSize()
             and all(number(public, 12, i) < prime for i in range(256 * count(k))):
         both = sha3.sum512(chance + sha3.sum256(public))
         assert len(both) == 64
         secondLen(k, public, chance, both[32:])
-        assert send(k, public, chance)
-            == Some(Sent(both[:32], encrypted(k, public, chance, both[32:])))
+        assert k.encapsulate(public, chance)
+            == Some(Encapsulated(both[:32], encrypted(k, public, chance, both[32:])))
     else:
-        assert send(k, public, chance) is None
+        assert k.encapsulate(public, chance) is None
 
 lemma secondLen(k: Kind, public: bytes, m: bytes, chance: bytes):
-    require len(public) == publicWidth(k) and len(m) == 32 and len(chance) == 32
-    ensure len(encrypted(k, public, m, chance)) == sentWidth(k)
+    require len(public) == k.publicSize() and len(m) == 32 and len(chance) == 32
+    ensure len(encrypted(k, public, m, chance)) == k.ciphertextSize()
     countMax(k)
     second = plus(
         plus(back(withSecret(public, chance, count(k))), small(chance, 2 * count(k))),
@@ -1258,3 +1155,108 @@ lemma firstPartLen(public: bytes, k: Kind, chance: bytes, i: int):
     assert len(f) == 256
     writtenLen(f, w)
     assert firstPart(public, k, chance, i) == written(f, w)
+
+impl Kind:
+    pub impl publicSize(self) -> int
+
+    pub impl ciphertextSize(self) -> int
+
+    pub impl privateKey(self, seed: bytes) -> PrivateKey:
+        proof:
+            countMax(self)
+        h = halves(self, seed[:32])
+        rho = h[:32]
+        sigma = h[32:]
+        matrix = buildMatrix(self, rho)
+        secretHat = buildSecret(self, sigma)
+        publicBytes = publicBytesFast(self, seed[:32], matrix, secretHat, sigma)
+        secretBytes = secretBytesFast(self, seed[:32], secretHat)
+        s2 = seed.clone()
+        proof:
+            assert sigma == halves(self, seed[:32])[32:]
+            assert rho == halves(self, seed[:32])[:32]
+            assert len(publicBytes) == self.publicSize()
+            assert all(
+                secretHat[idx] == secretAt(self, seed[:32], idx // 256)[idx % 256]
+                for idx in range(256 * count(self))
+            ):
+                assert idx < len(secretHat)
+                secretAtDef(self, seed[:32], idx // 256)
+                assert secretAt(self, seed[:32], idx // 256)
+                    == turned(small(halves(self, seed[:32])[32:], idx // 256))
+            assert all(
+                matrix[idx]
+                    == even(
+                        halves(self, seed[:32])[:32], idx // (256 * count(self)), (idx // 256) % count(self)
+                    )[idx % 256]
+                for idx in range(256 * count(self) * count(self))
+            ):
+                assert idx < len(matrix)
+            assert secretBytes == secretOf(self, seed[:32])
+            assert s2 == seed
+        return PrivateKey.made(self, s2, publicBytes, secretHat, matrix, secretBytes)
+
+    pub impl encapsulate(self, public: bytes, chance: bytes) -> Option[Encapsulated]:
+        if len(public) != self.publicSize():
+            return None
+        proof:
+            countMax(self)
+        c = count(self)
+        mut pair = 0
+        while pair < 128 * c:
+            invariant 0 <= pair and pair <= 128 * c
+            invariant all(number(public, 12, j) < prime for j in range(2 * pair))
+            decreases 128 * c - pair
+            q = 3 * pair
+            proof:
+                countMax(self)
+                assert 0 <= pair and pair < 128 * c
+                assert 12 * (2 * pair) + 12 <= 8 * len(public)
+                assert q == 3 * ((2 * pair) // 2) + (2 * pair) % 2
+                assert q + 1 == 3 * ((2 * pair + 1) // 2) + (2 * pair + 1) % 2
+                assert 0 == 4 * ((2 * pair) % 2)
+                assert 4 == 4 * ((2 * pair + 1) % 2)
+                chunk12Lemma(public, 2 * pair, q, 0)
+                chunk12Lemma(public, 2 * pair + 1, q + 1, 4)
+            little0 = public[q] + 256 * public[q + 1]
+            x0 = little0 & 4095
+            little1 = public[q + 1] + 256 * public[q + 2]
+            x1 = (little1 >> 4) & 4095
+            proof:
+                assert x0 == number(public, 12, 2 * pair)
+                assert x1 == number(public, 12, 2 * pair + 1)
+            if x0 >= p:
+                proof:
+                    assert not all(number(public, 12, j) < prime for j in range(256 * count(self))):
+                        assert 2 * pair < 256 * count(self)
+                return None
+            proof:
+                assert all(number(public, 12, j) < prime for j in range(2 * pair + 1)):
+                    if j < 2 * pair:
+                        assert number(public, 12, j) < prime
+                    else:
+                        assert j == 2 * pair
+            if x1 >= p:
+                proof:
+                    assert not all(number(public, 12, j) < prime for j in range(256 * count(self))):
+                        assert 2 * pair + 1 < 256 * count(self)
+                return None
+            proof:
+                assert all(number(public, 12, j) < prime for j in range(2 * pair + 2)):
+                    if j < 2 * pair + 1:
+                        assert number(public, 12, j) < prime
+                    else:
+                        assert j == 2 * pair + 1
+            pair += 1
+        rho = public[384 * c:]
+        proof:
+            assert len(rho) == 32
+        matrix = buildMatrix(self, rho)
+        mut part = chance.clone()
+        part.append(sha3.sum256(public))
+        both = sha3.sum512(part)
+        proof:
+            assert both == sha3.sum512(chance + sha3.sum256(public))
+            assert len(both) == 64
+        sent = encryptedFast(self, public, chance, both[32:], matrix)
+        return Some(Encapsulated(both[:32].clone(), sent))

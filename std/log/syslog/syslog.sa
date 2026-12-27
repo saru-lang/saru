@@ -25,10 +25,10 @@ pub impl Writer:
     pub impl write(mut self, s: Severity, text: string) -> Result[Void, errors.Problem]:
         mut out: bytes = []
         if self.goal is Here:
-            out = local(self.facility, s, self.tag, self.id, text)
+            out = formatLocal(self.facility, s, self.tag, self.id, text)
         else:
             at = current()
-            out = remote(self.facility, s, at, self.host, self.tag, self.id, text)
+            out = formatRemote(self.facility, s, at, self.host, self.tag, self.id, text)
         if self.goal is Connection:
             out.push('\n')
         if self.line is not Lost:
@@ -55,7 +55,7 @@ pub impl Writer:
     fn started(f: Facility, tag: string, take goal: Goal) -> Result[Writer, errors.Problem]:
         require isTag(tag)
         ensure result is Err or result.value == Writer(f, tag)
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure isReach(goal, acts, result is Err)
         line = try reach(goal)
         mut host: bytes = "-"
@@ -115,7 +115,7 @@ lemma sendsNone(acts: List[outside.Act]):
 fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
     ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and (l is Lost or acts != [])
     ensure result is Err or l is not Lost
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     match l:
         case Lost:
             return Err(errors.Closed)
@@ -132,14 +132,14 @@ fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
             return done
 
 fn reach(goal: Goal) -> Result[Line, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure isReach(goal, acts, result is Err) and (result is Err or result.value is not Lost)
     match goal:
         case Here:
             paths: List[bytes] = ["/dev/log", "/var/run/syslog", "/var/run/log"]
-            mut last = errors.problem(2)
+            mut last = errors.fromNumber(2)
             for path in paths:
-                invariant errors.possible(last) and all(a is outside.Other for a in acts)
+                invariant last.isPossible() and all(a is outside.Other for a in acts)
                 match net.dialUnixPacket(path):
                     case Ok(c):
                         return Ok(Datagrams(c))
@@ -152,8 +152,8 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
             return Ok(Stream(try net.dial(address)))
 
 fn current() -> time.Moment:
-    ensure time.isMoment(result)
-    return time.moment(time.floor(time.now(), time.millisecond), time.zero)
+    ensure result.isValid()
+    return time.now().floor(time.millisecond).toMoment(time.zero)
 
 pub impl open(f: Facility, tag: string) -> Result[Writer, errors.Problem]:
     return Writer.started(f, tag, Here)
@@ -172,8 +172,6 @@ fn addPlain(mut out: bytes, text: bytes):
         out.push(' ' if c < 32 or c == 127 else c)
     assert text[:len(text)] == text
 
-pub impl priority(f: Facility, s: Severity) -> int
-
 pub impl isTag(s: bytes) -> bool:
     for i, x in s:
         invariant all(isSign(c) for c in s[:i])
@@ -182,9 +180,9 @@ pub impl isTag(s: bytes) -> bool:
     assert s[:len(s)] == s
     return 0 < len(s) <= 48
 
-pub impl local(f: Facility, s: Severity, tag: string, id: int, text: string) -> bytes:
+pub impl formatLocal(f: Facility, s: Severity, tag: string, id: int, text: string) -> bytes:
     mut out: bytes = "<"
-    strconv.appendInt(mut out, priority(f, s))
+    strconv.appendInt(mut out, f.priority(s))
     out.push('>')
     out.append(tag)
     out.push('[')
@@ -193,9 +191,9 @@ pub impl local(f: Facility, s: Severity, tag: string, id: int, text: string) -> 
     addPlain(mut out, text)
     return out
 
-pub impl remote(f: Facility, s: Severity, at: time.Moment, host: bytes, tag: string, id: int, text: string) -> bytes:
+pub impl formatRemote(f: Facility, s: Severity, at: time.Moment, host: bytes, tag: string, id: int, text: string) -> bytes:
     mut out: bytes = "<"
-    strconv.appendInt(mut out, priority(f, s))
+    strconv.appendInt(mut out, f.priority(s))
     out.append(">1 ")
     whole = time.Moment(at.date, at.hour, at.minute, at.second, at.nanos - at.nanos % 1000, at.offset)
     out.append(whole.format(time.rfc3339))
@@ -208,3 +206,6 @@ pub impl remote(f: Facility, s: Severity, at: time.Moment, host: bytes, tag: str
     out.append(" - - ")
     addPlain(mut out, text)
     return out
+
+impl Facility:
+    pub impl priority(self, s: Severity) -> int

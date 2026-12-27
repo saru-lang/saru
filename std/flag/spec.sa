@@ -8,7 +8,9 @@ use std::text::tabwriter
 use std::time
 
 # A switch needs no value: "-quiet" means "-quiet=true".
-type Flag(name: bytes, value: bytes, switch: bool, about: string)
+type Flag(name: bytes, value: bytes, isSwitch: bool, about: string):
+    fn line(self) -> List[string]:
+        return ["  -" + plain(self.name) + ("" if self.isSwitch else " VALUE"), self.about + ("" if self.value == "" or self.isSwitch else " (" + plain(self.value) + ")")]
 
 # The values are in the order of the flags, and those that were not given are as
 # they were declared. rest is what follows the options.
@@ -41,7 +43,7 @@ pub fn parsed(flags: List[Flag], values: List[bytes], args: List[bytes], i: int)
     at = place(flags, name, 0).value
     if part is Some:
         return parsed(flags, set(values, at, part.value.after), args, i + 1)
-    if flags[at].switch:
+    if flags[at].isSwitch:
         return parsed(flags, set(values, at, "true"), args, i + 1)
     if i + 1 >= len(args):
         return Err(NoValue(name))
@@ -49,9 +51,6 @@ pub fn parsed(flags: List[Flag], values: List[bytes], args: List[bytes], i: int)
 
 fn parse(flags: List[Flag], args: List[bytes]) -> Result[Options, Problem]:
     return parsed(flags, [f.value for f in flags], args, 0)
-
-fn line(f: Flag) -> List[string]:
-    return ["  -" + plain(f.name) + ("" if f.switch else " VALUE"), f.about + ("" if f.value == "" or f.switch else " (" + plain(f.value) + ")")]
 
 # Names and values as they are where they are text, and else in quotes.
 fn plain(b: bytes) -> string:
@@ -61,57 +60,57 @@ fn plain(b: bytes) -> string:
 
 # What to print for somebody who asks for help.
 fn usage(flags: List[Flag]) -> string:
-    return tabwriter.write([line(f) for f in flags], 2)
+    return tabwriter.format([f.line() for f in flags], 2)
 
 # Options as values of a type
 
 # What an option has for a value.
-pub type Setting(text: bytes, switch: bool):
-    fn ofInt(n: int) -> Setting:
+pub type Setting(text: bytes, isSwitch: bool):
+    fn fromInt(n: int) -> Setting:
         return Setting(strconv.formatInt(n, 10), false)
 
-    fn asInt(self) -> Option[int]:
+    fn toInt(self) -> Option[int]:
         n = strconv.parseInt(self.text, 10)
         return Some(n.value) if n is Ok else None
 
-    fn ofBool(b: bool) -> Setting:
+    fn fromBool(b: bool) -> Setting:
         return Setting("true" if b else "false", true)
 
-    fn asBool(self) -> Option[bool]:
+    fn toBool(self) -> Option[bool]:
         return Some(self.text == "true") if self.text == "true" or self.text == "false" else None
 
-    fn ofFloat(x: f64) -> Setting:
+    fn fromFloat(x: f64) -> Setting:
         return Setting(strconv.formatFloat(x), false)
 
-    fn asFloat(self) -> Option[f64]:
+    fn toFloat(self) -> Option[f64]:
         x = strconv.parseFloat(self.text)
         return Some(x.value) if x is Ok else None
 
     fn hasFloat(x: f64) -> bool:
-        return Setting.ofFloat(x).asFloat() == Some(x)
+        return Setting.fromFloat(x).toFloat() == Some(x)
 
-    fn ofBytes(s: bytes) -> Setting:
+    fn fromBytes(s: bytes) -> Setting:
         return Setting(s, false)
 
-    fn asBytes(self) -> Option[bytes]:
+    fn toBytes(self) -> Option[bytes]:
         return Some(self.text)
 
     # A time is a text such as "2026-12-23T19:04:05Z", and a length of time one such as "1m30s".
 
-    fn ofTime(t: time.Time) -> Setting:
+    fn fromTime(t: time.Time) -> Setting:
         return Setting(t.text(), false)
 
-    fn asTime(self) -> Option[time.Time]:
+    fn toTime(self) -> Option[time.Time]:
         return time.parseTime(self.text)
 
-    fn ofDuration(d: time.Duration) -> Setting:
+    fn fromDuration(d: time.Duration) -> Setting:
         return Setting(d.text(), false)
 
-    fn asDuration(self) -> Option[time.Duration]:
+    fn toDuration(self) -> Option[time.Duration]:
         return time.parseDuration(self.text)
 
     # A choice whose cases have no fields is the name of the case.
-    fn ofCase(name: bytes) -> Setting:
+    fn fromCase(name: bytes) -> Setting:
         return Setting(name, false)
 
     fn caseName(self) -> Option[bytes]:
@@ -119,7 +118,7 @@ pub type Setting(text: bytes, switch: bool):
 
 # The options of a program. One without a setting has no usual value.
 pub type Settings(names: List[bytes], parts: List[Option[Setting]]):
-    fn ofRecord(names: List[bytes], parts: List[Option[Setting]]) -> Settings:
+    fn fromRecord(names: List[bytes], parts: List[Option[Setting]]) -> Settings:
         require len(parts) == len(names)
         return Settings(names, parts)
 
@@ -137,43 +136,43 @@ fn settingOf(names: List[bytes], parts: List[Option[Setting]], name: bytes, i: i
         return None
     return parts[i] if names[i] == name else settingOf(names, parts, name, i + 1)
 
-pub law intIsBack(n: int) for Setting.ofInt:
-    require encoding.inWord(n)
-    ensure Setting.ofInt(n).asInt() == Some(n)
+pub law intIsBack(n: int) for Setting.fromInt:
+    require encoding.isInWord(n)
+    ensure Setting.fromInt(n).toInt() == Some(n)
 
-pub law timeIsBack(t: time.Time) for Setting.ofTime:
-    require time.isTime(t)
-    ensure Setting.ofTime(t).asTime() == Some(t)
+pub law timeIsBack(t: time.Time) for Setting.fromTime:
+    require t.isValid()
+    ensure Setting.fromTime(t).toTime() == Some(t)
 
-pub law durationIsBack(d: time.Duration) for Setting.ofDuration:
+pub law durationIsBack(d: time.Duration) for Setting.fromDuration:
     require time.isDuration(d)
-    ensure Setting.ofDuration(d).asDuration() == Some(d)
+    ensure Setting.fromDuration(d).toDuration() == Some(d)
 
-pub law partsAreBack(names: List[bytes], parts: List[Option[Setting]]) for Settings.ofRecord:
+pub law partsAreBack(names: List[bytes], parts: List[Option[Setting]]) for Settings.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Settings.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(Settings.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
 # For a type with "implements flag.Coded" the compiler writes all of this, and proves
 # the law. Each field is the option with its name, and one that is a bool is a switch.
 pub interface Coded by Settings:
     fn toFlags(self) -> Settings
-    fn ofFlags(v: Settings) -> Result[Self, encoding.Mismatch]
-    ghost fn keepsFlags(self) -> bool
+    fn fromFlags(v: Settings) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInFlags(self) -> bool
 
     law flagsComeBack(self):
-        require self.keepsFlags()
-        ensure Self.ofFlags(self.toFlags()) == Ok(self)
+        require self.isKeptInFlags()
+        ensure Self.fromFlags(self.toFlags()) == Ok(self)
 
 # The same for a type that a single option can hold, such as a choice whose cases
 # have no fields. A type of a field needs it.
 pub interface Word by Setting:
     fn toWord(self) -> Setting
-    fn ofWord(v: Setting) -> Result[Self, encoding.Mismatch]
-    ghost fn keepsWord(self) -> bool
+    fn fromWord(v: Setting) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInWord(self) -> bool
 
     law wordComesBack(self):
-        require self.keepsWord()
-        ensure Self.ofWord(self.toWord()) == Ok(self)
+        require self.isKeptInWord()
+        ensure Self.fromWord(self.toWord()) == Ok(self)
 
 # The first n settings as flags. about has a line of help for each, if it is as long.
 fn flagsOf(s: Settings, about: List[string], n: int) -> List[Flag]:
@@ -182,7 +181,7 @@ fn flagsOf(s: Settings, about: List[string], n: int) -> List[Flag]:
         return []
     help = about[n - 1] if n <= len(about) else ""
     match s.parts[n - 1]:
-        case Some(x): return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], x.text, x.switch, help)]
+        case Some(x): return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], x.text, x.isSwitch, help)]
         case None: return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], "", false, help)]
 
 # The first n settings with what an answer of parse has for them. An empty value for
@@ -192,36 +191,36 @@ fn given(parts: List[Option[Setting]], values: List[bytes], n: int) -> List[Opti
     if n <= 0 or n > len(parts) or n > len(values):
         return []
     match parts[n - 1]:
-        case Some(x): return given(parts, values, n - 1) + [Some(Setting(values[n - 1], x.switch))]
+        case Some(x): return given(parts, values, n - 1) + [Some(Setting(values[n - 1], x.isSwitch))]
         case None: return given(parts, values, n - 1) + [None if values[n - 1] == "" else Some(Setting(values[n - 1], false))]
 
 # rest is what follows the options.
-pub type Typed[T](value: T, rest: List[bytes])
-pub type Misused = Unheard(name: bytes) | Unset(name: bytes) | Unfit(what: encoding.Mismatch)
+pub type Parsed[T](value: T, rest: List[bytes])
+pub type UsageError = NoSuchOption(name: bytes) | NotGiven(name: bytes) | Unfit(what: encoding.Mismatch):
+    # For people, such as "-port is not a whole number".
+    fn text(self) -> string:
+        match self:
+            case NoSuchOption(name): return f"there is no option -{plain(name)}"
+            case NotGiven(name): return f"-{plain(name)} needs a value"
+            case Unfit(what): return f"-{what.text()}"
 
 # The options as a value of a type. usual has what those are that are not given.
-fn typed[T: Coded](usual: T, args: List[bytes]) -> Result[Typed[T], Misused]:
+fn parseAs[T: Coded](usual: T, args: List[bytes]) -> Result[Parsed[T], UsageError]:
     s = usual.toFlags()
     match parse(flagsOf(s, [], len(s.names)), args):
         case Err(why):
             match why:
-                case Unknown(name): return Err(Unheard(name))
-                case NoValue(name): return Err(Unset(name))
+                case Unknown(name): return Err(NoSuchOption(name))
+                case NoValue(name): return Err(NotGiven(name))
         case Ok(o):
-            x = try T.ofFlags(Settings(s.names, given(s.parts, o.values, len(s.parts)))) else what: Err(Unfit(what))
-            return Ok(Typed(x, o.rest))
+            x = try T.fromFlags(Settings(s.names, given(s.parts, o.values, len(s.parts)))) else what: Err(Unfit(what))
+            return Ok(Parsed(x, o.rest))
 
 pub law usualIsTyped[T: Coded](usual: T):
-    require usual.keepsFlags() and len(usual.toFlags().names) == len(usual.toFlags().parts)
-    ensure typed(usual, []) == Ok(Typed(usual, []))
+    require usual.isKeptInFlags() and len(usual.toFlags().names) == len(usual.toFlags().parts)
+    ensure parseAs(usual, []) == Ok(Parsed(usual, []))
 
 # What to print for somebody who asks for help. about has a line for each field.
 fn help[T: Coded](usual: T, about: List[string]) -> string:
     return usage(flagsOf(usual.toFlags(), about, len(usual.toFlags().names)))
 
-# For people, such as "-port is not a whole number".
-fn text(p: Misused) -> string:
-    match p:
-        case Unheard(name): return f"there is no option -{plain(name)}"
-        case Unset(name): return f"-{plain(name)} needs a value"
-        case Unfit(what): return f"-{encoding.text(what)}"

@@ -23,7 +23,7 @@ use std::outside
 
 # Gives few bytes at a time, as a slow connection does.
 type Drops(data: bytes, at: int, most: int) implements io.Reader:
-    fn gave(self, was: Drops, did: List[outside.Act], got: bytes) -> bool:
+    fn hasGiven(self, was: Drops, did: List[outside.Act], got: bytes) -> bool:
         return self.with(at = was.at) == was and did == [] and self.at == was.at + len(got)
             and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
 

@@ -59,7 +59,7 @@ fn whole(x: f64) -> int:
 fn tell(mut out: bytes, e: window.Event, first: int):
     if e.window != first:
         out.append("other ")
-    match e.what:
+    match e.action:
         case Closing:
             say(mut out, "closing", 0, 0)
         case Resized(width, height):
@@ -98,7 +98,7 @@ impl main(n: int) -> bytes:
     r = other.wait()
     if r != 2:
         say(mut out, "a coroutine has windows", r, 0)
-    match window.begin():
+    match window.openScreen():
         case Err(why):
             if why is NoScreen:
                 out.append("no screen")
@@ -108,7 +108,7 @@ impl main(n: int) -> bytes:
             w = screen.open("One", 300, 200)
             again = screen.open("Two", 100, 100)
             id = w.id()
-            w.rename("Another")
+            w.setTitle("Another")
             w.show(image.Image.new(30, 20, color.Color(1, 2, 3, 255)))
             o = objc.send(app(), "windowWithWindowNumber:\0", id, 0, 0, 0)
             say(mut out, objc.read(objc.send(o, "title\0", 0, 0, 0, 0)), w.width(), w.height())
@@ -125,19 +125,19 @@ impl main(n: int) -> bytes:
                 e = screen.next(100 * time.millisecond)
                 if e is None:
                     break
-                tell(mut out, e.value, again.id() if e.value.what is KeyDown or e.value.what is KeyUp or e.value.what is Typed else id)
+                tell(mut out, e.value, again.id() if e.value.action is KeyDown or e.value.action is KeyUp or e.value.action is Typed else id)
             _ = objc.sendFloats(o, "setContentSize:\0", 0, 0, 0, 400.0, 250.0, 0.0, 0.0)
             _ = objc.send(objc.send(o, "standardWindowButton:\0", 0, 0, 0, 0), "performClick:\0", 0, 0, 0, 0)
             for _ in range(200):
                 e = screen.next(100 * time.millisecond)
                 if e is None:
                     break
-                if not (e.value.what is Moved):
+                if not (e.value.action is Moved):
                     tell(mut out, e.value, id)
     return out
 
 fn begins() -> int:
-    match window.begin():
+    match window.openScreen():
         case Ok(_):
             return 1
         case Err(why):

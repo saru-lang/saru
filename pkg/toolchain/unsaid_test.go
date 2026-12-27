@@ -240,7 +240,7 @@ law same(c: int):
 `, `
 use std::math::rand
 impl odd(c: int) -> int:
-    mut r = rand.Rand.unknown()
+    mut r = rand.Rand.random()
     x = r.below(5)
     return x
 proof same(c: int):
@@ -253,7 +253,7 @@ fn odd(c: int) -> int:
 `, `
 use std::math::rand
 impl odd(c: int) -> int:
-    mut r = rand.Rand.unknown()
+    mut r = rand.Rand.random()
     x = r.below(5)
     return x
 `, ""},

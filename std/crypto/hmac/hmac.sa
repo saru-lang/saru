@@ -7,30 +7,30 @@ pub impl Hmac[H: hash.Hash]:
     outer: H
     current: H
 
-    represents Hmac(self.kind, self.key, self.current.seen()[self.kind.block():])
-    invariant len(self.current.seen()) >= self.kind.block()
+    represents Hmac(self.kind, self.key, self.current.seen()[self.kind.blockSize():])
+    invariant len(self.current.seen()) >= self.kind.blockSize()
     invariant self.inner.seen() == filled(self.kind, self.key, 0x36)
     invariant self.outer.seen() == filled(self.kind, self.key, 0x5c)
     invariant self.current.seen()
-        == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.block():]
+        == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.blockSize():]
 
     pub impl add(mut self, data: bytes):
         self.current.add(data)
         proof:
             self.kind.shape(data)
             filledFacts(self.kind, self.key, 0x36)
-            assert len(filled(self.kind, self.key, 0x36)) == self.kind.block()
-            assert filled(self.kind, self.key, 0x36)[self.kind.block():] == ""
+            assert len(filled(self.kind, self.key, 0x36)) == self.kind.blockSize()
+            assert filled(self.kind, self.key, 0x36)[self.kind.blockSize():] == ""
             oldSlice = old(self).added
             assert old(self).current.seen() == filled(self.kind, self.key, 0x36) + oldSlice
             assert self.current.seen() == old(self).current.seen() + data
             assert self.current.seen() == (filled(self.kind, self.key, 0x36) + oldSlice) + data
             assert (filled(self.kind, self.key, 0x36) + oldSlice) + data
                 == filled(self.kind, self.key, 0x36) + (oldSlice + data)
-            dropConcat(filled(self.kind, self.key, 0x36), oldSlice + data, self.kind.block())
-            assert self.current.seen()[self.kind.block():] == oldSlice + data
+            dropConcat(filled(self.kind, self.key, 0x36), oldSlice + data, self.kind.blockSize())
+            assert self.current.seen()[self.kind.blockSize():] == oldSlice + data
             assert self.current.seen()
-                == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.block():]
+                == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.blockSize():]
 
     pub impl sum(self) -> bytes:
         mut out = self.outer.clone()
@@ -39,44 +39,44 @@ pub impl Hmac[H: hash.Hash]:
         res = out.sum()
         proof:
             assert out.seen() == filled(self.kind, self.key, 0x5c) + innerSum
-            assert innerSum == self.current.of(self.current.seen())
+            assert innerSum == self.current.sumOf(self.current.seen())
             self.kind.alike(self.current, self.current.seen())
-            assert innerSum == self.kind.of(self.current.seen())
+            assert innerSum == self.kind.sumOf(self.current.seen())
             assert self.current.seen()
-                == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.block():]
+                == filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.blockSize():]
             assert innerSum
-                == self.kind.of(
-                    filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.block():]
+                == self.kind.sumOf(
+                    filled(self.kind, self.key, 0x36) + self.current.seen()[self.kind.blockSize():]
                 )
             self.kind.alike(out, out.seen())
-            assert res == self.kind.of(out.seen())
-            assert res == hmac(self.kind, self.key, self.current.seen()[self.kind.block():])
+            assert res == self.kind.sumOf(out.seen())
+            assert res == hmac(self.kind, self.key, self.current.seen()[self.kind.blockSize():])
         return res
 
-    pub impl restart(mut self):
+    pub impl reset(mut self):
         self.current = self.inner.clone()
         proof:
             filledFacts(self.kind, self.key, 0x36)
             assert self.current.seen() == self.inner.seen()
             assert self.current.seen() == filled(self.kind, self.key, 0x36)
-            assert len(filled(self.kind, self.key, 0x36)) == self.kind.block()
-            assert self.current.seen()[self.kind.block():] == ""
+            assert len(filled(self.kind, self.key, 0x36)) == self.kind.blockSize()
+            assert self.current.seen()[self.kind.blockSize():] == ""
             assert filled(self.kind, self.key, 0x36) + "" == filled(self.kind, self.key, 0x36)
 
     fn make(
         ghost kind: H, ghost key: bytes, take inner: H, take outer: H, take current: H
     ) -> Hmac[H]:
-        require kind.block() <= len(current.seen())
+        require kind.blockSize() <= len(current.seen())
         require inner.seen() == filled(kind, key, 0x36)
         require outer.seen() == filled(kind, key, 0x5c)
-        require current.seen() == filled(kind, key, 0x36) + current.seen()[kind.block():]
-        ensure result == Hmac(kind, key, current.seen()[kind.block():])
+        require current.seen() == filled(kind, key, 0x36) + current.seen()[kind.blockSize():]
+        ensure result == Hmac(kind, key, current.seen()[kind.blockSize():])
         return Hmac(kind, key, inner, outer, current)
 
 lemma filledFacts[H: hash.Hash](kind: H, key: bytes, pad: int):
     require 0 <= pad and pad < 256
-    ensure len(filled(kind, key, pad)) == kind.block()
-    ensure filled(kind, key, pad)[kind.block():] == ""
+    ensure len(filled(kind, key, pad)) == kind.blockSize()
+    ensure filled(kind, key, pad)[kind.blockSize():] == ""
     kind.shape(key)
 
 lemma dropConcat(a: bytes, b: bytes, k: int):
@@ -85,64 +85,65 @@ lemma dropConcat(a: bytes, b: bytes, k: int):
     pass
 
 pub impl hmac[H: hash.Hash](kind: H, key: bytes, data: bytes) -> bytes:
-    mut inner = kind.fresh()
+    mut inner = kind.new()
     inner.add(filledKey(kind, key, 0x36))
     inner.add(data)
     innerSum = inner.sum()
-    mut outer = kind.fresh()
+    mut outer = kind.new()
     outer.add(filledKey(kind, key, 0x5c))
     outer.add(innerSum)
     res = outer.sum()
     proof:
         assert inner.seen() == filled(kind, key, 0x36) + data
         kind.alike(inner, inner.seen())
-        assert innerSum == kind.of(inner.seen())
-        assert innerSum == kind.of(filled(kind, key, 0x36) + data)
+        assert innerSum == kind.sumOf(inner.seen())
+        assert innerSum == kind.sumOf(filled(kind, key, 0x36) + data)
         assert outer.seen() == filled(kind, key, 0x5c) + innerSum
         kind.alike(outer, outer.seen())
-        assert res == kind.of(outer.seen())
-        assert res == kind.of(filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
+        assert res == kind.sumOf(outer.seen())
+        assert res
+            == kind.sumOf(filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
     return res
 
 proof shape[H: hash.Hash](kind: H, key: bytes, data: bytes):
-    kind.shape(filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
+    kind.shape(filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
     pass
 
 proof alike[H: hash.Hash](kind: H, b: H, key: bytes, data: bytes):
     kind.alike(b, key)
     kind.alike(b, filled(kind, key, 0x36) + data)
-    assert kind.block() == b.block() and kind.width() == b.width()
-    assert kind.of(key) == b.of(key)
+    assert kind.blockSize() == b.blockSize() and kind.size() == b.size()
+    assert kind.sumOf(key) == b.sumOf(key)
     assert filled(kind, key, 0x36) == filled(b, key, 0x36)
     assert filled(kind, key, 0x5c) == filled(b, key, 0x5c)
-    assert kind.of(filled(kind, key, 0x36) + data) == b.of(filled(kind, key, 0x36) + data)
-    kind.alike(b, filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
-    assert kind.of(filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
-        == b.of(filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
-    assert kind.of(filled(kind, key, 0x5c) + kind.of(filled(kind, key, 0x36) + data))
-        == b.of(filled(kind, key, 0x5c) + b.of(filled(kind, key, 0x36) + data))
+    assert kind.sumOf(filled(kind, key, 0x36) + data) == b.sumOf(filled(kind, key, 0x36) + data)
+    kind.alike(b, filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
+    assert kind.sumOf(filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
+        == b.sumOf(filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
+    assert kind.sumOf(filled(kind, key, 0x5c) + kind.sumOf(filled(kind, key, 0x36) + data))
+        == b.sumOf(filled(kind, key, 0x5c) + b.sumOf(filled(kind, key, 0x36) + data))
     pass
 
 fn filledKey[H: hash.Hash](kind: H, key: bytes, pad: int) -> bytes:
     require 0 <= pad and pad < 256
     ensure result == filled(kind, key, pad)
-    ensure len(result) == kind.block()
-    block = kind.block()
+    ensure len(result) == kind.blockSize()
+    block = kind.blockSize()
     proof:
         kind.shape(key)
     mut short: bytes = []
     if len(key) > block:
-        mut h = kind.fresh()
+        mut h = kind.new()
         h.add(key)
         short = h.sum()
         proof:
             assert h.seen() == key
-            assert short == h.of(key)
+            assert short == h.sumOf(key)
             kind.alike(h, key)
-            assert short == kind.of(key)
+            assert short == kind.sumOf(key)
     else:
         short = key.clone()
-    assert short == (key if len(key) <= block else kind.of(key))
+    assert short == (key if len(key) <= block else kind.sumOf(key))
     mut out: bytes = []
     out.reserve(block)
     for i in range(block):
@@ -159,9 +160,9 @@ fn filledKey[H: hash.Hash](kind: H, key: bytes, pad: int) -> bytes:
     return out
 
 pub impl new[H: hash.Hash](kind: H, key: bytes) -> Hmac[H]:
-    mut inner = kind.fresh()
+    mut inner = kind.new()
     inner.add(filledKey(kind, key, 0x36))
-    mut outer = kind.fresh()
+    mut outer = kind.new()
     outer.add(filledKey(kind, key, 0x5c))
     now = inner.clone()
     res = Hmac[H].make(kind, key, inner, outer, now)
@@ -171,13 +172,13 @@ pub impl new[H: hash.Hash](kind: H, key: bytes) -> Hmac[H]:
         assert inner.seen() == filled(kind, key, 0x36)
         assert outer.seen() == filled(kind, key, 0x5c)
         assert now.seen() == inner.seen()
-        assert len(filled(kind, key, 0x36)) == kind.block()
-        assert now.seen()[kind.block():] == ""
+        assert len(filled(kind, key, 0x36)) == kind.blockSize()
+        assert now.seen()[kind.blockSize():] == ""
         assert filled(kind, key, 0x36) + "" == filled(kind, key, 0x36)
         assert res == Hmac(kind, key, "")
     return res
 
-pub impl same(a: bytes, b: bytes) -> bool:
+pub impl isSame(a: bytes, b: bytes) -> bool:
     if len(a) != len(b):
         return false
     n = len(a)

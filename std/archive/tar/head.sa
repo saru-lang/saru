@@ -4,11 +4,11 @@ use std::strconv
 use std::strings
 use std::time
 
-pub impl headAt(s: bytes, at: int) -> Result[Option[Head], Problem]:
+pub impl decodeHeader(s: bytes, at: int) -> Result[Option[Member], Problem]:
     mut rs: List[Record] = []
     mut pos = at
     proof:
-        all_ = headAt(s, at)
+        all_ = decodeHeader(s, at)
         assert all_ == headAfter(s, at, [])
     while true:
         invariant at <= pos <= len(s) and headAfter(s, pos, rs) == all_
@@ -18,20 +18,20 @@ pub impl headAt(s: bytes, at: int) -> Result[Option[Head], Problem]:
         start = pos + 512
         if start > len(s):
             proof:
-                assert headAfter(s, pos, rs) == Err(Cut)
-            return Err(Cut)
+                assert headAfter(s, pos, rs) == Err(Truncated)
+            return Err(Truncated)
         if zeroBlock(s, pos):
             return Ok(None)
         match numberAt(s, pos + 148, 8):
             case Some(sum):
                 if sum != checksum(s, pos):
                     proof:
-                        assert headAfter(s, pos, rs) == Err(Bad)
-                    return Err(Bad)
+                        assert headAfter(s, pos, rs) == Err(Malformed)
+                    return Err(Malformed)
             case None:
                 proof:
-                    assert headAfter(s, pos, rs) == Err(Bad)
-                return Err(Bad)
+                    assert headAfter(s, pos, rs) == Err(Malformed)
+                return Err(Malformed)
         flag = s[pos + 156]
         if flag == 'S' or hasSparse(rs):
             proof:
@@ -41,20 +41,20 @@ pub impl headAt(s: bytes, at: int) -> Result[Option[Head], Problem]:
             length = numberAt(s, pos + 124, 12)
             if length is None:
                 proof:
-                    assert headAfter(s, pos, rs) == Err(Bad)
-                return Err(Bad)
+                    assert headAfter(s, pos, rs) == Err(Malformed)
+                return Err(Malformed)
             count = length.value
             proof:
                 numberBounded(s, pos + 124, 12)
             if count < 0:
                 proof:
-                    assert headAfter(s, pos, rs) == Err(Bad)
-                return Err(Bad)
+                    assert headAfter(s, pos, rs) == Err(Malformed)
+                return Err(Malformed)
             next = start + rounded(count)
             if next > len(s):
                 proof:
-                    assert headAfter(s, pos, rs) == Err(Cut)
-                return Err(Cut)
+                    assert headAfter(s, pos, rs) == Err(Truncated)
+                return Err(Truncated)
             proof:
                 rs_ = rs
                 assert headAfter(s, pos, rs)
@@ -98,28 +98,28 @@ pub impl headAt(s: bytes, at: int) -> Result[Option[Head], Problem]:
             length = try numberOf(rs, "size", s, pos + 124, 12)
             if length < 0:
                 proof:
-                    assert headAfter(s, pos, rs) == Err(Bad)
-                return Err(Bad)
+                    assert headAfter(s, pos, rs) == Err(Malformed)
+                return Err(Malformed)
             proof:
                 numberOfBounded(rs, "size", s, pos + 124, 12)
             if header.kind is not File:
                 proof:
-                    assert headAfter(s, pos, rs) == Ok(Some(Head(header, 0, start, start)))
-                return Ok(Some(Head(header, 0, start, start)))
+                    assert headAfter(s, pos, rs) == Ok(Some(Member(header, 0, start, start)))
+                return Ok(Some(Member(header, 0, start, start)))
             proof:
                 assert headAfter(s, pos, rs)
-                    == Ok(Some(Head(header, length, start, start + rounded(length))))
-            return Ok(Some(Head(header, length, start, start + rounded(length))))
+                    == Ok(Some(Member(header, length, start, start + rounded(length))))
+            return Ok(Some(Member(header, length, start, start + rounded(length))))
 
 proof headStaysWithin(s: bytes, at: int):
     withinFrom(s, at, [])
 
 lemma withinFrom(s: bytes, at: int, rs: List[Record]):
-    require 0 <= at <= len(s) < limit
+    require 0 <= at <= len(s) < largest
     ensure headAfter(s, at, rs) is Err
         or headAfter(s, at, rs).value is None
         or at < headAfter(s, at, rs).value.value.start <= len(s)
-            and 0 <= headAfter(s, at, rs).value.value.length < limit
+            and 0 <= headAfter(s, at, rs).value.value.size < largest
             and headAfter(s, at, rs).value.value.start <= headAfter(s, at, rs).value.value.next
     decreases len(s) - at
     r = headAfter(s, at, rs)
@@ -144,10 +144,10 @@ lemma withinFrom(s: bytes, at: int, rs: List[Record]):
         else:
             numberOfBounded(rs, "size", s, at + 124, 12)
             size = numberOf(rs, "size", s, at + 124, 12)
-            assert size is Ok and 0 <= size.value < limit
+            assert size is Ok and 0 <= size.value < largest
             assert 0 <= padded(size.value)
 
-proof headsStandAnywhere(before: bytes, s: bytes, after: bytes, h: Head):
+proof headsStandAnywhere(before: bytes, s: bytes, after: bytes, h: Member):
     w = before + s + after
     b = len(before)
     assert all(w[b + i] == s[i] for i in range(len(s))):
@@ -156,15 +156,15 @@ proof headsStandAnywhere(before: bytes, s: bytes, after: bytes, h: Head):
 
 # w has s from b on.
 lemma movedFrom(s: bytes, w: bytes, b: int, at: int, rs: List[Record]):
-    require 0 <= at <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < limit
+    require 0 <= at <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < largest
     require all(w[b + i] == s[i] for i in range(len(s)))
     require headAfter(s, at, rs) is Ok and headAfter(s, at, rs).value is Some
     ensure headAfter(w, b + at, rs)
         == Ok(
             Some(
-                Head(
+                Member(
                     headAfter(s, at, rs).value.value.header,
-                    headAfter(s, at, rs).value.value.length,
+                    headAfter(s, at, rs).value.value.size,
                     b + headAfter(s, at, rs).value.value.start,
                     b + headAfter(s, at, rs).value.value.next
                 )
@@ -273,7 +273,7 @@ lemma textMoved(s: bytes, w: bytes, b: int, at: int, n: int):
 
 # A long name of GNU tar is read into the same record in both.
 lemma namedMoved(s: bytes, w: bytes, b: int, at: int, rs: List[Record], key: bytes):
-    require 0 <= at and at + 512 <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < limit
+    require 0 <= at and at + 512 <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < largest
     require s[at + 156] == 'L' and key == "path" or s[at + 156] == 'K' and key == "linkpath"
     require w[b + at + 156] == s[at + 156]
     require not all(c == 0 for c in s[at:at + 512]) and w[b + at:b + at + 512] == s[at:at + 512]
@@ -281,7 +281,7 @@ lemma namedMoved(s: bytes, w: bytes, b: int, at: int, rs: List[Record], key: byt
     require numberAt(w, b + at + 148, 8) == Some(sumTo(w, b + at, 512))
     require not any(strings.hasPrefix(r.key, "GNU.sparse.") for r in rs)
     require numberAt(w, b + at + 124, 12) == numberAt(s, at + 124, 12)
-    require numberAt(s, at + 124, 12) is Some and 0 <= numberAt(s, at + 124, 12).value < limit
+    require numberAt(s, at + 124, 12) is Some and 0 <= numberAt(s, at + 124, 12).value < largest
     require at + 512 + padded(numberAt(s, at + 124, 12).value) <= len(s)
     require textAt(w, b + at + 512, numberAt(s, at + 124, 12).value)
         == textAt(s, at + 512, numberAt(s, at + 124, 12).value)
@@ -334,7 +334,7 @@ lemma numberOfMoved(s: bytes, w: bytes, b: int, rs: List[Record], key: bytes, at
 
 # The block of the member itself.
 lemma lastMoved(s: bytes, w: bytes, b: int, at: int, rs: List[Record]):
-    require 0 <= at and at + 512 <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < limit
+    require 0 <= at and at + 512 <= len(s) and 0 <= b and b + len(s) <= len(w) and len(w) < largest
     require not all(c == 0 for c in s[at:at + 512]) and w[b + at:b + at + 512] == s[at:at + 512]
     require numberAt(s, at + 148, 8) == Some(sumTo(s, at, 512))
     require numberAt(w, b + at + 148, 8) == Some(sumTo(w, b + at, 512))
@@ -348,7 +348,7 @@ lemma lastMoved(s: bytes, w: bytes, b: int, at: int, rs: List[Record]):
     ensure headAfter(s, at, rs)
         == Ok(
             Some(
-                Head(
+                Member(
                     headerAt(s, at, rs).value,
                     numberOf(rs, "size", s, at + 124, 12).value
                         if headerAt(s, at, rs).value.kind is File
@@ -367,7 +367,7 @@ lemma lastMoved(s: bytes, w: bytes, b: int, at: int, rs: List[Record]):
     ensure headAfter(w, b + at, rs)
         == Ok(
             Some(
-                Head(
+                Member(
                     headerAt(s, at, rs).value,
                     numberOf(rs, "size", s, at + 124, 12).value
                         if headerAt(s, at, rs).value.kind is File
@@ -438,23 +438,23 @@ fn hasSparse(rs: List[Record]) -> bool:
 
 lemma numberBounded(s: bytes, at: int, n: int):
     require 0 <= at and 0 < n and at + n <= len(s)
-    ensure numberAt(s, at, n) is None or -limit < numberAt(s, at, n).value < limit
+    ensure numberAt(s, at, n) is None or -largest < numberAt(s, at, n).value < largest
     from_ = blanksEnd(s, at, at + n)
     octalBounded(strings.trim(textAt(s, from_, at + n - from_), " "))
 
 lemma octalBounded(s: bytes):
-    ensure octal(s) is None or 0 <= octal(s).value < limit
+    ensure octal(s) is None or 0 <= octal(s).value < largest
     decreases len(s)
     pass
 
 fn rounded(length: int) -> int:
-    require 0 <= length < limit
+    require 0 <= length < largest
     ensure result == padded(length) and length <= result < length + 512
     return (length + 511) // 512 * 512
 
 lemma numberOfBounded(rs: List[Record], key: bytes, s: bytes, at: int, n: int):
     require 0 <= at and 0 < n and at + n <= len(s) and numberOf(rs, key, s, at, n) is Ok
-    ensure numberOf(rs, key, s, at, n).value < limit
+    ensure numberOf(rs, key, s, at, n).value < largest
     x = valueOf(rs, key)
     if x is Some:
         numberBelow(x.value, len(x.value))
@@ -496,9 +496,9 @@ impl numberAt(s: bytes, at: int, n: int) -> Option[int]:
             assert bitsAt(s, at, 1) == s[at] % 128
             assert complement(s, at, 1) == 127 - s[at] % 128
         for i in range(1, n):
-            invariant 0 <= v < 256 * limit + 256
-            invariant wanted(s, at, i, negative) < limit and v == wanted(s, at, i, negative)
-                or wanted(s, at, i, negative) >= limit and v >= limit
+            invariant 0 <= v < 256 * largest + 256
+            invariant wanted(s, at, i, negative) < largest and v == wanted(s, at, i, negative)
+                or wanted(s, at, i, negative) >= largest and v >= largest
             proof:
                 assert all(0 <= s[at + k] <= 255 for k in range(n))
                 complementAdds(s, at, i)
@@ -508,7 +508,7 @@ impl numberAt(s: bytes, at: int, n: int) -> Option[int]:
                 assert wanted(s, at, i + 1, negative)
                     == 256 * wanted(s, at, i, negative)
                         + (255 - s[at + i] if negative else s[at + i])
-            if v < limit:
+            if v < largest:
                 if negative:
                     v = 256 * v + (255 - s[at + i])
                 else:
@@ -519,8 +519,8 @@ impl numberAt(s: bytes, at: int, n: int) -> Option[int]:
         if negative:
             proof:
                 assert bitsAt(s, at, n) - (1 << 8 * n - 1) == -(complement(s, at, n) + 1)
-            return Some(-(v + 1)) if v + 1 < limit else None
-        return Some(v) if v < limit else None
+            return Some(-(v + 1)) if v + 1 < largest else None
+        return Some(v) if v < largest else None
     from_ = blanksEnd(s, at, at + n)
     return octal(strings.trim(textAt(s, from_, at + n - from_), " "))
 
@@ -568,7 +568,7 @@ fn wanted(s: bytes, at: int, n: int, negative: bool) -> int:
 impl octal(s: bytes) -> Option[int]:
     mut v = 0
     for i, c in s:
-        invariant 0 <= v < limit and octal(s[:i]) == Some(v)
+        invariant 0 <= v < largest and octal(s[:i]) == Some(v)
         proof:
             assert s[:i + 1][:i] == s[:i]
             assert s[:i + 1][i] == s[i]
@@ -578,7 +578,7 @@ impl octal(s: bytes) -> Option[int]:
                 octalStays(s, i + 1)
             return None
         next = 8 * v + (c - '0')
-        if next >= limit:
+        if next >= largest:
             proof:
                 assert octal(s[:i + 1]) is None
                 octalStays(s, i + 1)
@@ -621,31 +621,31 @@ impl records(s: bytes) -> Result[List[Record], Problem]:
         space = strings.index(rest, " ")
         if space is None:
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         k = space.value
         if k > 15 or not strconv.isNumber(rest[:k]):
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         n = strconv.number(rest[:k])
         if n <= k + 1 or n > len(rest):
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         if rest[n - 1] != '\n':
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         parts = strings.cut(rest[k + 1:n - 1], "=")
         if parts is None:
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         if parts.value.before == "":
             proof:
-                assert records(rest) == Err(Bad)
-            return Err(Bad)
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
         one = Record(parts.value.before.clone(), parts.value.after.clone())
         out.push(one)
         at += n
@@ -698,7 +698,7 @@ impl headerAt(s: bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
     kind = kindOf(s[at + 156], name, textOf(rs, "linkpath", textAt(s, at + 157, 100)))
     permissions = numberAt(s, at + 100, 8)
     if permissions is None:
-        return Err(Bad)
+        return Err(Malformed)
     user = try numberOf(rs, "uid", s, at + 108, 8)
     group = try numberOf(rs, "gid", s, at + 116, 8)
     changed = try changedOf(rs, s, at + 136)
@@ -706,10 +706,10 @@ impl headerAt(s: bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
         numberBounded(s, at + 100, 8)
         lowBits(permissions.value)
     # limit is a multiple of 4096, and what comes of it is not below zero.
-    bits = (permissions.value + limit) % 4096
+    bits = (permissions.value + largest) % 4096
     owner = textOf(rs, "uname", ustarText(s, at, at + 265)).clone()
     team = textOf(rs, "gname", ustarText(s, at, at + 297)).clone()
-    return Ok(Header(name, kind, bits, time.ofUnix(changed, time.millisecond), user, group, owner, team))
+    return Ok(Header(name, kind, bits, time.fromUnix(changed, time.millisecond), user, group, owner, team))
 
 # The name as the block says it.
 fn fullName(s: bytes, at: int) -> made: bytes:
@@ -737,11 +737,11 @@ fn fullName(s: bytes, at: int) -> made: bytes:
     return out
 
 lemma lowBits(v: int):
-    ensure (v + limit) % 4096 == v % 4096
+    ensure (v + largest) % 4096 == v % 4096
     q = v // 4096
     r = v % 4096
     assert v == 4096 * q + r and 0 <= r < 4096
-    assert v + limit == 4096 * (q + 0x10000000000) + r
+    assert v + largest == 4096 * (q + 0x10000000000) + r
     remainder(q + 0x10000000000, r)
 
 lemma remainder(q: int, r: int):
@@ -788,9 +788,9 @@ impl valueOf(rs: List[Record], key: bytes) -> Option[view bytes] from rs:
 
 impl kindOf(flag: int, name: bytes, to: bytes) -> Kind:
     if flag == '1':
-        return Link(to.clone())
+        return HardLink(to.clone())
     if flag == '2':
-        return Symlink(to.clone())
+        return Link(to.clone())
     if flag == '3' or flag == '4' or flag == '6':
         return Special
     if flag == '5':
@@ -806,17 +806,17 @@ impl changedOf(rs: List[Record], s: bytes, at: int) -> Result[int, Problem]:
                 case Some(ms):
                     return Ok(ms)
                 case None:
-                    return Err(Bad)
+                    return Err(Malformed)
         case None:
             proof:
                 numberBounded(s, at, 12)
             match numberAt(s, at, 12):
                 case Some(y):
-                    if -limit < 1000 * y and 1000 * y < limit:
+                    if -largest < 1000 * y and 1000 * y < largest:
                         return Ok(1000 * y)
-                    return Err(Bad)
+                    return Err(Malformed)
                 case None:
-                    return Err(Bad)
+                    return Err(Malformed)
 
 impl millisecondsOf(s: bytes) -> Option[int]:
     if strings.hasPrefix(s, "-"):
@@ -883,11 +883,11 @@ impl numberOf(rs: List[Record], key: bytes, s: bytes, at: int, n: int) -> Result
     match valueOf(rs, key):
         case Some(value):
             if len(value) > 15 or not strconv.isNumber(value):
-                return Err(Bad)
+                return Err(Malformed)
             return Ok(strconv.number(value))
         case None:
             match numberAt(s, at, n):
                 case Some(y):
                     return Ok(y)
                 case None:
-                    return Err(Bad)
+                    return Err(Malformed)

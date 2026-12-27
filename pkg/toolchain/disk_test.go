@@ -268,8 +268,8 @@ func TestLogKeepsWhatItAccepted(t *testing.T) {
 		{"it goes on after a write that failed", "    if written is Err:\n        log.good = false\n        return written\n", "    if written is Err:\n        again = log.file.write(line)\n        if again is Err:\n            return again\n"},
 		{"it leaves a part of a record", "        try file.truncate(end)\n        try file.sync()\n", "        try file.sync()\n"},
 		{"it cuts off too much", "        try file.truncate(end)\n", "        try file.truncate(0)\n"},
-		{"it writes over what is there", "    file = try os.openEnd(name)\n", "    file = try os.edit(name)\n"},
-		{"it empties the file", "    file = try os.openEnd(name)\n", "    file = try os.create(name)\n"},
+		{"it writes over what is there", "    file = try os.openToAppend(name)\n", "    file = try os.openToEdit(name)\n"},
+		{"it empties the file", "    file = try os.openToAppend(name)\n", "    file = try os.create(name)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

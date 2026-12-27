@@ -1,5 +1,5 @@
-# Pictures as PNG files, which lose nothing. read takes the upper 8 bits of colors
-# with 16 bits a part, and readDeep all of them.
+# Pictures as PNG files, which lose nothing. decode takes the upper 8 bits of colors
+# with 16 bits a part, and decodeDeep all of them.
 
 use std::compress::zlib
 use std::encoding::binary
@@ -8,12 +8,12 @@ use std::image
 use std::image::color
 
 # What a file says of its picture before the picture comes. bits is the size of
-# a sample. laced says that a rough picture comes first and gets finer.
-pub type Header(width: int, height: int, bits: int, kind: Kind, laced: bool)
-pub type Kind = Gray | Full | Listed | GrayAlpha | FullAlpha
+# a sample. isInterlaced says that a rough picture comes first and gets finer.
+pub type Header(width: int, height: int, bits: int, kind: Kind, isInterlaced: bool)
+pub type Kind = Gray | Rgb | Palette | GrayAlpha | RgbAlpha
 
-pub type Problem = Cut  # the file ends too early
-    | Bad  # it is no PNG file, or breaks its rules
+pub type Problem = Truncated  # the file ends too early
+    | Malformed  # it is no PNG file, or breaks its rules
     | Damaged  # a sum is another one
     | TooLarge  # there are more pixels than most
 
@@ -27,12 +27,12 @@ fn kindOf(n: int) -> Option[Kind]:
     if n == 0:
         return Some(Gray)
     if n == 2:
-        return Some(Full)
+        return Some(Rgb)
     if n == 3:
-        return Some(Listed)
+        return Some(Palette)
     if n == 4:
         return Some(GrayAlpha)
-    return Some(FullAlpha) if n == 6 else None
+    return Some(RgbAlpha) if n == 6 else None
 
 # How many samples a pixel has.
 fn samples(kind: Kind) -> n: int:
@@ -40,21 +40,21 @@ fn samples(kind: Kind) -> n: int:
     match kind:
         case Gray:
             return 1
-        case Full:
+        case Rgb:
             return 3
-        case Listed:
+        case Palette:
             return 1
         case GrayAlpha:
             return 2
-        case FullAlpha:
+        case RgbAlpha:
             return 4
 
 fn fits(kind: Kind, bits: int) -> bool:
     if bits == 8:
         return true
     if bits == 16:
-        return not (kind is Listed)
-    return (bits == 1 or bits == 2 or bits == 4) and (kind is Gray or kind is Listed)
+        return not (kind is Palette)
+    return (bits == 1 or bits == 2 or bits == 4) and (kind is Gray or kind is Palette)
 
 # The parts of a file
 
@@ -65,37 +65,37 @@ fn chunkAt(s: bytes, at: int) -> c: Result[Chunk, Problem]:
     require 0 <= at <= len(s)
     ensure c is Err or at + 12 <= c.value.end <= len(s)
     if at + 12 > len(s):
-        return Err(Cut)
-    n = binary.big(s, at, 4)
+        return Err(Truncated)
+    n = binary.readBig(s, at, 4)
     if n < 0 or n >= 0x80000000:
-        return Err(Bad)
+        return Err(Malformed)
     if at + 12 + n > len(s):
-        return Err(Cut)
-    if crc32.sum(s[at + 4:at + 8 + n]) != binary.big(s, at + 8 + n, 4):
+        return Err(Truncated)
+    if crc32.sum(s[at + 4:at + 8 + n]) != binary.readBig(s, at + 8 + n, 4):
         return Err(Damaged)
     return Ok(Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + n], at + 12 + n))
 
-fn header(s: bytes) -> Result[Header, Problem]:
+fn decodeHeader(s: bytes) -> Result[Header, Problem]:
     if len(s) < 8:
-        return Err(Cut)
+        return Err(Truncated)
     if s[:8] != signature:
-        return Err(Bad)
+        return Err(Malformed)
     c = try chunkAt(s, 8)
     if c.name != "IHDR" or len(c.data) != 13:
-        return Err(Bad)
-    width = binary.big(c.data, 0, 4)
-    height = binary.big(c.data, 4, 4)
+        return Err(Malformed)
+    width = binary.readBig(c.data, 0, 4)
+    height = binary.readBig(c.data, 4, 4)
     if width <= 0 or width >= 0x80000000 or height <= 0 or height >= 0x80000000:
-        return Err(Bad)
+        return Err(Malformed)
     if c.data[10] != 0 or c.data[11] != 0 or not (0 <= c.data[12] <= 1):
-        return Err(Bad)
+        return Err(Malformed)
     match kindOf(c.data[9]):
         case Some(kind):
             if not fits(kind, c.data[8]):
-                return Err(Bad)
+                return Err(Malformed)
             return Ok(Header(width, height, c.data[8], kind, c.data[12] == 1))
         case None:
-            return Err(Bad)
+            return Err(Malformed)
 
 # The colors that a file lists, what is said of clear ones, and the compressed
 # picture.
@@ -113,21 +113,21 @@ fn partsFrom(s: bytes, at: int, got: Parts) -> Result[Parts, Problem]:
         return partsFrom(s, c.end, got.with(packed = got.packed + c.data))
     if c.name == "PLTE":
         if len(c.data) % 3 != 0 or len(c.data) == 0 or len(c.data) > 768 or got.colors != "" or got.packed != "":
-            return Err(Bad)
+            return Err(Malformed)
         return partsFrom(s, c.end, got.with(colors = c.data))
     if c.name == "tRNS":
         if got.clear != "" or got.packed != "":
-            return Err(Bad)
+            return Err(Malformed)
         return partsFrom(s, c.end, got.with(clear = c.data))
-    return partsFrom(s, c.end, got) if byteAt(c.name, 0) & 32 != 0 else Err(Bad)
+    return partsFrom(s, c.end, got) if byteAt(c.name, 0) & 32 != 0 else Err(Malformed)
 
 fn isWhole(h: Header, p: Parts) -> bool:
     match h.kind:
         case Gray:
             return p.clear == "" or len(p.clear) == 2
-        case Full:
+        case Rgb:
             return p.clear == "" or len(p.clear) == 6
-        case Listed:
+        case Palette:
             return p.colors != "" and len(p.clear) * 3 <= len(p.colors)
         case _:
             return p.clear == ""
@@ -154,7 +154,7 @@ fn passOf(laced: bool, k: int) -> Pass:
     return Pass(1, 0, 2, 2) if k == 5 else Pass(0, 1, 1, 2)
 
 fn passes(h: Header) -> int:
-    return 7 if h.laced else 1
+    return 7 if h.isInterlaced else 1
 
 # Which pass brings a pixel.
 fn passFor(laced: bool, x: int, y: int) -> int:
@@ -179,10 +179,10 @@ fn count(n: int, start: int, every: int) -> c: int:
     return (n - start + every - 1) // every if n > start else 0
 
 fn wide(h: Header, k: int) -> int:
-    return count(h.width, passOf(h.laced, k).x, passOf(h.laced, k).right)
+    return count(h.width, passOf(h.isInterlaced, k).x, passOf(h.isInterlaced, k).right)
 
 fn high(h: Header, k: int) -> int:
-    return count(h.height, passOf(h.laced, k).y, passOf(h.laced, k).down)
+    return count(h.height, passOf(h.isInterlaced, k).y, passOf(h.isInterlaced, k).down)
 
 # The bytes of a line with n pixels, without the one ahead that says how it is
 # written.
@@ -280,15 +280,15 @@ fn pixel(h: Header, p: Parts, s: bytes, start: int, x: int) -> bytes:
     one = scaled(a, h.bits)
     match h.kind:
         case Gray:
-            return [one, one, one, 0 if p.clear != "" and a == binary.big(p.clear, 0, 2) else 255]
-        case Full:
-            isClear = p.clear != "" and a == binary.big(p.clear, 0, 2) and b == binary.big(p.clear, 2, 2) and c == binary.big(p.clear, 4, 2)
+            return [one, one, one, 0 if p.clear != "" and a == binary.readBig(p.clear, 0, 2) else 255]
+        case Rgb:
+            isClear = p.clear != "" and a == binary.readBig(p.clear, 0, 2) and b == binary.readBig(p.clear, 2, 2) and c == binary.readBig(p.clear, 4, 2)
             return [one, scaled(b, h.bits), scaled(c, h.bits), 0 if isClear else 255]
-        case Listed:
+        case Palette:
             return [byteAt(p.colors, a * 3), byteAt(p.colors, a * 3 + 1), byteAt(p.colors, a * 3 + 2), p.clear[a] if 0 <= a < len(p.clear) else 255]
         case GrayAlpha:
             return [one, one, one, scaled(b, h.bits)]
-        case FullAlpha:
+        case RgbAlpha:
             return [one, scaled(b, h.bits), scaled(c, h.bits), scaled(d, h.bits)]
 
 # The 8 bytes of pixel x of a line, where each part has 16 bits.
@@ -301,9 +301,9 @@ fn deepPixel(h: Header, p: Parts, s: bytes, start: int, x: int) -> bytes:
     match h.kind:
         case GrayAlpha:
             return one + one + one + [byteAt(s, at + 2), byteAt(s, at + 3)]
-        case FullAlpha:
+        case RgbAlpha:
             return [byteAt(s, at + i) for i in range(8)]
-        case Full:
+        case Rgb:
             a = pixel(h, p, s, start, x)[3]
             return [byteAt(s, at + i) for i in range(6)] + [a, a]
         case _:
@@ -315,8 +315,8 @@ fn passLines(h: Header, raw: bytes, k: int) -> bytes:
     return lines(raw, passStart(h, k), lineLength(h, wide(h, k)), step(h), high(h, k))
 
 fn pixelAt(h: Header, p: Parts, raw: bytes, x: int, y: int) -> bytes:
-    k = passFor(h.laced, x, y)
-    its = passOf(h.laced, k)
+    k = passFor(h.isInterlaced, x, y)
+    its = passOf(h.isInterlaced, k)
     return pixel(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
 
 # The first n pixels.
@@ -327,8 +327,8 @@ fn pixels(h: Header, p: Parts, raw: bytes, n: int) -> bytes:
     return pixels(h, p, raw, n - 1) + pixelAt(h, p, raw, (n - 1) % h.width, (n - 1) // h.width)
 
 fn deepPixelAt(h: Header, p: Parts, raw: bytes, x: int, y: int) -> bytes:
-    k = passFor(h.laced, x, y)
-    its = passOf(h.laced, k)
+    k = passFor(h.isInterlaced, x, y)
+    its = passOf(h.isInterlaced, k)
     return deepPixel(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
 
 fn deepPixels(h: Header, p: Parts, raw: bytes, n: int) -> bytes:
@@ -341,56 +341,56 @@ fn areAllWays(h: Header, raw: bytes) -> bool:
     return all(wide(h, k) <= 0 or areWays(raw, passStart(h, k), lineLength(h, wide(h, k)), high(h, k)) for k in range(passes(h)))
 
 fn unpacked(why: zlib.Problem) -> Problem:
-    if why is zlib.Cut:
-        return Cut
-    return Damaged if why is zlib.Damaged else Bad
+    if why is zlib.Truncated:
+        return Truncated
+    return Damaged if why is zlib.Damaged else Malformed
 
 type Opened(header: Header, parts: Parts, raw: bytes)
 
 fn opened(s: bytes, most: int) -> Result[Opened, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
-    h = try header(s)
+    h = try decodeHeader(s)
     if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
         return Err(TooLarge)
     p = try partsFrom(s, 33, Parts("", "", ""))
     if not isWhole(h, p):
-        return Err(Bad)
+        return Err(Malformed)
     length = passStart(h, passes(h))
-    match zlib.read(p.packed, length):
+    match zlib.decompress(p.packed, length):
         case Err(why):
             return Err(unpacked(why))
         case Ok(raw):
             if len(raw.data) < length:
-                return Err(Cut)
+                return Err(Truncated)
             if not areAllWays(h, raw.data):
-                return Err(Bad)
+                return Err(Malformed)
             return Ok(Opened(h, p, raw.data))
 
 # most is how many pixels there may be, so that a few bytes cannot fill the
 # memory.
-fn read(s: bytes, most: int) -> Result[image.Image, Problem]:
+fn decode(s: bytes, most: int) -> Result[image.Image, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
     o = try opened(s, most)
     h = o.header
     return Ok(image.Image(h.width, h.height, pixels(h, o.parts, o.raw, h.width * h.height)))
 
-fn readDeep(s: bytes, most: int) -> Result[image.Deep, Problem]:
+fn decodeDeep(s: bytes, most: int) -> Result[image.Deep, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x100000000
     o = try opened(s, most)
     h = o.header
     return Ok(image.Deep(h.width, h.height, deepPixels(h, o.parts, o.raw, h.width * h.height)))
 
-fn write(p: image.Image) -> s: bytes:
+fn encode(p: image.Image) -> s: bytes:
     require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
-    ensure len(s) >= 0x1000000000000 or read(s, p.width * p.height) == Ok(p)
+    ensure len(s) >= 0x1000000000000 or decode(s, p.width * p.height) == Ok(p)
 
-fn writeDeep(p: image.Deep) -> s: bytes:
+fn encodeDeep(p: image.Deep) -> s: bytes:
     require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
-    ensure len(s) >= 0x1000000000000 or readDeep(s, p.width * p.height) == Ok(p)
+    ensure len(s) >= 0x1000000000000 or decodeDeep(s, p.width * p.height) == Ok(p)
 
 # The file says that the picture is gray, and is about a third as large.
-fn writeGray(p: image.Gray) -> s: bytes:
+fn encodeGray(p: image.Gray) -> s: bytes:
     require 0 < p.width and 0 < p.height and p.width * p.height < 0x100000000 and all(0 <= b < 256 for b in p.pixels)
-    ensure len(s) >= 0x1000000000000 or header(s) is Ok and header(s).value.kind is Gray
-    ensure len(s) >= 0x1000000000000 or read(s, p.width * p.height) is Ok
-        and all(all(read(s, p.width * p.height).value.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height))
+    ensure len(s) >= 0x1000000000000 or decodeHeader(s) is Ok and decodeHeader(s).value.kind is Gray
+    ensure len(s) >= 0x1000000000000 or decode(s, p.width * p.height) is Ok
+        and all(all(decode(s, p.width * p.height).value.at(x, y) == color.gray(p.at(x, y)) for x in range(p.width)) for y in range(p.height))

@@ -35,7 +35,7 @@ func parts(t *testing.T, code string, data []byte) [][]byte {
 	exe := program(t, code+`
 fn part(mut out: bytes, s: bytes):
     ensure true
-    out.append(binary.asBig64(len(s), 4))
+    out.append(binary.toBig64(len(s), 4))
     out.append(s)
 `, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	text, err := output(t, exe, file)
@@ -64,11 +64,11 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) >= 0x1000000:
         return out
-    part(mut out, flate.writeWith(s, flate.Fast))
-    part(mut out, flate.writeWith(s, flate.Usual))
-    part(mut out, flate.writeWith(s, flate.Best))
-    part(mut out, gzip.writeWith(s, flate.Fast))
-    part(mut out, zlib.writeWith(s, flate.Best))
+    part(mut out, flate.compressWith(s, flate.Fast))
+    part(mut out, flate.compressWith(s, flate.Default))
+    part(mut out, flate.compressWith(s, flate.Best))
+    part(mut out, gzip.compressWith(s, flate.Fast))
+    part(mut out, zlib.compressWith(s, flate.Best))
     return out
 `
 
@@ -140,7 +140,7 @@ use std::strings
 
 fn show(mut out: bytes, x: big.Float):
     ensure true
-    match x.text(40):
+    match x.format(40):
         case Some(s):
             out.append(s)
         case None:
@@ -161,7 +161,7 @@ fn sums(mut out: bytes, a: view bytes, b: view bytes, bits: int):
     r.add(q)
     show(mut out, r)
     r = p.clone()
-    r.sub(q)
+    r.subtract(q)
     show(mut out, r)
     r = p.clone()
     r.multiply(q)
@@ -172,7 +172,7 @@ fn sums(mut out: bytes, a: view bytes, b: view bytes, bits: int):
         show(mut out, r)
     if p.whole.sign() >= 0:
         r = p.clone()
-        r.root()
+        r.sqrt()
         show(mut out, r)
     out.push('\n')
 
@@ -245,12 +245,12 @@ impl f(s: bytes) -> bytes:
     if len(s) < 33 * 21 * 9 or len(s) >= 0x100000000:
         return out
     n = 33 * 21
-    deep = image.Deep.of(33, 21, s[:8 * n].clone())
-    gray = image.Gray.of(33, 21, s[8 * n:9 * n].clone())
-    part(mut out, png.writeDeep(deep))
-    part(mut out, png.writeGray(gray))
-    part(mut out, jpeg.writeGray(gray, 90))
-    match png.readDeep(s[9 * n:], 10000):
+    deep = image.Deep.fromPixels(33, 21, s[:8 * n].clone())
+    gray = image.Gray.fromPixels(33, 21, s[8 * n:9 * n].clone())
+    part(mut out, png.encodeDeep(deep))
+    part(mut out, png.encodeGray(gray))
+    part(mut out, jpeg.encodeGray(gray, 90))
+    match png.decodeDeep(s[9 * n:], 10000):
         case Ok(p):
             part(mut out, p.pixels)
         case Err(_):
@@ -314,7 +314,7 @@ use std::slices
 impl f(s: bytes) -> bytes:
     mut xs: List[f64] = []
     for i in range(len(s) // 8):
-        xs.push(f64.ofBits(binary.little64(s, 8 * i)))
+        xs.push(f64.ofBits(binary.readLittle64(s, 8 * i)))
     slices.sort(mut xs)
     mut out: bytes = []
     for i in range(len(xs)):
@@ -354,7 +354,7 @@ use std::math
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     for i in range(len(s) // 8):
-        n = math.float32bits(f64.ofBits(binary.little64(s, 8 * i)))
+        n = math.float32Bits(f64.ofBits(binary.readLittle64(s, 8 * i)))
         for k in range(4):
             b: u8 = (n >> 8 * k) & 0xff
             out.push(b)

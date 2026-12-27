@@ -35,23 +35,23 @@ fn items(v: int) -> int:
 
 type Port(n: int) implements json.Coded:
     fn toJson(self) -> json.Value:
-        return json.Value.ofList([json.Value.ofInt(self.n)])
+        return json.Value.fromList([json.Value.fromInt(self.n)])
 
-    fn ofJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
-        items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+    fn fromJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
+        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
         if len(items) != 1:
             return Err(encoding.Mismatch([], encoding.Unlike("a port")))
-        n = try items[0].asInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+        n = try items[0].toInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
         return Ok(Port(n))
 
     fn hasJson(self) -> bool:
         return true
 
-    fn keepsJson(self) -> bool:
-        return encoding.inWord(self.n)
+    fn isKeptInJson(self) -> bool:
+        return encoding.isInWord(self.n)
 
     proof jsonComesBack(self):
-        assert json.Value.ofInt(self.n).asInt() == Some(self.n)
+        assert json.Value.fromInt(self.n).toInt() == Some(self.n)
 
 type Server(port: Port, other: Option[Port]) implements json.Coded`,
 	} {
@@ -77,7 +77,7 @@ type Server(host: string) implements json.Coded
 			"spec.sa": use + `type Config(host: string, port: int) implements json.Coded
 
 law keeps(c: Config):
-    require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
+    require c.isKeptInJson() and c.toJson().isValid(json.deepest)
     ensure json.decode[Config](json.encode(c)) == Ok(c)
 `,
 			"a.sa": use + "proof keeps(c: Config):\n    json.isDecoded(c)\n",
@@ -290,7 +290,7 @@ impl run(n: int) -> bytes:
             case Ok(c):
                 if c.hasJson():
                     out.append(json.encode(c))
-            case Err(why): out.append(json.text(why))
+            case Err(why): out.append(why.text())
         out.push('\n')
     odd = Config([], 1, None, Plain, Some(json.Null), 0.0 / 0.0)
     out.append("bad" if odd.hasJson() else "no JSON")
@@ -332,7 +332,7 @@ impl run(n: int) -> bytes:
                 match xml.encode(c, "c"):
                     case Some(s): out.append(s)
                     case None: out.append("no XML")
-            case Err(why): out.append(xml.text(why))
+            case Err(why): out.append(why.text())
         out.push('\n')
     odd = Config([], Some("\x01"), Plain, 1.0)
     out.append("bad" if xml.encode(odd, "c") is Some else "no XML")
@@ -365,9 +365,9 @@ impl run(n: int) -> bytes:
         ["-count"],
     ]
     for args in lines:
-        match flag.typed(usual, args):
+        match flag.parseAs(usual, args):
             case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
-            case Err(why): out.append(f"{flag.text(why)}\n")
+            case Err(why): out.append(f"{why.text()}\n")
     about: List[string] = ["how often", "for whom", "say less", "how loud"]
     out.append(flag.help(usual, about))
     return out
@@ -403,9 +403,9 @@ impl run(n: int) -> bytes:
             [driver.Bool(false), driver.Integer(7), driver.Text("Blue"), driver.Text("x"), driver.Null],
         ]:
         if len(row) == len(names):
-            match sql.record[User](names, row):
+            match sql.decodeRow[User](names, row):
                 case Ok(u): out.append(f"{fmt.show(u)}\n")
-                case Err(why): out.append(f"{encoding.text(why)}\n")
+                case Err(why): out.append(f"{why.text()}\n")
     return out
 `, `User(id: 5, e_mail: None, color: green, on: true)
 User(id: 6, e_mail: "x", color: Red, on: false)
@@ -423,7 +423,7 @@ type One(n: int) implements sql.Coded
 
 fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
     ensure true
-    match sql.records[Fake, One](mut s, command, [driver.Null, driver.Null, driver.Null], most):
+    match s.records[Fake, One](command, [driver.Null, driver.Null, driver.Null], most):
         case Ok(found):
             mut out: bytes = []
             for x in found:
@@ -432,10 +432,10 @@ fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
         case Err(why):
             match why:
                 case sql.Failed(_): return "failed "
-                case sql.Unfit(what): return encoding.text(what)
+                case sql.Unfit(what): return what.text()
 
 impl run(n: int) -> bytes:
-    p = sql.Pool[Fake].new("here", sql.usual())
+    p = sql.Pool[Fake].new("here", sql.defaultLimits())
     match take p.session():
         case Err(_): return "no session"
         case Ok(session):
@@ -462,7 +462,7 @@ fn again[T: json.Coded](mut out: bytes, text: bytes):
         case Ok(x):
             if x.hasJson():
                 out.append(json.encode(x))
-        case Err(why): out.append(json.text(why))
+        case Err(why): out.append(why.text())
     out.push('\n')
 
 fn whole[T: json.Coded](mut out: bytes, xs: List[T]):
@@ -538,7 +538,7 @@ type Server(host: string, port: int) implements json.Coded
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 
 law keeps(x: ` + of + `):
-    require x.keepsJson() and json.isSound(x.toJson(), json.deepest)
+    require x.isKeptInJson() and x.toJson().isValid(json.deepest)
     ensure json.decode[` + of + `](json.encode(x)) == Ok(x)
 `,
 				"a.sa": head + "\nproof keeps(x: " + of + "):\n    json.isDecoded(x)\n",

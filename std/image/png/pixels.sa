@@ -2,7 +2,7 @@ use std::encoding::binary
 
 # The picture that is not laced, row by row.
 fn straight(h: Header, p: Parts, raw: bytes) -> out: bytes:
-    require not h.laced and 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000
+    require not h.isInterlaced and 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000
     require h.width * h.height < 0x100000000 and fits(h.kind, h.bits) and isWhole(h, p)
     require passStart(h, 1) <= len(raw) < 0x1000000000000 and areAllWays(h, raw)
     ensure out == pixels(h, p, raw, h.width * h.height)
@@ -32,13 +32,13 @@ fn straight(h: Header, p: Parts, raw: bytes) -> out: bytes:
             assert (y + 2) * length == (y + 1) * length + length
             before = out
         base = (y + 1) * length
-        if h.bits == 8 and h.kind is FullAlpha:
+        if h.bits == 8 and h.kind is RgbAlpha:
             fullAlphaRow(mut out, h, p, buf, base, h.width)
-        elif h.bits == 8 and h.kind is Full and len(p.clear) == 0:
+        elif h.bits == 8 and h.kind is Rgb and len(p.clear) == 0:
             fullRow(mut out, h, p, buf, base, h.width)
         elif h.bits == 8 and h.kind is Gray and len(p.clear) == 0:
             grayRow(mut out, h, p, buf, base, h.width)
-        elif h.bits == 8 and h.kind is Listed:
+        elif h.bits == 8 and h.kind is Palette:
             listedRow(mut out, h, p, table, buf, base, h.width)
         else:
             anyRow(mut out, h, p, buf, base, h.width)
@@ -91,7 +91,7 @@ fn entry(p: Parts, a: int) -> bytes:
     ]
 
 fn fullAlphaRow(mut out: bytes, h: Header, p: Parts, buf: bytes, base: int, w: int):
-    require h.bits == 8 and h.kind is FullAlpha
+    require h.bits == 8 and h.kind is RgbAlpha
     require 0 <= w < 0x1000000 and 0 <= base and base + w * 4 <= len(buf)
     ensure out == old(out) + rowOf(h, p, buf, base, w)
     proof:
@@ -99,11 +99,7 @@ fn fullAlphaRow(mut out: bytes, h: Header, p: Parts, buf: bytes, base: int, w: i
     out.append(buf[base:base + w * 4])
 
 lemma copied(h: Header, p: Parts, s: bytes, start: int, n: int):
-    require h.bits == 8
-        and h.kind is FullAlpha
-        and 0 <= n
-        and 0 <= start
-        and start + n * 4 <= len(s)
+    require h.bits == 8 and h.kind is RgbAlpha and 0 <= n and 0 <= start and start + n * 4 <= len(s)
     ensure rowOf(h, p, s, start, n) == s[start:start + n * 4]
     decreases n
     if n > 0:
@@ -113,7 +109,7 @@ lemma copied(h: Header, p: Parts, s: bytes, start: int, n: int):
         assert s[start:start + n * 4] == s[start:at] + [s[at], s[at + 1], s[at + 2], s[at + 3]]
 
 fn fullRow(mut out: bytes, h: Header, p: Parts, buf: bytes, base: int, w: int):
-    require h.bits == 8 and h.kind is Full and len(p.clear) == 0
+    require h.bits == 8 and h.kind is Rgb and len(p.clear) == 0
     require 0 <= w < 0x1000000 and 0 <= base and base + w * 3 <= len(buf) < 0x1000000000000
     ensure out == old(out) + rowOf(h, p, buf, base, w)
     proof:
@@ -157,7 +153,7 @@ fn grayRow(mut out: bytes, h: Header, p: Parts, buf: bytes, base: int, w: int):
             assert out == before + pixel(h, p, buf, base, x)
 
 fn listedRow(mut out: bytes, h: Header, p: Parts, table: bytes, buf: bytes, base: int, w: int):
-    require h.bits == 8 and h.kind is Listed and len(table) == 1024
+    require h.bits == 8 and h.kind is Palette and len(table) == 1024
     require all(all(table[a * 4 + j] == entry(p, a)[j] for j in range(4)) for a in range(256))
     require 0 <= w < 0x1000000 and 0 <= base and base + w <= len(buf) < 0x1000000000000
     ensure out == old(out) + rowOf(h, p, buf, base, w)
@@ -197,7 +193,7 @@ fn anyRow(mut out: bytes, h: Header, p: Parts, buf: bytes, base: int, w: int):
 
 # The pixels of a row of a picture that is not laced are those of its line.
 lemma rowPixels(h: Header, p: Parts, raw: bytes, buf: bytes, length: int, y: int, n: int):
-    require not h.laced and 0 < h.width and 0 <= y < h.height and 0 <= n <= h.width
+    require not h.isInterlaced and 0 < h.width and 0 <= y < h.height and 0 <= n <= h.width
     require length == lineLength(h, h.width)
         and 0 <= length
         and passLines(h, raw, 0) == buf[length:]
@@ -232,13 +228,13 @@ lemma divides(y: int, w: int, x: int):
 
 # A pixel of a picture that is laced is not in the line of its row.
 lemma flat(h: Header, p: Parts, raw: bytes, x: int, y: int, length: int):
-    require not h.laced
+    require not h.isInterlaced
         and 0 <= x < h.width
         and 0 <= y < h.height
         and length == lineLength(h, h.width)
     ensure pixelAt(h, p, raw, x, y) == pixel(h, p, passLines(h, raw, 0), y * length, x)
-    assert passFor(h.laced, x, y) == 0
-    its = passOf(h.laced, 0)
+    assert passFor(h.isInterlaced, x, y) == 0
+    its = passOf(h.isInterlaced, 0)
     assert its == Pass(0, 0, 1, 1)
     assert wide(h, 0) == h.width
     assert y // its.down == y and x // its.right == x

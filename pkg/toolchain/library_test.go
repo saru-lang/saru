@@ -498,20 +498,20 @@ impl f(s: bytes) -> bytes:
         return "".clone()
     rest = s[1:]
     if s[0] == 'g':
-        return gzip.write(rest)
+        return gzip.compress(rest)
     if s[0] == 'n':
-        return gzip.writeNamed(gzip.Header("a name", "a comment", time.ofUnix(1000000000, time.second)), rest)
+        return gzip.compressNamed(gzip.Header("a name", "a comment", time.fromUnix(1000000000, time.second)), rest)
     if s[0] == 'p':
         return inPieces(rest)
     if s[0] == 'z':
-        return zlib.write(rest)
+        return zlib.compress(rest)
     if s[0] == 'G':
-        match take gzip.read(rest, 1000000):
+        match take gzip.decompress(rest, 1000000):
             case Ok(data):
                 return data
             case Err(_):
                 return "failed".clone()
-    match take zlib.read(rest, 1000000):
+    match take zlib.decompress(rest, 1000000):
         case Ok(whole):
             mut out = whole
             return out.data.replace([])
@@ -522,7 +522,7 @@ impl f(s: bytes) -> bytes:
 # own.
 fn inPieces(s: bytes) -> bytes:
     ensure true
-    mut p = gzip.Packing[io.Buffer].new(io.Buffer.new())
+    mut p = gzip.Writer[io.Buffer].new(io.Buffer.new())
     mut at = 0
     mut n = 1
     while at < len(s):
@@ -532,10 +532,10 @@ fn inPieces(s: bytes) -> bytes:
         _ = p.write(s[at:end])
         at = end
         n = n * 7 % 1500007 + 1
-    _ = p.finish()
+    _ = p.close()
     if len(s) > 5:
         _ = p.write(s[:5])
-        _ = p.finish()
+        _ = p.close()
     mut out: bytes = []
     size = p.inner().len()
     if size > 0:
@@ -650,7 +650,7 @@ impl f(s: bytes) -> bytes:
     for i in range(6000):
         ms = i % 1000
         t = (i * 7919 * 1000003) % 7000000000 * 1000 + ms - 3000000000000
-        m = time.moment(time.ofUnix(t, time.millisecond), time.zero if i % 5 == 0 else (i * 13 % 2800 - 1400) * time.minute)
+        m = time.fromUnix(t, time.millisecond).toMoment(time.zero if i % 5 == 0 else (i * 13 % 2800 - 1400) * time.minute)
         layout = layouts[i % len(layouts)].clone()
         if not time.isLayout(layout):
             return "no layout"
@@ -659,7 +659,7 @@ impl f(s: bytes) -> bytes:
         out.append(" = ")
         match time.parse(text, layout):
             case Some(back):
-                put(mut out, time.unix(time.timeOf(back), time.millisecond))
+                put(mut out, back.toTime().toUnix(time.millisecond))
             case None:
                 out.append("none ")
         length = (ms * (i - 3000) * time.millisecond).text()
@@ -671,7 +671,7 @@ impl f(s: bytes) -> bytes:
                 out.append("no zone")
             case Ok(z):
                 for i in range(400):
-                    c = time.changeAt(z, time.ofUnix(i * 5000000, time.second) + time.millisecond)
+                    c = z.changeAt(time.fromUnix(i * 5000000, time.second) + time.millisecond)
                     put(mut out, c.offset // time.minute)
         out.push('\n')
     for k in range(len(lengths)):

@@ -11,11 +11,11 @@ type Reader[R: io.Reader](from: R, ahead: bytes, ghost taken: bytes) implements 
     fn new(from: R) -> Reader[R]:
         ensure result == Reader(from, "", "")
 
-    pub fn gave(self, was: Reader[R], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Reader[R], did: List[outside.Act], got: bytes) -> bool:
         return len(was.taken) <= len(self.taken)
             and self.taken[:len(was.taken)] == was.taken
             and was.ahead + self.taken[len(was.taken):] == got + self.ahead
-            and self.from.gave(was.from, did, self.taken[len(was.taken):])
+            and self.from.hasGiven(was.from, did, self.taken[len(was.taken):])
 
     pub fn isOver(self, did: List[outside.Act]) -> bool:
         return self.ahead == "" and self.from.isOver(did)
@@ -25,50 +25,50 @@ type Reader[R: io.Reader](from: R, ahead: bytes, ghost taken: bytes) implements 
     # feed. Fails with TooLong if a line has more than most bytes.
     fn readLine(mut self, mut line: bytes, most: int) -> Result[bool, errors.Problem]:
         require 0 <= most
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or len(line) <= most and all(c != '\n' for c in line)
         ensure result is Err
             or not result.value
-            or self.gave(old(self), acts, line + "\n")
+            or self.hasGiven(old(self), acts, line + "\n")
                 and (line == "" or line[len(line) - 1] != '\r')
-            or self.gave(old(self), acts, line + "\r\n")
-            or self.gave(old(self), acts, line) and line != "" and self.isOver(acts)
+            or self.hasGiven(old(self), acts, line + "\r\n")
+            or self.hasGiven(old(self), acts, line) and line != "" and self.isOver(acts)
         ensure result is Err or result.value or line == "" and self.isOver(acts)
-        ensure result is Err or result.value or self.gave(old(self), acts, "")
+        ensure result is Err or result.value or self.hasGiven(old(self), acts, "")
 
     # Adds all up to and with the next such byte to into. Fails with Cut at the
     # end, and with TooLong if it is not among the next most bytes.
-    fn readTo(mut self, mut into: bytes, end: int, most: int) -> Result[Void, errors.Problem]:
+    fn readUntil(mut self, mut into: bytes, end: int, most: int) -> Result[Void, errors.Problem]:
         require 0 <= end < 256 and 0 <= most
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure into[:len(old(into))] == old(into)
         ensure result is Err
             or len(old(into)) < len(into) <= len(old(into)) + most
                 and into[len(into) - 1] == end
                 and all(c != end for c in into[len(old(into)):len(into) - 1])
-        ensure result is Err or self.gave(old(self), acts, into[len(old(into)):])
+        ensure result is Err or self.hasGiven(old(self), acts, into[len(old(into)):])
 
     # Adds just so many bytes to into. Fails with Cut if there are not so many.
     fn readExactly(mut self, mut into: bytes, count: int) -> Result[Void, errors.Problem]:
         require 0 <= count
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure into[:len(old(into))] == old(into)
         ensure result is Err or len(into) == len(old(into)) + count
-        ensure result is Err or self.gave(old(self), acts, into[len(old(into)):])
+        ensure result is Err or self.hasGiven(old(self), acts, into[len(old(into)):])
 
     # Reads ahead until there are so many bytes, or up to the end. The result
     # says whether there are.
     fn fill(mut self, count: int) -> Result[bool, errors.Problem]:
         require 0 <= count
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.ahead[:len(old(self).ahead)] == old(self).ahead
         ensure result is Err
             or result.value == (count <= len(self.ahead))
-                and self.gave(old(self), acts, "")
+                and self.hasGiven(old(self), acts, "")
                 and (result.value or self.from.isOver(acts))
 
     # The bytes that are ahead, how many they are, and the one at i.
-    fn peek(self) -> bytes:
+    fn buffered(self) -> bytes:
         ensure result == self.ahead
 
     fn len(self) -> int:
@@ -88,22 +88,22 @@ type Writer[W: io.Writer](to: W, held: bytes, ghost passed: bytes) implements io
     fn new(to: W) -> Writer[W]:
         ensure result == Writer(to, "", "")
 
-    pub fn took(self, was: Writer[W], did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Writer[W], did: List[outside.Act], data: bytes) -> bool:
         return len(was.passed) <= len(self.passed)
             and self.passed[:len(was.passed)] == was.passed
             and was.held + data == self.passed[len(was.passed):] + self.held
-            and self.to.took(was.to, did, self.passed[len(was.passed):])
+            and self.to.hasTaken(was.to, did, self.passed[len(was.passed):])
 
     fn flush(mut self) -> Result[Void, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
-        ensure result is Err or self.held == "" and self.took(old(self), acts, "")
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err or self.held == "" and self.hasTaken(old(self), acts, "")
 
 # Whole lines for a program that is told its input in pieces. It keeps what is
 # left and puts the next piece after it.
 type Lines(lines: List[bytes], rest: bytes)
 
 # The lines that a line feed ends, and what comes after the last of them.
-fn scanLines(s: bytes) -> Lines:
+fn cutLines(s: bytes) -> Lines:
     parts = strings.split(s, '\n')
     return Lines([bare(p) for p in parts[:len(parts) - 1]], parts[len(parts) - 1])
 
@@ -112,6 +112,6 @@ fn bare(line: bytes) -> bytes:
     return line[:len(line) - 1] if len(line) > 0 and line[len(line) - 1] == '\r' else line
 
 # The same at the end of the input, where the last line needs no line feed.
-fn lastLines(s: bytes) -> List[bytes]:
-    r = scanLines(s)
+fn splitLines(s: bytes) -> List[bytes]:
+    r = cutLines(s)
     return r.lines if r.rest == "" else r.lines + [bare(r.rest)]

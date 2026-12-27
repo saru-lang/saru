@@ -1,73 +1,469 @@
 use std::crypto::sha256
 
-pub impl encrypt(k: Key, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
-    if not isKey(k):
-        return None
-    size = len(k.n)
-    if len(message) > size - 66:
-        return None
-    mut data: bytes = []
-    data.reserve(size)
-    data.append(sha256.sha256(label))
-    for i in range(size - 66 - len(message)):
-        invariant data == sha256.sha256(label) + [0 for j in range(i)]
-        data.push(0)
-    data.push(1)
-    data.append(message)
-    proof:
-        plain = data
-        assert len(plain) == size - 33
-    unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
-    proof:
-        assert data[:size - 33] == data and plain[:size - 33] == plain
-    mut hidden = seed.clone()
-    unmask(mut hidden, maskBytes(data, 1), 32)
-    proof:
-        assert hidden[:32] == hidden and seed[:32] == seed
-    mut whole: bytes = [0]
-    whole.reserve(size)
-    whole.append(hidden)
-    whole.append(data)
-    proof:
-        assert whole == block(size, message, label, seed)
-    if not belowBytes(whole, k.n):
-        return None
-    return Some(openedBytes(k, whole))
+impl PublicKey:
+    pub impl isValid(self) -> bool:
+        if len(self.n) < 128 or len(self.n) > 1024:
+            return false
+        if len(self.e) < 1 or len(self.e) > 8:
+            return false
+        if self.n[0] < 128:
+            return false
+        if self.n[len(self.n) - 1] % 2 != 1:
+            return false
+        return true
 
-# Every step is done whatever came, and the last one, which hides the result once
-# more, decides alone. So nobody learns from the time where a wrong one went wrong.
-pub impl decrypt(k: Private, hidden: bytes, label: bytes) -> Option[Plain]:
-    if not fits(k):
-        return None
-    size = len(k.key.n)
-    if len(hidden) != size:
-        return None
-    if not belowBytes(hidden, k.key.n):
-        return None
-    whole = undone(k, hidden)
-    mut data = whole[33:].clone()
-    mut seed = whole[1:33].clone()
-    unmask(mut seed, maskBytes(data, 1), 32)
-    unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
-    mut start = 0
-    mut found = 0
-    for i in range(32, size - 33):
-        invariant 0 <= found <= 1 and 0 <= start <= size - 33 and (found == 1 or start == 0)
-        ends = 1 if data[i] != 0 else 0
-        first = ends if found == 0 else 0
-        step = first * (i + 1)
+    pub impl verify(self, digest: bytes, signature: bytes) -> bool:
+        if not self.isValid():
+            return false
+        if len(signature) != len(self.n):
+            return false
+        if not belowBytes(signature, self.n):
+            return false
+        op = openedBytes(self, signature)
+        L = len(self.n)
+        kb = kindBytes(len(digest))
         proof:
-            assert first == 0 or first == 1
-            assert step == 0 or step == i + 1
-        # start is 0 up to the first one.
-        start += step
-        found += first
-    message = data[start if found == 1 and start >= 33 else size - 33:].clone()
-    again = encrypt(k.key, message, label, seed)
-    match again:
-        case Some(same):
-            if same == hidden:
-                return Some(Plain(message, seed))
-        case None:
-            pass
-    return None
+            kindLen(len(digest))
+        E = len(kb) + len(digest)
+        F = L - 3 - E
+        assert len(digest) <= 64
+        proof:
+            end: bytes = kb + digest
+            assert F == L - 3 - len(kind(len(digest)) + digest)
+            expected: bytes = [0, 1] + [255 for i in range(F)] + [0] + kb + digest
+        assert expected == [0, 1] + [255 for i in range(F)] + [0] + end
+        if op[0] != 0:
+            return false
+        if op[1] != 1:
+            return false
+        mut i = 0
+        while i < F:
+            invariant 0 <= i <= F
+            invariant all(op[2 + j] == 255 for j in range(i))
+            decreases F - i
+            if op[2 + i] != 255:
+                return false
+            i = i + 1
+        if op[2 + F] != 0:
+            return false
+        mut j = 0
+        while j < len(kb):
+            invariant 0 <= j <= len(kb)
+            invariant all(op[3 + F + t] == kb[t] for t in range(j))
+            decreases len(kb) - j
+            if op[3 + F + j] != kb[j]:
+                assert expected[3 + F + j] == end[j]
+                return false
+            j = j + 1
+        mut d = 0
+        while d < len(digest):
+            invariant 0 <= d <= len(digest)
+            invariant all(op[3 + F + len(kb) + t] == digest[t] for t in range(d))
+            decreases len(digest) - d
+            at = 3 + F + len(kb) + d
+            if op[at] != digest[d]:
+                assert expected[at] == end[len(kb) + d]
+                return false
+            d = d + 1
+        assert all(op[t] == expected[t] for t in range(L)):
+            if t == 0:
+                pass
+            elif t == 1:
+                pass
+            elif t < 2 + F:
+                pass
+            elif t == 2 + F:
+                pass
+        return true
+
+    pub impl verifyPss(self, digest: bytes, signature: bytes) -> bool:
+        if not self.isValid():
+            return false
+        if len(signature) != len(self.n):
+            return false
+        if not belowBytes(signature, self.n):
+            return false
+        mut m = openedBytes(self, signature)
+        L = len(self.n)
+        assert len(m) == L
+        sizeOf = L - 33
+        blocks = (sizeOf + 31) // 32
+        first = m[0]
+        last = m[L - 1]
+        code = m[sizeOf:L - 1].clone()
+        mk = maskBytes(code, blocks)
+        unmask(mut m, mk, sizeOf)
+        if last != 0xbc:
+            return false
+        if first >= 128:
+            return false
+        if m[0] % 128 != 0:
+            return false
+        mut i = 1
+        while i < sizeOf - 33:
+            invariant 1 <= i <= sizeOf - 33
+            invariant all(m[t] == 0 for t in range(1, i))
+            decreases sizeOf - 33 - i
+            if m[i] != 0:
+                assert m[:sizeOf][i] == m[i]
+                return false
+            i = i + 1
+        if m[sizeOf - 33] != 1:
+            return false
+        salt = m[sizeOf - 32:sizeOf]
+        mut msg: bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+        msg.reserve(72)
+        msg.append(digest)
+        msg.append(salt)
+        h = sha256.sha256(msg)
+        return code == h
+
+    pub impl encrypt(self, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
+        if not self.isValid():
+            return None
+        size = len(self.n)
+        if len(message) > size - 66:
+            return None
+        mut data: bytes = []
+        data.reserve(size)
+        data.append(sha256.sha256(label))
+        for i in range(size - 66 - len(message)):
+            invariant data == sha256.sha256(label) + [0 for j in range(i)]
+            data.push(0)
+        data.push(1)
+        data.append(message)
+        proof:
+            plain = data
+            assert len(plain) == size - 33
+        unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
+        proof:
+            assert data[:size - 33] == data and plain[:size - 33] == plain
+        mut hidden = seed.clone()
+        unmask(mut hidden, maskBytes(data, 1), 32)
+        proof:
+            assert hidden[:32] == hidden and seed[:32] == seed
+        mut whole: bytes = [0]
+        whole.reserve(size)
+        whole.append(hidden)
+        whole.append(data)
+        proof:
+            assert whole == block(size, message, label, seed)
+        if not belowBytes(whole, self.n):
+            return None
+        return Some(openedBytes(self, whole))
+
+impl PrivateKey:
+    pub impl signPss(self, digest: bytes, salt: bytes) -> Option[bytes]:
+        if not self.public.isValid():
+            return None
+        if not fits(self):
+            return None
+        L = len(self.public.n)
+        sizeOf = L - 33
+        mut mh: bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+        mh.append(digest)
+        mh.append(salt)
+        h = sha256.sha256(mh)
+        blocks = (sizeOf + 31) // 32
+        dbMask = maskBytes(h, blocks)
+        mut db: bytes = []
+        db.reserve(sizeOf)
+        for i in range(sizeOf - 33):
+            invariant 0 <= i <= sizeOf - 33 and len(db) == i
+            db.push(0)
+        db.push(1)
+        db.append(salt)
+        assert len(db) == sizeOf
+        mut masked: bytes = []
+        masked.reserve(sizeOf)
+        for i in range(sizeOf):
+            invariant 0 <= i <= sizeOf and len(masked) == i
+            masked.push(db[i] ^ dbMask[i])
+        assert len(masked) == sizeOf
+        assert len(masked) > 0
+        masked[0] = masked[0] % 128
+        mut em: bytes = []
+        em.reserve(L)
+        em.append(masked)
+        em.append(h)
+        em.push(0xbc)
+        assert len(em) == L
+        sig = undone(self, em)
+        if self.public.verifyPss(digest, sig):
+            return Some(sig)
+        return None
+
+    pub impl sign(self, digest: bytes) -> Option[bytes]:
+        if not self.public.isValid():
+            return None
+        if not fits(self):
+            return None
+        L = len(self.public.n)
+        kb = kindBytes(len(digest))
+        mut tail: bytes = []
+        tail.append(kb)
+        tail.append(digest)
+        proof:
+            kindLen(len(digest))
+            assert tail == kb + digest
+            assert len(tail) == 19 + len(digest)
+        filling = L - 3 - len(tail)
+        proof:
+            assert filling >= 0
+        mut em: bytes = [0, 1]
+        for i in range(filling):
+            invariant 0 <= i <= filling and len(em) == 2 + i
+            invariant em == [0, 1] + [255 for j in range(i)]
+            em.push(255)
+        proof:
+            assert len(em) == 2 + filling
+        em.push(0)
+        em.append(tail)
+        proof:
+            assert em == [0, 1] + [255 for i in range(filling)] + [0] + tail
+            assert tail == kb + digest
+            assert len(em) == L
+            assert em == [0, 1] + [255 for i in range(filling)] + [0] + kb + digest
+        sig = undone(self, em)
+        if self.public.verify(digest, sig):
+            return Some(sig)
+        return None
+
+    # Every step is done whatever came, and the last one, which hides the result once
+    # more, decides alone. So nobody learns from the time where a wrong one went wrong.
+    pub impl decrypt(self, hidden: bytes, label: bytes) -> Option[Plain]:
+        if not fits(self):
+            return None
+        size = len(self.public.n)
+        if len(hidden) != size:
+            return None
+        if not belowBytes(hidden, self.public.n):
+            return None
+        whole = undone(self, hidden)
+        mut data = whole[33:].clone()
+        mut seed = whole[1:33].clone()
+        unmask(mut seed, maskBytes(data, 1), 32)
+        unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
+        mut start = 0
+        mut found = 0
+        for i in range(32, size - 33):
+            invariant 0 <= found <= 1 and 0 <= start <= size - 33 and (found == 1 or start == 0)
+            ends = 1 if data[i] != 0 else 0
+            first = ends if found == 0 else 0
+            step = first * (i + 1)
+            proof:
+                assert first == 0 or first == 1
+                assert step == 0 or step == i + 1
+            # start is 0 up to the first one.
+            start += step
+            found += first
+        message = data[start if found == 1 and start >= 33 else size - 33:].clone()
+        again = self.public.encrypt(message, label, seed)
+        match again:
+            case Some(same):
+                if same == hidden:
+                    return Some(Plain(message, seed))
+            case None:
+                pass
+        return None
+
+    pub impl isValid(self) -> bool:
+        if not self.public.isValid():
+            return false
+        p = big.fromBytes(self.p)
+        q = big.fromBytes(self.q)
+        e = big.fromBytes(self.public.e)
+        n = big.fromBytes(self.public.n)
+        dp = big.fromBytes(self.dp)
+        dq = big.fromBytes(self.dq)
+        inv = big.fromBytes(self.inverse)
+        two = big.Int.from(2)
+        one = big.Int.from(1)
+        proof:
+            big.bytesAreBig(self.p)
+            big.bytesAreBig(self.q)
+            big.bytesAreBig(self.public.e)
+            big.bytesAreBig(self.public.n)
+            big.bytesAreBig(self.dp)
+            big.bytesAreBig(self.dq)
+            big.bytesAreBig(self.inverse)
+            assert modular.number(self.p) == binary.readBig(self.p, 0, len(self.p))
+            assert modular.number(self.q) == binary.readBig(self.q, 0, len(self.q))
+            assert modular.number(self.public.e)
+                == binary.readBig(self.public.e, 0, len(self.public.e))
+            assert modular.number(self.public.n)
+                == binary.readBig(self.public.n, 0, len(self.public.n))
+            assert modular.number(self.dp) == binary.readBig(self.dp, 0, len(self.dp))
+            assert modular.number(self.dq) == binary.readBig(self.dq, 0, len(self.dq))
+            assert modular.number(self.inverse)
+                == binary.readBig(self.inverse, 0, len(self.inverse))
+            assert p == modular.number(self.p) and q == modular.number(self.q)
+            assert e == modular.number(self.public.e) and n == modular.number(self.public.n)
+            assert dp == modular.number(self.dp) and dq == modular.number(self.dq)
+            assert inv == modular.number(self.inverse)
+            assert two == 2 and one == 1
+        if not aboveSmall(p, 2):
+            proof:
+                assert not (modular.number(self.p) > 2)
+            return false
+        if not aboveSmall(q, 2):
+            proof:
+                assert not (modular.number(self.q) > 2)
+            return false
+        if not differ(p, q):
+            proof:
+                assert not (modular.number(self.p) != modular.number(self.q))
+            return false
+        prod = p * q
+        proof:
+            assert prod == p * q
+            assert modular.number(self.p) * modular.number(self.q) == p * q
+            assert prod == modular.number(self.p) * modular.number(self.q)
+            assert n == modular.number(self.public.n)
+        if differ(n, prod):
+            proof:
+                assert n != prod
+                assert modular.number(self.public.n)
+                    != modular.number(self.p) * modular.number(self.q)
+            return false
+        mut pm1 = p.clone()
+        pm1.subtract(one.clone())
+        mut qm1 = q.clone()
+        qm1.subtract(one.clone())
+        proof:
+            assert pm1 == p - 1 and qm1 == q - 1
+            assert pm1 > 0 and qm1 > 0
+        ep = e * dp
+        proof:
+            assert ep == e * dp
+        if not modOne(ep, pm1):
+            proof:
+                assert ep % pm1 != 1
+                assert modular.number(self.public.e)
+                        * modular.number(self.dp)
+                        % (modular.number(self.p) - 1)
+                    != 1
+            return false
+        eq = e * dq
+        proof:
+            assert eq == e * dq
+        if not modOne(eq, qm1):
+            proof:
+                assert eq % qm1 != 1
+                assert modular.number(self.public.e)
+                        * modular.number(self.dq)
+                        % (modular.number(self.q) - 1)
+                    != 1
+            return false
+        qi = q * inv
+        proof:
+            assert qi == q * inv
+        if not modOne(qi, p):
+            proof:
+                assert qi % p != 1
+                assert modular.number(self.q)
+                        * modular.number(self.inverse)
+                        % modular.number(self.p)
+                    != 1
+            return false
+        proof:
+            assert modular.number(self.p) * modular.number(self.q) == p * q
+            assert prod == modular.number(self.p) * modular.number(self.q)
+            assert n == modular.number(self.public.n)
+            assert not (n != prod)
+            assert n == prod
+            assert modular.number(self.p) > 2 and modular.number(self.q) > 2
+            assert modular.number(self.p) != modular.number(self.q)
+            assert modular.number(self.public.n) == modular.number(self.p) * modular.number(self.q)
+            assert modular.number(self.public.e)
+                    * modular.number(self.dp)
+                    % (modular.number(self.p) - 1)
+                == 1
+            assert modular.number(self.public.e)
+                    * modular.number(self.dq)
+                    % (modular.number(self.q) - 1)
+                == 1
+            assert modular.number(self.q) * modular.number(self.inverse) % modular.number(self.p)
+                == 1
+        return true
+
+    pub impl privateExponent(self) -> bytes:
+        p = big.fromBytes(self.p)
+        q = big.fromBytes(self.q)
+        e = big.fromBytes(self.public.e)
+        x = big.fromBytes(self.dp)
+        y = big.fromBytes(self.dq)
+        proof:
+            big.bytesAreBig(self.p)
+            big.bytesAreBig(self.q)
+            big.bytesAreBig(self.public.e)
+            big.bytesAreBig(self.dp)
+            big.bytesAreBig(self.dq)
+            assert p == modular.number(self.p)
+            assert q == modular.number(self.q)
+            assert e == modular.number(self.public.e)
+            assert x == modular.number(self.dp)
+            assert y == modular.number(self.dq)
+        mut pm1 = p.clone()
+        pm1.subtract(big.Int.from(1))
+        mut qm1 = q.clone()
+        qm1.subtract(big.Int.from(1))
+        phi = pm1 * qm1
+        proof:
+            assert pm1 == modular.number(self.p) - 1
+            assert qm1 == modular.number(self.q) - 1
+            assert phi == (modular.number(self.p) - 1) * (modular.number(self.q) - 1)
+        xy = x * y
+        exy = e * xy
+        mut sum = x.clone()
+        sum.add(y)
+        sum.subtract(exy)
+        proof:
+            assert sum
+                == modular.number(self.dp)
+                    + modular.number(self.dq)
+                    - modular.number(self.public.e)
+                        * modular.number(self.dp)
+                        * modular.number(self.dq)
+            assert phi > 0
+        div = sum.divide(phi)
+        d = div.rest.clone()
+        proof:
+            assert sum == div.quotient * phi + d
+            assert 0 <= d and d < phi
+            modular.sameRest(sum, d, div.quotient, phi)
+            modular.smallRest(d, phi)
+            assert d == sum % phi
+            assert phi < modular.number(self.public.n)
+            binary.fits(self.public.n, 0, len(self.public.n))
+            assert modular.number(self.public.n) < bits.two(8 * len(self.public.n))
+            assert 0 <= d and d < bits.two(8 * len(self.public.n))
+        out = d.toBytes(len(self.public.n))
+        proof:
+            big.bytesAreBig(out)
+            assert modular.number(out) == d
+            assert modular.number(out)
+                == (
+                    modular.number(self.dp)
+                        + modular.number(self.dq)
+                        - modular.number(self.public.e)
+                            * modular.number(self.dp)
+                            * modular.number(self.dq)
+                )
+                    % ((modular.number(self.p) - 1) * (modular.number(self.q) - 1))
+            binary.goesBack(out)
+            assert binary.readBig(out, 0, len(out)) == d
+            assert binary.toBig(d, len(self.public.n)) == out
+            assert out
+                == binary.toBig(
+                    (
+                        modular.number(self.dp)
+                            + modular.number(self.dq)
+                            - modular.number(self.public.e)
+                                * modular.number(self.dp)
+                                * modular.number(self.dq)
+                    )
+                        % ((modular.number(self.p) - 1) * (modular.number(self.q) - 1)),
+                    len(self.public.n)
+                )
+        return out

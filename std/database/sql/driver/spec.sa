@@ -6,109 +6,108 @@ use std::time
 # What a database holds in a place of a table. A number that is neither, such as
 # one with a fixed number of decimals, comes as Text. A Time comes just as the database
 # has it, so one that was read is found again by "where at = ...". Most databases keep
-# microseconds, and time.floor(t, time.microsecond) is what such a one makes of t. A
+# microseconds, and t.floor(time.microsecond) is what such a one makes of t. A
 # time that is too far away comes as Text. A Text has bytes, because not every database
 # sees to it that they are UTF-8. A field of the type string refuses others.
 pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: f64)
     | Text(value: bytes) | Blob(value: bytes) | Time(at: time.Time):
     # How it holds what a field of a type has, as sql.Coded asks for it.
 
-    fn ofInt(n: int) -> Value:
+    fn fromInt(n: int) -> Value:
         return Integer(n)
 
-    fn asInt(self) -> Option[int]:
+    fn toInt(self) -> Option[int]:
         match self:
             case Integer(value): return Some(value)
             case _: return None
 
-    fn ofBool(b: bool) -> Value:
+    fn fromBool(b: bool) -> Value:
         return Bool(b)
 
     # Some databases have 0 and 1 in the place of false and true.
-    fn asBool(self) -> Option[bool]:
+    fn toBool(self) -> Option[bool]:
         match self:
             case Bool(value): return Some(value)
             case Integer(value): return Some(value == 1) if 0 <= value <= 1 else None
             case _: return None
 
-    fn ofFloat(x: f64) -> Value:
+    fn fromFloat(x: f64) -> Value:
         return Real(x)
 
-    fn asFloat(self) -> Option[f64]:
+    fn toFloat(self) -> Option[f64]:
         match self:
             case Real(value): return Some(value)
             case _: return None
 
-    fn ofBytes(s: bytes) -> Value:
+    fn fromBytes(s: bytes) -> Value:
         return Text(s)
 
-    fn asBytes(self) -> Option[bytes]:
+    fn toBytes(self) -> Option[bytes]:
         match self:
             case Text(value): return Some(value)
             case Blob(value): return Some(value)
             case _: return None
 
-    fn ofTime(t: time.Time) -> Value:
+    fn fromTime(t: time.Time) -> Value:
         return Time(t)
 
-    fn asTime(self) -> Option[time.Time]:
+    fn toTime(self) -> Option[time.Time]:
         match self:
             case Time(at): return Some(at)
             case _: return None
 
     # SQL has no type for lengths of time that all databases know, so one is a whole number
     # of nanoseconds, which a database can compare and add up.
-    fn ofDuration(d: time.Duration) -> Value:
+    fn fromDuration(d: time.Duration) -> Value:
         return Integer(d.nanos)
 
-    fn asDuration(self) -> Option[time.Duration]:
+    fn toDuration(self) -> Option[time.Duration]:
         match self:
             case Integer(value): return Some(time.lasting(value))
             case _: return None
 
-    fn ofNone() -> Value:
+    fn none() -> Value:
         return Null
 
     fn isNone(self) -> bool:
         return self is Null
 
     # A choice whose cases have no fields is the name of the case.
-    fn ofCase(name: bytes) -> Value:
+    fn fromCase(name: bytes) -> Value:
         return Text(name)
 
     fn caseName(self) -> Option[bytes]:
-        return self.asBytes()
+        return self.toBytes()
 
 # How many rows a command changed, and the key that the database made for the
 # last new one, if it tells.
-pub type Done(rows: int, key: Option[int])
+pub type Changes(rows: int, key: Option[int])
 
 # What a transaction sees of others that go on beside it.
-pub type Level = Usual | ReadCommitted | RepeatableRead | Serializable
+pub type Level = Default | ReadCommitted | RepeatableRead | Serializable
 
 pub type Problem = Busy  # all connections are in use for too long
     | Rejected(code: bytes, text: bytes)  # what the database says is wrong, and the connection is still good
-    | Lost(why: errors.Problem, said: Option[Said])  # the connection is of no more use
+    | Lost(why: errors.Problem, said: Option[Notice]):  # the connection is of no more use
+    fn isPossible(self) -> bool:
+        return self is Lost implies self.why.isPossible()
 
 # What a database says before it closes a connection, such as that it is shut
 # down.
-pub type Said(code: bytes, text: bytes)
-
-fn possible(p: Problem) -> bool:
-    return p is Lost implies errors.possible(p.why)
+pub type Notice(code: bytes, text: bytes)
 
 # A call of a connection, with what it was given and what came of it.
 pub type Step = Queried(command: string, args: List[Value], names: Result[List[bytes], Problem])
     | Stepped(row: List[Value], there: Result[bool, Problem])
     | Finished(went: Result[Void, Problem])
-    | Executed(command: string, args: List[Value], done: Result[Done, Problem])
+    | Executed(command: string, args: List[Value], done: Result[Changes, Problem])
     | Began(level: Level, readOnly: bool, went: Result[Void, Problem])
     | Committed(went: Result[Void, Problem])
     | RolledBack(went: Result[Void, Problem])
 
 # Whether these steps ask once, get just these rows, and then hear from the
 # database that the command has succeeded.
-pub fn answers(did: List[Step], command: string, args: List[Value], rows: List[List[Value]]) -> bool:
+pub fn isAnswer(did: List[Step], command: string, args: List[Value], rows: List[List[Value]]) -> bool:
     return len(did) == len(rows) + 2
         and asks(did[0], command, args)
         and all(did[i + 1] == Stepped(rows[i], Ok(true)) for i in range(len(rows)))
@@ -151,42 +150,42 @@ pub interface Conn:
 
     # limit is how long each answer may take, that of the connecting included.
     fn connect(address: bytes, limit: time.Duration) -> Result[Self, Problem]:
-        ensure result.value.steps() == [] if result is Ok else possible(result.why)
+        ensure result.value.steps() == [] if result is Ok else result.why.isPossible()
 
     # Asks for rows. The result is the names of their columns, and next gives
     # the rows.
     fn query(mut self, command: string, args: List[Value]) -> Result[List[bytes], Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Queried(command, args, result)]
 
     # Puts the next row in row. The result is false when there is none, and the
     # command has succeeded.
     fn next(mut self, mut row: List[Value]) -> Result[bool, Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Stepped(row, result)]
 
     # Goes to the end of an answer whose other rows nobody wants. The result says
     # how the command went.
     fn finish(mut self) -> Result[Void, Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Finished(result)]
 
     # Runs a command up to its end.
-    fn exec(mut self, command: string, args: List[Value]) -> Result[Done, Problem]:
-        ensure result is Ok or possible(result.why)
+    fn exec(mut self, command: string, args: List[Value]) -> Result[Changes, Problem]:
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Executed(command, args, result)]
 
     fn begin(mut self, level: Level, readOnly: bool) -> Result[Void, Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Began(level, readOnly, result)]
 
     # Either way the transaction is over, or reset gives false.
     fn commit(mut self) -> Result[Void, Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [Committed(result)]
 
     fn rollback(mut self) -> Result[Void, Problem]:
-        ensure result is Ok or possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.steps() == old(self).steps() + [RolledBack(result)]
 
     # Gives up what is left of an answer. The result says whether the connection

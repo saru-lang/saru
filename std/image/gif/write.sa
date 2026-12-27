@@ -2,56 +2,57 @@ use std::compress::lzw
 use std::image
 use std::time
 
-pub impl isWritable(f: Film) -> bool:
-    if len(f.frames) == 0 or f.rounds < 0 or f.rounds > 65535:
-        return false
-    width = f.frames[0].picture.width
-    height = f.frames[0].picture.height
-    if width == 0 or height == 0 or width >= 65536 or height >= 65536:
-        return false
-    for i, frame in f.frames:
-        invariant all(
-            hasSize(x.picture, Size(width, height))
-                and time.zero <= x.lasts < 655360 * time.millisecond
-            for x in f.frames[:i]
-        )
-        if frame.picture.width != width or frame.picture.height != height:
+impl Animation:
+    pub impl isValid(self) -> bool:
+        if len(self.frames) == 0 or self.repeats < 0 or self.repeats > 65535:
             return false
-        if frame.lasts < time.zero or frame.lasts >= 655360 * time.millisecond:
+        width = self.frames[0].picture.width
+        height = self.frames[0].picture.height
+        if width == 0 or height == 0 or width >= 65536 or height >= 65536:
             return false
-    return true
+        for i, frame in self.frames:
+            invariant all(
+                hasSize(x.picture, Size(width, height))
+                    and time.zero <= x.duration < 655360 * time.millisecond
+                for x in self.frames[:i]
+            )
+            if frame.picture.width != width or frame.picture.height != height:
+                return false
+            if frame.duration < time.zero or frame.duration >= 655360 * time.millisecond:
+                return false
+        return true
 
-pub impl write(f: Film) -> bytes:
-    proof:
-        assert len(f.frames) > 0
-    width = f.frames[0].picture.width
-    height = f.frames[0].picture.height
-    mut body: bytes = [0x70, 0, 0]
-    if f.rounds != 1:
-        again = 0 if f.rounds == 0 else f.rounds - 1
-        body.append("!\xff\x0bNETSCAPE2.0\x03\x01")
-        body.push(again % 256)
-        body.push(again // 256)
-        body.push(0)
-    for i, frame in f.frames:
-        invariant len(body) >= 3
+    pub impl encode(self) -> bytes:
         proof:
-            assert hasSize(f.frames[i].picture, Size(width, height))
-                and time.zero <= f.frames[i].lasts < 655360 * time.millisecond
-        picture(mut body, frame.picture, frame.lasts)
-    body.push(0x3b)
-    mut out: bytes = "GIF89a"
-    out.push(width % 256)
-    out.push(width // 256)
-    out.push(height % 256)
-    out.push(height // 256)
-    proof:
-        head = out
-    out.append(body)
-    proof:
-        assert out[:6] == head[:6] and out[6] == head[6] and out[7] == head[7]
-        assert out[8] == head[8] and out[9] == head[9] and len(out) >= 13
-    return out
+            assert len(self.frames) > 0
+        width = self.frames[0].picture.width
+        height = self.frames[0].picture.height
+        mut body: bytes = [0x70, 0, 0]
+        if self.repeats != 1:
+            again = 0 if self.repeats == 0 else self.repeats - 1
+            body.append("!\xff\x0bNETSCAPE2.0\x03\x01")
+            body.push(again % 256)
+            body.push(again // 256)
+            body.push(0)
+        for i, frame in self.frames:
+            invariant len(body) >= 3
+            proof:
+                assert hasSize(self.frames[i].picture, Size(width, height))
+                    and time.zero <= self.frames[i].duration < 655360 * time.millisecond
+            picture(mut body, frame.picture, frame.duration)
+        body.push(0x3b)
+        mut out: bytes = "GIF89a"
+        out.push(width % 256)
+        out.push(width // 256)
+        out.push(height % 256)
+        out.push(height // 256)
+        proof:
+            head = out
+        out.append(body)
+        proof:
+            assert out[:6] == head[:6] and out[6] == head[6] and out[7] == head[7]
+            assert out[8] == head[8] and out[9] == head[9] and len(out) >= 13
+        return out
 
 # Adds one picture, with what stands ahead of it.
 fn picture(mut out: bytes, p: image.Image, lasts: time.Duration):
@@ -89,7 +90,7 @@ fn picture(mut out: bytes, p: image.Image, lasts: time.Duration):
     out.push(colored.bits)
     proof:
         twoSmall()
-    data = lzw.write(colored.indices, lzw.Low, colored.bits)
+    data = lzw.compress(colored.indices, lzw.LowBitsFirst, colored.bits)
     blocked(data, mut out)
 
 lemma four(n: int):

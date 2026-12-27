@@ -5,13 +5,13 @@ use std::image
 
 const piece = 0x40000000  # no chunk of data is longer
 
-pub impl write(p: image.Image) -> bytes:
+pub impl encode(p: image.Image) -> bytes:
     n = p.width * p.height
     proof:
         small(p.width, 0x1000000, p.height, 0x1000000)
     full = isOpaque(p.pixels, n)
     size = 3 if full else 4
-    kind: Kind = Full if full else FullAlpha
+    kind: Kind = Rgb if full else RgbAlpha
     mut plain: bytes = []
     if full:
         plain = colorsOf(p.pixels, n)
@@ -26,10 +26,10 @@ pub impl write(p: image.Image) -> bytes:
         bufSmall(p.width, p.height, length)
         assert p.height * (length + 1) == p.height * length + p.height
     rows = sieve(plain, length, size, p.height)
-    packed = zlib.write(rows)
+    packed = zlib.compress(rows)
     mut head: bytes = []
-    head.append(binary.asBig64(p.width, 4))
-    head.append(binary.asBig64(p.height, 4))
+    head.append(binary.toBig64(p.width, 4))
+    head.append(binary.toBig64(p.height, 4))
     head.push(8)
     head.push(2 if full else 6)
     head.push(0)
@@ -46,7 +46,7 @@ pub impl write(p: image.Image) -> bytes:
         if len(out) < 0x1000000000000:
             h = Header(p.width, p.height, 8, kind, false)
             assert out == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
-            assert zlib.read(packed, len(rows)) == Ok(zlib.Whole(rows, len(packed)))
+            assert zlib.decompress(packed, len(rows)) == Ok(zlib.Decompressed(rows, len(packed)))
             fileReads(out, h, head, packed)
             headed = Parts("", "", packed)
             pictureReads(p, h, headed, size, length, plain, rows)
@@ -55,7 +55,7 @@ pub impl write(p: image.Image) -> bytes:
             assert areAllWays(h, rows)
             assert pixels(h, headed, rows, n) == p.pixels
             assert opened(out, n) == Ok(Opened(h, headed, rows))
-            assert read(out, n) == Ok(p)
+            assert decode(out, n) == Ok(p)
     return out
 
 # Whether every pixel hides what is below it.
@@ -390,17 +390,17 @@ lemma diffsAt(way: int, row: bytes, above: bytes, step: int, n: int, k: int):
 
 # The header and the parts of the file that is written.
 lemma fileReads(s: bytes, h: Header, head: bytes, packed: bytes):
-    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and (h.bits == 8 or h.bits == 16) and not h.laced
-    require h.kind is Full or h.kind is FullAlpha or h.kind is Gray
+    require 0 < h.width < 0x1000000 and 0 < h.height < 0x1000000 and (h.bits == 8 or h.bits == 16) and not h.isInterlaced
+    require h.kind is Rgb or h.kind is RgbAlpha or h.kind is Gray
     require head
-        == binary.asBig(h.width, 4)
-            + binary.asBig(h.height, 4)
+        == binary.toBig(h.width, 4)
+            + binary.toBig(h.height, 4)
             + [h.bits, colorCode(h.kind), 0, 0, 0]
     require s == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
-    ensure header(s) == Ok(h)
+    ensure decodeHeader(s) == Ok(h)
     ensure partsFrom(s, 33, Parts("", "", "")) == Ok(Parts("", "", packed))
-    wide = binary.asBig(h.width, 4)
-    tall = binary.asBig(h.height, 4)
+    wide = binary.toBig(h.width, 4)
+    tall = binary.toBig(h.height, 4)
     assert len(head) == 13
     first = framed("IHDR", head)
     middle = idats(packed)
@@ -417,7 +417,7 @@ lemma fileReads(s: bytes, h: Header, head: bytes, packed: bytes):
     binary.bigSame(head, 4, tall, 0, 4)
     assert head[8] == h.bits and head[10] == 0 and head[11] == 0 and head[12] == 0
     assert head[9] == colorCode(h.kind)
-    if h.kind is Full:
+    if h.kind is Rgb:
         assert head[9] == 2
         assert kindOf(head[9]) == Some(h.kind)
     elif h.kind is Gray:
@@ -427,9 +427,9 @@ lemma fileReads(s: bytes, h: Header, head: bytes, packed: bytes):
         assert head[9] == 6
         assert kindOf(head[9]) == Some(h.kind)
     assert chunkAt(s, 8) == Ok(Chunk("IHDR", head, 33))
-    assert binary.big(head, 0, 4) == h.width and binary.big(head, 4, 4) == h.height
+    assert binary.readBig(head, 0, 4) == h.width and binary.readBig(head, 4, 4) == h.height
     assert fits(h.kind, h.bits)
-    assert header(s) == Ok(Header(h.width, h.height, h.bits, h.kind, false))
+    assert decodeHeader(s) == Ok(Header(h.width, h.height, h.bits, h.kind, false))
     assert h == Header(h.width, h.height, h.bits, h.kind, false)
     at = 33 + len(middle)
     assert s == signature + first + middle + last
@@ -455,13 +455,13 @@ lemma pictureReads(
         and 0 < p.height < 0x1000000
         and h == Header(p.width, p.height, 8, h.kind, false)
     require q.clear == ""
-    require h.kind is Full and size == 3 or h.kind is FullAlpha and size == 4
+    require h.kind is Rgb and size == 3 or h.kind is RgbAlpha and size == 4
     require length == p.width * size
         and len(plain) == p.height * length
         and len(rows) == p.height * (length + 1)
     require len(p.pixels) == p.width * p.height * 4 and len(p.pixels) == p.width * p.height * 4
-    require h.kind is FullAlpha and plain == p.pixels
-        or h.kind is Full
+    require h.kind is RgbAlpha and plain == p.pixels
+        or h.kind is Rgb
             and all(p.pixels[i * 4 + 3] == 255 for i in range(p.width * p.height))
             and all(
                 all(plain[i * 3 + j] == p.pixels[i * 4 + j] for j in range(3))
@@ -488,11 +488,11 @@ lemma picture(
         and 0 < p.height
         and h == Header(p.width, p.height, 8, h.kind, false)
         and q.clear == ""
-    require h.kind is Full and size == 3 or h.kind is FullAlpha and size == 4
+    require h.kind is Rgb and size == 3 or h.kind is RgbAlpha and size == 4
     require length == p.width * size and len(plain) == p.height * length
     require len(p.pixels) == p.width * p.height * 4 and 0 <= n <= p.width * p.height
-    require h.kind is FullAlpha and plain == p.pixels
-        or h.kind is Full
+    require h.kind is RgbAlpha and plain == p.pixels
+        or h.kind is Rgb
             and all(p.pixels[i * 4 + 3] == 255 for i in range(p.width * p.height))
             and all(
                 all(plain[i * 3 + j] == p.pixels[i * 4 + j] for j in range(3))
@@ -525,7 +525,7 @@ lemma picture(
         assert y * length + x * size + 2 == m * size + 2
         assert byteAt(plain, start + x * size + 2) == plain[m * size + 2]
         assert sample(plain, start, 8, x * size + 2) == plain[m * size + 2]
-        if h.kind is Full:
+        if h.kind is Rgb:
             assert all(plain[m * 3 + j] == p.pixels[m * 4 + j] for j in range(3))
             assert plain[m * 3 + 0] == p.pixels[m * 4 + 0]
                 and plain[m * 3 + 1] == p.pixels[m * 4 + 1]
@@ -545,4 +545,4 @@ lemma picture(
 fn colorCode(kind: Kind) -> int:
     if kind is Gray:
         return 0
-    return 2 if kind is Full else 6
+    return 2 if kind is Rgb else 6

@@ -8,7 +8,24 @@
 
 use std::crypto::sha3
 
-pub type Kind = Kem768 | Kem1024
+pub type Kind = Kem768 | Kem1024:
+    fn publicSize(self) -> int:
+        return 384 * count(self) + 32
+
+    fn ciphertextSize(self) -> int:
+        return 32 * (wide(self) * count(self) + narrow(self))
+
+    fn privateKey(self, seed: bytes) -> PrivateKey:
+        require len(seed) == 64
+        return PrivateKey(self, seed)
+
+    # chance is 32 bytes that nobody can foresee. None if public is no public key.
+    fn encapsulate(self, public: bytes, chance: bytes) -> Option[Encapsulated]:
+        require len(chance) == 32
+        if len(public) != self.publicSize() or not all(number(public, 12, i) < prime for i in range(256 * count(self))):
+            return None
+        both = sha3.sum512(chance + sha3.sum256(public))
+        return Some(Encapsulated(both[:32], encrypted(self, public, chance, both[32:])))
 
 # How many polynomials a key consists of.
 fn count(k: Kind) -> int:
@@ -21,24 +38,18 @@ fn wide(k: Kind) -> int:
 fn narrow(k: Kind) -> int:
     return 4 if k is Kem768 else 5
 
-fn publicWidth(k: Kind) -> int:
-    return 384 * count(k) + 32
-
-fn sentWidth(k: Kind) -> int:
-    return 32 * (wide(k) * count(k) + narrow(k))
-
 # A key that is ready for use, made from 64 bytes that nobody can foresee.
-type Key(kind: Kind, seed: bytes):
+type PrivateKey(kind: Kind, seed: bytes):
     invariant len(self.seed) == 64
 
     # What the other side needs.
-    fn public(self) -> bytes:
+    fn publicKey(self) -> bytes:
         return publicOf(self.kind, self.seed[:32])
 
     # The secret, which has 32 bytes. If somebody changed what was sent, it is one
     # that nobody else knows. None if that has another length than it must have.
-    fn shared(self, sent: bytes) -> Option[bytes]:
-        if len(sent) != sentWidth(self.kind):
+    fn decapsulate(self, sent: bytes) -> Option[bytes]:
+        if len(sent) != self.kind.ciphertextSize():
             return None
         k = self.kind
         public = publicOf(k, self.seed[:32])
@@ -48,20 +59,8 @@ type Key(kind: Kind, seed: bytes):
             return Some(both[:32])
         return Some(sha3.shake256(self.seed[32:] + sent, 32))
 
-fn key(k: Kind, seed: bytes) -> Key:
-    require len(seed) == 64
-    return Key(k, seed)
-
-# The secret, and what to send so that the other side knows it too.
-pub type Sent(shared: bytes, sent: bytes)
-
-# chance is 32 bytes that nobody can foresee. None if public is no public key.
-fn send(k: Kind, public: bytes, chance: bytes) -> Option[Sent]:
-    require len(chance) == 32
-    if len(public) != publicWidth(k) or not all(number(public, 12, i) < prime for i in range(256 * count(k))):
-        return None
-    both = sha3.sum512(chance + sha3.sum256(public))
-    return Some(Sent(both[:32], encrypted(k, public, chance, both[32:])))
+# The secret, and the ciphertext to send so that the other side knows it too.
+pub type Encapsulated(shared: bytes, ciphertext: bytes)
 
 # Polynomials. Each has 256 numbers from 0 up to prime, and X**256 is -1.
 
@@ -239,7 +238,7 @@ fn encrypted(k: Kind, public: bytes, m: bytes, chance: bytes) -> bytes:
 
 fn withKey(k: Kind, secret: bytes, sent: bytes, n: int) -> f: List[int]:
     decreases n
-    require n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
+    require n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == k.ciphertextSize()
     ensure len(f) == 256
     if n <= 0:
         return [0 for j in range(256)]
@@ -254,5 +253,5 @@ fn opened(k: Kind, secret: bytes, sent: bytes) -> bytes:
 # How long everything is.
 pub law shape(k: Kind, seed: bytes, public: bytes, chance: bytes):
     require len(seed) == 64 and len(chance) == 32
-    ensure len(Key(k, seed).public()) == publicWidth(k)
-    ensure send(k, public, chance) is None or len(send(k, public, chance).value.sent) == sentWidth(k) and len(send(k, public, chance).value.shared) == 32
+    ensure len(PrivateKey(k, seed).publicKey()) == k.publicSize()
+    ensure k.encapsulate(public, chance) is None or len(k.encapsulate(public, chance).value.ciphertext) == k.ciphertextSize() and len(k.encapsulate(public, chance).value.shared) == 32

@@ -7,55 +7,54 @@ use std::internal::curves
 use std::internal::modular
 use std::math::bits
 
-pub type Kind = X25519 | P256 | P384 | P521
+pub type Kind = X25519 | P256 | P384 | P521:
+    # How many bytes a private key and the secret have.
+    fn size(self) -> int:
+        return 66 if self is P521 else 48 if self is P384 else 32
 
-# How many bytes a private key and the secret have.
-fn width(k: Kind) -> int:
-    return 66 if k is P521 else 48 if k is P384 else 32
+    # The private key that bytes from chance give. They are taken as they are, but only
+    # one bit of the first byte belongs to a number for P-521.
+    fn newSecret(self, chance: bytes) -> s: bytes:
+        require len(chance) == self.size()
+        ensure len(s) == self.size()
+        return [chance[0] % 2] + chance[1:] if self is P521 else chance
 
-# The private key that bytes from chance give. They are taken as they are, but only
-# one bit of the first byte belongs to a number for P-521.
-fn drawn(k: Kind, chance: bytes) -> s: bytes:
-    require len(chance) == width(k)
-    ensure len(s) == width(k)
-    return [chance[0] % 2] + chance[1:] if k is P521 else chance
+    # The public key that belongs to a private one. For X25519 any bytes are a
+    # private key. For the others they are a number, and there is None if that is 0
+    # or not below the count of points, which chance gives once in 2**32 times.
+    fn publicKey(self, secret: bytes) -> Option[bytes]:
+        require len(secret) == self.size()
+        match self:
+            case X25519:
+                return Some(crossed(secret, 9))
+            case P256:
+                return pointKey(curves.p256(), secret)
+            case P384:
+                return pointKey(curves.p384(), secret)
+            case P521:
+                return pointKey(curves.p521(), secret)
 
-# The public key that belongs to a private one. For X25519 any bytes are a
-# private key. For the others they are a number, and there is None if that is 0
-# or not below the count of points, which chance gives once in 2**32 times.
-fn publicKey(k: Kind, secret: bytes) -> Option[bytes]:
-    require len(secret) == width(k)
-    match k:
-        case X25519:
-            return Some(crossed(secret, 9))
-        case P256:
-            return pointKey(curves.p256(), secret)
-        case P384:
-            return pointKey(curves.p384(), secret)
-        case P521:
-            return pointKey(curves.p521(), secret)
-
-# The secret that both sides know. None if the other side sent something that is
-# no public key, or that gives the same secret to all.
-fn shared(k: Kind, secret: bytes, public: bytes) -> Option[bytes]:
-    require len(secret) == width(k)
-    match k:
-        case X25519:
-            if len(public) != 32:
-                return None
-            s = crossed(secret, binary.little(public, 0, 32) % bits.two(255) % prime)
-            return None if s == [0 for i in range(32)] else Some(s)
-        case P256:
-            return pointShared(curves.p256(), secret, public)
-        case P384:
-            return pointShared(curves.p384(), secret, public)
-        case P521:
-            return pointShared(curves.p521(), secret, public)
+    # The secret that both sides know. None if the other side sent something that is
+    # no public key, or that gives the same secret to all.
+    fn sharedSecret(self, secret: bytes, public: bytes) -> Option[bytes]:
+        require len(secret) == self.size()
+        match self:
+            case X25519:
+                if len(public) != 32:
+                    return None
+                s = crossed(secret, binary.readLittle(public, 0, 32) % bits.two(255) % prime)
+                return None if s == [0 for i in range(32)] else Some(s)
+            case P256:
+                return pointShared(curves.p256(), secret, public)
+            case P384:
+                return pointShared(curves.p384(), secret, public)
+            case P521:
+                return pointShared(curves.p521(), secret, public)
 
 pub law shape(k: Kind, secret: bytes, public: bytes):
-    require len(secret) == width(k)
-    ensure publicKey(k, secret) is None or len(publicKey(k, secret).value) == (32 if k is X25519 else 1 + 2 * width(k))
-    ensure shared(k, secret, public) is None or len(shared(k, secret, public).value) == width(k)
+    require len(secret) == k.size()
+    ensure k.publicKey(secret) is None or len(k.publicKey(secret).value) == (32 if k is X25519 else 1 + 2 * k.size())
+    ensure k.sharedSecret(secret, public) is None or len(k.sharedSecret(secret, public).value) == k.size()
 
 # The curves of NIST.
 
@@ -69,7 +68,7 @@ fn pointKey(c: curves.Curve, secret: bytes) -> Option[bytes]:
         case curves.Nowhere:
             return None
         case curves.At(x, y):
-            return Some([4] + binary.asBig(x, c.width) + binary.asBig(y, c.width))
+            return Some([4] + binary.toBig(x, c.width) + binary.toBig(y, c.width))
 
 fn pointShared(c: curves.Curve, secret: bytes, public: bytes) -> Option[bytes]:
     if not isSecret(c, secret) or not curves.isKey(c, public):
@@ -79,7 +78,7 @@ fn pointShared(c: curves.Curve, secret: bytes, public: bytes) -> Option[bytes]:
         case curves.Nowhere:
             return None
         case curves.At(u, _):
-            return Some(binary.asBig(u, c.width))
+            return Some(binary.toBig(u, c.width))
 
 # X25519. The curve is y**2 == x**3 + 486662 * x**2 + x modulo P, and only
 # the x of a point is used, as the quotient x // z.
@@ -115,7 +114,7 @@ fn times(m: int, x: int) -> Pair:
 
 # Some bits of a private key are always taken to be the same.
 fn secretNumber(key: bytes) -> int:
-    return binary.little(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+    return binary.readLittle(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
 
 fn sharedNumber(m: int, x: int) -> int:
     p = times(m, x).low
@@ -123,4 +122,4 @@ fn sharedNumber(m: int, x: int) -> int:
 
 fn crossed(secret: bytes, x: int) -> bytes:
     require len(secret) == 32 and 0 <= x < prime
-    return binary.asLittle(sharedNumber(secretNumber(secret), x), 32)
+    return binary.toLittle(sharedNumber(secretNumber(secret), x), 32)

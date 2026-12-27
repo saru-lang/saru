@@ -9,8 +9,8 @@ use std::slices
 
 const longest = 20
 
-pub type Problem = Cut  # the input ends too early
-    | Bad  # it is not compressed data
+pub type Problem = Truncated  # the input ends too early
+    | Malformed  # it is not compressed data
     | TooLong  # there is more than most
     | Damaged  # a sum is another one
 
@@ -24,7 +24,7 @@ type State(out: bytes, known: bytes, place: int)
 
 # The data of all streams. most is how long it may get, so that a few bytes
 # cannot fill the memory.
-fn read(s: bytes, most: int) -> Result[bytes, Problem]:
+fn decompress(s: bytes, most: int) -> Result[bytes, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     return streams(s, 0, "", most)
 
@@ -32,9 +32,9 @@ fn read(s: bytes, most: int) -> Result[bytes, Problem]:
 fn streams(s: bytes, at: int, out: bytes, most: int) -> Result[bytes, Problem]:
     decreases 8 * len(s) - 8 * at
     if at < 0 or at + 4 > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if s[at:at + 3] != "BZh" or s[at + 3] < '1' or s[at + 3] > '9':
-        return Err(Bad)
+        return Err(Malformed)
     return blocks(s, 8 * at + 32, 100000 * (s[at + 3] - '0'), out, 0, most)
 
 # The blocks of a stream from at on. size is what a block may hold, and sum what
@@ -44,7 +44,7 @@ fn blocks(
 ) -> Result[bytes, Problem]:
     decreases 8 * len(s) - at
     if at + 80 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     what = bits(s, at, 48)
     if what == 0x177245385090:
         if bits(s, at + 48, 32) != sum:
@@ -52,10 +52,10 @@ fn blocks(
         next = (at + 87) // 8
         return Ok(out) if next >= len(s) else streams(s, next, out, most)
     if what != 0x314159265359:
-        return Err(Bad)
+        return Err(Malformed)
     one = try block(s, at + 48, size, most - len(out))
     now = (2 * sum % 0x100000000 + sum // 0x80000000) ^ bits(s, at + 48, 32)
-    return blocks(s, one.next, size, out + one.value, now, most) if one.next > at else Err(Bad)
+    return blocks(s, one.next, size, out + one.value, now, most) if one.next > at else Err(Malformed)
 
 # The number in n bits from at on, the highest bit first.
 fn bits(s: bytes, at: int, n: int) -> b: int:
@@ -73,19 +73,19 @@ fn bit(s: bytes, at: int) -> b: int:
 # before the last step, and most how much after it.
 fn block(s: bytes, at: int, size: int, most: int) -> Result[Read[bytes], Problem]:
     if at + 57 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     # The bit after the sum was for a way to stir the data that is long gone.
     if bit(s, at + 32) == 1:
-        return Err(Bad)
+        return Err(Malformed)
     first = bits(s, at + 33, 24)
     known = try bytesOf(s, at + 57)
     if known.value == "":
-        return Err(Bad)
+        return Err(Malformed)
     if known.next + 18 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     n = bits(s, known.next, 3)
     if n < 2 or n > 6:
-        return Err(Bad)
+        return Err(Malformed)
     choice = try choices(s, known.next + 18, [i for i in range(n)], bits(s, known.next + 3, 15))
     codes = try codesFrom(s, choice.next, len(known.value) + 2, n)
     t = try sorted(
@@ -99,7 +99,7 @@ fn block(s: bytes, at: int, size: int, most: int) -> Result[Read[bytes], Problem
         size
     )
     if first >= len(t.value):
-        return Err(Bad)
+        return Err(Malformed)
     way = slices.order(t.value)
     data = spread(unsorted(t.value, way, way[first], len(t.value)), 0, -1, 0)
     if len(data) > most:
@@ -110,11 +110,11 @@ fn block(s: bytes, at: int, size: int, most: int) -> Result[Read[bytes], Problem
 
 fn bytesOf(s: bytes, at: int) -> Result[Read[bytes], Problem]:
     if at + 16 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     end = at + 16 + 16 * ones(s, at, 16)
     return Ok(Read([c for c in range(256) if has(s, at, c)], end))
         if end <= 8 * len(s)
-        else Err(Cut)
+        else Err(Truncated)
 
 # Which bytes a block has: 16 bits say which rows of 16 bytes it has some of, and
 # 16 more for each of these which ones.
@@ -134,7 +134,7 @@ fn choices(s: bytes, at: int, codes: List[int], n: int) -> Result[Read[List[int]
         return Ok(Read([], at))
     k = try row(s, at, len(codes))
     if k.value < 0 or k.value >= len(codes):
-        return Err(Bad)
+        return Err(Malformed)
     now = toFront(codes, k.value)
     rest = try choices(s, k.next, now, n - 1)
     return Ok(Read([now[0]] + rest.value, rest.next))
@@ -143,9 +143,9 @@ fn choices(s: bytes, at: int, codes: List[int], n: int) -> Result[Read[List[int]
 fn row(s: bytes, at: int, most: int) -> Result[Read[int], Problem]:
     decreases most
     if most <= 0:
-        return Err(Bad)
+        return Err(Malformed)
     if at >= 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if bit(s, at) == 0:
         return Ok(Read(0, at + 1))
     rest = try row(s, at + 1, most - 1)
@@ -163,10 +163,10 @@ fn codesFrom(
     if n <= 0:
         return Ok(Read([], at))
     if at + 5 > 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     one = try sizesFrom(s, at + 5, bits(s, at, 5), symbols)
     if not isCode(one.value):
-        return Err(Bad)
+        return Err(Malformed)
     rest = try codesFrom(s, one.next, symbols, n - 1)
     return Ok(Read([one.value] + rest.value, rest.next))
 
@@ -183,13 +183,13 @@ fn sizesFrom(s: bytes, at: int, size: int, n: int) -> Result[Read[List[int]], Pr
 fn sizeFrom(s: bytes, at: int, size: int) -> Result[Read[int], Problem]:
     decreases 8 * len(s) - at
     if size < 1 or size > longest:
-        return Err(Bad)
+        return Err(Malformed)
     if at >= 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if bit(s, at) == 0:
         return Ok(Read(size, at + 1))
     if at + 1 >= 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     return sizeFrom(s, at + 2, size - 1 if bit(s, at + 1) == 1 else size + 1)
 
 fn isCode(sizes: List[int]) -> bool:
@@ -224,15 +224,15 @@ fn sorted(
 ) -> Result[Read[bytes], Problem]:
     decreases 50 * len(choices) - n
     if n < 0 or n // 50 >= len(choices):
-        return Err(Bad)
+        return Err(Malformed)
     if choices[n // 50] < 0 or choices[n // 50] >= len(codes):
-        return Err(Bad)
+        return Err(Malformed)
     one = try symbolFrom(codes[choices[n // 50]], s, at, 1, 0, 0)
     if one.value == end:
         return Ok(Read(st.out, one.next))
     now = applied(st, one.value, most)
     if now is None:
-        return Err(Bad)
+        return Err(Malformed)
     return sorted(s, one.next, codes, choices, end, n + 1, now.value, most)
 
 # Reads one bit after another. number is what the bits before gave, twice, and
@@ -242,9 +242,9 @@ fn symbolFrom(
 ) -> Result[Read[int], Problem]:
     decreases longest + 1 - size
     if size > longest:
-        return Err(Bad)
+        return Err(Malformed)
     if at >= 8 * len(s):
-        return Err(Cut)
+        return Err(Truncated)
     now = number + bit(s, at)
     here = howMany(sizes, size)
     if now - first < here:

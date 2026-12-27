@@ -40,7 +40,7 @@ impl Echo:
             said = f"{said} x:{x.value}"
         form = http.form(r)
         if len(r.body) > 0 and len(form) == 0:
-            said = f"{said} {len(r.body)} {mime.guess(r.body)}"
+            said = f"{said} {len(r.body)} {mime.guessType(r.body)}"
         return http.Response(200, http.Plain, [], said)
 
 type Slow(ms: int) implements http.Handler:

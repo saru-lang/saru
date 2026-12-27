@@ -20,7 +20,7 @@ use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    mut from = tar.Unpacking.new(io.Buffer.of(s))
+    mut from = tar.Reader.new(io.Buffer.from(s))
     for _ in range(1000):
         found = from.next()
         match take found:
@@ -29,27 +29,27 @@ impl f(s: bytes) -> bytes:
                     case Some(one):
                         out.append(one.header.name)
                         match one.header.kind:
-                            case Symlink(to):
+                            case Link(to):
                                 out.append(" -> ")
                                 out.append(to)
-                            case Link(to):
+                            case HardLink(to):
                                 out.append(" = ")
                                 out.append(to)
                             case _:
                                 pass
-                        numbers = [one.header.permissions, time.unix(one.header.changed, time.millisecond), one.header.user, one.header.group, one.length]
+                        numbers = [one.header.permissions, one.header.modified.toUnix(time.millisecond), one.header.user, one.header.group, one.size]
                         for i in range(5):
                             out.push(' ')
                             strconv.appendInt(mut out, numbers[i])
                         out.push(' ')
-                        out.append(one.header.owner)
+                        out.append(one.header.userName)
                         out.push('\n')
                     case None:
                         break
             case Err(why):
-                out.append(errors.text(why))
+                out.append(why.text())
                 return out
-    match tar.open(io.Buffer.of(s)):
+    match tar.open(io.Buffer.from(s)):
         case Ok(tree):
             paths: List[bytes] = ["short", "again", "dir/name"]
             for i in range(len(paths)):
@@ -58,9 +58,9 @@ impl f(s: bytes) -> bytes:
                         out.append(data)
                         out.push('\n')
                     case Err(why):
-                        out.append(errors.text(why))
+                        out.append(why.text())
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     return out
 `
 
@@ -68,19 +68,19 @@ const tarWrites = `use std::archive::tar
 use std::io
 
 impl f(s: bytes) -> bytes:
-    mut to = tar.Packing.new(io.Buffer.new())
-    mut from = tar.Unpacking.new(io.Buffer.of(s))
+    mut to = tar.Writer.new(io.Buffer.new())
+    mut from = tar.Reader.new(io.Buffer.from(s))
     for _ in range(1000):
         found = from.next()
         match take found:
             case Ok(entry):
                 match take entry:
                     case Some(one):
-                        if one.length < 0 or one.length >= tar.limit or not tar.isSound(one.header):
+                        if one.size < 0 or one.size >= tar.largest or not one.header.isValid():
                             return "strange".clone()
-                        if not one.header.kind is tar.File and one.length != 0:
+                        if not one.header.kind is tar.File and one.size != 0:
                             return "strange".clone()
-                        begun = to.start(one.header, one.length)
+                        begun = to.start(one.header, one.size)
                         if begun is Err:
                             return "not begun".clone()
                         mut data: bytes = []
@@ -95,7 +95,7 @@ impl f(s: bytes) -> bytes:
                         break
             case Err(_):
                 return "broken".clone()
-    _ = to.finish()
+    _ = to.close()
     mut out: bytes = []
     _ = to.to.readAt(mut out, 100000000, 0)
     return out
