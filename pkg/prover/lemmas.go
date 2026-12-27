@@ -398,7 +398,7 @@ func (s *search) define(k known, try maker) *result {
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
-		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) {
+		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) {
 			break
 		}
 		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {

@@ -33,6 +33,8 @@ type Lemma struct {
 	Tail   bool
 	// Whole says that it is about every call, whatever the arguments.
 	Whole bool
+	// List names the def that gives the list, where that is the form.
+	List string
 }
 
 type Variant struct {

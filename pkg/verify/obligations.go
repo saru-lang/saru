@@ -504,11 +504,12 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 
 // lemma proves a fact about a def and then admits it.
 func (g *gen) lemma(d *core.Def, l *core.Lemma) {
-	if g.skip = false; d.Asked || !g.shown(d.Pos) {
+	// What speaks of several defs was perhaps not proved with any of them.
+	if g.skip = false; l.About != "" || d.Asked || !g.shown(d.Pos) {
 		g.function(l.Fn)
 	}
-	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice}
-	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add}
+	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice, core.Call: kernel.OpApp}
+	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add, List: l.List}
 	at := env{}
 	for _, p := range l.Fn.Params {
 		at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
@@ -516,7 +517,11 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 	}
 	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
 	g.apartFromClaims()
-	admit(g.env.Defs, d.Name, k)
+	about := d.Name
+	if l.About != "" {
+		about = l.About
+	}
+	admit(g.env.Defs, about, k)
 }
 
 // lesson is a fact that holds where guard does.

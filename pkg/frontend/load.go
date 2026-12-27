@@ -1189,6 +1189,7 @@ func (c *checker) requirements() {
 
 func (c *checker) sortDefs() {
 	c.requirements()
+	c.meanings()
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	if c.together(group) {
 		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)

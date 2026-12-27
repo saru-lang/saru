@@ -509,6 +509,10 @@ type Lemma struct {
 	Fn   *Fn
 	Arg  int
 	Form Kind
+	// About names the def that it is a fact about, if that is another one than the def that
+	// has it, which comes last of those that the fact speaks of. List then names the def that
+	// gives the list.
+	About, List string
 }
 
 // Spec states what an implementation must do, either by computing the answer
