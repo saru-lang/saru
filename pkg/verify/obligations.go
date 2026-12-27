@@ -342,27 +342,63 @@ func (g *gen) defs(ds []*core.Def) {
 // be smaller for every input. Where its measure has a value of a function that
 // promises something only within its require, only the require of d can tell that
 // this promise holds. Outside of it d then has some value of which nothing is
-// known, and calls nothing.
-func (g *gen) within(d *core.Def, params env) []*kernel.Term {
-	if len(d.Requires) == 0 || !g.leans(d) && !(d.Instance && g.leans(g.prog.Def(d.Generic))) {
+// known, and calls nothing. What the require says of parameters on which no measure
+// rests has no part in this.
+//
+// An instance does what the generic one does, for which the claims were proved, so
+// it is defined at most where that is.
+func (g *gen) within(d *core.Def, params env) (out []*kernel.Term) {
+	if len(d.Requires) == 0 {
 		return nil
 	}
-	return g.meanings(d.Requires, params)
+	of, leans := g.measured(d)
+	if d.Instance {
+		generic := g.prog.Def(d.Generic)
+		if generic == nil {
+			return g.meanings(d.Requires, params)
+		}
+		more, does := g.measured(generic)
+		maps.Copy(of, more)
+		leans = leans || does
+	}
+	if !leans {
+		return nil
+	}
+	for _, e := range d.Requires {
+		for _, part := range parts(e) {
+			if slices.ContainsFunc(d.Params, func(p core.Param) bool { return of[p.Name] && says(part, p.Name) }) {
+				out = append(out, g.meaning(part, params))
+			}
+		}
+	}
+	return out
 }
 
-// leans says whether a def calls its group with a measure that has such a value.
-// An instance does what the generic one does, for which the claims were proved, and
-// if there is none it is taken to do so.
-func (g *gen) leans(d *core.Def) (does bool) {
-	if d == nil {
-		return true
+// parts gives what has to hold together for e to hold.
+func parts(e *core.Expr) []*core.Expr {
+	if e.Kind != core.And {
+		return []*core.Expr{e}
 	}
-	params := env{}
+	return append(parts(e.Args[0]), parts(e.Args[1])...)
+}
+
+// says tells whether e speaks of a parameter.
+func says(e *core.Expr, name string) bool {
+	in := func(e *core.Expr) bool { return says(e, name) }
+	return e.Kind == core.Var && e.Name == name || slices.ContainsFunc(e.Args, in) ||
+		slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return in(a.Result) })
+}
+
+// measured gives the parameters on which the measures of the calls rest that a def
+// makes of its group, and says whether one has a value of a function that promises
+// something only within its require.
+func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
+	of, params := map[string]bool{}, env{}
 	for _, p := range d.Params {
 		params[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
 	}
 	if d.Body == nil {
-		return false
+		return of, false
 	}
 	g.term(d.Body, params, nil, func(e *core.Expr, _, args []*kernel.Term) {
 		to := g.prog.Def(e.Name)
@@ -374,13 +410,16 @@ func (g *gen) leans(d *core.Def) (does bool) {
 			at[p.Name] = args[i]
 		}
 		for _, f := range g.meanings(to.Decreases, at) {
+			for n := range f.Free() {
+				of[n] = true
+			}
 			f.Calls(func(name string) {
-				of := g.prog.Def(name)
-				does = does || of != nil && of.Partial
+				by := g.prog.Def(name)
+				leans = leans || by != nil && by.Partial
 			})
 		}
 	})
-	return does
+	return of, leans
 }
 
 // sound says that what always holds of the types of the parameters does. A check

@@ -84,11 +84,29 @@ fn readFactor(s: bytes, at: int) -> part: Option[Part]:
     return None
 `
 
+// The promise of inner asks for levels, which no decreases line has.
+const nested = `fn inner(s: bytes, at: int, levels: int) -> next: int:
+    require 0 <= at <= len(s) and 0 <= levels
+    ensure at <= next <= len(s)
+    decreases len(s) - at, 0
+    if levels == 0 or at >= len(s):
+        return at
+    return outer(s, at + 1, levels - 1)
+
+fn outer(s: bytes, at: int, levels: int) -> next: int:
+    require 0 <= at <= len(s) and 0 <= levels
+    ensure at <= next <= len(s)
+    decreases len(s) - at, 1
+    next = inner(s, at, levels)
+    return outer(s, next + 1, levels) if next < len(s) else next
+`
+
 func TestRecursionThatRestsOnPromises(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
 		"a call from where another function ends": {"spec.sa": countWords},
 		"functions that read a grammar":           {"spec.sa": readSum},
+		"a require of what no measure has":        {"spec.sa": nested},
 		"for any type": {
 			"spec.sa": skipAny + "law ends(s: List[int]):\n    ensure count(s, 7, len(s)) == 0\n",
 			"a.sa":    "proof ends(s: List[int]):\n    pass\n",
