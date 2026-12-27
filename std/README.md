@@ -74,7 +74,7 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `mime` | Which type a file has by its name or data by its first bytes, types with parameters as headers hold them, and words of any language in headers |
 | `encoding/quotedprintable` | Text for mail, with short lines and only ASCII |
 | `mime/multipart` | Forms with files, and other bodies of several parts |
-| `cli` | Arguments of a command, also as values of a type |
+| `cli` | Options and arguments of a command, also as values of a type, written as GNU has them: `--max-size 3`, `-rq`, `--` |
 | `text/format` | A text with places that values fill, columns, and any value shown to people |
 | `regex` | Regular expressions, whose time grows only as fast as the text |
 | `encoding/html` | Text within HTML |

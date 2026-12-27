@@ -1,223 +1,461 @@
-# The options of a program, as in: grep -count=3 --quiet -name x file
-
 use std::encoding
 use std::text::columns
 use std::time
 
-# A switch needs no value: "-quiet" means "-quiet=true".
-type Flag(name: bytes, value: bytes, isSwitch: bool, about: string):
+const moreThanMemoryHolds = 0x10000000000000
+const copyOptions = [
+    CommandOption(["max-size"], "9", false, "leave out what is larger"),
+    CommandOption(["r", "recursive"], "false", true, "go into directories")
+]
+
+pub type CommandOption(names: List[string], value: bytes, isSwitch: bool, about: string):
     fn line(self) -> List[string]:
-        return ["  -" + plain(self.name) + ("" if self.isSwitch else " VALUE"), self.about + ("" if self.value == "" or self.isSwitch else " (" + plain(self.value) + ")")]
+        usual = "" if self.value == "" or self.isSwitch else " (default: " + plain(self.value) + ")"
+        return [writtenNames(self.names) + ("" if self.isSwitch else " VALUE"), self.about + usual]
 
-# The values are in the order of the flags, and those that were not given are as
-# they were declared. rest is what follows the options.
-type Options(values: List[bytes], rest: List[bytes])
-type Problem = Unknown(name: bytes) | NoValue(name: bytes)
+fn writtenNames(names: List[string]) -> string:
+    return "  " + string.join([written(name) for name in names], ", ")
 
-fn place(flags: List[Flag], name: bytes, i: int) -> at: Option[int]:
-    decreases len(flags) - i
-    ensure at is None or i <= at.value < len(flags) and flags[at.value].name == name
-    if i < 0 or i >= len(flags):
-        return None
-    return Some(i) if flags[i].name == name else place(flags, name, i + 1)
+fn written(name: string) -> string:
+    return "-" + name if len(name.bytes) == 1 else "--" + name
 
-# Without the one or two "-" ahead of it.
-fn bare(arg: bytes) -> bytes:
-    return arg[2:] if len(arg) > 1 and arg[1] == '-' else arg[1:]
+pub type GivenOption(value: bytes, writtenAs: Option[bytes])
 
-# Options end at "--", at "-" and at the first argument that has no "-" ahead.
-# Of an option that is there twice the last one counts.
-pub fn parsed(flags: List[Flag], values: List[bytes], args: List[bytes], i: int) -> Result[Options, Problem]:
-    decreases len(args) - i
-    if i < 0 or i >= len(args) or len(args[i]) < 2 or args[i][0] != '-':
-        return Ok(Options(values, args[i:]))
-    if args[i] == "--":
-        return Ok(Options(values, args[i + 1:]))
-    part = bare(args[i]).cut("=")
-    name = part.value.before if part is Some else bare(args[i])
-    if place(flags, name, 0) is None:
-        return Err(Unknown(name))
-    at = place(flags, name, 0).value
-    if part is Some:
-        return parsed(flags, set(values, at, part.value.after), args, i + 1)
-    if flags[at].isSwitch:
-        return parsed(flags, set(values, at, "true"), args, i + 1)
-    if i + 1 >= len(args):
-        return Err(NoValue(name))
-    return parsed(flags, set(values, at, args[i + 1]), args, i + 2)
+pub type Parsed[T] = Command(options: T, arguments: List[bytes]) | Help
 
-fn parse(flags: List[Flag], args: List[bytes]) -> Result[Options, Problem]:
-    return parsed(flags, [f.value for f in flags], args, 0)
+pub type Problem = UnknownOption(option: bytes)
+        | MissingValue(option: bytes)
+        | Unfit(what: encoding.Mismatch):
+    fn text(self) -> string:
+        match self:
+            case UnknownOption(option): return f"there is no option {plain(option)}"
+            case MissingValue(option): return f"{plain(option)} needs a value"
+            case Unfit(what):
+                return "the program does not allow these options"
+                    if len(what.path) == 0
+                    else what.text()
 
-# Names and values as they are where they are text, and else in quotes.
-fn plain(b: bytes) -> string:
-    if string.isText(b):
-        return string.fromValid(b)
-    return "" if len(b) >= 0x10000000000000 else b.quote()  # no memory holds such a text
-
-# What to print for somebody who asks for help.
-fn usage(flags: List[Flag]) -> string:
-    return columns.format([f.line() for f in flags], 2)
-
-# Options as values of a type
-
-# What an option has for a value.
-pub type Setting(text: bytes, isSwitch: bool):
-    fn fromInt(n: int) -> Setting:
-        return Setting(n.format(10), false)
+pub type OptionValue(text: bytes, isSwitch: bool):
+    fn fromInt(n: int) -> OptionValue:
+        return OptionValue(n.format(10), false)
 
     fn toInt(self) -> Option[int]:
         n = int.parse(self.text, 10)
         return Some(n.value) if n is Ok else None
 
-    fn fromBool(b: bool) -> Setting:
-        return Setting("true" if b else "false", true)
+    fn fromBool(b: bool) -> OptionValue:
+        return OptionValue("true" if b else "false", true)
 
     fn toBool(self) -> Option[bool]:
         return Some(self.text == "true") if self.text == "true" or self.text == "false" else None
 
-    fn fromFloat(x: f64) -> Setting:
-        return Setting(x.text(), false)
+    fn fromFloat(x: f64) -> OptionValue:
+        return OptionValue(x.text(), false)
 
     fn toFloat(self) -> Option[f64]:
         x = f64.parse(self.text)
         return Some(x.value) if x is Ok else None
 
     fn hasFloat(x: f64) -> bool:
-        return Setting.fromFloat(x).toFloat() == Some(x)
+        return OptionValue.fromFloat(x).toFloat() == Some(x)
 
-    fn fromBytes(s: bytes) -> Setting:
-        return Setting(s, false)
+    fn fromBytes(s: bytes) -> OptionValue:
+        return OptionValue(s, false)
 
     fn toBytes(self) -> Option[bytes]:
         return Some(self.text)
 
-    # A time is a text such as "2026-12-23T19:04:05Z", and a length of time one such as "1m30s".
-
-    fn fromTime(t: time.Time) -> Setting:
-        return Setting(t.text(), false)
+    fn fromTime(t: time.Time) -> OptionValue:
+        return OptionValue(t.text(), false)
 
     fn toTime(self) -> Option[time.Time]:
         return time.parseTime(self.text)
 
-    fn fromDuration(d: time.Duration) -> Setting:
-        return Setting(d.text(), false)
+    fn fromDuration(d: time.Duration) -> OptionValue:
+        return OptionValue(d.text(), false)
 
     fn toDuration(self) -> Option[time.Duration]:
         return time.parseDuration(self.text)
 
-    # A choice whose cases have no fields is the name of the case.
-    fn fromCase(name: bytes) -> Setting:
-        return Setting(name, false)
+    fn fromCase(name: bytes) -> OptionValue:
+        return OptionValue(name, false)
 
     fn caseName(self) -> Option[bytes]:
         return Some(self.text)
 
-# The options of a program. One without a setting has no usual value.
-pub type Settings(names: List[bytes], parts: List[Option[Setting]]):
-    fn fromRecord(names: List[bytes], parts: List[Option[Setting]]) -> Settings:
+pub law intIsBack(n: int) for OptionValue.fromInt:
+    require encoding.isInWord(n)
+    ensure OptionValue.fromInt(n).toInt() == Some(n)
+
+pub law timeIsBack(t: time.Time) for OptionValue.fromTime:
+    require t.isValid()
+    ensure OptionValue.fromTime(t).toTime() == Some(t)
+
+pub law durationIsBack(d: time.Duration) for OptionValue.fromDuration:
+    require time.isDuration(d)
+    ensure OptionValue.fromDuration(d).toDuration() == Some(d)
+
+pub type OptionValues(names: List[string], parts: List[Option[OptionValue]]):
+    fn fromRecord(names: List[string], parts: List[Option[OptionValue]]) -> OptionValues:
         require len(parts) == len(names)
-        return Settings(names, parts)
+        return OptionValues(names, parts)
 
     fn isRecord(self) -> bool:
         return true
 
-    fn part(self, name: bytes) -> Result[Option[Setting], encoding.Reason]:
+    fn part(self, name: string) -> Result[Option[OptionValue], encoding.Reason]:
         ensure result is Err or result.value is None or size(result.value.value) < size(self)
-        return Ok(settingOf(self.names, self.parts, name, 0))
+        return Ok(valueOf(self.names, self.parts, name, 0))
 
-fn settingOf(names: List[bytes], parts: List[Option[Setting]], name: bytes, i: int) -> Option[Setting]:
+pub law partsAreBack(
+    names: List[string], parts: List[Option[OptionValue]]
+) for OptionValues.fromRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(
+        OptionValues.fromRecord(names, parts).part(names[i]) == Ok(parts[i])
+        for i in range(len(names))
+    )
+
+fn valueOf(
+    names: List[string], parts: List[Option[OptionValue]], name: string, i: int
+) -> Option[OptionValue]:
     decreases len(names) - i
     ensure result is None or size(result.value) < size(parts)
     if i < 0 or i >= len(names) or i >= len(parts):
         return None
-    return parts[i] if names[i] == name else settingOf(names, parts, name, i + 1)
+    return parts[i] if names[i] == name else valueOf(names, parts, name, i + 1)
 
-pub law intIsBack(n: int) for Setting.fromInt:
-    require encoding.isInWord(n)
-    ensure Setting.fromInt(n).toInt() == Some(n)
+pub interface Coded by OptionValues:
+    fn toOptions(self) -> OptionValues
+    fn fromOptions(v: OptionValues) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInOptions(self) -> bool
 
-pub law timeIsBack(t: time.Time) for Setting.fromTime:
-    require t.isValid()
-    ensure Setting.fromTime(t).toTime() == Some(t)
+    law optionsComeBack(self):
+        require self.isKeptInOptions()
+        ensure Self.fromOptions(self.toOptions()) == Ok(self)
 
-pub law durationIsBack(d: time.Duration) for Setting.fromDuration:
-    require time.isDuration(d)
-    ensure Setting.fromDuration(d).toDuration() == Some(d)
-
-pub law partsAreBack(names: List[bytes], parts: List[Option[Setting]]) for Settings.fromRecord:
-    require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Settings.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
-
-# For a type with "implements flag.Coded" the compiler writes all of this, and proves
-# the law. Each field is the option with its name, and one that is a bool is a switch.
-pub interface Coded by Settings:
-    fn toFlags(self) -> Settings
-    fn fromFlags(v: Settings) -> Result[Self, encoding.Mismatch]
-    ghost fn isKeptInFlags(self) -> bool
-
-    law flagsComeBack(self):
-        require self.isKeptInFlags()
-        ensure Self.fromFlags(self.toFlags()) == Ok(self)
-
-# The same for a type that a single option can hold, such as a choice whose cases
-# have no fields. A type of a field needs it.
-pub interface Word by Setting:
-    fn toWord(self) -> Setting
-    fn fromWord(v: Setting) -> Result[Self, encoding.Mismatch]
+pub interface Word by OptionValue:
+    fn toWord(self) -> OptionValue
+    fn fromWord(v: OptionValue) -> Result[Self, encoding.Mismatch]
     ghost fn isKeptInWord(self) -> bool
 
     law wordComesBack(self):
         require self.isKeptInWord()
         ensure Self.fromWord(self.toWord()) == Ok(self)
 
-# The first n settings as flags. about has a line of help for each, if it is as long.
-fn flagsOf(s: Settings, about: List[string], n: int) -> List[Flag]:
+type Reading = Read(values: List[GivenOption], takesNext: bool) | AsksForHelp | Failed(why: Problem)
+
+fn parse(
+    options: List[CommandOption], args: List[bytes]
+) -> Result[Parsed[List[GivenOption]], Problem]:
+    return parseRest(options, usualValues(options), [], args)
+
+law valuesAndSwitchesAreRead():
+    read = Command(
+        [GivenOption("3", Some("--max-size")), GivenOption("true", Some("-r"))], ["from", "to"]
+    )
+    ensure parse(copyOptions, ["--max-size", "3", "-r", "from", "to"]) == Ok(read)
+    ensure parse(copyOptions, ["from", "--max-size=3", "to", "-r"]) == Ok(read)
+
+law whatIsNotGivenStaysAsUsual():
+    ensure parse(copyOptions, [])
+        == Ok(Command([GivenOption("9", None), GivenOption("false", None)], []))
+
+law theLastOneCounts():
+    ensure parse(copyOptions, ["-r", "--max-size=3", "--max-size=4", "--recursive=false"])
+        == Ok(
+            Command(
+                [GivenOption("4", Some("--max-size")), GivenOption("false", Some("--recursive"))],
+                []
+            )
+        )
+
+law helpIsForWhoAsks():
+    ensure parse(copyOptions, ["from", "--help"]) == Ok(Help)
+        and parse(copyOptions, ["-rh"]) == Ok(Help)
+    ensure parse([CommandOption(["h", "help"], "", false, "")], ["-h", "x"])
+        == Ok(Command([GivenOption("x", Some("-h"))], []))
+
+law noNameIsShortened():
+    ensure parse(copyOptions, ["--max", "3"]) == Err(UnknownOption("--max"))
+
+law aValueMayLookLikeAnOption():
+    ensure parse(copyOptions, ["--max-size", "--"])
+        == Ok(Command([GivenOption("--", Some("--max-size")), GivenOption("false", None)], []))
+    ensure parse(copyOptions, ["--max-size"]) == Err(MissingValue("--max-size"))
+
+pub fn usualValues(options: List[CommandOption]) -> List[GivenOption]:
+    return [GivenOption(o.value, None) for o in options]
+
+law dashesAndNumbersAreArguments():
+    ensure parse(copyOptions, ["-", "-7", "-.5"])
+        == Ok(Command(usualValues(copyOptions), ["-", "-7", "-.5"]))
+    ensure parse([CommandOption(["1"], "false", true, "")], ["-1"])
+        == Ok(Command([GivenOption("true", Some("-1"))], []))
+
+pub law dashesEndOptions(options: List[CommandOption], args: List[bytes]):
+    ensure parse(options, ["--"] + args) == Ok(Command(usualValues(options), args))
+
+pub fn isReason(options: List[CommandOption], why: Problem) -> bool:
+    match why:
+        case UnknownOption(option): return place(options, option, 0) is None
+        case MissingValue(option): return hasValue(options, option)
+        case Unfit(_): return false
+
+pub law isRefusedForAReason(options: List[CommandOption], args: List[bytes]):
+    ensure parse(options, args) is Err implies isReason(options, parse(options, args).why)
+
+fn place(options: List[CommandOption], option: bytes, i: int) -> at: Option[int]:
+    decreases len(options) - i
+    ensure at is None or i <= at.value < len(options)
+    if i < 0 or i >= len(options):
+        return None
+    return Some(i) if isWrittenAs(options[i].names, option) else place(options, option, i + 1)
+
+pub fn parseRest(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    args: List[bytes]
+) -> Result[Parsed[List[GivenOption]], Problem]:
+    decreases len(args)
+    if len(args) == 0:
+        return Ok(Command(values, arguments))
+    if args[0] == "--":
+        return Ok(Command(values, arguments + args[1:]))
+    if isArgument(options, args[0]):
+        return parseRest(options, values, arguments + [args[0]], args[1:])
+    match readOptions(options, values, args):
+        case Read(next, takesNext):
+            return parseRest(options, next, arguments, args[2:] if takesNext else args[1:])
+        case AsksForHelp: return Ok(Help)
+        case Failed(why): return Err(why)
+
+pub fn isArgument(options: List[CommandOption], arg: bytes) -> bool:
+    return len(arg) < 2 or arg[0] != '-' or isBelowZero(arg) and not hasDigit(options)
+
+pub law argumentsMayStandAnywhere(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    argument: bytes,
+    args: List[bytes]
+):
+    require isArgument(options, argument)
+    ensure parseRest(options, values, arguments, [argument] + args)
+        == parseRest(options, values, arguments + [argument], args)
+
+pub fn isBelowZero(arg: bytes) -> bool:
+    return len(arg) > 1 and isDigit(arg[1]) or len(arg) > 2 and arg[1] == '.' and isDigit(arg[2])
+
+pub fn isDigit(c: int) -> bool:
+    return '0' <= c <= '9'
+
+pub fn hasDigit(options: List[CommandOption]) -> bool:
+    return any(
+        any(len(name.bytes) == 1 and isDigit(name.bytes[0]) for name in o.names) for o in options
+    )
+
+pub fn hasValue(options: List[CommandOption], option: bytes) -> bool:
+    at = place(options, option, 0)
+    return at is Some and not options[at.value].isSwitch
+
+pub law valueMayBeJoined(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    name: bytes,
+    value: bytes,
+    args: List[bytes]
+):
+    require len(values) == len(options) and len(name) > 0 and not '=' in name
+    require hasValue(options, "--" + name)
+    ensure parseRest(options, values, arguments, ["--" + name + "=" + value] + args)
+        == parseRest(options, values, arguments, ["--" + name, value] + args)
+
+pub fn isSwitch(options: List[CommandOption], option: bytes) -> bool:
+    at = place(options, option, 0)
+    return at is Some and options[at.value].isSwitch
+
+pub fn isLetter(options: List[CommandOption], c: int) -> bool:
+    return c != '-' and c != '.' and (not isDigit(c) or hasDigit(options))
+
+pub law valueMayFollowLetter(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    letter: int,
+    value: bytes,
+    args: List[bytes]
+):
+    require len(values) == len(options) and isLetter(options, letter) and len(value) > 0
+    require hasValue(options, ['-', letter])
+    ensure parseRest(options, values, arguments, [['-', letter] + value] + args)
+        == parseRest(options, values, arguments, [['-', letter], value] + args)
+
+pub law lettersMayBeJoined(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    letter: int,
+    more: bytes,
+    args: List[bytes]
+):
+    require len(values) == len(options) and isLetter(options, letter)
+    require len(more) > 0 and isLetter(options, more[0])
+    require isSwitch(options, ['-', letter])
+    ensure parseRest(options, values, arguments, [['-', letter] + more] + args)
+        == parseRest(options, values, arguments, [['-', letter], "-" + more] + args)
+
+fn readOptions(
+    options: List[CommandOption], values: List[GivenOption], args: List[bytes]
+) -> Reading:
+    require len(values) == len(options) and len(args) > 0 and len(args[0]) > 1
+    ensure isRead(result, values, args)
+    return readLong(options, values, args)
+        if args[0][1] == '-'
+        else readLetters(options, values, args[0][1:], args)
+
+fn isRead(r: Reading, values: List[GivenOption], args: List[bytes]) -> bool:
+    return r is Read implies len(r.values) == len(values) and (r.takesNext implies len(args) > 1)
+
+fn readLong(options: List[CommandOption], values: List[GivenOption], args: List[bytes]) -> Reading:
+    require len(values) == len(options) and len(args) > 0
+    ensure isRead(result, values, args)
+    part = args[0].cut("=")
+    name = part.value.before if part is Some else args[0]
+    at = place(options, name, 0)
+    if at is None:
+        return AsksForHelp if args[0] == "--help" else Failed(UnknownOption(name))
+    if part is Some:
+        return Read(set(values, at.value, GivenOption(part.value.after, Some(name))), false)
+    if options[at.value].isSwitch:
+        return Read(set(values, at.value, GivenOption("true", Some(name))), false)
+    return readNext(values, at.value, name, args)
+
+fn readLetters(
+    options: List[CommandOption], values: List[GivenOption], letters: bytes, args: List[bytes]
+) -> Reading:
+    require len(values) == len(options) and len(args) > 0
+    ensure isRead(result, values, args)
+    decreases len(letters)
+    if len(letters) == 0:
+        return Read(values, false)
+    name: bytes = ['-', letters[0]]
+    at = place(options, name, 0)
+    if at is None:
+        return AsksForHelp if name == "-h" else Failed(UnknownOption(name))
+    if options[at.value].isSwitch:
+        return readLetters(
+            options, set(values, at.value, GivenOption("true", Some(name))), letters[1:], args
+        )
+    if len(letters) > 1:
+        return Read(set(values, at.value, GivenOption(letters[1:], Some(name))), false)
+    return readNext(values, at.value, name, args)
+
+fn readNext(values: List[GivenOption], at: int, name: bytes, args: List[bytes]) -> Reading:
+    require 0 <= at < len(values) and len(args) > 0
+    ensure isRead(result, values, args)
+    if len(args) < 2:
+        return Failed(MissingValue(name))
+    return Read(set(values, at, GivenOption(args[1], Some(name))), true)
+
+fn isWrittenAs(names: List[string], option: bytes) -> bool:
+    return any(written(name).bytes == option for name in names)
+
+fn plain(b: bytes) -> string:
+    if string.isText(b):
+        return string.fromValid(b)
+    return "" if len(b) >= moreThanMemoryHolds else b.quote()
+
+fn usage(program: string, options: List[CommandOption], arguments: string = "") -> string:
+    head = f"Usage: {program} [OPTIONS]"
+        + ("" if arguments == "" else " " + arguments)
+        + "\n\nOptions:\n"
+    return head + columns.format([o.line() for o in options] + helpLine(options), 2)
+
+fn helpLine(options: List[CommandOption]) -> List[List[string]]:
+    names = [name for name in ["h", "help"] if place(options, written(name).bytes, 0) is None]
+    return [] if len(names) == 0 else [[writtenNames(names), "Show this help"]]
+
+fn optionsOf(o: OptionValues, about: List[string], n: int) -> List[CommandOption]:
     decreases n
-    if n <= 0 or n > len(s.names) or n > len(s.parts):
+    if n <= 0 or n > len(o.names) or n > len(o.parts):
         return []
     help = about[n - 1] if n <= len(about) else ""
-    match s.parts[n - 1]:
-        case Some(x): return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], x.text, x.isSwitch, help)]
-        case None: return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], "", false, help)]
+    names = namesOf(o.names[n - 1])
+    match o.parts[n - 1]:
+        case Some(x):
+            return optionsOf(o, about, n - 1) + [CommandOption(names, x.text, x.isSwitch, help)]
+        case None: return optionsOf(o, about, n - 1) + [CommandOption(names, "", false, help)]
 
-# The first n settings with what an answer of parse has for them. An empty value for
-# one that has no usual value leaves it so.
-fn given(parts: List[Option[Setting]], values: List[bytes], n: int) -> List[Option[Setting]]:
+fn namesOf(field: string) -> List[string]:
+    return [withDashes(name.trim().chars(), len(name.trim().chars())) for name in field.split(",")]
+
+pub law namesHaveDashes():
+    ensure namesOf("maxSize") == ["max-size"] and namesOf("n") == ["n"]
+    ensure namesOf("r, isRecursive") == ["r", "is-recursive"]
+
+fn withDashes(name: List[char], n: int) -> string:
     decreases n
-    if n <= 0 or n > len(parts) or n > len(values):
+    if n <= 0 or n > len(name):
+        return ""
+    c = name[n - 1]
+    if not 'A' <= c <= 'Z':
+        return withDashes(name, n - 1) + c.text()
+    return withDashes(name, n - 1) + ("-" if n > 1 else "") + char.fromValid(c.code + 32).text()
+
+fn filled(
+    parts: List[Option[OptionValue]], given: List[GivenOption], n: int
+) -> List[Option[OptionValue]]:
+    decreases n
+    if n <= 0 or n > len(parts) or n > len(given):
         return []
-    match parts[n - 1]:
-        case Some(x): return given(parts, values, n - 1) + [Some(Setting(values[n - 1], x.isSwitch))]
-        case None: return given(parts, values, n - 1) + [None if values[n - 1] == "" else Some(Setting(values[n - 1], false))]
+    match given[n - 1].writtenAs:
+        case Some(_):
+            return filled(parts, given, n - 1)
+                + [
+                    Some(
+                        OptionValue(
+                            given[n - 1].value, parts[n - 1] is Some and parts[n - 1].value.isSwitch
+                        )
+                    )
+                ]
+        case None: return filled(parts, given, n - 1) + [parts[n - 1]]
 
-# rest is what follows the options.
-pub type Parsed[T](value: T, rest: List[bytes])
-pub type UsageError = NoSuchOption(name: bytes) | NotGiven(name: bytes) | Unfit(what: encoding.Mismatch):
-    # For people, such as "-port is not a whole number".
-    fn text(self) -> string:
-        match self:
-            case NoSuchOption(name): return f"there is no option -{plain(name)}"
-            case NotGiven(name): return f"-{plain(name)} needs a value"
-            case Unfit(what): return f"-{what.text()}"
+fn asWritten(
+    what: encoding.Mismatch, names: List[string], given: List[GivenOption]
+) -> encoding.Mismatch:
+    if len(what.path) == 0:
+        return what
+    match what.path[0]:
+        case Field(name):
+            return encoding.Mismatch(
+                [encoding.Field(writtenField(name, names, given, 0))] + what.path[1:], what.why
+            )
+        case Item(_): return what
 
-# The options as a value of a type. usual has what those are that are not given.
-fn parseAs[T: Coded](usual: T, args: List[bytes]) -> Result[Parsed[T], UsageError]:
-    s = usual.toFlags()
-    match parse(flagsOf(s, [], len(s.names)), args):
-        case Err(why):
-            match why:
-                case Unknown(name): return Err(NoSuchOption(name))
-                case NoValue(name): return Err(NotGiven(name))
-        case Ok(o):
-            x = try T.fromFlags(Settings(s.names, given(s.parts, o.values, len(s.parts)))) else what: Err(Unfit(what))
-            return Ok(Parsed(x, o.rest))
+fn writtenField(field: string, names: List[string], given: List[GivenOption], i: int) -> string:
+    decreases len(names) - i
+    if i < 0 or i >= len(names) or i >= len(given):
+        return field
+    if names[i] != field:
+        return writtenField(field, names, given, i + 1)
+    return field if given[i].writtenAs is None else plain(given[i].writtenAs.value)
+
+fn parseAs[T: Coded](usual: T, args: List[bytes]) -> Result[Parsed[T], Problem]:
+    o = usual.toOptions()
+    match try parse(optionsOf(o, [], len(o.names)), args):
+        case Help: return Ok(Help)
+        case Command(given, arguments):
+            x = try T.fromOptions(OptionValues(o.names, filled(o.parts, given, len(o.parts))))
+                else what: Err(Unfit(asWritten(what, o.names, given)))
+            return Ok(Command(x, arguments))
 
 pub law usualIsTyped[T: Coded](usual: T):
-    require usual.isKeptInFlags() and len(usual.toFlags().names) == len(usual.toFlags().parts)
-    ensure parseAs(usual, []) == Ok(Parsed(usual, []))
+    require usual.isKeptInOptions() and len(usual.toOptions().names) == len(usual.toOptions().parts)
+    ensure parseAs(usual, []) == Ok(Command(usual, []))
 
-# What to print for somebody who asks for help. about has a line for each field.
-fn help[T: Coded](usual: T, about: List[string]) -> string:
-    return usage(flagsOf(usual.toFlags(), about, len(usual.toFlags().names)))
-
+fn help[T: Coded](program: string, usual: T, about: List[string], arguments: string = "") -> string:
+    o = usual.toOptions()
+    return usage(program, optionsOf(o, about, len(o.names)), arguments)

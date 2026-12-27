@@ -214,10 +214,10 @@ refused
 `, "same\nsame\nread\nrefused\nrefused\n"},
 		{"cli", `type Choices(name: string, more: Option[string], port: int) implements cli.Coded
 `, `    for c in [Choices("é", None, 1), Choices("漢", Some("😀"), 2)]:
-        if Choices.fromFlags(c.clone().toFlags()) == Ok(c.clone()):
+        if Choices.fromOptions(c.clone().toOptions()) == Ok(c.clone()):
             out.append("same\n")
     bad: bytes = "\xff"
-    if Choices.fromFlags(cli.Settings(["name", "more", "port"], [Some(cli.Setting(bad, false)), None, Some(cli.Setting("1", false))])) is Err:
+    if Choices.fromOptions(cli.OptionValues(["name", "more", "port"], [Some(cli.OptionValue(bad, false)), None, Some(cli.OptionValue("1", false))])) is Err:
         out.append("refused\n")
 `, "same\nsame\nrefused\n"},
 		{"format", `type Look(a: List[string], b: List[List[string]], c: Option[string], d: List[Option[string]], e: Option[List[string]]) implements format.Shown

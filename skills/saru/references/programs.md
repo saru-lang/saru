@@ -66,7 +66,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     return Ok
 ```
 
-`args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0. `std::cli` reads options from them, as in `cli.parseAs(Options(false), args)`.
+`args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0. [Options](#options) are read from them by `std::cli`.
 
 `log.print("listening", [log.field("port", 8080)])` of `std::log` writes a line with the time and a level to the standard error. A `log.Logger` writes to a file, leaves out the levels below one, or writes `log.Pairs` or `log.Json` for other programs.
 
@@ -75,6 +75,35 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
 Several programs that share code are directories next to each other, whose `saru.toml` names the library, as in `stock = "../stock"`. A program can also lie in a directory of the library itself, whose `saru.toml` then says `stock = ".."`.
+
+## Options
+
+A type that `implements cli.Coded` has a field for each option, and the program gives the values that hold where nobody says otherwise:
+
+```python
+use std::cli
+use std::os
+
+type Options(maxSize: int, isRecursive as "r, recursive": bool, name: Option[string]) implements cli.Coded
+
+fn main(args: List[bytes]) -> int:
+    usual = Options(100, false, None)
+    match cli.parseAs(usual, args):
+        case Ok(Command(options, files)):
+            return copyAll(options, files)
+        case Ok(Help):
+            about = ["leave out what is larger", "go into directories", "only what has this name"]
+            return 0 if os.output().write(cli.help("copy", usual, about, "FILE...")) is Ok else 1
+        case Err(why):
+            _ = os.errorOutput().write(f"{why.text()}\n")
+            return 2
+```
+
+- Options are written as GNU has them: the field `maxSize` is `--max-size 3` or `--max-size=3`, and a field `n` is `-n 3` or `-n3`. `as "r, recursive"` gives an option several names, of which those with one letter have one `-`.
+- A `bool` is a switch. `-rq` is `-r -q`, and `--quiet=false` turns off what is on where nobody says otherwise.
+- Options may stand before, between and after the arguments, and `--` ends them. `-` is an argument, and so is a number below zero if no option is a digit.
+- `--help` and `-h` give `Help`, unless a field has that name. A failure names the option as the person wrote it: `--max-size is not a whole number`.
+- `cli.parse(options, args)` does the same for a list of `cli.CommandOption`, for options that are known only when the program runs.
 
 ## Files in a program
 
