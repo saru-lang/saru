@@ -244,6 +244,7 @@ fn kept(take r: Box[Box[things.Rank]]) -> Result[Option[Box[Box[things.Rank]]], 
 `
 
 func TestTypesOfOtherPackagesInThoseOfTheLibrary(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	put(t, dir, map[string]string{
 		"fake/spec.sa": fakeSpec, "fake/fake.sa": fakeImpl,

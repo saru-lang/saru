@@ -222,6 +222,7 @@ func TestRoutes(t *testing.T) {
 // What a check refuses: routes for the same requests, paths that make no sense, and a
 // redirect that could begin another header.
 func TestRoutesRefused(t *testing.T) {
+	t.Parallel()
 	const head = "use std::net::http\nuse std::net::http::routes\n\nfn page(r: http.Request) -> http.Response:\n    return http.redirect(%s, 303)\n\nfn main(args: List[bytes]) -> int:\n    t = routes.newTable([routes.get(\"/a/{id}\", routes.Page(page)), routes.%s])\n    return len(args) + len(t.routes)\n"
 	for _, x := range []struct {
 		to, route string

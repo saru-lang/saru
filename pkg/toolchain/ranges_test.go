@@ -12,6 +12,7 @@ type Line(price: int, count: int):
 
 // A loop that adds up what has a limit needs no invariant about its range.
 func TestRangesOfLoopsAreFound(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, spec, code string }{
 		{"a list whose type has limits", `
 fn f(xs: List[Line]) -> int:
@@ -122,6 +123,7 @@ impl f(n: int, by: int) -> int:
 // What was noted of a function holds for the version of it that was checked. One
 // with another loop is searched again.
 func TestRangesOfLoopsAreFoundAgain(t *testing.T) {
+	t.Parallel()
 	const spec = `
 fn f(xs: List[int]) -> int:
     require len(xs) <= 1000 and all(0 <= x <= 5 for x in xs)
@@ -147,6 +149,7 @@ impl f(xs: List[int]) -> int:
 
 // Where a limit does not suffice, the message says which one is missing.
 func TestRangesOfLoopsThatAreTooLarge(t *testing.T) {
+	t.Parallel()
 	const sum = `
 impl f(xs: List[Line]) -> int:
     mut n = 0

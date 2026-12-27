@@ -522,6 +522,7 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 // The search for a type that implements an interface goes over those of the language
 // itself too, which are no data types: the kernel then refused every proof.
 func TestInterfaceOfALibraryAsAField(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `use std::io::fs
 use std::os
 

@@ -70,6 +70,7 @@ func TestManyWays(t *testing.T) {
 
 // Each choice more adds claims, and does not double them.
 func TestClaimsGrowSlowly(t *testing.T) {
+	t.Parallel()
 	few := check(t, choices(10, "ensure result >= 0", "    return sum\n"))
 	many := check(t, choices(13, "ensure result >= 0", "    return sum\n"))
 	if !few.OK || !many.OK || many.Proved > 4*few.Proved {
