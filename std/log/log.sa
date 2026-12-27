@@ -64,6 +64,7 @@ impl Form:
         if self is Plain:
             return plainLine(stamp, level.name(), message, fields)
         mut out: bytes = []
+        out.reserve(128)
         out.append("time=")
         out.append(stamp)
         out.append(" level=")
@@ -319,15 +320,32 @@ fn withoutControls(move s: bytes) -> bytes:
 
 fn hasNone(s: bytes) -> bool:
     ensure result == isHarmless(s)
-    for i in range(len(s)):
-        invariant all(not isControlAt(s, k) for k in range(i))
-        if s[i] < 32 and s[i] != '\n' and s[i] != '\t' or s[i] == 127:
+    mut i = nextSuspect(s, 0)
+    while i < len(s):
+        invariant 0 <= i <= len(s) and all(not isControlAt(s, k) for k in range(i))
+        invariant i == len(s) or isSuspect(s[i])
+        decreases len(s) - i
+        if s[i] != 0xc2 or i + 1 < len(s) and 0x80 <= s[i + 1] < 0xa0:
             assert isControlAt(s, i)
             return false
-        if s[i] == 0xc2 and i + 1 < len(s) and 0x80 <= s[i + 1] < 0xa0:
-            assert isControlAt(s, i)
-            return false
+        assert not isControlAt(s, i)
+        i = nextSuspect(s, i + 1)
     return true
+
+fn nextSuspect(s: bytes, start: int) -> int:
+    require 0 <= start <= len(s)
+    ensure start <= result <= len(s) and (result == len(s) or isSuspect(s[result]))
+    ensure all(not isSuspect(s[k]) and not isControlAt(s, k) for k in range(start, result))
+    mut i = start
+    while i < len(s) and not isSuspect(s[i]):
+        invariant start <= i <= len(s)
+        invariant all(not isSuspect(s[k]) and not isControlAt(s, k) for k in range(start, i))
+        decreases len(s) - i
+        i += 1
+    return i
+
+fn isSuspect(sign: int) -> bool:
+    return sign < 32 and sign != '\n' and sign != '\t' or sign == 127 or sign == 0xc2
 
 lemma harmlessAlready(s: bytes):
     require isHarmless(s)
@@ -384,24 +402,40 @@ fn plainLine(stamp: string, level: string, message: string, fields: List[json.Me
 
 fn appendIndented(mut out: bytes, s: bytes):
     ensure out == old(out) + indented(s)
-    mut done = 0  # up to here it is written
-    for i in range(len(s)):
-        invariant 0 <= done <= i
-        invariant out + s[done:i] == old(out) + indentedFirst(s, i)
+    mut done = 0
+    while done < len(s):
+        invariant 0 <= done <= len(s) and out == old(out) + indentedFirst(s, done)
+        decreases len(s) - done
+        end = nextFeed(s, done)
         proof:
-            assert s[done:i + 1] == s[done:i] + [s[i]]
-            assert out + s[done:i + 1] == out + s[done:i] + [s[i]]
-            assert out + s[done:i + 1] == old(out) + (indentedFirst(s, i) + [s[i]])
-        if s[i] == '\n':
-            assert indentedFirst(s, i + 1) == indentedFirst(s, i) + "\n  "
-            out.append(s[done:i + 1])
-            out.append("  ")
-            assert out == old(out) + (indentedFirst(s, i) + "\n") + "  "
-            assert s[i + 1:i + 1] == ""
-            done = i + 1
-        else:
-            assert indentedFirst(s, i + 1) == indentedFirst(s, i) + [s[i]]
-    out.append(s[done:])
+            indentedAlready(s, done, end)
+        out.append(s[done:end])
+        assert out == old(out) + indentedFirst(s, end)
+        done = end
+        if end < len(s):
+            out.append("\n  ")
+            assert indentedFirst(s, end + 1) == indentedFirst(s, end) + "\n  "
+            assert out == old(out) + indentedFirst(s, end + 1)
+            done = end + 1
+
+fn nextFeed(s: bytes, start: int) -> int:
+    require 0 <= start <= len(s)
+    ensure start <= result <= len(s) and (result == len(s) or s[result] == '\n')
+    ensure all(s[k] != '\n' for k in range(start, result))
+    mut i = start
+    while i < len(s) and s[i] != '\n':
+        invariant start <= i <= len(s) and all(s[k] != '\n' for k in range(start, i))
+        decreases len(s) - i
+        i += 1
+    return i
+
+lemma indentedAlready(s: bytes, start: int, end: int):
+    require 0 <= start <= end <= len(s) and all(s[k] != '\n' for k in range(start, end))
+    ensure indentedFirst(s, end) == indentedFirst(s, start) + s[start:end]
+    decreases end - start
+    if start < end:
+        indentedAlready(s, start, end - 1)
+        assert s[start:end] == s[start:end - 1] + [s[end - 1]]
 
 # What is written after n bytes, with those that are left behind it, is text.
 lemma indentedIsText(s: bytes, n: int):
@@ -430,14 +464,21 @@ fn appendQuoted(mut out: bytes, s: string):
 fn isBare(s: bytes) -> bool:
     ensure result
         == (s != "" and all(c > ' ' and c != '"' and c != '=' for c in s) and isHarmless(s))
-    if len(s) == 0:
-        return false
-    for i, x in s:
-        invariant all(c > ' ' and c != '"' and c != '=' for c in s[:i])
-        c = x
-        if c <= ' ' or c == '"' or c == '=':
-            return false
-    return hasNone(s)
+    mut i = 0
+    while i < len(s) and isBareSign(s[i]) and s[i] != 0xc2:
+        invariant 0 <= i <= len(s)
+        invariant all(isBareSign(s[k]) and not isControlAt(s, k) for k in range(i))
+        decreases len(s) - i
+        i += 1
+    if i == len(s):
+        return i > 0
+    if s[i] == 0xc2:
+        return all(isBareSign(c) for c in s[i:]) and hasNone(s)
+    assert s[i] != 127 or isControlAt(s, i)
+    return false
+
+fn isBareSign(sign: int) -> bool:
+    return sign > ' ' and sign != '"' and sign != '=' and sign != 127
 
 fn appendMembers(mut out: bytes, ahead: string, members: List[json.Member]):
     decreases size(members), 0
