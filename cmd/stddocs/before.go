@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -63,4 +64,28 @@ func (m *Module) implements(name string) (out []string) {
 		out = append(out, n)
 	}
 	return out
+}
+
+// changed writes the names that a release has changed as a table for each module.
+func changed(release string) string {
+	var out strings.Builder
+	module := "none"
+	for _, r := range std.Renames() {
+		if r.Release != release {
+			continue
+		}
+		if r.Module != module {
+			if module != "none" {
+				out.WriteString("\n")
+			}
+			module = r.Module
+			title := "`" + module + "`"
+			if module == "" {
+				title = "Modules"
+			}
+			fmt.Fprintf(&out, "### %s\n\n| Before | Now |\n| --- | --- |\n", title)
+		}
+		fmt.Fprintf(&out, "| `%s` | `%s` |\n", r.Old, r.New)
+	}
+	return out.String()
 }

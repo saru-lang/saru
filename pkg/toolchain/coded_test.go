@@ -153,8 +153,8 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its field b is a B, which does not implement json.Coded", use + "type A(b: B) implements json.Coded\n\ntype B(n: int)\n"},
 		{"its field at is a time.Date, which does not implement json.Coded", "use std::encoding::json\nuse std::time\n\ntype A(at: time.Date) implements json.Coded\n"},
 		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
-		{"Port implements Coded, so it needs fn ofJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.ofInt(self.n)\n"},
-		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"Port implements Coded, so it needs fn fromJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.fromInt(self.n)\n"},
+		{"its field tags has a list, and Value cannot hold those, because it has no fromList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
 		{"its field d is bytes, and Value can hold only text; use string, or for bytes that are no text what base64.encode gives of them", use + "type A(d: bytes) implements json.Coded\n"},
 		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
 		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
@@ -172,23 +172,23 @@ func TestAFormatOfAPackage(t *testing.T) {
 		"rows/spec.sa": `use std::encoding
 
 pub type Cell = Blank | Whole(n: int) | Words(s: bytes):
-    fn ofInt(n: int) -> Cell:
+    fn fromInt(n: int) -> Cell:
         return Whole(n)
 
-    fn asInt(self) -> Option[int]:
+    fn toInt(self) -> Option[int]:
         return Some(self.n) if self is Whole else None
 
-    fn ofBytes(s: bytes) -> Cell:
+    fn fromBytes(s: bytes) -> Cell:
         return Words(s)
 
-    fn asBytes(self) -> Option[bytes]:
+    fn toBytes(self) -> Option[bytes]:
         return Some(self.s) if self is Words else None
 
     fn isNone(self) -> bool:
         return self is Blank
 
 pub type Row(parts: List[encoding.Part[bytes, Cell]]):
-    fn ofRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
+    fn fromRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
         require len(parts) == len(names)
         return Row(encoding.join(names, parts))
 
@@ -199,34 +199,34 @@ pub type Row(parts: List[encoding.Part[bytes, Cell]]):
         ensure result is Err or result.value is None or size(result.value.value) < size(self)
         return encoding.find(self.parts, name)
 
-pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.ofRecord:
+pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(Row.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
 pub interface Coded by Row:
     fn toRow(self) -> Row
-    fn ofRow(v: Row) -> Result[Self, encoding.Mismatch]
-    ghost fn keepsRow(self) -> bool
+    fn fromRow(v: Row) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInRow(self) -> bool
 
     law rowComesBack(self):
-        require self.keepsRow()
-        ensure Self.ofRow(self.toRow()) == Ok(self)
+        require self.isKeptInRow()
+        ensure Self.fromRow(self.toRow()) == Ok(self)
 `,
 		"rows/rows.sa": `use std::encoding
 
 impl Cell:
-    pub impl ofInt(n: int) -> Cell:
+    pub impl fromInt(n: int) -> Cell:
         return Whole(n)
 
-    pub impl asInt(self) -> Option[int]:
+    pub impl toInt(self) -> Option[int]:
         match self:
             case Whole(n): return Some(n)
             case _: return None
 
-    pub impl ofBytes(take s: bytes) -> Cell:
+    pub impl fromBytes(take s: bytes) -> Cell:
         return Words(s)
 
-    pub impl asBytes(self) -> Option[view bytes]:
+    pub impl toBytes(self) -> Option[view bytes]:
         match self:
             case Words(s): return Some(s)
             case _: return None
@@ -235,7 +235,7 @@ impl Cell:
         return self is Blank
 
 impl Row:
-    pub impl ofRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
+    pub impl fromRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
         return Row(encoding.join(names, parts))
 
     pub impl isRecord(self) -> bool:
@@ -246,14 +246,14 @@ impl Row:
 
 proof partsAreBack(names: List[bytes], parts: List[Option[Cell]]):
     encoding.isFound(names, parts)
-    assert all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+    assert all(Row.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
         assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
 `,
 		"a.sa": "use rows\n\ntype User(id: int, mail: Option[bytes], age: u8) implements rows.Coded\n",
 	}
 	accepted(t, files)
 	for field, says := range map[string]string{
-		"on: bool":    "its field on has truths, and Cell cannot hold those, because it has no ofBool",
+		"on: bool":    "its field on has truths, and Cell cannot hold those, because it has no fromBool",
 		"other: User": "its field other is a User, and Row can hold only simple values there",
 	} {
 		files["a.sa"] = "use rows\n\ntype User(" + field + ") implements rows.Coded\n"

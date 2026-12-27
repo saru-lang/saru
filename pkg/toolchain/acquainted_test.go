@@ -104,8 +104,8 @@ fn visit(address: bytes, by: net.Terms, mut out: bytes) -> Result[Option[tls.Tic
 impl f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes:
     mut out: bytes = []
     mut by = net.terms(["one"])
-    by.trusted = Some(x509.readAll(trusted))
-    by.id = tls.identity(certificates, key)
+    by.trusted = Some(x509.decodeAll(trusted))
+    by.id = tls.parseIdentity(certificates, key)
     for _ in range(4):
         if not net.areFit(by):
             return "unfit"

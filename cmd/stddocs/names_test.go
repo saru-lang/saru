@@ -63,6 +63,8 @@ var exceptions = map[string]string{
 	"compress::gzip.compressNamed":       "the data is what is compressed, and the header goes with it",
 	"crypto::tls.startWithTicket":        "it starts a connection as start does, and the ticket helps",
 	"encoding.within":                    "it puts a step ahead of a mismatch and does nothing with the step",
+	"log::syslog.formatLocal":            "a line is written, for which the facility is one value of several",
+	"log::syslog.formatRemote":           "as formatLocal",
 	"log::syslog.open":                   "it opens the log, and a facility does not",
 	"time.dayNumber":                     "a law is about it, and laws are for functions",
 	"time.sleep":                         "the program sleeps and not the length of time",
@@ -115,7 +117,7 @@ func TestNames(t *testing.T) {
 		if n.Gives == "bool" && n.Kind != aCase && !slices.Contains([]string{"is", "has", "can", "are"}, n.Word) {
 			wrong("gives a bool, so it begins with is, has, can or are")
 		}
-		if by := unwanted[n.Word]; by != "" && n.Kind != aCase && n.Kind != aField {
+		if by := unwanted[n.Word]; by != "" && (n.Kind == aFunction || n.Kind == aMethod) {
 			wrong("begins with a word that is not used; there is %s", by)
 		}
 		if m := taken.FindStringSubmatch(n.Sig); n.Kind == aFunction && m != nil && find(t, n.Module).declares(m[1]) {
@@ -168,6 +170,19 @@ func TestRenamed(t *testing.T) {
 		case !there[at+"."+r.New] && !elsewhere[r.New]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
 		}
+	}
+}
+
+func TestListForTheReleaseNotes(t *testing.T) {
+	t.Parallel()
+	got := changed("0.4.0")
+	for _, want := range []string{"### Modules\n\n| Before | Now |", "| `std::math::cmplx` | `std::math::complex` |", "\n\n### `std::archive::tar`\n", "| `headAt` | `decodeHeader` |"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the list has no %q", want)
+		}
+	}
+	if changed("0.0.0") != "" {
+		t.Error("a release without changes has a list")
 	}
 }
 

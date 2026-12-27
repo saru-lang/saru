@@ -69,8 +69,8 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) != %d:
         return out
-    below = image.Image.of(%d, %d, s[0:%d].clone())
-    top = image.Image.of(%d, %d, s[%d:%d].clone())
+    below = image.Image.fromPixels(%d, %d, s[0:%d].clone())
+    top = image.Image.fromPixels(%d, %d, s[%d:%d].clone())
     c = color.Color(200, 10, 60, 190)
 `, w*h*4+pw*ph*4, w, h, w*h*4, pw, ph, w*h*4, w*h*4+pw*ph*4)
 	var want bytes.Buffer

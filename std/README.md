@@ -127,6 +127,40 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 `sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [coroutines and channels](../skills/saru/references/coroutines.md) do their work. Where Go guards data with a `Mutex`, one coroutine owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its coroutines. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `bytes`.
 
+## Names
+
+These rules hold for what programs, promises and proofs can use of the library, and `TestNames` of [cmd/stddocs](../cmd/stddocs/names_test.go) checks what a program can. A rule that would give a worse name has an exception there, with its reason. The code of users is free.
+
+| What | Its name | Such as |
+| --- | --- | --- |
+| A type, a constructor | a noun with a capital | `Certificate` |
+| A function or a method that does something | a verb first | `decodeHeader` |
+| A method that tells a property, a field, a constant | a noun | `size`, `largest` |
+| What gives a `bool` | `is`, `has`, `can` or `are` first, unless it does something and says whether it did | `isValid` |
+| A short form | written as a word, and only if everybody knows it | `toJson`, `Url` |
+
+- A function whose first parameter is a value of a type of its module is a method of that type, as `key.sign(data)`. A type that is another name for a list or an `int` has functions where promises speak of what they give, because its methods cannot say an answer.
+- A form is a value and no part of a name: `m.format(time.rfc3339)`.
+
+| Act | Word |
+| --- | --- |
+| How many there are; how often something comes; bytes of a file, a key or a hash | `len`; `count`; `size` |
+| By a key; at a place; the place of something | `get`; `at`; `find` |
+| Whether it is in there | `has` |
+| Into a set; under a key; at the end of a list | `add`; `put`; `push` |
+| Take out one; the last one; all | `remove`; `pop`; `clear` |
+| Split a text at a place | `cut` |
+| Turn one type into another | `toX` and `fromX` |
+| A value as text; in a form that is given | `text()`; `format(form)` |
+| A text that people can write to a value; a code such as base64 or PNG, and back | `parse`; `decode`, `encode` |
+| Make data smaller, and back | `compress`, `decompress` |
+| Encrypt, and back | `encrypt`, `decrypt` |
+| A value in memory; from the system; new on the disk | `new`; `open`; `create` |
+| End of use; where a result comes out of it | `close`; `finish` |
+| Input that ends too early; input with another form | `Truncated`; `Malformed` |
+
+A name that a standard gives stays if people look for it, as `sha256` or `verify`. A name that changes gets a line in [renamed.txt](renamed.txt), from which the compiler tells whoever writes the old one.
+
 ## Where text is a `string`
 
 All modules follow these rules.
@@ -135,7 +169,7 @@ All modules follow these rules.
 - What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`, and `csv.parse` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
 - An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. A function on `bytes` stands beside it, as `strings.trimSpace(b)`, only where there is such work on `bytes`. It often gives a view, and the method is made from it.
 - A question, such as `strings.contains` or the `find` of a regular expression, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes, as `unicode.isSameFolded`.
-- What a module tells a person is a `string`, which its function `text` gives, as `errors.Problem.text`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
+- What a module tells a person is a `string`, which its method `text` gives, as that of an `errors.Problem`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
 - Ideas that only promises and proofs compute with stay `bytes`, as `strconv.digits`, because bytes have positions. `string.ofValid` makes the result a string, and the laws of `std::string` show that it is one. Where code goes through the bytes of a text and writes others for some of them, as `html.escape` does, `swappedIsText` shows it step by step.
 
 ## Where the rest of Go's library went

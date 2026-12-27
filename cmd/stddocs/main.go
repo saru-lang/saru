@@ -3,6 +3,7 @@
 // its table of all names.
 //
 //	go run ./cmd/stddocs DIR
+//	go run ./cmd/stddocs -renamed 0.4.0    # the table for the release notes
 package main
 
 import (
@@ -20,8 +21,12 @@ import (
 type word = frontend.Word
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "-renamed" {
+		fmt.Print(changed(os.Args[2]))
+		return
+	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: stddocs DIR")
+		fmt.Fprintln(os.Stderr, "usage: stddocs DIR, or stddocs -renamed RELEASE")
 		os.Exit(2)
 	}
 	if err := write(os.Args[1]); err != nil {

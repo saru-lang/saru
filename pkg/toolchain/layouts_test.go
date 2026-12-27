@@ -289,7 +289,7 @@ func TestWrongLayoutsAreRefused(t *testing.T) {
 	t.Parallel()
 	use := func(layout string) map[string]string {
 		return map[string]string{"spec.sa": "use std::time\n\nfn show(t: time.Time) -> string:\n    ensure true\n\nfn read(s: bytes) -> bool:\n    ensure true\n\nconst ours = \"%d. %B %Y à %H.%M\"\n",
-			"a.sa": "impl show(t: time.Time) -> string:\n    return time.moment(t, time.zero).format(" + layout + ")\n\nimpl read(s: bytes) -> bool:\n    return time.parse(s, " + layout + ") is Some\n"}
+			"a.sa": "impl show(t: time.Time) -> string:\n    return t.toMoment(time.zero).format(" + layout + ")\n\nimpl read(s: bytes) -> bool:\n    return time.parse(s, " + layout + ") is Some\n"}
 	}
 	for _, right := range []string{`"%Y-%m-%d"`, `"100%% on %A"`, "ours", "time.rfc3339", "time.dateTime", "time.dateOnly", "time.timeOnly"} {
 		accepted(t, use(right))

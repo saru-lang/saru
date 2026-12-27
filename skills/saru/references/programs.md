@@ -149,11 +149,11 @@ fn measured(xs: List[int]) -> string:
 ```
 
 - `d // time.millisecond` is how many whole milliseconds `d` has, and `d / time.second` its seconds as a float. A number becomes a length by a product: `n * time.millisecond`.
-- `time.Time.toUnix(t, time.second)` counts the seconds since 1970, and `time.fromUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
+- `t.toUnix(time.second)` counts the seconds since 1970, and `time.fromUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
 - Sums need no proof that they fit. A `Time` lies in the years 1 to 9999 and a `Duration` has at most 292 years, and what would lie beyond is the last value there is. So `(t + d) - t == d` has a condition, which the law `time.thereAndBack` states.
 - `time.now()` is a `Time` and may jump when somebody sets the clock. `time.ticks()` measures, so it gives a `Duration`, and the check refuses to compare the two.
 - As a limit, `time.zero` or less has already passed, and `time.longest` never does. `c.setDeadline(time.last)` takes a deadline away.
-- `time.Moment` is what clocks and calendars show at a place: `time.Time.toMoment(t, 2 * time.hour)`, and `time.Moment.toTime(m)` back.
+- `time.Moment` is what clocks and calendars show at a place: `t.toMoment(2 * time.hour)`, and `m.toTime()` back.
 - `m.format("%-d. %B %Y, %H:%M")` writes a moment, and `time.parse(text, layout)` gives an `Option` of one. The layouts are those of C and Python, and `saru doc DIR std::time` lists the pieces. `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
 - `t.text()` and `d.text()` write a `Time` and a `Duration` as `f"{t}"` does, and `time.parseTime` and `time.parseDuration` read that.
 

@@ -34,7 +34,7 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 			w.step()
 		}
 		did := strings.Join(w.steps, ", ")
-		claim("disk.explains(%s, [%s]) and not disk.after(%s, [%s]).lost", empty, did, empty, did)
+		claim("disk.canExplain(%s, [%s]) and not disk.after(%s, [%s]).isLost", empty, did, empty, did)
 		for _, name := range paths {
 			holds := "None"
 			if b, err := os.ReadFile(filepath.Join(w.dir, name)); err == nil {
@@ -42,7 +42,7 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 			}
 			claim("disk.holds(disk.after(%s, [%s]), %q) == %s", empty, did, name, holds)
 			// A disk may have all of it already.
-			claim("disk.mayLeave(disk.after(%s, [%s]), %q, %s)", empty, did, name, holds)
+			claim("disk.canLeave(disk.after(%s, [%s]), %q, %s)", empty, did, name, holds)
 		}
 		for _, f := range w.open {
 			f.Close()
@@ -92,7 +92,7 @@ law kept(n: int):
     ensure n == n
 
 law gone(n: int):
-    require disk.mayLeave(%[1]s, %[2]q, None) or disk.mayLeave(%[1]s, %[2]q, Some("y"))
+    require disk.canLeave(%[1]s, %[2]q, None) or disk.canLeave(%[1]s, %[2]q, Some("y"))
     ensure n == n
 `, after, c.path)
 		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": "proof kept(n: int):\n    pass\n\nproof gone(n: int):\n    pass\n"}}, std.Module)
