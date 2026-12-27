@@ -223,6 +223,9 @@ func (j *job) fresh(c *claim, allowed int) *claim {
 // within does what do does with a limit for all claims together.
 func (j *job) within(most int) error {
 	j.most = most
+	if from := j.claims[0].from; from != nil {
+		j.spent += from.sought
+	}
 	for _, c := range j.claims {
 		j.spent += c.spent()
 	}

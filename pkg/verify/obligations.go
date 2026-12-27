@@ -20,7 +20,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 
 // claims gives the obligations, and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool, allowed map[string]int) ([]*Obligation, []*doubt) {
-	g := &gen{prog: prog, most: FunctionLimit, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+	g := &gen{prog: prog, most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
@@ -64,8 +64,7 @@ func claims(prog *core.Program, stdProved bool, allowed map[string]int) ([]*Obli
 			}
 			first := len(g.out)
 			g.most = max(FunctionLimit, allowed[f.Name])
-			g.functionWithin(f, first)
-			from := &way{g, f, g.env}
+			from := g.functionWithin(f, first)
 			for i, o := range g.out[first:] {
 				o.from, o.nth = from, i
 			}
@@ -652,24 +651,54 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 	return out
 }
 
-// functionWithin states the claims of a function, or one that says that these are too
-// many.
-func (g *gen) functionWithin(f *core.Fn, first int) {
+// functionWithin states the claims of a function, looking at as many ways through it one
+// by one as it can pay for, or one claim that says that these are too many.
+func (g *gen) functionWithin(f *core.Fn, first int) *way {
+	doubts, most := len(g.doubts), g.most
+	defer func() { g.most, g.ways, g.asks = most, manyWays, false }()
+	within := func(most int) bool {
+		g.rounds, g.returns, g.ghost = nil, nil, false
+		g.out, g.doubts, g.most = g.out[:first], g.doubts[:doubts], most
+		return g.states(f)
+	}
+	for ways := manyWays; ways > 0; ways /= fewer {
+		share := most
+		if ways > 1 && most <= FunctionLimit { // what others are allowed is for all ways apart
+			share /= shareOfFacts
+		}
+		// What is wanted where ways meet takes a search, so it waits for their number.
+		g.ways, g.asks = ways, false
+		kept := within(share)
+		if kept && g.met {
+			g.asks = true
+			kept = within(most)
+		}
+		if kept {
+			return &way{g, f, g.env, ways, g.sought}
+		}
+	}
+	g.rounds, g.returns, g.ghost = nil, nil, false
+	g.out, g.doubts = append(g.out[:first], &Obligation{Fn: f.Name, Pos: f.Pos, tooMany: true, Env: g.env, Sequent: kernel.Sequent{Goal: kernel.False()}}), g.doubts[:doubts]
+	return &way{g, f, g.env, 1, 0}
+}
+
+// states says whether the claims of a function keep to what they may take.
+func (g *gen) states(f *core.Fn) (kept bool) {
 	defer func() {
 		switch why := recover().(type) {
 		case nil:
 		case tooMany:
-			g.rounds, g.returns, g.ghost = nil, nil, false
-			g.out = append(g.out[:first], &Obligation{Fn: f.Name, Pos: f.Pos, tooMany: true, Env: g.env, Sequent: kernel.Sequent{Goal: kernel.False()}})
+			kept = false
 		default:
 			panic(why)
 		}
 	}()
 	g.function(f)
+	return true
 }
 
 func (g *gen) function(f *core.Fn) {
-	g.facts = 0
+	g.facts, g.met, g.sought, g.wanted = 0, false, 0, nil
 	g.fn, g.ghost, g.name, g.count = f, f.Proof, f.Name, 0
 	st := &state{env: env{}}
 	in := env{}
