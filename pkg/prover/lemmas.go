@@ -681,8 +681,10 @@ func (s *search) changes(list *kernel.Term, terms []known, see func(at *kernel.T
 	}
 }
 
+// match finds the value of the variable bound that makes p the term t. A variable within a
+// constructor, as in f(Slot(k, k + n)), is found by what is known to be made so.
 func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {
-	if p.Op != t.Op || p.Name != t.Name || p.Sort != t.Sort || len(p.Args) != len(t.Args) {
+	if p.Op != t.Op || p.Name != t.Name || p.Sort != t.Sort || p.Variant != t.Variant || len(p.Args) != len(t.Args) {
 		return nil
 	}
 	var found *kernel.Term
@@ -693,16 +695,36 @@ func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {
 			}
 			continue
 		}
-		if a.Sort != kernel.Int {
+		var w *kernel.Term
+		switch {
+		case a.Sort == kernel.Int:
+			w = s.solve(a, t.Args[i], bound)
+		case a.Op == kernel.OpCon:
+			w = s.madeAs(a, t.Args[i], bound)
+		default:
 			continue
 		}
-		w := s.solve(a, t.Args[i], bound)
 		if w == nil || found != nil && found.Key() != w.Key() {
 			return nil
 		}
 		found = w
 	}
 	return found
+}
+
+// madeAs matches a constructor with a value.
+func (s *search) madeAs(con, value *kernel.Term, bound string) *kernel.Term {
+	if w := s.match(con, value, bound); w != nil {
+		return w
+	}
+	for _, m := range s.eq.group(s.eq.rootOf(value)) {
+		if s.looks++; m != value {
+			if w := s.match(con, m, bound); w != nil {
+				return w
+			}
+		}
+	}
+	return nil
 }
 
 func (s *search) same(a, b *kernel.Term) bool {
