@@ -23,8 +23,9 @@ func before(m *Module, i *Item) string {
 		}
 	}
 	for _, r := range std.Renames() {
+		moved, _ := std.Now("", r.Module)
 		switch {
-		case r.Module == ofLibrary+m.Name && r.New == name:
+		case (r.Module == ofLibrary+m.Name || moved.New == ofLibrary+m.Name) && r.New == name:
 			add(r.Old)
 		case r.Module != "" && r.New == ofLibrary+m.Name+"."+name:
 			add(strings.TrimPrefix(r.Module, ofLibrary) + "::" + r.Old)

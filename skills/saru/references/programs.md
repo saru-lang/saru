@@ -68,6 +68,8 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 
 `args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0. `std::cli` reads options from them, as in `cli.parseAs(Options(false), args)`.
 
+`log.print("listening", [log.field("port", 8080)])` of `std::log` writes a line with the time and a level to the standard error. A `log.Logger` writes to a file, leaves out the levels below one, or writes `log.Pairs` or `log.Json` for other programs.
+
 `main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no coroutine is lost.
 
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.

@@ -66,7 +66,7 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 		}
 		text := t.raw
 		is := func(n int, word string) bool { return i+n < len(toks) && toks[i+n].text == word && !toks[i+n].newline }
-		if t.newline && inUse && goneUse(toks[i+1:]) {
+		if t.newline && inUse && (goneUse(toks[i+1:]) || isTwice(toks, i, moves)) {
 			b.WriteString(src[done:offset(t)])
 			for past = i + 1; toks[past].kind != 'e' && !toks[past].newline; {
 				past++
@@ -233,7 +233,7 @@ func movesIn(texts []string) map[string]*move {
 	}
 	for _, short := range order {
 		m := moves[short]
-		if now := lastOf(m.to); !alone[short] && !alone[now] && taken[now] == "" {
+		if now := lastOf(m.to); !alone[short] && !alone[now] && (taken[now] == "" || taken[now] == m.to) {
 			m.short, taken[now] = now, m.to
 		}
 	}
@@ -335,9 +335,31 @@ func (m *move) rename(toks []token, at int, called map[int]string) {
 			}
 		}
 	}
-	if r, ok := std.Now(m.to, toks[0].text); ok && plain(r.New) && !strings.Contains(r.New, ".") {
+	r, ok := std.Now(m.from, toks[0].text)
+	if !ok {
+		r, ok = std.Now(m.to, toks[0].text)
+	}
+	if ok && plain(r.New) && !strings.Contains(r.New, ".") {
 		called[at] = r.New
 	}
+}
+
+// isTwice says that the module of the use line at toks[i] is a part of another one now, which the
+// file has a line for as well.
+func isTwice(toks []token, i int, moves map[string]*move) bool {
+	use := useOf(toks, i)
+	m := moves[use.short]
+	if m == nil || m.split || m.from != use.path || m.short != lastOf(m.to) {
+		return false
+	}
+	for k, t := range toks {
+		if t.newline && t.kind == 'n' && t.text == "use" {
+			if other := useOf(toks, k); other.path == m.to && !other.named {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // used is what a use line says: the module, as it is written now, and what the file calls it.

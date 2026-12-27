@@ -43,8 +43,7 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `net/ip` | Addresses of version 4 and 6, and what their ranges are for |
 | `net/url` | URLs and percent encoding |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout, such as `%Y-%m-%d`. A `Time` and a `Duration` are types of their own, exact to the nanosecond, which the rest of the library takes and gives |
-| `log` | Lines with a time for the standard error or a file |
-| `log/slog` | The same with fields and groups of them that other programs can read |
+| `log` | Lines with a time, a level and fields, for people or for other programs, on the standard error or in a file. It is proved that a line feed in a message begins no line that looks like another one. Go has `log` and `log/slog` for it |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines |
 | `metrics` | Numbers by which a program shows how it does |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster |

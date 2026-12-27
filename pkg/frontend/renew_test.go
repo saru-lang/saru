@@ -105,6 +105,14 @@ func TestRenewed(t *testing.T) {
 			"use std::os\nx = os.input()\n",
 			"use std::os\nx = os.input()\n",
 		},
+		"a module that went into another one": {
+			"use std::log\nuse std::log::slog\n\nx = slog.Logger.new(slog.Plain, slog.Info)\nlog.print(slog.text(a, b))\n",
+			"use std::log\n\nx = log.Logger.new(log.Pairs, log.Info)\nlog.print(log.field(a, b))\n",
+		},
+		"without the other one": {
+			"use std::log::slog\nx = slog.Form.line(slog.Plain)\n",
+			"use std::log\nx = log.Form.line(log.Pairs)\n",
+		},
 		"a value with the name of a module that moved": {
 			"use std::flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
 			"use std::cli as flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
