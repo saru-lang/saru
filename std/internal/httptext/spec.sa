@@ -1,0 +1,80 @@
+use std::encoding::hex
+use std::net::ip
+use std::net::url
+
+pub type Field(colon: int, end: int)
+
+fn isTokenChar(code: int) -> bool:
+    return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9' or code in "!#$%&'*+-.^_`|~"
+
+fn isToken(s: bytes) -> bool:
+    return len(s) > 0 and all(isTokenChar(c) for c in s)
+
+pub law tokenIsText(s: bytes) for isToken:
+    require isToken(s)
+    ensure string.isText(s) and all('!' <= c <= '~' and c != ':' for c in s)
+
+fn isValueChar(code: int) -> bool:
+    return code >= ' ' and code != 127 or code == '\t'
+
+fn isFieldLine(line: bytes) -> bool:
+    colon = url.find(line, ':', 0)
+    return colon < len(line)
+        and isToken(line[:colon])
+        and all(isValueChar(c) for c in line[colon + 1:])
+
+pub law fieldIsText(line: bytes) for isFieldLine:
+    require isFieldLine(line)
+    ensure all(isValueChar(c) for c in line)
+
+fn firstField(s: bytes) -> field: Option[Field]:
+    ensure field is None
+        implies all(
+            not isFieldLine(s[:i]) or i < len(s) and isValueChar(s[i]) for i in range(len(s) + 1)
+        )
+    ensure field is Some
+        implies 0 < field.value.colon == url.find(s, ':', 0) < field.value.end <= len(s)
+            and isFieldLine(s[:field.value.end])
+            and (field.value.end == len(s) or not isValueChar(s[field.value.end]))
+
+# Left out of RFC 3986, 3.2.2: IPvFuture in brackets.
+opaque fn isAuthority(s: bytes) -> bool:
+    if s[:1] == "[":
+        end = url.find(s, ']', 0)
+        return end < len(s)
+            and ':' in s[1:end]
+            and ip.parse(s[1:end]) is Some
+            and isPort(s[end + 1:])
+    end = url.find(s, ':', 0)
+    return 0 < end and isHostName(s[:end]) and isPort(s[end:])
+
+fn isHostName(s: bytes) -> bool:
+    return all(isHostChar(c) for c in s)
+        and all(
+            s[i] != '%'
+                or i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some
+            for i in range(len(s))
+        )
+
+fn isHostChar(code: int) -> bool:
+    return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9' or code in "-._~!$&'()*+,;=%"
+
+fn isPort(s: bytes) -> bool:
+    return s == "" or s[0] == ':' and all(bytes.isDigit(c) for c in s[1:])
+
+fn isTargetChar(code: int) -> bool:
+    return '!' <= code <= '~' and code != '#'
+
+fn targetEnd(s: bytes) -> int:
+    ensure 0 <= result <= len(s)
+        and all(isTargetChar(c) for c in s[:result])
+        and (result == len(s) or not isTargetChar(s[result]))
+
+# Wider than RFC 3986, 3.3: characters such as "|", which browsers send without a percent sign.
+fn isTarget(method: bytes, target: bytes) -> bool:
+    return target[:1] == "/" and all(isTargetChar(c) for c in target)
+        or target == "*" and method == "OPTIONS"
+
+pub law targetIsText(method: bytes, target: bytes) for isTarget:
+    require isTarget(method, target)
+    ensure string.isText(target) and url.isClean(target) and target != ""

@@ -149,7 +149,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	start := time.Now()
 	for range 4 { // a connection in use stays
 		time.Sleep(300 * time.Millisecond)
-		io.WriteString(c, "GET /customer/1 HTTP/1.1\r\n\r\n")
+		io.WriteString(c, "GET /customer/1 HTTP/1.1\r\nHost: x\r\n\r\n")
 		if n, err := c.Read(make([]byte, 4096)); n == 0 {
 			t.Fatal("a busy connection ended: ", err)
 		}
@@ -158,7 +158,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	if _, err := c.Read(make([]byte, 1)); err != io.EOF || time.Since(start) < 1700*time.Millisecond {
 		t.Error("an idle connection:", err, "after", time.Since(start))
 	}
-	if got := s.talk("GET /customer/1 HTTP/1.1\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 404") {
+	if got := s.talk("GET /customer/1 HTTP/1.1\r\nHost: x\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 404") {
 		t.Errorf("after that, a new connection got %q", got)
 	}
 	s.kill()
@@ -253,26 +253,26 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 	}{
 		{"one request", []string{post("customer,1,50")}, answer("200 OK", "welcome")},
 		{"several at once", []string{post("product,2,3,9") + get("/customer/1") + get("/product/2")}, answer("200 OK", "stocked") + answer("200 OK", "50") + answer("200 OK", "9")},
-		{"in pieces", []string{"PO", "ST / HTTP/1.1\r", "\nContent-Length: 1", "1\r\n\r\norder,", "1,2,4", get("/customer/1")}, answer("200 OK", "order 0 costs 12") + answer("200 OK", "38")},
+		{"in pieces", []string{"PO", "ST / HTTP/1.1\r", "\nHost: x\r\nContent-Length: 1", "1\r\n\r\norder,", "1,2,4", get("/customer/1")}, answer("200 OK", "order 0 costs 12") + answer("200 OK", "38")},
 		{"refused", []string{post("order,1,2,40")}, answer("409 Conflict", "refused: not enough in stock")},
 		{"unknown path", []string{get("/customer/77")}, answer("404 Not Found", "not found")},
-		{"only the head", []string{"HEAD /customer/1 HTTP/1.1\r\n\r\n"}, strings.TrimSuffix(answer("200 OK", "38"), "38")},
-		{"no more requests", []string{"GET /customer/1 HTTP/1.1\r\nConnection: Close\r\n\r\n" + get("/customer/1")}, strings.Replace(answer("200 OK", "38"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)},
+		{"only the head", []string{"HEAD /customer/1 HTTP/1.1\r\nHost: x\r\n\r\n"}, strings.TrimSuffix(answer("200 OK", "38"), "38")},
+		{"no more requests", []string{"GET /customer/1 HTTP/1.1\r\nHost: x\r\nConnection: Close\r\n\r\n" + get("/customer/1")}, strings.Replace(answer("200 OK", "38"), "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)},
 		{"a large body", []string{post(big[:500000]), get("/customer/1")}, answer("409 Conflict", "refused: unreadable") + answer("200 OK", "38")},
-		{"a body too large", []string{fmt.Sprintf("POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n", 1<<20+1)}, closing("413 Request Entity Too Large")},
-		{"a head too large", []string{"GET / HTTP/1.1\r\nA: " + big[:17000]}, closing("431 Request Header Fields Too Large")},
+		{"a body too large", []string{fmt.Sprintf("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", 1<<20+1)}, closing("413 Request Entity Too Large")},
+		{"a head too large", []string{"GET / HTTP/1.1\r\nHost: x\r\nA: " + big[:17000]}, closing("431 Request Header Fields Too Large")},
 		{"another version", []string{"GET / HTTP/2.0\r\n\r\n"}, closing("505 HTTP Version Not Supported")},
-		{"chunks", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\nC\r\nproduct,3,1,\r", "\n1;x=y\r\n5\r\n0\r\nA: b\r\n\r\n" + get("/product/3")}, answer("200 OK", "stocked") + answer("200 OK", "5")},
-		{"chunks that do not end", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n"}, bad},
-		{"chunks and a length", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n0\r\n\r\n"}, bad},
-		{"chunks too large", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n" + big}, closing("413 Request Entity Too Large")},
-		{"another coding", []string{"POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n"}, closing("501 Not Implemented")},
-		{"two lengths", []string{"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"}, bad},
-		{"a name with a blank", []string{"POST / HTTP/1.1\r\nContent-Length : 1\r\n\r\nx"}, bad},
-		{"lines without a return", []string{"GET / HTTP/1.1\r\nA: b\nHost: x\r\n\r\n"}, bad},
-		{"a path that is no ASCII", []string{"GET /customer/\xc3\xa9 HTTP/1.1\r\n\r\n"}, bad},
-		{"a path with a command to a terminal", []string{"GET /\x1b[2J HTTP/1.1\r\n\r\n"}, bad},
-		{"a method that is no word", []string{"G\xff /customer/1 HTTP/1.1\r\n\r\n"}, bad},
+		{"chunks", []string{"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\nC\r\nproduct,3,1,\r", "\n1;x=y\r\n5\r\n0\r\nA: b\r\n\r\n" + get("/product/3")}, answer("200 OK", "stocked") + answer("200 OK", "5")},
+		{"chunks that do not end", []string{"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n"}, bad},
+		{"chunks and a length", []string{"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n0\r\n\r\n"}, bad},
+		{"chunks too large", []string{"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n" + big}, closing("413 Request Entity Too Large")},
+		{"another coding", []string{"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"}, closing("501 Not Implemented")},
+		{"two lengths", []string{"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"}, bad},
+		{"a name with a blank", []string{"POST / HTTP/1.1\r\nHost: x\r\nContent-Length : 1\r\n\r\nx"}, bad},
+		{"lines without a return", []string{"GET / HTTP/1.1\r\nHost: x\r\nA: b\nB: c\r\n\r\n"}, bad},
+		{"a path that is no ASCII", []string{"GET /customer/\xc3\xa9 HTTP/1.1\r\nHost: x\r\n\r\n"}, bad},
+		{"a path with a command to a terminal", []string{"GET /\x1b[2J HTTP/1.1\r\nHost: x\r\n\r\n"}, bad},
+		{"a method that is no word", []string{"G\xff /customer/1 HTTP/1.1\r\nHost: x\r\n\r\n"}, bad},
 		{"nonsense", []string{"\x00\x01\r\n\r\n"}, bad},
 	} {
 		if got := s.answer(len(c.out), c.in...); got != c.out {
@@ -319,7 +319,7 @@ func TestServiceSurvivesCrashes(t *testing.T) {
 		}
 		s.start()
 		var m, l int
-		out := s.talk("GET /customer/1 HTTP/1.1\r\n\r\nGET /product/7 HTTP/1.1\r\nConnection: close\r\n\r\n")
+		out := s.talk("GET /customer/1 HTTP/1.1\r\nHost: x\r\n\r\nGET /product/7 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 		parts := strings.Split(out, "\r\n\r\n")
 		if len(parts) != 3 {
 			t.Fatalf("got %q", out)
@@ -454,7 +454,7 @@ func TestServiceLosesNoRequestOfItsFile(t *testing.T) {
 	s := serveFiles(t, map[string]string{"spec.sa": notesSpec, "notes.sa": notesCode, "main.sa": notesMain})
 	s.kill()
 	note := func(path, body string) []byte {
-		return logRecord(fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body))
+		return logRecord(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body))
 	}
 	good, saved := append(note("/", "one"), note("/a?b", "two")...), append([]byte("saved:\n"), logRecord("\x00\x00\x00\x05five")...)
 	for _, c := range []struct {
@@ -476,7 +476,7 @@ func TestServiceLosesNoRequestOfItsFile(t *testing.T) {
 		}
 		if c.at < 0 {
 			s.start()
-			if got := s.talk("GET / HTTP/1.1\r\nConnection: close\r\n\r\n"); !strings.HasSuffix(got, "\r\n\r\n"+c.says) {
+			if got := s.talk("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); !strings.HasSuffix(got, "\r\n\r\n"+c.says) {
 				t.Errorf("%s: %q", c.name, got)
 			}
 			s.kill()
@@ -539,7 +539,7 @@ func TestServiceSavesItsState(t *testing.T) {
 		}
 		s.start()
 		now, last := 0, 0
-		if _, err := fmt.Sscanf(strings.SplitN(s.talk("GET / HTTP/1.1\r\nConnection: close\r\n\r\n")+"\r\n\r\n", "\r\n\r\n", 2)[1], "%d:note %d", &now, &last); err != nil && now > 0 {
+		if _, err := fmt.Sscanf(strings.SplitN(s.talk("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")+"\r\n\r\n", "\r\n\r\n", 2)[1], "%d:note %d", &now, &last); err != nil && now > 0 {
 			t.Fatal(err)
 		}
 		if now != last || now < count+seen || now > count+n {

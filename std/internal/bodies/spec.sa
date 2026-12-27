@@ -3,9 +3,12 @@
 # A body has a length that the head tells, or it comes in chunks, or it goes on
 # until the other side ends the connection. A chunk is its size in hexadecimal
 # digits, a line end, as many bytes and a line end. One of size 0 is the last,
-# and lines may follow it, up to an empty one.
+# and fields may follow it, each on a line, up to an empty line.
+#
+# Left out of RFC 9112, 7.1.1: how a chunk extension is built behind its ";".
 
 use std::encoding::hex
+use std::internal::httptext
 
 # What comes next. Lines are what came of them so far.
 pub type Stage = Size(line: bytes)
@@ -34,13 +37,15 @@ fn digits(s: bytes, i: int) -> n: int:
         return 0
     return 1 + digits(s, i + 1)
 
-# What a line with a size begins. Words after the size mean nothing.
 fn begun(line: bytes) -> Stage:
     n = digits(line, 0)
-    if n == 0 or n > 8:
+    if n == 0 or n > 8 or not isExtension(line[n:]):
         return Wrong
     size = hex.number(line, n)
     return Extra("") if size <= 0 else Chunk(size)
+
+fn isExtension(s: bytes) -> bool:
+    return s == "" or s.trimStart(" \t")[:1] == ";" and all(httptext.isValueChar(c) for c in s)
 
 fn endsLine(line: bytes, c: int) -> bool:
     return c == '\n' and len(line) > 0 and line[len(line) - 1] == '\r'
@@ -63,7 +68,9 @@ fn step(at: Stage, c: int) -> Stage:
             return Size("") if c == '\n' else Wrong
         case Extra(line):
             if endsLine(line, c):
-                return Over if len(line) == 1 else Extra("")
+                if len(line) == 1:
+                    return Over
+                return Extra("") if httptext.isFieldLine(line[:len(line) - 1]) else Wrong
             return Extra(longer(line, c)) if len(line) < lineLimit else Wrong
         case Rest(left):
             return Rest(left - 1) if left > 1 else Over

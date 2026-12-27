@@ -4,6 +4,7 @@ use std::encoding::base64
 use std::errors
 use std::internal::bodies
 use std::internal::h2
+use std::internal::httptext
 use std::io
 use std::mime
 use std::net
@@ -15,10 +16,9 @@ use std::time
 
 # HTTP/1.1 for programs that respond to requests, after RFC 9112.
 
-# target has the query behind it, such as "/notes?page=2", and only visible signs of ASCII if
-# it came over a connection, because decodeRequest refuses others. head holds the header lines,
-# whose values can have any bytes, and at is when the request came. parts are what a route
-# of std::net::http::routes has found in the path, and none before that.
+# target has the query behind it, such as "/notes?page=2". head holds the header lines, and at is
+# when the request came. parts are what a route of std::net::http::routes has found in the path, and
+# none before that.
 type Request(method: string, target: string, head: bytes, body: bytes, at: time.Time, parts: List[url.Field]):
     # What the part of the path is that a route calls so, or "" if it names none. Only a part
     # that stands for all the rest of a path can be "" otherwise.
@@ -187,11 +187,8 @@ fn trim(s: bytes) -> bytes:
         return s
     return trim(s[:len(s) - 1]) if isBlank(s[len(s) - 1]) else trimFront(s)
 
-# A header line is a name without blanks, a colon and a value. Its '\r' is
-# still there.
 fn isHeader(line: bytes) -> bool:
-    return len(line) > 0 and line[len(line) - 1] == '\r'
-        and any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
+    return len(line) > 0 and line[len(line) - 1] == '\r' and httptext.isFieldLine(line[:len(line) - 1])
 
 fn isNamed(line: bytes, name: bytes) -> bool:
     return len(name) < len(line) - 1 and line[len(name)] == ':' and line[:len(name)].isSameIgnoringAsciiCase(name)
@@ -223,35 +220,105 @@ pub type RequestStart = Opened(request: Request, next: int, body: bodies.Stage, 
     | Incomplete
     | Refused(status: int)
 
+# Left out of RFC 9112:
+# - 2.2: an empty line ahead of a request, which gets 400
+# - 3.2.2: overruling a Host that is not that of an absolute target, which gets 400
+# - 3.2.3: tunnels, so CONNECT gets 501
+# - 6.1: codings other than "chunked", which get 501
 fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time) -> RequestStart:
-    if len(first) != 3 or not header.isName(first[0]) or first[1] == "" or not url.isClean(first[1]):
-        return Refused(400)
-    if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
-        return Refused(505)
-    if not all(isHeader(line) for line in lines):
-        return Refused(400)
-    codings = values(lines, "transfer-encoding")
-    lengths = values(lines, "content-length")
-    new = first[2] == "HTTP/1.1\r"
+    if not isOpening(first, lines):
+        return Refused(refusalOf(first, lines))
+    target = targetOf(first[0], first[1], values(lines, "host")).value
+    start = len(first[0]) + len(first[1]) + len(first[2]) + 3
+    request = Request(string.fromValid(first[0]), string.fromValid(target), s[start:end - 3], "", at, [])
+    new = isNewest(first[2])
     keep = new and not any(hasOption(list, "close") for list in values(lines, "connection"))
     waits = any(expectsContinue(line) for line in lines)
-    start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-    r = Request(string.fromValid(first[0]), string.fromValid(first[1]), s[start:end - 3], "", at, [])
+    return Opened(request, end, bodyOf(values(lines, "transfer-encoding"), values(lines, "content-length")), keep, new, waits)
+
+fn isOpening(first: List[bytes], lines: List[bytes]) -> bool:
+    return len(first) == 3 and httptext.isToken(first[0]) and first[0] != "CONNECT" and isVersion(first[2])
+        and all(isHeader(line) for line in lines)
+        and areHosts(values(lines, "host"), isNewest(first[2]))
+        and targetOf(first[0], first[1], values(lines, "host")) is Some
+        and areLengths(values(lines, "transfer-encoding"), values(lines, "content-length"), isNewest(first[2]))
+
+fn refusalOf(first: List[bytes], lines: List[bytes]) -> int:
+    if len(first) != 3 or not httptext.isToken(first[0]):
+        return 400
+    if not isVersion(first[2]):
+        return 505
+    if first[0] == "CONNECT":
+        return 501
+    codings = values(lines, "transfer-encoding")
+    isUnknown = len(codings) == 1 and not codings[0].isSameIgnoringAsciiCase("chunked")
+    return 501 if all(isHeader(line) for line in lines) and isUnknown and isNewest(first[2]) and values(lines, "content-length") == [] else 400
+
+fn areLengths(codings: List[bytes], lengths: List[bytes], new: bool) -> bool:
     if len(codings) > 0:
-        if len(codings) > 1 or len(lengths) > 0 or not new:
-            return Refused(400)
-        return Opened(r, end, bodies.chunked(), keep, new, waits) if codings[0].isSameIgnoringAsciiCase("chunked") else Refused(501)
-    if len(lengths) > 1 or not all(int.areDigits(v) for v in lengths):
-        return Refused(400)
-    return Opened(r, end, bodies.sized(int.fromDigits(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
+        return new and lengths == [] and len(codings) == 1 and codings[0].isSameIgnoringAsciiCase("chunked")
+    return len(lengths) <= 1 and all(int.areDigits(length) for length in lengths)
+
+fn bodyOf(codings: List[bytes], lengths: List[bytes]) -> bodies.Stage:
+    if len(codings) > 0:
+        return bodies.chunked()
+    return bodies.sized(int.fromDigits(lengths[0]) if len(lengths) > 0 else 0)
+
+fn isNewest(version: bytes) -> bool:
+    return version == "HTTP/1.1\r"
+
+fn isVersion(word: bytes) -> bool:
+    return isNewest(word) or word == "HTTP/1.0\r"
+
+fn areHosts(hosts: List[bytes], new: bool) -> bool:
+    return len(hosts) <= 1 and (len(hosts) == 1 or not new) and all(host == "" or httptext.isAuthority(host) for host in hosts)
+
+fn targetOf(method: bytes, written: bytes, hosts: List[bytes]) -> Option[bytes]:
+    if httptext.isTarget(method, written):
+        return Some(written)
+    rest = afterScheme(written)
+    if rest is None:
+        return None
+    end = authorityEnd(rest.value, 0)
+    authority = rest.value[:end]
+    path = rest.value[end:] if rest.value[end:end + 1] == "/" else "/" + rest.value[end:]
+    if not httptext.isAuthority(authority) or not httptext.isTarget(method, path):
+        return None
+    return Some(path) if len(hosts) == 1 and hosts[0].isSameIgnoringAsciiCase(authority) else None
+
+fn afterScheme(address: bytes) -> Option[bytes]:
+    if address[:7].isSameIgnoringAsciiCase("http://"):
+        return Some(address[7:])
+    return Some(address[8:]) if address[:8].isSameIgnoringAsciiCase("https://") else None
+
+fn authorityEnd(s: bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure 0 <= i <= len(s) implies i <= at <= len(s)
+    if i < 0 or i >= len(s) or s[i] == '/' or s[i] == '?':
+        return i
+    return authorityEnd(s, i + 1)
 
 fn decodeRequestStart(s: bytes, at: time.Time) -> RequestStart:
-    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
-    if head is None:
+    if not hasHead(s):
         return Incomplete if len(s) < headLimit else Refused(431)
-    end = head.value
-    lines = s[:end - 3].split("\n")
-    return openingOf(s, end, lines[1:], lines[0].split(" "), at)
+    lines = headLines(s)
+    return openingOf(s, headSize(s).value, lines[1:], lines[0].split(" "), at)
+
+pub law requestIsSound(s: bytes, at: time.Time) for decodeRequestStart:
+    require decodeRequestStart(s, at) is Opened
+    request = decodeRequestStart(s, at).request
+    ensure httptext.isToken(request.method) and httptext.isTarget(request.method, request.target)
+    ensure all(isHeader(line) for line in headLines(s)[1:])
+
+fn headSize(s: bytes) -> Option[int]:
+    return headEnd(s, len(s) if len(s) < headLimit else headLimit)
+
+fn hasHead(s: bytes) -> bool:
+    return headSize(s) is Some
+
+fn headLines(s: bytes) -> List[bytes]:
+    require hasHead(s)
+    return s[:headSize(s).value - 3].split("\n")
 
 fn isTooLong(body: bodies.Stage) -> bool:
     match body:
@@ -595,17 +662,15 @@ fn cookiesIn(hs: List[header.Header]) -> bytes:
 fn lineOf(h: header.Header) -> bytes:
     return h.name.bytes + ": " + h.value + "\r"
 
-# The lines with the headers of a request, as Request has them.
 fn encodeHead(hs: List[header.Header]) -> bytes:
-    require h2.isRequest(hs)
+    require h2.isReceived(hs)
     others = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
-    host = [lineOf(header.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else []
     cookies = [lineOf(header.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else []
-    return bytes.join(host + others + cookies, "\n")
+    return bytes.join([lineOf(header.Header("host", hs[2].value))] + others + cookies, "\n")
 
-# The same request as one that came in lines. at is when it came.
+# at is when the request came.
 fn requestFromHeaders(hs: List[header.Header], head: bytes, body: bytes, at: time.Time) -> Request:
-    require h2.isRequest(hs) and head == encodeHead(hs)
+    require h2.isReceived(hs) and head == encodeHead(hs)
     return Request(string.fromValid(hs[0].value), string.fromValid(hs[3].value), head, body, at, [])
 
 # These say something about a single connection, for which HTTP/2 has other ways.

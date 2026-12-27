@@ -1,0 +1,295 @@
+use std::encoding::hex
+use std::net::ip
+use std::net::url
+
+const tokenChar = 1
+const hostChar = 2
+const digit = 4
+const kinds: bytes = [kindOf(c) for c in range(256)]
+
+impl isTokenChar(code: int) -> bool:
+    match code:
+        case '!'
+                | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~':
+            return true
+        case _:
+            return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9'
+
+pub impl isToken(s: bytes) -> bool:
+    return len(s) > 0 and tokenEnd(s) == len(s)
+
+proof tokenIsText(s: bytes):
+    string.asciiIsText(s)
+
+fn tokenEnd(s: bytes) -> int:
+    ensure 0 <= result <= len(s)
+        and all(isTokenChar(c) for c in s[:result])
+        and (result == len(s) or not isTokenChar(s[result]))
+    mut i = 0
+    while i < len(s)
+            and ('a' <= s[i] and s[i] <= 'z' or 'A' <= s[i] and s[i] <= 'Z' or s[i] == '-'):
+        invariant 0 <= i <= len(s) and all(isTokenChar(c) for c in s[:i])
+        decreases len(s) - i
+        i += 1
+    while i < len(s):
+        invariant 0 <= i <= len(s) and all(isTokenChar(c) for c in s[:i])
+        decreases len(s) - i
+        if s[i] == ':':
+            return i
+        proof:
+            kindsHold(s[i])
+        if kinds[s[i]] & tokenChar == 0:
+            return i
+        i += 1
+    return i
+
+lemma kindsHold(c: int):
+    require 0 <= c < 256
+    ensure (kinds[c] & tokenChar != 0) == isTokenChar(c)
+    ensure (kinds[c] & hostChar != 0) == isHostChar(c)
+    ensure (kinds[c] & digit != 0) == bytes.isDigit(c)
+    kindsAre(c)
+    kind = kinds[c]
+    token = isTokenChar(c)
+    host = isHostChar(c)
+    number = bytes.isDigit(c)
+    assert kind == bitsFor(token, host, number)
+    bitsHold(token, host, number)
+
+lemma kindsAre(c: int):
+    require 0 <= c < 256
+    ensure kinds[c] == kindOf(c)
+    assert all(kinds[k] == kindOf(k) for k in range(256))
+
+fn kindOf(code: int) -> int:
+    ensure 0 <= result < 8
+    return bitsFor(isTokenChar(code), isHostChar(code), bytes.isDigit(code))
+
+fn bitsFor(token: bool, host: bool, number: bool) -> int:
+    ensure 0 <= result < 8
+    return (tokenChar if token else 0) + (hostChar if host else 0) + (digit if number else 0)
+
+lemma bitsHold(token: bool, host: bool, number: bool):
+    ensure (bitsFor(token, host, number) & tokenChar != 0) == token
+    ensure (bitsFor(token, host, number) & hostChar != 0) == host
+    ensure (bitsFor(token, host, number) & digit != 0) == number
+    kind = bitsFor(token, host, number)
+    assert all((k & digit != 0) == (k in [4, 5, 6, 7]) for k in range(8))
+    assert kind in [4, 5, 6, 7] if number else kind in [0, 1, 2, 3]
+
+pub impl isValueChar(code: int) -> bool
+
+pub impl isFieldLine(line: bytes) -> bool:
+    match firstField(line):
+        case Some(field):
+            return field.end == len(line)
+        case None:
+            assert line[:len(line)] == line
+            return false
+
+proof fieldIsText(line: bytes):
+    colon = url.find(line, ':', 0)
+    assert all(isValueChar(line[i]) for i in range(len(line))):
+        if i < colon:
+            assert line[:colon][i] == line[i] and isTokenChar(line[i])
+        elif i > colon:
+            assert line[colon + 1:][i - colon - 1] == line[i]
+        else:
+            assert line[i] == ':'
+
+pub impl firstField(s: bytes) -> Option[Field]:
+    colon = tokenEnd(s)
+    proof:
+        findPasses(s, 0, colon)
+    if colon == 0 or colon == len(s):
+        proof:
+            noFieldWithout(s, colon)
+        return None
+    if s[colon] != ':':
+        proof:
+            noFieldWithout(s, colon)
+        return None
+    end = valueEnd(s, colon + 1)
+    proof:
+        fieldIsLine(s, colon, end)
+    return Some(Field(colon, end))
+
+lemma findPasses(s: bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s) and all(isTokenChar(c) for c in s[i:end])
+    ensure url.find(s, ':', i) == url.find(s, ':', end)
+    decreases end - i
+    if i < end:
+        assert isTokenChar(s[i])
+        findPasses(s, i + 1, end)
+
+lemma noFieldWithout(s: bytes, colon: int):
+    require 0 <= colon <= len(s) and all(isTokenChar(c) for c in s[:colon])
+    require colon == len(s) or not isTokenChar(s[colon]) and (colon == 0 or s[colon] != ':')
+    ensure all(not isFieldLine(s[:i]) for i in range(len(s) + 1))
+    assert all(not isFieldLine(s[:i]) for i in range(len(s) + 1)):
+        noField(s[:i], colon if colon < i else i)
+
+lemma noField(line: bytes, end: int):
+    require 0 <= end <= len(line) and all(isTokenChar(c) for c in line[:end])
+    require end == len(line) or not isTokenChar(line[end]) and (end == 0 or line[end] != ':')
+    ensure not isFieldLine(line)
+    colon = url.find(line, ':', 0)
+    findPasses(line, 0, end)
+    if end < len(line) and end < colon < len(line):
+        assert line[:colon][end] == line[end]
+
+fn valueEnd(s: bytes, from: int) -> int:
+    require 0 <= from <= len(s)
+    ensure from <= result <= len(s)
+        and all(isValueChar(c) for c in s[from:result])
+        and (result == len(s) or not isValueChar(s[result]))
+    mut i = from
+    while i < len(s) and not ((s[i] < ' ' or s[i] == 127) and s[i] != '\t'):
+        invariant from <= i <= len(s) and all(isValueChar(c) for c in s[from:i])
+        decreases len(s) - i
+        i += 1
+    return i
+
+lemma fieldIsLine(s: bytes, colon: int, end: int):
+    require 0 < colon < end <= len(s) and s[colon] == ':' and all(isTokenChar(c) for c in s[:colon])
+    require all(isValueChar(c) for c in s[colon + 1:end])
+    ensure isFieldLine(s[:end]) and url.find(s, ':', 0) == colon
+    line = s[:end]
+    findPasses(s, 0, colon)
+    findPasses(line, 0, colon)
+    assert url.find(line, ':', colon) == colon
+        and line[:colon] == s[:colon]
+        and line[colon + 1:] == s[colon + 1:end]
+
+pub impl isAuthority(s: bytes) -> bool:
+    if len(s) == 0:
+        return false
+    if s[0] == '[':
+        end = url.findByte(s, ']', 0)
+        if end == len(s):
+            return false
+        inner = s[1:end]
+        number = ip.parse(inner)
+        return ':' in inner and number is Some and isPort(s[end + 1:])
+    plain = plainEnd(s)
+    if 0 < plain:
+        if plain == len(s):
+            assert s[:plain] == s and url.find(s, ':', 0) == plain and s[plain:] == ""
+            return true
+        if s[plain] == ':':
+            assert s[0] != '[' and url.find(s, ':', 0) == plain
+            return isPort(s[plain:])
+    end = url.findByte(s, ':', 0)
+    return 0 < end and isHostName(s[:end]) and isPort(s[end:])
+
+fn plainEnd(s: bytes) -> int:
+    ensure 0 <= result <= len(s) and isHostName(s[:result])
+    ensure result == len(s) or s[result] == ':' implies url.find(s, ':', 0) == result
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s) and all(isHostChar(c) and c != ':' and c != '%' for c in s[:i])
+        decreases len(s) - i
+        proof:
+            kindsHold(s[i])
+        if kinds[s[i]] & hostChar == 0 or s[i] == '%':
+            break
+        i += 1
+    proof:
+        findPassesHost(s, 0, i)
+        assert all(s[:i][k] != '%' for k in range(i))
+    return i
+
+lemma findPassesHost(s: bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s) and all(c != ':' for c in s[i:end])
+    ensure url.find(s, ':', i) == url.find(s, ':', end)
+    decreases end - i
+    if i < end:
+        assert s[i] != ':'
+        findPassesHost(s, i + 1, end)
+
+impl isHostName(s: bytes) -> bool:
+    for i, code in s:
+        invariant all(isHostChar(x) for x in s[:i])
+        invariant all(
+            s[k] != '%'
+                or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some
+            for k in range(i)
+        )
+        proof:
+            kindsHold(code)
+        if kinds[code] & hostChar == 0:
+            return false
+        if code == '%':
+            if i + 2 >= len(s):
+                return false
+            if hex.value(s[i + 1]) is None or hex.value(s[i + 2]) is None:
+                return false
+    return true
+
+impl isHostChar(code: int) -> bool:
+    match code:
+        case '-'
+                | '.'
+                | '_'
+                | '~'
+                | '!'
+                | '$'
+                | '&'
+                | '\''
+                | '('
+                | ')'
+                | '*'
+                | '+'
+                | ','
+                | ';'
+                | '='
+                | '%':
+            return true
+        case _:
+            return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9'
+
+impl isPort(s: bytes) -> bool:
+    if len(s) == 0:
+        return true
+    if s[0] != ':':
+        return false
+    for i in range(1, len(s)):
+        invariant all(bytes.isDigit(c) for c in s[1:i])
+        proof:
+            kindsHold(s[i])
+        if kinds[s[i]] & digit == 0:
+            return false
+    return true
+
+pub impl isTargetChar(code: int) -> bool
+
+pub impl targetEnd(s: bytes) -> int:
+    mut i = 0
+    while i < len(s) and '!' <= s[i] and s[i] <= '~' and s[i] != '#':
+        invariant 0 <= i <= len(s) and all(isTargetChar(c) for c in s[:i])
+        decreases len(s) - i
+        i += 1
+    return i
+
+pub impl isTarget(method: bytes, target: bytes) -> bool:
+    if len(target) == 0:
+        return false
+    if target[0] != '/':
+        return target == "*" and method == "OPTIONS"
+    return targetEnd(target) == len(target)
+
+proof targetIsText(method: bytes, target: bytes):
+    string.asciiIsText(target)

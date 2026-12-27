@@ -288,7 +288,7 @@ pub impl Whole:
     pub to: http.Handler
     pub most: int
 
-    fn serve(
+    pub impl serve(
         self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
@@ -300,11 +300,18 @@ pub impl Whole:
                 )
                 return talk.respond(self.to.serve(asked, client))
             case Err(why):
-                if why is errors.TooLong:
-                    return talk.respond(statusResponse(413))
-                return Err(why)
+                return refuseBody(mut talk, why)
 
-# The whole body of a request, unless that has more than most bytes.
+fn refuseBody(mut talk: stream.Talk, why: errors.Problem) -> Result[Void, errors.Problem]:
+    require talk.state is stream.Requested and why.isPossible()
+    ensure result is Ok or result.why.isPossible()
+    ensure talk.state is stream.Responded or statusForBody(why) is None and result == Err(why)
+    match statusForBody(why):
+        case Some(status):
+            return talk.respond(statusResponse(status))
+        case None:
+            return Err(why)
+
 fn readBody(mut talk: stream.Talk, most: int) -> Result[bytes, errors.Problem]:
     require 0 <= most
     ensure talk.state == old(talk).state and (result is Ok or result.why.isPossible())
@@ -321,7 +328,7 @@ pub impl TimeLimit:
     pub limit: time.Duration
     pub to: http.Handler
 
-    fn serve(
+    pub impl serve(
         self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
@@ -347,9 +354,7 @@ pub impl TimeLimit:
                 _ = t.result()
                 return sent
             case Err(why):
-                if why is errors.TooLong:
-                    return talk.respond(statusResponse(413))
-                return Err(why)
+                return refuseBody(mut talk, why)
 
 fn tell(to: http.Handler, request: http.Request, client: net.Address, out: Sender[http.Response]):
     _ = out.send(to.serve(request, client))

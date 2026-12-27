@@ -184,21 +184,21 @@ func TestServer(t *testing.T) {
 		const end = "Connection: close\r\n"
 		var many, answers strings.Builder
 		for i := range 5000 {
-			fmt.Fprintf(&many, "GET /%d HTTP/1.1\r\n\r\n", i)
+			fmt.Fprintf(&many, "GET /%d HTTP/1.1\r\nHost: x\r\n\r\n", i)
 			answers.WriteString(ok(fmt.Sprintf("GET /%d ", i), ""))
 		}
 		long := strings.Repeat("a", 17000)
 		for name, c := range map[string]struct{ says, status, want string }{
-			"one":              {"GET /a HTTP/1.1\r\nConnection: close\r\n\r\n", "", ok("GET /a ", end)},
+			"one":              {"GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "", ok("GET /a ", end)},
 			"the old version":  {"GET /a HTTP/1.0\r\n\r\n", "", ok("GET /a ", end)},
 			"a head only":      {"HEAD /a HTTP/1.0\r\n\r\n", "", strings.TrimSuffix(ok("HEAD /a ", end), "HEAD /a ")},
 			"in order":         {many.String() + "GET /a HTTP/1.0\r\n\r\n", "", answers.String() + ok("GET /a ", end)},
-			"nothing after":    {"GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.1\r\n\r\n", "", ok("GET /a ", end)},
+			"nothing after":    {"GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n", "", ok("GET /a ", end)},
 			"no request":       {"hello\r\n\r\n", "400", ""},
-			"after a good one": {"GET /a HTTP/1.1\r\n\r\nhello\r\n\r\n", "400", ok("GET /a ", "")},
-			"a long head":      {"GET /a HTTP/1.1\r\nA: " + long + "\r\n\r\n", "431", ""},
-			"a long body":      {"POST /a HTTP/1.1\r\nContent-Length: 1048577\r\n\r\n", "413", ""},
-			"two lengths":      {"POST /a HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "400", ""},
+			"after a good one": {"GET /a HTTP/1.1\r\nHost: x\r\n\r\nhello\r\n\r\n", "400", ok("GET /a ", "")},
+			"a long head":      {"GET /a HTTP/1.1\r\nHost: x\r\nA: " + long + "\r\n\r\n", "431", ""},
+			"a long body":      {"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n", "413", ""},
+			"two lengths":      {"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "400", ""},
 			"another version":  {"GET /a HTTP/2.0\r\n\r\n", "505", ""},
 		} {
 			got := r.says(c.says)
@@ -231,7 +231,7 @@ func TestServer(t *testing.T) {
 						}
 					}()
 				case 2: // falls silent after an answer
-					io.WriteString(c, "GET /a HTTP/1.1\r\n\r\n")
+					io.WriteString(c, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
 					want := ok("GET /a ", "")
 					if n, err := io.ReadFull(c, make([]byte, len(want))); err != nil {
 						t.Error(n, err)
@@ -256,15 +256,15 @@ func TestServer(t *testing.T) {
 				defer c.Close()
 				switch i % 4 {
 				case 0: // in the middle of a request
-					io.WriteString(c, "POST /a HTTP/1.1\r\nContent-Length: 1000\r\n\r\nabc")
+					io.WriteString(c, "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nabc")
 				case 1: // while the handler works
-					io.WriteString(c, "GET /slow HTTP/1.1\r\n\r\n")
+					io.WriteString(c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
 				case 2: // in the middle of a large answer, and roughly
-					io.WriteString(c, strings.Repeat("GET /large HTTP/1.1\r\n\r\n", 20))
+					io.WriteString(c, strings.Repeat("GET /large HTTP/1.1\r\nHost: x\r\n\r\n", 20))
 					io.ReadFull(c, make([]byte, 100000))
 					c.SetLinger(0)
 				case 3: // without reading any of it
-					io.WriteString(c, strings.Repeat("GET /large HTTP/1.1\r\n\r\n", 20))
+					io.WriteString(c, strings.Repeat("GET /large HTTP/1.1\r\nHost: x\r\n\r\n", 20))
 				}
 				time.Sleep(20 * time.Millisecond)
 			})
@@ -288,11 +288,11 @@ func TestServer(t *testing.T) {
 				c := r.dial()
 				defer c.Close()
 				if i%3 == 0 { // open without a request
-					io.WriteString(c, "GET /a HTTP/1.1\r\n\r\n")
+					io.WriteString(c, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
 					io.ReadFull(c, make([]byte, len(ok("GET /a ", ""))))
 					ready.Done()
 				} else { // asked before the end, answered after it
-					io.WriteString(c, "GET /slow HTTP/1.1\r\n\r\n")
+					io.WriteString(c, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
 					ready.Done()
 				}
 				want := ""

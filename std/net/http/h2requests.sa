@@ -19,75 +19,32 @@ impl lineOf(h: header.Header) -> bytes:
     out.append("\r")
     return out
 
-# What a request over HTTP/2 looks like to a server that knows those in lines.
-
 pub impl encodeHead(hs: List[header.Header]) -> bytes:
     rest = hs[4:]
-    assert rest == hs[4:]
-    mut others: List[bytes] = []
-    for i, x in rest:
-        invariant others == [lineOf(h) for h in rest[:i] if h.name != "cookie"]
-        if x.name != "cookie":
-            others.push(lineOf(x))
-    assert others == [lineOf(h) for h in rest if h.name != "cookie"]
-    assert others == [lineOf(h) for h in hs[4:] if h.name != "cookie"]
-    mut hasHost = false
-    mut hasCookie = false
-    for i in range(4, len(hs)):
-        invariant hasHost == any(h.name == "host" for h in hs[4:i])
-        invariant hasCookie == any(h.name == "cookie" for h in hs[4:i])
-        if hs[i].name == "host":
-            hasHost = true
-        if hs[i].name == "cookie":
-            hasCookie = true
-    assert hasHost == any(h.name == "host" for h in hs[4:])
-    assert hasCookie == any(h.name == "cookie" for h in hs[4:])
-    mut host: List[bytes] = []
-    if hs[2].value != "" and not hasHost:
-        host = [lineOf(header.Header("host", hs[2].value.clone()))]
-    mut cookies: List[bytes] = []
-    if hasCookie:
-        cookies = [lineOf(header.Header("cookie", cookiesIn(hs[4:])))]
-    assert host
-        == (
-            [lineOf(header.Header("host", hs[2].value))]
-                if hs[2].value != "" and not any(h.name == "host" for h in hs[4:])
-                else []
-        )
-    assert cookies
-        == (
-            [lineOf(header.Header("cookie", cookiesIn(hs[4:])))]
-                if any(h.name == "cookie" for h in hs[4:])
-                else []
-        )
-    mut joined: List[bytes] = []
-    joined.append(host)
-    joined.append(others)
-    joined.append(cookies)
-    assert joined == host + others + cookies
-    mut pieces: List[view bytes] = []
-    for j, y in joined:
-        invariant pieces == [joined[k] for k in range(j)]
-        pieces.push(y)
-    assert pieces == [joined[k] for k in range(len(joined))]
-    assert pieces == joined
-    joinedText = bytes.join(pieces, "\n")
-    assert joinedText == bytes.join(joined, "\n")
-    assert joinedText == bytes.join(host + others + cookies, "\n")
-    mut head: bytes = []
-    head.append(joinedText)
+    mut lines = [lineOf(header.Header("host", hs[2].value.clone()))]
     proof:
-        specHost = [lineOf(header.Header("host", hs[2].value))]
-            if hs[2].value != "" and not any(h.name == "host" for h in hs[4:])
-            else []
-        specOthers = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
-        specCookies = [lineOf(header.Header("cookie", cookiesIn(hs[4:])))]
-            if any(h.name == "cookie" for h in hs[4:])
-            else []
-        assert host == specHost and others == specOthers and cookies == specCookies
-        assert host + others + cookies == specHost + specOthers + specCookies
-        assert head == bytes.join(specHost + specOthers + specCookies, "\n")
-    return head
+        host = lines
+    mut hasCookie = false
+    for i, field in rest:
+        invariant lines == host + [lineOf(h) for h in rest[:i] if h.name != "cookie"]
+        invariant hasCookie == any(h.name == "cookie" for h in rest[:i])
+        if field.name == "cookie":
+            hasCookie = true
+        else:
+            lines.push(lineOf(field))
+    proof:
+        others = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
+        cookies = [lineOf(header.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else []
+        assert rest == hs[4:] and lines == host + others
+    if hasCookie:
+        lines.push(lineOf(header.Header("cookie", cookiesIn(rest))))
+    assert lines == host + others + cookies
+    mut parts: List[view bytes] = []
+    for i, line in lines:
+        invariant parts == lines[:i]
+        parts.push(line)
+    assert parts == host + others + cookies
+    return bytes.join(parts, "\n").clone()
 
 pub impl requestFromHeaders(
     hs: List[header.Header], head: bytes, move body: bytes, at: time.Time
