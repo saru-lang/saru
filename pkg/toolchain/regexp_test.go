@@ -44,9 +44,9 @@ impl f(s: bytes) -> bytes:
             break
         made = regex.compile(a.value)
         match made:
-            case None:
+            case Err(_):
                 out.append("wrong")
-            case Some(e):
+            case Ok(e):
                 if e.matches(b.value):
                     out.push('y')
                 found = e.find(b.value)

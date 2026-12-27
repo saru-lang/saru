@@ -170,39 +170,132 @@ pub impl toTitle(c: char) -> char:
         return c
     return char.fromValid(moved(c.code, titleDeltaTable()[caseId(c.code)]))
 
-pub impl isSameIgnoringCase(c: char, d: char) -> bool:
-    x = c.code
-    y = d.code
-    if x == y:
-        return true
-    r1 = simpleFold(x)
-    if r1 == y:
-        return true
-    r2 = simpleFold(r1)
-    if r2 == y:
-        return true
-    r3 = simpleFold(r2)
-    return r3 == y
+pub impl nextCase(letter: char) -> char:
+    if letter.code < 128 and letter.code != 'k' and letter.code != 's':
+        return letter.toUpper() if 'a' <= letter.code <= 'z' else letter.toLower()
+    second = listedNext(letter)
+    if second == letter:
+        return letter
+    third = listedNext(second)
+    if third == letter:
+        return second
+    fourth = listedNext(third)
+    return second if fourth == letter or listedNext(fourth) == letter else letter
 
-fn simpleFold(r: int) -> int:
-    require bytes.isCode(r)
-    ensure bytes.isCode(result)
-    froms = foldFromTable()
-    tos = foldToTable()
-    for k in range(len(froms)):
-        invariant 0 <= k <= len(froms)
-        if froms[k] == r:
-            t = tos[k]
-            if bytes.isCode(t):
-                return t
-            return r
-    if r < 128:
-        if 'A' <= r and r <= 'Z':
-            return r + 32
-        if 'a' <= r and r <= 'z':
-            return r - 32
-        return r
-    l = char.fromValid(r).toLower().code
-    if l != r:
-        return l
-    return char.fromValid(r).toUpper().code
+impl listedNext(letter: char) -> char:
+    if letter.code < 128 and letter.code != 'k' and letter.code != 's':
+        return letter.toUpper() if 'a' <= letter.code <= 'z' else letter.toLower()
+    if letter.code >= caseLimit:
+        return letter
+    return char.fromValid(moved(letter.code, nextDeltaTable()[caseId(letter.code)]))
+
+pub impl isSameIgnoringCase(c: char, d: char) -> bool:
+    if c == d:
+        return true
+    second = c.nextCase()
+    if second == d:
+        return true
+    third = second.nextCase()
+    return third == d or third.nextCase() == d
+
+proof nextIsCode(letter: char):
+    assert bytes.isCode(listedNext(letter).code)
+
+proof fourCasesAtMost(letter: char):
+    if hasRing(letter):
+        second = listedNext(letter)
+        ringGoesOn(letter)
+        ringGoesOn(second)
+        ringGoesOn(listedNext(second))
+
+lemma ringGoesOn(letter: char):
+    require hasRing(letter)
+    ensure hasRing(listedNext(letter))
+
+proof sameInBothDirections(c: char, d: char):
+    if c.isSameIgnoringCase(d):
+        sameFrom(c, d, c)
+    if d.isSameIgnoringCase(c):
+        sameFrom(d, c, d)
+
+lemma sameFrom(c: char, d: char, e: char):
+    require c.isSameIgnoringCase(d)
+    ensure d.isSameIgnoringCase(e) == c.isSameIgnoringCase(e)
+    second = c.nextCase()
+    third = second.nextCase()
+    sameAsNext(c, e)
+    sameAsNext(second, e)
+    sameAsNext(third, e)
+    assert d in [c, second, third, third.nextCase()]
+
+lemma sameAsNext(c: char, d: char):
+    ensure c.isSameIgnoringCase(d) == c.nextCase().isSameIgnoringCase(d)
+    fourCasesAtMost(c)
+
+proof sameGoesOver(c: char, d: char, e: char):
+    sameFrom(c, d, e)
+
+proof sameInAscii(c: char, d: char):
+    asciiRing(c)
+    sameAsListed(c, d)
+    second = listedNext(c)
+    if c == d:
+        return
+    if bytes.lowerAscii(c.code) == bytes.lowerAscii(d.code):
+        if c.code == 'k' or c.code == 's':
+            assert listedNext(second).code == d.code
+            assert listedNext(second) == d
+        else:
+            assert second.code == d.code
+            assert second == d
+    elif c.code in "kKsS":
+        assert second.code != d.code and listedNext(second).code != d.code
+        assert listedNext(listedNext(second)).code != d.code
+    else:
+        assert c.code != d.code and listedNext(second) == c
+        assert second.code == c.code or bytes.lowerAscii(second.code) == bytes.lowerAscii(c.code)
+
+lemma asciiRing(letter: char):
+    require 0 <= letter.code < 128
+    ensure hasRing(letter)
+    ensure letter.code in "kKsS" or listedNext(listedNext(letter)) == letter
+    second = listedNext(letter)
+    third = listedNext(second)
+    fourth = listedNext(third)
+    if letter.code == 'k' or letter.code == 's':
+        assert third.code == letter.code - 32
+        assert fourth.code == letter.code
+        assert fourth == letter
+    elif letter.code == 'K' or letter.code == 'S':
+        assert second.code == letter.code + 32
+        assert fourth.code == letter.code
+        assert fourth == letter
+    elif 'a' <= letter.code <= 'z':
+        assert second.code == letter.code - 32
+        assert third.code == letter.code
+        assert third == letter
+    elif 'A' <= letter.code <= 'Z':
+        assert second.code == letter.code + 32
+        assert third.code == letter.code
+        assert third == letter
+    else:
+        assert second == letter
+
+lemma sameAsListed(c: char, d: char):
+    require hasRing(c)
+    ensure c.isSameIgnoringCase(d)
+        == (
+            d
+                in [
+                    c,
+                    listedNext(c),
+                    listedNext(listedNext(c)),
+                    listedNext(listedNext(listedNext(c)))
+                ]
+        )
+    second = listedNext(c)
+    third = listedNext(second)
+    ringGoesOn(c)
+    ringGoesOn(second)
+    assert c.nextCase() == second and second.nextCase() == third
+    assert third.nextCase() == listedNext(third)

@@ -48,38 +48,47 @@ type Opening(at: int, flags: Flags, name: Option[bytes], isGroup: bool)
 # the names of all groups so far.
 type State(ways: List[Way], nodes: List[Node], names: List[bytes])
 
-# None if the text is no regular expression.
-fn parse(s: bytes) -> Option[Pattern]:
+fn parse(s: bytes) -> Result[Pattern, int]:
     whole = readFrom(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
-    return None
-        if whole is None
-        else Some(Pattern(joined(whole.value.value), whole.value.value.names))
+    match whole:
+        case Ok(read):
+            return Ok(Pattern(joined(read.value), read.value.names))
+        case Err(at):
+            return Err(at)
 
-# Reads from i to the ")" of the group at hand, or to the end of the text if
-# depth is 0. ready says that the last node may be repeated.
+pub law failsWithin(s: bytes):
+    require parse(s) is Err
+    ensure 0 <= parse(s).why <= len(s)
+
+pub law namesAreText(s: bytes):
+    require parse(s) is Ok
+    ensure all(string.isText(name) for name in parse(s).value.names)
+
 fn readFrom(
-    s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State
-) -> Option[Read[State]]:
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State
+) -> Result[Read[State], int]:
     decreases len(s) - i
     require 0 <= depth
     if i < 0 or depth > deepest:
-        return None
+        return Err(i)
     if i >= len(s):
-        return Some(Read(st, i)) if depth == 0 else None
+        return Ok(Read(st, i)) if depth == 0 else Err(len(s))
     if s[i] == ')':
-        return Some(Read(st, i + 1)) if depth > 0 else None
+        return Ok(Read(st, i + 1)) if depth > 0 else Err(i)
     if s[i] == '|':
         return readFrom(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
     if s[i] == '(':
         o = opening(s, i + 1, f)
         if o is None or o.value.at <= i:
-            return None
+            return Err(i)
         if not o.value.isGroup:
             return readFrom(s, o.value.at, o.value.flags, depth, true, st)
         names = st.names + [o.value.name.value] if o.value.name is Some else st.names
         inner = readFrom(s, o.value.at, o.value.flags, depth + 1, false, State([], [], names))
-        if inner is None or inner.value.at <= i:
-            return None
+        if inner is Err:
+            return Err(inner.why)
+        if inner.value.at <= i:
+            return Err(i)
         nodes = joined(inner.value.value)
         node = Group(len(st.names), nodes)
             if o.value.name is Some
@@ -98,25 +107,25 @@ fn readFrom(
         end = quoteEnd(s, i + 2)
         quoted = quotedFrom(s, i + 2, end, f, st.nodes)
         if quoted is None:
-            return None
+            return Err(i)
         return readFrom(s, end + 2, f, depth, true, st.with(nodes = quoted.value))
     t = times(s, i)
     if t is Some:
-        if not ready or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
-            return None
+        if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
+            return Err(i)
         lazy = isAt(s, t.value.at, '?')
         node = Repeat(
             [st.nodes[len(st.nodes) - 1]], t.value.value.least, t.value.value.most, lazy != f.lazy
         )
         if copies(node) > mostTimes:
-            return None
+            return Err(i)
         at = t.value.at + 1 if lazy else t.value.at
         return readFrom(
             s, at, f, depth, false, st.with(nodes = st.nodes[:len(st.nodes) - 1] + [node])
         )
     one = simple(s, i, f)
     if one is None or one.value.at <= i:
-        return None
+        return Err(i)
     return readFrom(s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value]))
 
 fn opening(s: bytes, i: int, f: Flags) -> Option[Opening]:

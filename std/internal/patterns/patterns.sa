@@ -1,27 +1,24 @@
 use std::encoding::hex
 use std::internal::unicode
 
-pub impl parse(s: bytes) -> Option[Pattern]:
+pub impl parse(s: bytes) -> Result[Pattern, int]:
     mut st = State([], [], [""])
-    end = readGroup(s, 0, Flags(false, false, false, false), 0, false, mut st)
-    if end is None:
-        return None
+    _ = try readGroup(s, 0, Flags(false, false, false, false), 0, false, mut st)
     names = st.names.replace([])
-    return Some(Pattern(joined(st), names))
+    return Ok(Pattern(joined(st), names))
 
-# readFrom as a loop over one group. Only "(" calls it again.
-fn readGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State) -> r: Option[int]:
+fn readGroup(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State) -> r: Result[int, int]:
     decreases len(s) - i
     require 0 <= i and 0 <= depth <= deepest + 1
-    ensure r is None or readFrom(s, i, f, depth, ready, old(st)) == Some(Read(st, r.value))
-    ensure r is Some or readFrom(s, i, f, depth, ready, old(st)) is None
+    ensure r is Err or readFrom(s, i, f, depth, canRepeat, old(st)) == Ok(Read(st, r.value))
+    ensure r is Ok or readFrom(s, i, f, depth, canRepeat, old(st)) == Err(r.why)
     if depth > deepest:
-        return None
+        return Err(i)
     mut at = i
     mut flags = f
-    mut more = ready
+    mut more = canRepeat
     proof:
-        goal = readFrom(s, i, f, depth, ready, st)
+        goal = readFrom(s, i, f, depth, canRepeat, st)
     while at < len(s):
         invariant i <= at and readFrom(s, at, flags, depth, more, st) == goal
         decreases len(s) - at
@@ -32,8 +29,8 @@ fn readGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State)
             proof:
                 stepClose(s, at, flags, depth, more, st)
             if depth > 0:
-                return Some(at + 1)
-            return None
+                return Ok(at + 1)
+            return Err(at)
         if c == '|':
             proof:
                 stepBar(s, at, flags, depth, more, st)
@@ -46,7 +43,7 @@ fn readGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State)
             if o is None or o.value.at <= at:
                 proof:
                     stepNoGroup(s, at, flags, depth, more, st)
-                return None
+                return Err(at)
             if not o.value.isGroup:
                 proof:
                     stepFlags(s, at, flags, depth, more, st)
@@ -66,10 +63,16 @@ fn readGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State)
                 proof:
                     entered = inner
                 end = readGroup(s, o.value.at, o.value.flags, depth + 1, false, mut inner)
-                if end is None or end.value <= at:
+                if end is Err:
                     proof:
-                        stepBadGroup(s, at, flags, depth, more, before, entered)
-                    return None
+                        stepBadGroup(s, at, flags, depth, more, before, entered, Err(end.why))
+                    return Err(end.why)
+                if end.value <= at:
+                    proof:
+                        stepBadGroup(
+                            s, at, flags, depth, more, before, entered, Ok(Read(inner, end.value))
+                        )
+                    return Err(at)
                 proof:
                     left = inner
                 st.names = inner.names.replace([])
@@ -88,67 +91,185 @@ fn readGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State)
         else:
             step = atomStep(s, at, flags, depth, more, mut st)
             if step is None:
-                return None
+                return Err(at)
             at = step.value.at
             more = step.value.value
     proof:
         stepEnd(s, at, flags, depth, more, st)
     if depth == 0:
-        return Some(at)
-    return None
+        return Ok(at)
+    return Err(len(s))
 
-lemma stepClose(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+proof failsWithin(s: bytes):
+    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+
+proof namesAreText(s: bytes):
+    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+    names = parse(s).value.names
+    assert all(string.isText(name) for name in names):
+        string.asciiIsText(name)
+
+fn areAscii(names: List[bytes]) -> bool:
+    return all(all(0 <= c < 0x80 for c in name) for name in names)
+
+lemma readsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i and 0 <= depth and (i <= len(s) or depth <= deepest) and areAscii(st.names)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
+        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
+        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
+    decreases len(s) - i, 1
+    if i >= len(s) or depth > deepest or s[i] == ')':
+        return
+    if s[i] == '|':
+        readsWell(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
+    elif s[i] == '(':
+        opensWell(s, i, f)
+        o = opening(s, i + 1, f)
+        if o is None or o.value.at <= i:
+            return
+        if not o.value.isGroup:
+            readsWell(s, o.value.at, o.value.flags, depth, true, st)
+            return
+        entered = enteredState(s, i, f, st.names)
+        inner = readFrom(s, o.value.at, o.value.flags, depth + 1, false, entered)
+        readsWell(s, o.value.at, o.value.flags, depth + 1, false, entered)
+        if inner is Err or inner.value.at <= i:
+            stepBadGroup(s, i, f, depth, canRepeat, st, entered, inner)
+            return
+        nodes = joined(inner.value.value)
+        node = Group(len(st.names), nodes)
+            if o.value.name is Some
+            else nodes[0]
+            if len(nodes) == 1
+            else Either([Way(nodes)])
+        stepGroup(s, i, f, depth, canRepeat, st, entered, inner.value, node)
+        readsWell(
+            s,
+            inner.value.at,
+            f,
+            depth,
+            true,
+            State(st.ways, st.nodes + [node], inner.value.value.names)
+        )
+    elif isAt(s, i, '\\') and isAt(s, i + 1, 'Q'):
+        stepQuote(s, i, f, depth, canRepeat, st)
+        quoted = quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes)
+        if quoted is Some:
+            readsWell(s, quoteEnd(s, i + 2) + 2, f, depth, true, st.with(nodes = quoted.value))
+    elif times(s, i) is Some:
+        countsWell(s, i, f, depth, canRepeat, st)
+    else:
+        one = simple(s, i, f)
+        stepSimple(s, i, f, depth, canRepeat, st, one)
+        if one is Some and i < one.value.at:
+            readsWell(
+                s,
+                one.value.at,
+                f,
+                depth,
+                true,
+                State(st.ways, st.nodes + [one.value.value], st.names)
+            )
+
+lemma countsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i < len(s) and 0 <= depth <= deepest and isCount(s, i)
+    require s[i] != ')' and s[i] != '|' and s[i] != '(' and areAscii(st.names)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
+        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
+        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
+    decreases len(s) - i, 0
+    t = times(s, i).value
+    if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value) or t.at <= i:
+        stepNoRepeat(s, i, f, depth, canRepeat, st)
+        return
+    last = st.nodes[len(st.nodes) - 1]
+    lazy = isAt(s, t.at, '?')
+    node = Repeat([last], t.value.least, t.value.most, lazy != f.lazy)
+    stepRepeat(s, i, f, depth, canRepeat, st, t, node)
+    readsWell(
+        s,
+        t.at + 1 if lazy else t.at,
+        f,
+        depth,
+        false,
+        State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
+    )
+
+lemma opensWell(s: bytes, i: int, f: Flags):
+    require 0 <= i < len(s)
+    ensure opening(s, i + 1, f) is None
+        or opening(s, i + 1, f).value.at <= len(s)
+            and (
+                opening(s, i + 1, f).value.name is None
+                    or all(0 <= c < 0x80 for c in opening(s, i + 1, f).value.name.value)
+            )
+    nameEndsWithin(s, i + 3)
+    nameEndsWithin(s, i + 4)
+    flagsEndWithin(s, i + 2, f, true, false)
+
+lemma nameEndsWithin(s: bytes, i: int):
+    ensure nameEnd(s, i) is None
+        or i <= nameEnd(s, i).value < len(s) and all(0 <= s[k] < 0x80 for k in range(i, nameEnd(s, i).value))
+    decreases len(s) - i
+
+lemma flagsEndWithin(s: bytes, i: int, f: Flags, on: bool, some: bool):
+    ensure flagsFrom(s, i, f, on, some) is None or flagsFrom(s, i, f, on, some).value.at < len(s)
+    decreases len(s) - i
+    if i < 0 or i >= len(s) or s[i] == ')' or s[i] == ':':
+        return
+    if s[i] == '-':
+        flagsEndWithin(s, i + 1, f, false, false)
+        return
+    changed = withFlag(f, s[i], on)
+    if changed is Some:
+        flagsEndWithin(s, i + 1, changed.value, on, true)
+
+lemma stepClose(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == ')'
-    ensure readFrom(s, i, f, depth, ready, st) == (Some(Read(st, i + 1)) if depth > 0 else None)
+    ensure readFrom(s, i, f, depth, canRepeat, st) == (Ok(Read(st, i + 1)) if depth > 0 else Err(i))
 
-lemma stepBar(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepBar(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '|'
-    ensure readFrom(s, i, f, depth, ready, st)
+    ensure readFrom(s, i, f, depth, canRepeat, st)
         == readFrom(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
 
-lemma stepNoGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepNoGroup(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
     require opening(s, i + 1, f) is None or opening(s, i + 1, f).value.at <= i
-    ensure readFrom(s, i, f, depth, ready, st) is None
+    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(i)
 
-lemma stepFlags(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepFlags(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
     require opening(s, i + 1, f) is Some
     require i < opening(s, i + 1, f).value.at
     require not opening(s, i + 1, f).value.isGroup
-    ensure readFrom(s, i, f, depth, ready, st)
+    ensure readFrom(s, i, f, depth, canRepeat, st)
         == readFrom(
             s, opening(s, i + 1, f).value.at, opening(s, i + 1, f).value.flags, depth, true, st
         )
 
-lemma stepBadGroup(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State, entered: State):
+lemma stepBadGroup(
+    s: bytes,
+    i: int,
+    f: Flags,
+    depth: int,
+    canRepeat: bool,
+    st: State,
+    entered: State,
+    inner: Result[Read[State], int]
+):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
     require opening(s, i + 1, f) is Some
     require i < (opening(s, i + 1, f).value).at
         and (opening(s, i + 1, f).value).isGroup
         and entered == enteredState(s, i, f, st.names)
-    require (
-        readFrom(
-            s,
-            (opening(s, i + 1, f).value).at,
-            (opening(s, i + 1, f).value).flags,
-            depth + 1,
-            false,
-            entered
-        )
-    ) is None
-        or (
-            readFrom(
-                s,
-                (opening(s, i + 1, f).value).at,
-                (opening(s, i + 1, f).value).flags,
-                depth + 1,
-                false,
-                entered
-            )
-        ).value.at
-            <= i
-    ensure readFrom(s, i, f, depth, ready, st) is None
+    require inner == readFrom(
+        s, opening(s, i + 1, f).value.at, opening(s, i + 1, f).value.flags, depth + 1, false, entered
+    )
+    require inner is Err or inner.value.at <= i
+    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(inner.why if inner is Err else i)
 
 # The state that a group at i is read with.
 fn enteredState(s: bytes, i: int, f: Flags, names: List[bytes]) -> State:
@@ -178,7 +299,7 @@ lemma stepGroup(
     i: int,
     f: Flags,
     depth: int,
-    ready: bool,
+    canRepeat: bool,
     st: State,
     entered: State,
     inner: Read[State],
@@ -197,7 +318,7 @@ lemma stepGroup(
         false,
         entered
     )
-        == Some(inner)
+        == Ok(inner)
     require i < inner.at
     require node
         == (
@@ -207,7 +328,7 @@ lemma stepGroup(
                 if len(joined(inner.value)) == 1
                 else Either([Way(joined(inner.value))])
         )
-    ensure readFrom(s, i, f, depth, ready, st)
+    ensure readFrom(s, i, f, depth, canRepeat, st)
         == readFrom(
             s, inner.at, f, depth, true, State(st.ways, st.nodes + [node], inner.value.names)
         )
@@ -215,14 +336,14 @@ lemma stepGroup(
 # What is no ")", "|" or "(": quoted text, a count or a simple node. It gives where
 # the text goes on and whether the last node may be repeated.
 fn atomStep(
-    s: bytes, i: int, f: Flags, depth: int, ready: bool, mut st: State
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State
 ) -> r: Option[Read[bool]]:
     require 0 <= i < len(s) and 0 <= depth <= deepest
     require s[i] != ')' and s[i] != '|' and s[i] != '('
-    ensure r is Some or readFrom(s, i, f, depth, ready, old(st)) is None
+    ensure r is Some or readFrom(s, i, f, depth, canRepeat, old(st)) == Err(i)
     ensure r is None or i < r.value.at
     ensure r is None
-        or readFrom(s, i, f, depth, ready, old(st))
+        or readFrom(s, i, f, depth, canRepeat, old(st))
             == readFrom(s, r.value.at, f, depth, r.value.value, st)
     proof:
         before = st
@@ -231,7 +352,7 @@ fn atomStep(
         nodes = st.nodes.replace([])
         quoted = quotedFrom(s, i + 2, end, f, nodes)
         proof:
-            stepQuote(s, i, f, depth, ready, before)
+            stepQuote(s, i, f, depth, canRepeat, before)
         if quoted is None:
             return None
         proof:
@@ -259,35 +380,35 @@ fn atomStep(
         return Some(Read(true, end + 2))
     t = times(s, i)
     if t is Some:
-        if not ready or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
+        if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
             proof:
-                stepNoRepeat(s, i, f, depth, ready, st)
+                stepNoRepeat(s, i, f, depth, canRepeat, st)
             return None
         lazy = isAt(s, t.value.at, '?')
         inner = st.nodes.pop()
         node = Repeat([inner], t.value.value.least, t.value.value.most, lazy != f.lazy)
         proof:
             assert [inner] == [before.nodes[len(before.nodes) - 1]]
-            stepRepeat(s, i, f, depth, ready, before, t.value, node)
+            stepRepeat(s, i, f, depth, canRepeat, before, t.value, node)
         if copiesCapped(node) > mostTimes:
             return None
         st.nodes.push(node)
         return Some(Read(false, t.value.at + 1 if lazy else t.value.at))
     one = simple(s, i, f)
     proof:
-        stepSimple(s, i, f, depth, ready, st, one)
+        stepSimple(s, i, f, depth, canRepeat, st, one)
     if one is None or one.value.at <= i:
         return None
     st.nodes.push(one.value.value.clone())
     return Some(Read(true, one.value.at))
 
-lemma stepQuote(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepQuote(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '\\' and isAt(s, i + 1, 'Q')
     ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is Some
-        or (readFrom(s, i, f, depth, ready, st) is None)
+        or (readFrom(s, i, f, depth, canRepeat, st) == Err(i))
     ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is None
         or (
-            readFrom(s, i, f, depth, ready, st)
+            readFrom(s, i, f, depth, canRepeat, st)
                 == readFrom(
                     s,
                     quoteEnd(s, i + 2) + 2,
@@ -302,64 +423,64 @@ lemma stepQuote(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
     stop = quoteEnd(s, i + 2)
     found = quotedFrom(s, i + 2, stop, f, st.nodes)
     if found is None:
-        assert readFrom(s, i, f, depth, ready, st) is None
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     else:
         changed = st.with(nodes = found.value)
-        assert readFrom(s, i, f, depth, ready, st)
+        assert readFrom(s, i, f, depth, canRepeat, st)
             == readFrom(s, stop + 2, f, depth, true, changed)
 
 # readFrom gives the same for the same, said apart because it is costly to find out among other facts.
 # readFrom gives the same for the same. It is said one argument at a time, because the prover does
 # not find this among other facts.
 lemma sameRead(
-    s: bytes, i: int, j: int, f: Flags, depth: int, ready: bool, again: bool, a: State, b: State
+    s: bytes, i: int, j: int, f: Flags, depth: int, canRepeat: bool, again: bool, a: State, b: State
 ):
-    require 0 <= depth and i == j and ready == again and a == b
-    ensure readFrom(s, i, f, depth, ready, a) == readFrom(s, j, f, depth, again, b)
-    samePlace(s, i, j, f, depth, ready, a)
-    sameReady(s, j, f, depth, ready, again, a)
+    require 0 <= depth and i == j and canRepeat == again and a == b
+    ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, j, f, depth, again, b)
+    samePlace(s, i, j, f, depth, canRepeat, a)
+    sameReady(s, j, f, depth, canRepeat, again, a)
     sameState(s, j, f, depth, again, a, b)
 
-lemma samePlace(s: bytes, i: int, j: int, f: Flags, depth: int, ready: bool, a: State):
+lemma samePlace(s: bytes, i: int, j: int, f: Flags, depth: int, canRepeat: bool, a: State):
     require 0 <= depth and i == j
-    ensure readFrom(s, i, f, depth, ready, a) == readFrom(s, j, f, depth, ready, a)
+    ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, j, f, depth, canRepeat, a)
 
-lemma sameReady(s: bytes, i: int, f: Flags, depth: int, ready: bool, again: bool, a: State):
-    require 0 <= depth and ready == again
-    ensure readFrom(s, i, f, depth, ready, a) == readFrom(s, i, f, depth, again, a)
+lemma sameReady(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, again: bool, a: State):
+    require 0 <= depth and canRepeat == again
+    ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, i, f, depth, again, a)
 
-lemma sameState(s: bytes, i: int, f: Flags, depth: int, ready: bool, a: State, b: State):
+lemma sameState(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, a: State, b: State):
     require 0 <= depth and a == b
-    ensure readFrom(s, i, f, depth, ready, a) == readFrom(s, i, f, depth, ready, b)
+    ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, i, f, depth, canRepeat, b)
 
-lemma stepNoRepeat(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepNoRepeat(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest
     require s[i] != ')' and s[i] != '|' and s[i] != '('
     require isCount(s, i)
-    require ready
+    require canRepeat
         implies len(st.nodes) == 0
         or not isAllowed((times(s, i).value).value)
         or (times(s, i).value).at <= i
-    ensure readFrom(s, i, f, depth, ready, st) is None
+    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(i)
 
 # Whether what is at i is read as a count.
 fn isCount(s: bytes, i: int) -> bool:
     return not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is Some
 
 lemma stepRepeat(
-    s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State, t: Read[Times], node: Node
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, t: Read[Times], node: Node
 ):
     require 0 <= i < len(s) and 0 <= depth <= deepest
     require s[i] != ')' and s[i] != '|' and s[i] != '('
     require isCount(s, i) and times(s, i) == Some(t)
-    require ready and len(st.nodes) > 0 and isAllowed(t.value) and i < t.at
+    require canRepeat and len(st.nodes) > 0 and isAllowed(t.value) and i < t.at
     require node
         == Repeat(
             [st.nodes[len(st.nodes) - 1]], t.value.least, t.value.most, isAt(s, t.at, '?') != f.lazy
         )
-    ensure copies(node) <= mostTimes or readFrom(s, i, f, depth, ready, st) is None
+    ensure copies(node) <= mostTimes or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     ensure copies(node) > mostTimes
-        or readFrom(s, i, f, depth, ready, st)
+        or readFrom(s, i, f, depth, canRepeat, st)
             == readFrom(
                 s,
                 t.at + 1 if isAt(s, t.at, '?') else t.at,
@@ -381,11 +502,11 @@ lemma stepRepeat(
     assert made == node
     assert len(st.nodes) != 0 and isAllowed(found.value.value) and found.value.at > i
     if copies(made) > mostTimes:
-        assert readFrom(s, i, f, depth, ready, st) is None
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     else:
         changed = st.with(nodes = st.nodes[:len(st.nodes) - 1] + [made])
         next = found.value.at + 1 if isAt(s, found.value.at, '?') else found.value.at
-        assert readFrom(s, i, f, depth, ready, st) == readFrom(s, next, f, depth, false, changed)
+        assert readFrom(s, i, f, depth, canRepeat, st) == readFrom(s, next, f, depth, false, changed)
 
 # copies, but not counting further than one past what is allowed.
 fn copiesCapped(n: Node) -> r: int:
@@ -443,16 +564,16 @@ lemma atLeastBoth(a: int, b: int):
     assert a * b - b == (a - 1) * b
 
 lemma stepSimple(
-    s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State, one: Option[Read[Node]]
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, one: Option[Read[Node]]
 ):
     require 0 <= i < len(s) and 0 <= depth <= deepest
     require s[i] != ')' and s[i] != '|' and s[i] != '('
     require not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is None
     require one == simple(s, i, f)
-    ensure one is Some and i < one.value.at or readFrom(s, i, f, depth, ready, st) is None
+    ensure one is Some and i < one.value.at or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     ensure one is None
         or one.value.at <= i
-        or readFrom(s, i, f, depth, ready, st)
+        or readFrom(s, i, f, depth, canRepeat, st)
             == readFrom(
                 s,
                 one.value.at,
@@ -462,18 +583,18 @@ lemma stepSimple(
                 State(st.ways, st.nodes + [one.value.value], st.names)
             )
     if one is None:
-        assert readFrom(s, i, f, depth, ready, st) is None
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     elif one.value.at <= i:
-        assert readFrom(s, i, f, depth, ready, st) is None
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
     else:
         assert not (isAt(s, i, '\\') and isAt(s, i + 1, 'Q'))
-        assert readFrom(s, i, f, depth, ready, st)
+        assert readFrom(s, i, f, depth, canRepeat, st)
             == readFrom(
                 s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value])
             )
         assert State(st.ways, st.nodes + [one.value.value], st.names)
             == st.with(nodes = st.nodes + [one.value.value])
-        assert readFrom(s, i, f, depth, ready, st)
+        assert readFrom(s, i, f, depth, canRepeat, st)
             == readFrom(
                 s,
                 one.value.at,
@@ -485,9 +606,9 @@ lemma stepSimple(
 
 # readFrom, unfolded once for each thing that may stand at i.
 
-lemma stepEnd(s: bytes, i: int, f: Flags, depth: int, ready: bool, st: State):
+lemma stepEnd(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require len(s) <= i and 0 <= i and 0 <= depth <= deepest
-    ensure readFrom(s, i, f, depth, ready, st) == (Some(Read(st, i)) if depth == 0 else None)
+    ensure readFrom(s, i, f, depth, canRepeat, st) == (Ok(Read(st, i)) if depth == 0 else Err(len(s)))
 
 impl opening(s: bytes, i: int, f: Flags) -> Option[Opening]:
     if not isAt(s, i, '?'):

@@ -15,15 +15,25 @@ pub type Span(start: int, end: int)
 
 # Where the expression fits. The first group is the whole, and None stands for a
 # group that had no part in it.
-pub type Match(groups: List[Option[Span]])
+pub type Match(groups: List[Option[Span]]):
+    fn text(self, s: string, group: int) -> Option[string]:
+        if group < 0 or group >= len(self.groups) or self.groups[group] is None:
+            return None
+        span = self.groups[group].value
+        if not 0 <= span.start <= len(s.bytes):
+            return None
+        return string.from(s.bytes[span.start:span.end])
 
 # An expression that is ready to be used on many texts.
 type Pattern(text: bytes):
     invariant isReady(self.text)
 
     # The names of the groups, "" for those without. The first is the whole.
-    fn names(self) -> List[bytes]:
-        return patterns.parse(self.text).value.names
+    fn names(self) -> List[string]:
+        return [string.fromValid(name) for name in patterns.parse(self.text).value.names]
+
+    fn group(self, name: string) -> Option[int]:
+        return None if name == "" else self.names().index(name)
 
     fn matches(self, s: bytes) -> bool:
         require len(s) <= largest
@@ -45,7 +55,8 @@ type Pattern(text: bytes):
         found = self.findAll(s)
         rest = spanOf(found[len(found) - 1]).end if len(found) > 0 else 0
         return string.fromValid(
-            replacedFirst(s, found, len(found), new, self.names()) + s.bytes[rest:]
+            replacedFirst(s, found, len(found), new, patterns.parse(self.text).value.names)
+                + s.bytes[rest:]
         )
 
     # With what change gives for a match in its place. change gets the text of
@@ -68,7 +79,7 @@ type Pattern(text: bytes):
 
 fn isReady(text: bytes) -> bool:
     p = patterns.parse(text)
-    return p is Some and building.isShort(p.value)
+    return p is Ok and building.isShort(p.value)
 
 # The best way from i on, or from the next character after it, and so on.
 fn firstFrom(p: patterns.Pattern, s: bytes, i: int) -> Option[ways.Point]:
@@ -197,10 +208,25 @@ fn between(s: bytes, found: List[Match], n: int) -> List[string]:
     at = spanOf(found[n - 1])
     return between(s, found, n - 1) + ([string.fromValid(s[from:at.start])] if at.end > 0 else [])
 
-# None if the text is no regular expression, or one that is too long with its
-# repeated parts written out.
-fn compile(text: bytes) -> Option[Pattern]:
-    return Some(Pattern(text)) if isReady(text) else None
+pub type Problem = Malformed(at: int) | TooLong
+
+fn compile(text: bytes) -> Result[Pattern, Problem]:
+    match patterns.parse(text):
+        case Err(at):
+            return Err(Malformed(at))
+        case Ok(p):
+            return Ok(Pattern(text)) if building.isShort(p) else Err(TooLong)
+
+pub law malformedWithin(text: bytes, at: int):
+    require compile(text) == Err(Malformed(at))
+    ensure 0 <= at <= len(text)
+
+pub law groupsAreTexts(pattern: Pattern, s: string, group: int):
+    require compile(pattern.text) == Ok(pattern) and string.isText(s.bytes)
+    require len(s.bytes) <= largest and pattern.find(s) is Some
+    require 0 <= group < len(pattern.find(s).value.groups)
+    ensure pattern.find(s).value.text(s, group) is Some
+        or pattern.find(s).value.groups[group] is None
 
 # An expression that fits only s itself.
 fn escape(s: string) -> string:

@@ -123,6 +123,9 @@ func (c *checker) absolute(name string) string {
 	}
 	if of, rest, ok := strings.Cut(name, "."); ok && textTypes[of] {
 		if m := c.mods[stringPath]; m != nil && !m.open[name] {
+			if home := c.homeWith(of, rest); home != nil && !m.open[rest] {
+				m = home // a law of char, which the module that declares char does not have
+			}
 			c.shown(m, rest)
 			return m.full(rest)
 		}
