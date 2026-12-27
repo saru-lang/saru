@@ -127,7 +127,8 @@ There are no tests, because an implementation that does anything else than its s
 
 - `const`, `type` and `interface` may stand in every file. A promise can use only what a `spec.sa` declares.
 - An `fn` either says its answer with a body, or judges one with `ensure` alone. The second kind always needs an `impl`, the first where there is a faster way or where code cannot run the promise, as a `sum`.
-- `require` says for which inputs the code has to work, and each call has to show it. An `impl` repeats the parameters, but neither `require` nor `ensure`.
+- A body in `spec.sa` becomes code once other code calls it, and only then `check` asks that its numbers fit in 64 bits. So a call in a new `main.sa` can lead to messages about `spec.sa`, which an `impl` that computes the same another way settles.
+- `require` says for which inputs the code has to work, and each call has to show it. An `impl` repeats the parameters, and `decreases` if it calls itself, but neither `require` nor `ensure`. So what it has to know of its input stands in `spec.sa`.
 - Types: `int`, `f64`, `bool`, `string`, `char`, `bytes`, `List[T]`, `Map[K, V]`, `Set[T]`, `Option[T]`, `Result[T, E]` and your own: `type A(x: int)` is a record, `type B = Red | Gray(level: int)` a choice, `type C = List[A]` another name. Types and constructors begin with a capital, all other names do not.
 - An `int` has no bounds in promises and 64 bits in code. That sums and products fit has to be proved, so a `require`, an `invariant` of a type or a test has to give the limit.
 
