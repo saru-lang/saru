@@ -231,6 +231,9 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if e.Left <= 0 {
 			return nil
 		}
+		if t.mode >= withLaws && 2*t.near > len(sq.Hyps) {
+			t.near = 0 // these are few enough to look at all
+		}
 		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) ||
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue

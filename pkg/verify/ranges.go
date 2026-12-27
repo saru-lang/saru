@@ -436,7 +436,8 @@ func (r *ranging) least(n string, kind guessKind, at env, rounds []*state, befor
 func itself(n string, ints []string, at env, ends []*state) bool {
 	return slices.ContainsFunc(ends, func(end *state) bool {
 		now, self := end.env[n].Free(), at[n].Name
-		return now[self] && kernel.Sub(end.env[n], at[n]).Free()[self] || slices.ContainsFunc(ints, func(m string) bool {
+		more := slices.ContainsFunc(kernel.Sub(end.env[n], at[n]).Poly().Parts, func(p kernel.Part) bool { return p.Atom.Free()[self] })
+		return now[self] && more || slices.ContainsFunc(ints, func(m string) bool {
 			return m != n && now[at[m].Name] && end.env[m].Free()[self]
 		})
 	})
