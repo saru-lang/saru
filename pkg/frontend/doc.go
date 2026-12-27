@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -25,29 +26,45 @@ type Export struct {
 // module is the one that a use line of the package names, or with no name the
 // package itself.
 func Exports(root *Package, use string, lib Library) (out []Export, diag *core.Diagnostic) {
-	files := root.Module("")
+	user := root
 	if use != "" {
-		// Only what is used is loaded, and a program would say what it uses.
-		_, _, files = root.find(use, lib)
-		user := *root
-		user.Files = map[string]string{}
-		for n, text := range root.Files {
-			if strings.Contains(n, "/") {
-				user.Files[n] = text
-			}
-		}
-		user.Files["use.sa"] = "use " + usePath(use) + "\n"
-		root = &user
+		user = root.using(use)
 	}
-	prog, diag := Load(root, lib)
+	prog, diag := Load(user, lib)
 	if diag != nil {
 		return nil, diag
 	}
+	return exportsIn(prog, root, use, lib)
+}
+
+// using gives a package that does nothing but use modules of this one. Only what is
+// used is loaded, and a program would say what it uses.
+func (p *Package) using(modules ...string) *Package {
+	user := *p
+	user.Files = map[string]string{}
+	for n, text := range p.Files {
+		if strings.Contains(n, "/") {
+			user.Files[n] = text
+		}
+	}
+	for i, m := range modules {
+		user.Files["use.sa"] += fmt.Sprintf("use %s as module%d\n", usePath(m), i)
+	}
+	return &user
+}
+
+// exportsIn lists what a module offers that prog was loaded with.
+func exportsIn(prog *core.Program, root *Package, use string, lib Library) (out []Export, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
-	d := &exports{module: &module{}, impls: map[string]*part{}, varies: map[core.Pos]bool{}}
+	of, path, files := root, root.Path, root.Module("")
+	if use != "" {
+		of, path, files = root.find(use, lib)
+	}
+	// The names of the language mean something else in the modules that declare them.
+	d := &exports{module: &module{pkg: of, path: path}, impls: map[string]*part{}, varies: map[core.Pos]bool{}}
 	d.parse(files)
 	for _, f := range prog.Fns {
-		if f.Result != nil && f.Result.Kind != core.Unit && (!prog.Sure(f) || prog.Varies(f)) {
+		if _, here := files[f.Pos.File]; here && f.Result != nil && f.Result.Kind != core.Unit && (!prog.Sure(f) || prog.Varies(f)) {
 			d.varies[f.Pos] = true
 		}
 	}
@@ -95,7 +112,7 @@ func (d *exports) done(p *part, owner string) {
 	if p.public {
 		d.impls[owner+p.name] = p
 	}
-	if capital(p.name) {
+	if capital(p.name) || textTypes[p.name] {
 		for _, q := range p.inside {
 			d.done(q, p.name+".")
 		}

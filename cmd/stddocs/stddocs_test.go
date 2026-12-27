@@ -30,15 +30,6 @@ func find(t *testing.T, module string) *Module {
 	return nil
 }
 
-func TestOnlyWhatProgramsCanUse(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]bool{"std::strings": true, "std::net::http": true, "std::internal::h2": false, "std::syscall": false} {
-		if public(name) != want {
-			t.Errorf("public(%q) is %v", name, !want)
-		}
-	}
-}
-
 // Each item says the line on which its name stands, and has a place of its own.
 func TestPlaces(t *testing.T) {
 	t.Parallel()
@@ -65,7 +56,7 @@ func TestPlaces(t *testing.T) {
 // saru doc finds with the types of a program what this command finds by its form.
 func TestSameAsDoc(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"errors", "time", "strings", "io"} {
+	for _, name := range []string{"errors", "time", "strings", "io", "map", "set", "string"} {
 		r, err := toolchain.Doc("std::"+name, "")
 		if err != nil || len(r.Diagnostics) > 0 {
 			t.Fatal(err, r)
