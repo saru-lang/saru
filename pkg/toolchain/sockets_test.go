@@ -143,7 +143,7 @@ fn kinds(path: bytes) -> int:
                 n += t.wait()
             case Err(_):
                 return -10
-    match net.listen(":0"):
+    match net.listen("[::]:0"):
         case Ok(l):
             port = l.address().port
             t = spawn serveOne(l)

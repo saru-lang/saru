@@ -253,7 +253,7 @@ fn main() {
         }
         file.set_len(at as u64).unwrap();
     }
-    let listener = TcpListener::bind(("127.0.0.1", args[1].parse().unwrap())).unwrap();
+    let listener = TcpListener::bind(&args[1]).unwrap();
     listener.set_nonblocking(true).unwrap();
     let q = unsafe { kqueue() };
     watch(q, listener.as_raw_fd(), READ, 1);

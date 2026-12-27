@@ -716,7 +716,7 @@ func (p *parser) use() {
 	}
 	if dotted {
 		path := usePath(t.text)
-		if now, ok := std.Now("", path); ok {
+		if now, ok := std.Now("", path); ok && now.New != "" {
 			path = now.New
 		}
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", path, as)

@@ -15,7 +15,7 @@ impl Address:
     pub impl isValid(self) -> bool
 
 pub impl Listener:
-    id: int
+    pub id: int
     path: bytes
 
     pub impl accept(self) -> Result[Connection, errors.Problem]:
@@ -383,16 +383,19 @@ pub impl listen(address: bytes) -> Result[Listener, errors.Problem]:
     return Ok(Listener.of(id, []))
 
 fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
-    ensure effects == [effects.Other]
     ensure result is Ok or result.why.isPossible()
+    ensure hasHost(address) or result == Err(errors.NoHost)
+    ensure effects == ([effects.Other] if hasHost(address) else [])
+    if not hasHost(address):
+        return Err(errors.NoHost)
     proof:
         effects += [effects.Other]
     match parted(address):
         case Some(a):
-            anywhere: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-            mut places = placesOf(a.ip, anywhere)
-            if len(a.ip) == 0:
-                places.push([0, 0, 0, 0])  # for a computer without IPv6
+            # Only an address of IPv6 has brackets, and "::1:80" could be one without a port.
+            if a.ip.contains(":") != (a.ip[0] == '['):
+                return Err(errors.Invalid)
+            places = placesOf(a.ip)
             mut last = errors.fromNumber(68)
             for x in places:
                 invariant last.isPossible()
@@ -412,6 +415,7 @@ fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
 # A host and a port, or None if the text is something else.
 fn parted(address: bytes) -> Option[Address]:
     ensure result is None or 0 <= result.value.port < 65536
+    ensure result is Some and hasHost(address) implies len(result.value.ip) > 0
     match address.cutLast(":"):
         case Some(c):
             if not int.areDigits(c.after) or len(c.after) > 5:
@@ -423,11 +427,10 @@ fn parted(address: bytes) -> Option[Address]:
         case None:
             return None
 
-# The addresses of the host in the text ahead of a port. Without one, they stand
-# for this computer.
-fn placesOf(host: bytes, none: bytes) -> List[bytes]:
+# The addresses of the host in the text ahead of a port. Without one, it is this computer.
+fn placesOf(host: bytes) -> List[bytes]:
     if len(host) == 0:
-        return [none.clone()]
+        return [[127, 0, 0, 1]]
     if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']':
         match ip.parse(host[1:len(host) - 1]):
             case Some(a):
@@ -462,8 +465,7 @@ fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Conne
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     match parted(local):
         case Some(a):
-            here: bytes = [127, 0, 0, 1]
-            places = placesOf(a.ip, here)
+            places = placesOf(a.ip)
             if len(places) == 1:
                 if len(places[0]) == 4 or len(places[0]) == 16:
                     return firstOf(syscall.place(places[0], a.port), address, Some(limit))
@@ -478,8 +480,7 @@ fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     match parted(address):
         case Some(a):
-            here: bytes = [127, 0, 0, 1]
-            places = placesOf(a.ip, here)
+            places = placesOf(a.ip)
             began = time.ticks()
             mut last = errors.fromNumber(68)
             for i in range(len(places)):
@@ -526,6 +527,8 @@ fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: effects
             return Err(errors.fromNumber(-id))
     return Err(errors.fromNumber(-noPlace))
 
+pub impl hasHost(address: bytes) -> bool
+
 pub impl openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     id = try serve(address, true)
     return Ok(DatagramSocket.of(id))
@@ -535,8 +538,7 @@ pub impl connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.
         effects += [effects.Other]
     match parted(address):
         case Some(a):
-            here: bytes = [127, 0, 0, 1]
-            places = placesOf(a.ip, here)
+            places = placesOf(a.ip)
             mut last = errors.fromNumber(68)
             for x in places:
                 invariant last.isPossible()

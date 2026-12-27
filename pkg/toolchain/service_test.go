@@ -49,7 +49,7 @@ func (s *server) run(place string) {
 // three seconds in the CI. So only a server that has ended fails soon.
 func (s *server) start() {
 	s.t.Helper()
-	s.run(fmt.Sprint(s.port))
+	s.run(s.address())
 	for began := time.Now(); time.Since(began) < time.Minute; time.Sleep(10 * time.Millisecond) {
 		if c, err := net.Dial("tcp", s.address()); err == nil {
 			c.Close()
@@ -163,11 +163,15 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 	}
 	s.kill()
 	for place, fine := range map[string]bool{
-		"127.0.0.1:%d": true, "0.0.0.0:%d": true, "8.8.8.8:%d": false, "x:%d": false, "::1:%d": false, "[::1]:%d": true, "[::]:%d": true, "[127.0.0.1]:%d": false, "70000": false, "": false, "-1": false,
+		"127.0.0.1:%d": true, "0.0.0.0:%d": true, "8.8.8.8:%d": false, "x:%d": false, "::1:%d": false, "[::1]:%d": true, "[::]:%d": true, "[127.0.0.1]:%d": false, "localhost:%d": true,
+		"70000": false, "": false, "-1": false, "%d": false, ":%d": false, "127.0.0.1": false, "127.0.0.1:70000": false,
 	} {
 		to := s.address()
 		if strings.HasPrefix(place, "[::") {
 			to = fmt.Sprintf("[::1]:%d", s.port)
+		}
+		if strings.HasPrefix(place, "localhost") {
+			to = fmt.Sprintf("localhost:%d", s.port) // which may be the one of IPv6
 		}
 		if strings.Contains(place, "%d") {
 			place = fmt.Sprintf(place, s.port)
@@ -185,6 +189,9 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		if taken != fine {
 			t.Errorf("at %q it takes connections: %v", place, taken)
 		}
+		if at := strings.LastIndexByte(place, ':'); at <= 0 && !strings.Contains(s.said.String(), `"127.0.0.1:8080" is for this computer only, and "0.0.0.0:8080" for every network`) {
+			t.Errorf("at %q it says %q", place, &s.said)
+		}
 	}
 }
 
@@ -201,7 +208,7 @@ func serveShop(t *testing.T) *server {
 	return serveFiles(t, load(t, "../../examples/shop"))
 }
 
-// serveFiles runs a program that takes a port and the file of its log.
+// serveFiles runs a program that takes an address and the file of its log.
 func serveFiles(t *testing.T, files map[string]string) *server {
 	t.Helper()
 	target := tested(t)
@@ -476,7 +483,7 @@ func TestServiceLosesNoRequestOfItsFile(t *testing.T) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		out, err := exec.CommandContext(ctx, s.exe, fmt.Sprint(s.port), s.log).CombinedOutput()
+		out, err := exec.CommandContext(ctx, s.exe, s.address(), s.log).CombinedOutput()
 		cancel()
 		if want := fmt.Sprintf("the file of the server cannot be read from byte %d on, and stays as it is\n", c.at); err == nil || string(out) != want {
 			t.Errorf("%s: %v, %q", c.name, err, out)
@@ -553,7 +560,7 @@ func TestServiceSavesItsState(t *testing.T) {
 	}
 	log[30] ^= 1 // what is damaged is not taken for a new beginning
 	os.WriteFile(s.log, log, 0o600)
-	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "cannot be read from byte 0 on") {
+	if out, err := exec.Command(s.exe, s.address(), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "cannot be read from byte 0 on") {
 		t.Errorf("a damaged file: %v, %s", err, out)
 	}
 }

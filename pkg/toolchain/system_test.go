@@ -238,9 +238,9 @@ fn connections(port: int, closed: int) -> int:
     require 0 <= port < 65536 and 0 <= closed < 65536
     mut c = Checks(0, 0)
     same(mut c, syscall.connect([127, 0, 0, 1], closed, 0, 5), -61)
-    listener = syscall.listen([127, 0, 0, 1], port)
+    listener = syscall.serveAt(syscall.place([127, 0, 0, 1], port), false)
     holds(mut c, listener > 2)
-    same(mut c, syscall.listen([127, 0, 0, 1], port), -48)
+    same(mut c, syscall.serveAt(syscall.place([127, 0, 0, 1], port), false), -48)
     same(mut c, syscall.accept(listener), -35)
     same(mut c, syscall.accept(99), -9)
     queue = syscall.queue()

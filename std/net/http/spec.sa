@@ -548,9 +548,11 @@ fn serve[H: Handler](l: net.Listener, h: H):
 fn serveWith[H: Handler](l: net.Listener, h: H, limits: Limits):
     ensure effects.areLeft()
 
-# The same for a new listener at an address, as net.listen takes it.
+# The same for a new listener at an address as net.listen takes it, with a host:
+# "127.0.0.1:8080" for this computer only, and "0.0.0.0:8080" for every network.
 fn serveAt[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
 # What a server says of itself over TLS.
 pub type ServerTls(config: tls.Config):
@@ -581,6 +583,7 @@ fn acceptTls(c: net.Connection, by: Latest[ServerTls]) -> Result[net.SecureConne
 fn serveSecureAt[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
     require by.isValid()
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
 # Requests and answers in HTTP/2, after RFC 9113.
 
@@ -1322,16 +1325,17 @@ pub interface Server:
     fn act(mut self, r: Request) -> Response:
         ensure result == old(self).answers(r) and self.canFollow(old(self), r) and result.isSafe()
 
-# Serves the requests that come to a place, such as "8080" for this machine only or
-# "0.0.0.0:8080" for others as well. The file has each request that may change
+# Serves the requests that come to an address as net.listen takes it, with a host:
+# "127.0.0.1:8080" for this computer only, and "0.0.0.0:8080" for every network. Without a host
+# it fails before it opens the file. The file has each request that may change
 # something before anybody hears the answer, and the server begins with the state that
 # the file leads to, which is first when there is no file yet. A record that was cut off when
 # the last server stopped is dropped. It returns only when the system fails it, or at once and
 # without a change to the file, when it cannot read all of that. A connection that does
 # nothing for a minute is closed.
-fn serveLogged[S: Server](place: bytes, file: bytes, first: S) -> Result[Void, Stop]:
+fn serveLogged[S: Server](address: bytes, file: bytes, first: S) -> Result[Void, Stop]:
     require first.isAfter("", [])
-    ensure true
+    ensure net.hasHost(address) or result == Err(Lost(errors.NoHost)) and effects == []
 
 # Why serveLogged has returned. In the file, at is the byte where the state or the record
 # begins that it cannot read: load knows no such state, or the record is whole and decodeRequest

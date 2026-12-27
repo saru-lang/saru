@@ -213,7 +213,8 @@ func movesIn(texts []string) map[string]*move {
 			t := toks[i]
 			if t.newline && t.kind == 'n' && t.text == "use" {
 				u := useOf(toks, i)
-				if now, ok := std.Now("", u.path); moves[u.short] == nil {
+				now, ok := std.Now("", u.path)
+				if ok = ok && now.New != ""; moves[u.short] == nil {
 					if ok {
 						moves[u.short] = &move{from: u.path, to: now.New, short: u.short}
 					} else if to := splitOff(u.path); to != "" {

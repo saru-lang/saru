@@ -1,29 +1,19 @@
-use std::net::http
 use std::net::header
+use std::net::http
 
-proof answerIsSafe(output: bytes, r: http.Response):
-    assert header.isText("text/plain; charset=utf-8")
-    head = header.decode(output, 0).value
-    statusRange(head.headers)
-    assert r.status == statusOf(head.headers).value
-    assert r.headers == [h for h in head.headers if http.isAllowedHeader(h) and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type")]
-    assert all(http.isAllowedHeader(h) for h in r.headers)
+impl encodeOutput(r: http.Response) -> bytes:
+    mut status = r.status.decimal()
+    status.push(' ')
+    status.append(http.statusText(r.status))
+    mut lines = [
+        header.Header("Status", status), header.Header("Content-Type", r.kind.text().bytes.clone())
+    ]
+    lines.append(r.headers.clone())
+    mut out = header.encode(lines)
+    out.append(r.body)
+    return out
 
-lemma statusRange(hs: List[header.Header]):
-    ensure statusOf(hs) is None or 200 <= statusOf(hs).value < 1000
-    match header.get(hs, "status"):
-        case Some(text):
-            if len(text) >= 3 and int.areDigits(text[:3]):
-                t = text[:3]
-                assert all(bytes.isDigit(c) for c in t)
-                assert bytes.isDigit(t[0]) and bytes.isDigit(t[1]) and bytes.isDigit(t[2])
-                assert int.numberFirst(t, 1) == t[0] - '0'
-                assert int.numberFirst(t, 2) == int.numberFirst(t, 1) * 10 + t[1] - '0'
-                assert int.numberFirst(t, 3) == int.numberFirst(t, 2) * 10 + t[2] - '0'
-        case None:
-            pass
-
-proof comesBack(r: http.Response):
+proof outputComesBack(r: http.Response):
     status = r.status.decimal() + " " + http.statusText(r.status).bytes
     kind = r.kind.text()
     first = header.Header("Status", status)
@@ -77,19 +67,29 @@ lemma statusText(n: int):
     bytes.trimTakesOnlyThese("", s, "", " \t")
     assert "" + s + "" == s
 
-lemma textJoins(a: bytes, b: bytes):
-    require header.isText(a) and header.isText(b)
-    ensure header.isText(a + b)
-    s = a + b
-    assert all(s[k] >= ' ' and s[k] != 127 or s[k] == '\t' for k in range(len(s))):
-        if k < len(a):
-            assert s[k] == a[k]
-        else:
-            assert s[k] == b[k - len(a)]
+lemma digitsRead(n: int):
+    require 0 <= n
+    ensure len(n.digits()) >= 1
+    ensure all(bytes.isDigit(c) for c in n.digits())
+    ensure int.numberFirst(n.digits(), len(n.digits())) == n
+    decreases n
+    d = n.digits()
+    if n >= 10:
+        digitsRead(n // 10)
+        front = (n // 10).digits()
+        assert d == front + ['0' + n % 10]
+        frontSame(d, front, len(front))
+
+lemma frontSame(s: bytes, t: bytes, n: int):
+    require 0 <= n <= len(t) <= len(s) and s[:len(t)] == t
+    ensure int.numberFirst(s, n) == int.numberFirst(t, n)
+    decreases n
+    pass
 
 lemma reasonIsBare(n: int):
     ensure http.statusText(n) != "" and header.isText(http.statusText(n))
-    ensure http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != ' ' and http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != '\t'
+    ensure http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != ' '
+        and http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != '\t'
     if n == 200:
         assert http.statusText(n) == "OK"
         assert header.isText("OK")
@@ -196,41 +196,47 @@ lemma reasonIsBare(n: int):
         assert http.statusText(n) == "Other"
         assert header.isText("Other")
 
-lemma digitsRead(n: int):
-    require 0 <= n
-    ensure len(n.digits()) >= 1
-    ensure all(bytes.isDigit(c) for c in n.digits())
-    ensure int.numberFirst(n.digits(), len(n.digits())) == n
-    decreases n
-    d = n.digits()
-    if n >= 10:
-        digitsRead(n // 10)
-        front = (n // 10).digits()
-        assert d == front + ['0' + n % 10]
-        frontSame(d, front, len(front))
-
-lemma frontSame(s: bytes, t: bytes, n: int):
-    require 0 <= n <= len(t) <= len(s) and s[:len(t)] == t
-    ensure int.numberFirst(s, n) == int.numberFirst(t, n)
-    decreases n
-    pass
+lemma textJoins(a: bytes, b: bytes):
+    require header.isText(a) and header.isText(b)
+    ensure header.isText(a + b)
+    s = a + b
+    assert all(s[k] >= ' ' and s[k] != 127 or s[k] == '\t' for k in range(len(s))):
+        if k < len(a):
+            assert s[k] == a[k]
+        else:
+            assert s[k] == b[k - len(a)]
 
 # Which of the headers of a written answer are which.
 lemma picked(
     whole: List[header.Header], a: header.Header, b: header.Header, hs: List[header.Header], n: int
 ):
-    require 0 <= n <= len(hs) and a.name == "Status" and b.name == "Content-Type" and whole == [a, b] + hs[:n]
+    require 0 <= n <= len(hs)
+        and a.name == "Status"
+        and b.name == "Content-Type"
+        and whole == [a, b] + hs[:n]
     require all(http.isAllowedHeader(h) for h in hs)
-    require not any(h.name.isSameIgnoringAsciiCase("status") or h.name.isSameIgnoringAsciiCase("content-type") for h in hs)
+    require not any(
+        h.name.isSameIgnoringAsciiCase("status") or h.name.isSameIgnoringAsciiCase("content-type")
+        for h in hs
+    )
     ensure header.getAll(whole, "status") == [a.value]
     ensure header.getAll(whole, "content-type") == [b.value]
-    ensure [h for h in whole if http.isAllowedHeader(h) and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type")] == hs[:n]
+    ensure [
+        h
+        for h in whole
+        if http.isAllowedHeader(h)
+            and not h.name.isSameIgnoringAsciiCase("status")
+            and not h.name.isSameIgnoringAsciiCase("content-type")
+    ]
+        == hs[:n]
     decreases n
     if n == 0:
         assert hs[:n] == []
         assert whole == [a, b]
-        assert "Status".bytes.isSameIgnoringAsciiCase("status") and not "Status".bytes.isSameIgnoringAsciiCase("content-type")
-        assert not "Content-Type".bytes.isSameIgnoringAsciiCase("status") and "Content-Type".bytes.isSameIgnoringAsciiCase("content-type")
+        assert "Status".bytes.isSameIgnoringAsciiCase("status")
+            and not "Status".bytes.isSameIgnoringAsciiCase("content-type")
+        assert not "Content-Type".bytes.isSameIgnoringAsciiCase("status")
+            and "Content-Type".bytes.isSameIgnoringAsciiCase("content-type")
         assert whole[0] == a and whole[1] == b and len(whole) == 2
     else:
         shorter = [a, b] + hs[:n - 1]
@@ -240,11 +246,15 @@ lemma picked(
         assert whole == shorter + [h]
         assert whole[:len(whole) - 1] == shorter
         assert whole[len(whole) - 1] == h
-        assert http.isAllowedHeader(h) and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type")
+        assert http.isAllowedHeader(h)
+            and not h.name.isSameIgnoringAsciiCase("status")
+            and not h.name.isSameIgnoringAsciiCase("content-type")
         oneMore(shorter, h, "status")
         oneMore(shorter, h, "content-type")
 
 lemma oneMore(hs: List[header.Header], h: header.Header, name: bytes):
-    ensure header.getAll(hs + [h], name) == header.getAll(hs, name) + ([h.value] if h.name.bytes.isSameIgnoringAsciiCase(name) else [])
+    ensure header.getAll(hs + [h], name)
+        == header.getAll(hs, name)
+            + ([h.value] if h.name.bytes.isSameIgnoringAsciiCase(name) else [])
     all2 = hs + [h]
     assert all2[:len(hs)] == hs and all2[len(hs)] == h

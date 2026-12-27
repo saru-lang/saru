@@ -90,7 +90,11 @@ func changed(release string) string {
 			}
 			fmt.Fprintf(&out, "### %s\n\n| Before | Now |\n| --- | --- |\n", title)
 		}
-		fmt.Fprintf(&out, "| `%s` | `%s` |\n", r.Old, r.New)
+		now := "`" + r.New + "`"
+		if r.New == "" {
+			now = "gone"
+		}
+		fmt.Fprintf(&out, "| `%s` | %s |\n", r.Old, now)
 	}
 	return out.String()
 }

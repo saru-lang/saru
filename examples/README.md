@@ -53,5 +53,5 @@ curl -X POST localhost:8080/close
 `shop` runs until it is stopped, and goes on with the same log when it starts again:
 
 ```sh
-saru run examples/shop 8080 shop.log
+saru run examples/shop 127.0.0.1:8080 shop.log
 ```
