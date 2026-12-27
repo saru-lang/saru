@@ -73,6 +73,7 @@ The rest stands with what it belongs to:
 
 - A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. This may be a type, which a law also mentions by a constructor. A `const` does not count, and a law that mentions nothing else of its file stands below the last function. Its `proof` stands below the code of that same declaration.
 - A helper stands below the first declaration that uses it, after the laws or proofs of that one. In `spec.sa` it is an `fn` without `pub` and without an `impl` that another one uses, unless nothing in the module has `pub`; elsewhere it is an `fn` or a `lemma`. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end.
+- Write no comments. What one would say is a promise in `spec.sa` or a better name. The only reason for one is a promise that Saru cannot express yet: it stands in `spec.sa` and says what is missing.
 - A comment stands directly above what it explains, and moves with it. A comment with an empty line below it, as a heading has, moves with the next declaration. Those at the head of the file stay there.
 
 A line has up to 100 columns, not counting a comment at its end, and what fits on one line is on one line. A longer one is broken at its outermost operators, each of which begins a line, or inside its largest brackets:
