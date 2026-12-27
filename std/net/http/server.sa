@@ -30,12 +30,13 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, liste
     mut input: bytes = []
     mut full = false  # whether input may hold a whole request already
     mut told = false  # whether continueResponse went out for the request that waits
+    mut known: Option[PartialRequest] = None
     proof:
         mut es: List[Exchange] = []
         mut read: bytes = []
         mut sent: bytes = []
     while true:
-        invariant isServed(handler, es) and read == inputOf(es) + input and sent == outputOf(es)
+        invariant isServed(handler, es) and read == inputOf(es) + input and sent == outputOf(es) and isPart(known, input)
         proof:
             before = input
         mut n = 0
@@ -55,6 +56,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, liste
             return
         proof:
             read = read + input[len(before):]
+            staysPart(known, before, input[len(before):])
         assert before + input[len(before):] == input
         mut out: bytes = []
         mut used = 0
@@ -68,13 +70,14 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, liste
                 and isServed(handler, es)
                 and (excuse == "" or not keep)
                 and (keep or not more)
-            invariant read == inputOf(es) + input[used:] and sent + out == outputOf(es) + excuse
+            invariant read == inputOf(es) + input[used:] and sent + out == outputOf(es) + excuse and isPart(known, input[used:])
+            invariant used > 0 or more or (known is Some) == (decodeRequest(input, at) is More and decodeRequestStart(input, at) is Opened)
             decreases len(input) - used + (1 if more else 0)
             proof:
                 rest = input[used:]
                 early = out
                 assert sent + early == outputOf(es)
-            now = respondFirst(handler, mut out, input[used:], at, client)
+            now = respondFirst(handler, mut out, mut known, input[used:], at, client)
             proof:
                 oneMore(handler, es, rest, at, now)
                 es = grown(es, rest, at, now)
@@ -98,7 +101,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, liste
                 case Err(_):
                     return
             c.setTimeout(limits.read)
-        if used == 0 and keep and not told and isWaiting(input, at):
+        if used == 0 and keep and not told and isAtBody(known, input, at):
             told = true
             c.setTimeout(limits.write)
             match c.write(continueResponse):
@@ -116,6 +119,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, liste
         proof:
             sent = sent + out
         if used == len(input):
+            assert input[used:] == "" and isPart(known, "")
             input = []  # a connection that is only open has no memory for input
         elif used > 0:
             input = input[used:].clone()
@@ -129,7 +133,10 @@ opaque fn came(r: Result[int, errors.Problem]) -> int:
             return 0
 
 # Responds to the request that s begins with, if there is a whole one.
-fn respondFirst[H: Handler](handler: H, mut out: bytes, s: bytes, at: time.Time, client: net.Address) -> Served:
+fn respondFirst[H: Handler](handler: H, mut out: bytes, mut known: Option[PartialRequest], s: bytes, at: time.Time, client: net.Address) -> Served:
+    require isPart(known, s)
+    ensure isPart(known, s[result.length:])
+    ensure result.length > 0 or (known is Some) == (decodeRequest(s, at) is More and decodeRequestStart(s, at) is Opened)
     ensure 0 <= result.length <= len(s)
     ensure decodeRequest(s, at) is Got
         implies result.length == decodeRequest(s, at).length and result.keep == decodeRequest(s, at).keep
@@ -137,7 +144,7 @@ fn respondFirst[H: Handler](handler: H, mut out: bytes, s: bytes, at: time.Time,
     ensure out == old(out) + said(s, at, result)
     ensure decodeRequest(s, at) is Got or result.length == 0
     ensure refusalTo(s, at) == "" or not result.keep
-    match decodeRequest(s, at):
+    match decodeNext(mut known, s, at):
         case More:
             return Served(0, Response(0, Plain, [], ""), true)
         case Bad(status):

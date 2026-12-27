@@ -385,6 +385,13 @@ type Pending(stream: int, headers: List[header.Header], body: bytes)
 
 type Handled(keep: bool, pending: List[Pending])
 
+fn isGivenUp(ask: Ask, last: int, open: List[int]) -> bool:
+    match ask:
+        case GiveUp(stream):
+            return 0 < stream <= last and stream in open
+        case _:
+            return false
+
 fn handleAsk(
     mut streams: List[Stream],
     mut machine: h2.Machine,
@@ -398,6 +405,7 @@ fn handleAsk(
     require 0 <= last and last <= machine.asked and machine.limits == limits
     ensure 0 <= last and last <= machine.asked
     ensure machine.limits == limits
+    ensure isGivenUp(m, old(last), old(machine).open) implies len(machine.open) < len(old(machine).open)
     match move m:
         case Came(data, raw):
             mut pending: List[Pending] = []
@@ -674,20 +682,18 @@ fn handleAsk(
             return Handled(true, [])
         case GiveUp(stream):
             if 0 < stream and stream <= last:
+                machine.giveUp(stream, mut outgoing)
                 found = findStream(streams, stream)
                 match found:
                     case Some(i):
-                        proof:
-                            assert 0 <= i and i < len(streams)
-                        machine.giveUp(stream, mut outgoing)
                         dropStream(mut streams, i)
-                        if len(outgoing) > 0:
-                            okWrite = writeOut(mut line, mut outgoing, write)
-                            if not okWrite:
-                                return Handled(false, [])
-                        flushWriters(mut streams, machine)
                     case None:
                         pass
+                if len(outgoing) > 0:
+                    okWrite = writeOut(mut line, mut outgoing, write)
+                    if not okWrite:
+                        return Handled(false, [])
+                flushWriters(mut streams, machine)
             proof:
                 assert 0 <= last and last <= machine.asked
                 assert machine.limits == limits
