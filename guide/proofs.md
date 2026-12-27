@@ -125,6 +125,40 @@ impl total(lines: List[Line]) -> int:
 
 Where a comparison of sizes fails, `check` multiplies the most that a number changes by in one round with the number of rounds. Both need a limit, from a `require` or the invariant of a type, and the message names the one that is missing. This is found only for a variable that is a number itself, not for a field such as `self.total`, and only where a fixed amount per round bounds it. Any other, such as `h < 1000` after `h = mix(h)`, takes an invariant. Where a loop multiplies, as in `out = out * 2`, an invariant with what is left to do, such as `power(n) == out * power(left)`, limits `out` once lemmas show `1 <= power(left)` and a limit of `power(n)`.
 
+## Loops that write
+
+`out.hasTaken(was, did, data)` says that the calls since `was`, which had the effects `did`, wrote just `data`. In a loop, `was` is `old(out)`, the value at the beginning of the function:
+
+```python spec.sa
+use std::errors
+use std::io
+
+fn joined(parts: List[bytes], n: int) -> bytes:
+    decreases n
+    return "" if n <= 0 or n > len(parts) else joined(parts, n - 1) + parts[n - 1]
+
+fn writeAll[W: io.Writer](mut out: W, parts: List[bytes]) -> Result[Void, errors.Problem]:
+    ensure result is Err or out.hasTaken(old(out), effects, joined(parts, len(parts)))
+```
+
+```python pieces.sa
+impl writeAll[W: io.Writer](mut out: W, parts: List[bytes]) -> Result[Void, errors.Problem]:
+    proof:
+        out.tookNone()
+    for i, part in parts:
+        invariant out.hasTaken(old(out), effects, joined(parts, i))
+        proof:
+            before = out
+            did = effects
+        try out.write(part)
+        proof:
+            out.tookMore(old(out), before, did, joined(parts, i), effects[len(did):], part)
+    return Ok
+```
+
+- `old(out)` is never the value of one round before. A name in a `proof:` block keeps that, as `before` and `did` do here, and costs nothing in the program.
+- `tookNone` and `tookMore` are laws of `io.Writer`. A proof calls the laws of an interface by name, since `check` does not look for them: one for no data, and one that joins what was written before with what is new. `io.Reader` has `gaveNone` and `gaveMore` for reading.
+
 ## When a claim fails without a counterexample
 
 With `too weak`, no proof exists. A proof knows of a call only what the function promises, and `check` found an answer that the promise allows and that makes the claim false:
