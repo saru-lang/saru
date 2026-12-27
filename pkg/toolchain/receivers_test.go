@@ -30,6 +30,7 @@ fn same(n: int) -> int:
     ensure result == signOf(Some(Mark(n)))
     return n
 `,
+		"of a Map": "fn known(m: Map[int, int], k: int) -> bool:\n    return m.has(k)\n\nfn same(m: Map[int, int], k: int) -> bool:\n    ensure result == known(m, k)\n    return m.has(k)\n",
 		"of a type that only f64 uses": mark + `type Pair[T](first: T, second: int)
 
 fn signOf(pair: Pair[Mark]) -> int:

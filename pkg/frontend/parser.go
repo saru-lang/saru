@@ -198,6 +198,7 @@ type module struct {
 	ownNames   map[string]bool       // of the names of the language, whether it declares them itself
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
+	search     *search               // which takes the mistake of a declaration and leaves that out, or nil
 	form       bool                  // whether only its form is looked at
 	shown      bool                  // whether its proofs were checked before
 	language   bool                  // whether it declares what belongs to the language
@@ -795,64 +796,89 @@ const specFile = "spec.sa"
 // file reads the declarations of a file.
 func (p *parser) file() {
 	for p.peek().kind != 'e' {
-		if t := p.peek(); t.col != 1 {
-			core.Fail(t.pos, "syntax", "a declaration starts at the start of a line")
-		}
-		p.col = 1
-		p.out.line(p.at, 0)
-		public := p.public()
-		t, at := p.peek(), p.at+1
-		if t.text == "extern" {
-			if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
-				at++
-			}
-		} else if t.text == opaque {
+		p.declaration()
+	}
+}
+
+// declaration reads one, or passes by it if it has a mistake and somebody takes that.
+func (p *parser) declaration() {
+	if p.src.search == nil {
+		p.declared()
+		return
+	}
+	before := *p
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		p.declared()
+	}()
+	if bad == nil {
+		return
+	}
+	p.src.search.passes(bad)
+	*p = before
+	for p.at++; p.toks[p.at].kind != 'e' && (!p.toks[p.at].newline || p.toks[p.at].col != 1); p.at++ {
+	}
+}
+
+func (p *parser) declared() {
+	if t := p.peek(); t.col != 1 {
+		core.Fail(t.pos, "syntax", "a declaration starts at the start of a line")
+	}
+	p.col = 1
+	p.out.line(p.at, 0)
+	public := p.public()
+	t, at := p.peek(), p.at+1
+	if t.text == "extern" {
+		if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
 			at++
 		}
-		name := p.toks[min(at, len(p.toks)-1)].text
-		if public != nil {
-			p.exportable(t, name)
-		}
-		p.open(name, public)
-		switch t.text {
-		case "use":
-			p.next()
-			p.use()
-		case "const":
-			p.next()
-			p.constant()
-		case "type":
-			p.declareType()
-		case "interface":
-			p.interfaces()
-		case "law":
-			p.law()
-		case "fn", opaque:
-			if p.spec {
-				p.promise()
-			} else {
-				p.src.fns = append(p.src.fns, p.function())
-			}
-		case "impl", "proof", "lemma", "extern":
-			if p.spec && t.text != "extern" {
-				core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
-			}
-			if t.text == "impl" && p.storing() {
-				p.structure(public != nil)
-				break
-			}
-			if t.text == "extern" && p.ahead(1).text == "const" {
-				p.condition()
-				break
-			}
-			f := p.function()
-			f.public = public != nil && !p.spec
-			p.src.fns = append(p.src.fns, f)
-		default:
-			core.Fail(t.pos, "syntax", "expected fn, impl, law, proof, lemma, type, interface, const or use, found %q%s", t.text, foreign[t.text])
-		}
-		p.ends()
+	} else if t.text == opaque {
+		at++
 	}
+	name := p.toks[min(at, len(p.toks)-1)].text
+	if public != nil {
+		p.exportable(t, name)
+	}
+	p.open(name, public)
+	switch t.text {
+	case "use":
+		p.next()
+		p.use()
+	case "const":
+		p.next()
+		p.constant()
+	case "type":
+		p.declareType()
+	case "interface":
+		p.interfaces()
+	case "law":
+		p.law()
+	case "fn", opaque:
+		if p.spec {
+			p.promise()
+		} else {
+			p.src.fns = append(p.src.fns, p.function())
+		}
+	case "impl", "proof", "lemma", "extern":
+		if p.spec && t.text != "extern" {
+			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
+		}
+		if t.text == "impl" && p.storing() {
+			p.structure(public != nil)
+			break
+		}
+		if t.text == "extern" && p.ahead(1).text == "const" {
+			p.condition()
+			break
+		}
+		f := p.function()
+		f.public = public != nil && !p.spec
+		p.src.fns = append(p.src.fns, f)
+	default:
+		core.Fail(t.pos, "syntax", "expected fn, impl, law, proof, lemma, type, interface, const or use, found %q%s", t.text, foreign[t.text])
+	}
+	p.ends()
 }
 
 // inside reads the body of a type, where self and its type parameters are known.

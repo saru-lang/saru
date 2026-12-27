@@ -521,8 +521,25 @@ fn long(x: f64, s: bytes) -> List[bytes]:
 func TestNamesThatAreTypesNowAreLeft(t *testing.T) {
 	t.Parallel()
 	out, bad := Module(map[string]string{"spec.sa": "fn f(bytes: Bytes) -> int:\n    return len(bytes)\n"})
-	if len(out) != 0 || len(bad) != 1 || !strings.Contains(bad[0].Message, "it is a type, so nothing else can have this name") {
+	if len(out) != 1 || out[0].Text != "fn f(bytes: bytes) -> int:\n    return len(bytes)\n" || len(bad) != 1 || !strings.Contains(bad[0].Message, "it is a type, so nothing else can have this name") {
 		t.Errorf("got %v and %v", out, bad)
+	}
+}
+
+// All else in such a file has its new form, and so have the files whose order it gives.
+// [spec: formatting/writes-old-forms-anew]
+func TestFilesThatCannotBeReadHaveTheirNewForms(t *testing.T) {
+	t.Parallel()
+	out, bad := Module(map[string]string{
+		"spec.sa": "use std.sound\n\nfn char(s: Bytes) -> int\n\nfn g( s: Bytes ) -> Bytes:\n    return sound.wave(s)\n",
+		"code.sa": "fn h( s: Bytes ) -> Bytes:\n    return sound.wave(s)\n",
+	})
+	got := map[string]string{}
+	for _, f := range out {
+		got[f.Name] = f.Text
+	}
+	if len(bad) != 1 || got["spec.sa"] != "use std::sound\n\nfn char(s: bytes) -> int\n\nfn g( s: bytes ) -> bytes:\n    return sound.encodeWave(s)\n" || got["code.sa"] != "fn h( s: bytes ) -> bytes:\n    return sound.encodeWave(s)\n" {
+		t.Errorf("got %q and %v", got, bad)
 	}
 }
 

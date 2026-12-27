@@ -53,7 +53,7 @@ type waiting struct {
 }
 
 type checker struct {
-	tell       func(Former)
+	search     *search // for names of before, or nil
 	prog       *core.Program
 	mods       map[string]*module
 	types      map[string]*typeEntry
@@ -950,7 +950,7 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 		}
 		pos = s.Pos
 		c.hoisted = nil
-		c.stmt(s)
+		c.tried(func() { c.stmt(s) })
 		out = append(append(out, c.hoisted...), s)
 		if !c.done {
 			var names []string
@@ -1436,7 +1436,7 @@ func (c *checker) byID(id string) *binding {
 // module.
 func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 	c.here = pos
-	if t.Kind == core.Named && c.made[t.Name].of != nil {
+	if name = c.renewsCase(pos, t, name); t.Kind == core.Named && c.made[t.Name].of != nil {
 		for _, full := range []string{c.absolute(name), c.absolute(name) + stored} {
 			if v, ok := c.variants[full]; ok && v.of == c.made[t.Name].of {
 				return v.at

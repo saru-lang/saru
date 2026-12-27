@@ -91,7 +91,7 @@ func TestRenewed(t *testing.T) {
 		},
 		"a module that became two": {
 			"use std::io::fs\nuse std::os  # both\n\nfn f(a: os.Folder, b: fs.Tree) -> string:\n    return f\"{os.read(os.variable(\"x\"))} {fs.below(a, b)}\"\n",
-			"use std::fs::tree\nuse std::fs\nuse std::os  # both\n\nfn f(a: fs.Directory, b: tree.Files) -> string:\n    return f\"{fs.read(os.variable(\"x\"))} {tree.join(a, b)}\"\n",
+			"use std::fs::tree\nuse std::fs\nuse std::os  # both\n\nfn f(a: fs.Directory, b: tree.Files) -> string:\n    return f\"{fs.read(os.environmentVariable(\"x\"))} {tree.join(a, b)}\"\n",
 		},
 		"of which only one is left": {
 			"use std::os  # files\nx = os.edit(\"a\")\n",
@@ -103,11 +103,11 @@ func TestRenewed(t *testing.T) {
 		},
 		"both by a name of its own": {
 			"use std::os as system\nfs = system.File(1)\ny = system.input()\n",
-			"use std::fs as fs2\nuse std::os as system\nfs = fs2.File(1)\ny = system.input()\n",
+			"use std::fs as fs2\nuse std::os as system\nfs = fs2.File(1)\ny = system.stdin()\n",
 		},
 		"a module of which the names that moved are not used": {
 			"use std::os\nx = os.input()\n",
-			"use std::os\nx = os.input()\n",
+			"use std::os\nx = os.stdin()\n",
 		},
 		"a module that went into another one": {
 			"use std::log\nuse std::log::slog\n\nx = slog.Logger.new(slog.Plain, slog.Info)\nlog.print(slog.text(a, b))\n",
@@ -137,6 +137,34 @@ func TestRenewed(t *testing.T) {
 			"fn take(take: int, xs: List[int]) -> int:\n    # take x: T\n    match take:\n        case _ if take in xs: return take(take, xs) + r.take(1)\n    match take(1, take) :\n        case _: return take\n",
 			"fn take(take: int, xs: List[int]) -> int:\n    # take x: T\n    match take:\n        case _ if take in xs: return take(take, xs) + r.take(1)\n    match take(1, take) :\n        case _: return take\n",
 		},
+		"names of a module with the path of before": {
+			"use std.net\nuse std.sound as noise\nfn f(at: net.Addr) -> net.Conn:\n    return f\"{noise.wave(net.dial(at))}\"\n",
+			"use std::net\nuse std::sound as noise\nfn f(at: net.Address) -> net.Connection:\n    return f\"{noise.encodeWave(net.connect(at))}\"\n",
+		},
+		"names that mean something else now, in the form of before": {
+			"use std.archive.tar\nx = tar.Link(tar.Symlink)\n",
+			"use std::archive::tar\nx = tar.HardLink(tar.Link)\n",
+		},
+		"names that mean something else now, in the form of now": {
+			"use std::archive::tar\nx = tar.Link(tar.Symlink)\n",
+			"use std::archive::tar\nx = tar.Link(tar.Link)\n",
+		},
+		"a function that is a method of a type of its module": {
+			"use std.errors\nx = errors.possible(p) and errors.possible(a + b)\ny = errors.given(1)\n",
+			"use std::errors\nx = p.isPossible() and (a + b).isPossible()\ny = errors.toResult(1)\n",
+		},
+		"a value with the name of a module": {
+			"use std.sound\nfn f(sound: bytes) -> bytes:\n    return sound.wave()\n",
+			"use std::sound\nfn f(sound: bytes) -> bytes:\n    return sound.wave()\n",
+		},
+		"what an interface asks for": {
+			"use std.net\nuse std.net.http\ntype Own(r: int) implements http.Handler:\n    fn right(self, r: http.Request, a: http.Response) -> bool:\n        return self.r == a.status and ok(r = f\"{r.method} {a}\")\n\n    fn serve(\n        self, r: http.Request, client: net.Addr\n    ) -> http.Response:\n        return answer(r)\n\n    fn other(self, r: int) -> int:\n        return r\n\nfn right(r: int) -> int:\n    return r\n",
+			"use std::net\nuse std::net::http\ntype Own(r: int) implements http.Handler:\n    fn isRight(self, request: http.Request, response: http.Response) -> bool:\n        return self.r == response.status and ok(r = f\"{request.method} {response}\")\n\n    fn serve(\n        self, request: http.Request, client: net.Address\n    ) -> http.Response:\n        return answer(request)\n\n    fn other(self, r: int) -> int:\n        return r\n\nfn right(r: int) -> int:\n    return r\n",
+		},
+		"a parameter whose new name something else has": {
+			"use std::net::http\nimpl Own implements http.Handler:\n    fn isRight(self, r: http.Request, response: http.Response) -> bool:\n        request = 1\n        return r == request\n",
+			"use std::net::http\nimpl Own implements http.Handler:\n    fn isRight(self, r: http.Request, response: http.Response) -> bool:\n        request = 1\n        return r == request\n",
+		},
 		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
 		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
 		"nothing":                    {"", ""},
@@ -160,7 +188,7 @@ func TestRenewedBeside(t *testing.T) {
 	if got := Renewed("spec.sa", spec, code); got != "use std::fs\nuse std::os\nfn f(x: fs.File) -> int:\n    return 1\n" {
 		t.Errorf("got:\n%s", got)
 	}
-	if got := Renewed("code.sa", code, spec); got != "x = os.variable(fs.read(y))\n" {
+	if got := Renewed("code.sa", code, spec); got != "x = os.environmentVariable(fs.read(y))\n" {
 		t.Errorf("got:\n%s", got)
 	}
 }

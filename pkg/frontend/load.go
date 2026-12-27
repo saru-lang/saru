@@ -86,19 +86,19 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	}
 }
 
-// load does it. Who gives tell is told of each method that is called by its name of before.
-func load(root *Package, lib Library, proofs map[string]bool, tell func(Former)) (prog *core.Program, trying string, diag *core.Diagnostic) {
+// load does it. With search it finds what has its name of before.
+func load(root *Package, lib Library, proofs map[string]bool, search *search) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		tell: tell,
-		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		search: search,
+		prog:   &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
-	first := &module{pkg: root}
+	first := &module{pkg: root, search: c.search}
 	first.read(root.Module(""))
 	if root.Program() {
 		first.entry()
@@ -123,83 +123,85 @@ func load(root *Package, lib Library, proofs map[string]bool, tell func(Former))
 	for i := 0; i < len(order); i++ {
 		order[i].needsHomes(lib)
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
-			u := order[i].uses[short]
-			outside := order[i].pkg != nil && !order[i].pkg.Std
-			if outside && (u.text == syscallPath || u.text == "std/syscall") { // as it was before 0.4.0
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::fs and connections in std::net")
-			}
-			pkg, path, found := order[i].pkg.find(u.text, lib)
-			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
-			if !mine && !strings.HasPrefix(short, coroutinesUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
-				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", usePath(u.text))
-			}
-			if m := c.mods[path]; m != nil {
-				order[i].seen[short] = m
-				continue
-			}
-			if found == nil {
-				core.Fail(u.pos, "unknown-module", "there is no module named %s%s", usePath(u.text), moduleNow(u.text))
-			}
-			// Modules of several packages may have one short name.
-			m := &module{pkg: pkg, path: path, prefix: short}
-			m.shown = root.Shown && m.std()
-			if path == bitsPath {
-				m.prefix = "bits"
-			} else if path == syscallPath {
-				m.prefix = "syscall"
-			} else if path == stringPath {
-				m.prefix = stringType
-			} else if word := HomeAt(path); word != "" {
-				m.prefix = word
-			} else if word := TypeAt(path); tables[word] != "" {
-				m.prefix = word + core.AtHome
-			} else if path == sortedPath {
-				m.prefix = "sorted"
-			} else if path == coroutinesPath || path == machinePath || path == entryPath {
-				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
-			} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {
-				names[name], m.prefix = 1, name
-			} else {
-				names[name]++
-				m.prefix = fmt.Sprintf("%s'%d", name, names[name])
-			}
-			if pkg == nil {
-				m.readKept(found)
-			} else {
-				m.read(found)
-			}
-			c.mods[path], order[i].seen[short] = m, m
-			order = append(order, m)
+			c.tried(func() {
+				u := order[i].uses[short]
+				outside := order[i].pkg != nil && !order[i].pkg.Std
+				if outside && (u.text == syscallPath || u.text == "std/syscall") { // as it was before 0.4.0
+					core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::fs and connections in std::net")
+				}
+				pkg, path, found := order[i].pkg.find(u.text, lib)
+				mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
+				if !mine && !strings.HasPrefix(short, coroutinesUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
+					core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", usePath(u.text))
+				}
+				if m := c.mods[path]; m != nil {
+					order[i].seen[short] = m
+					return
+				}
+				if found == nil {
+					core.Fail(u.pos, "unknown-module", "there is no module named %s%s", usePath(u.text), moduleNow(u.text))
+				}
+				// Modules of several packages may have one short name.
+				m := &module{pkg: pkg, path: path, prefix: short, search: c.search}
+				m.shown = root.Shown && m.std()
+				if path == bitsPath {
+					m.prefix = "bits"
+				} else if path == syscallPath {
+					m.prefix = "syscall"
+				} else if path == stringPath {
+					m.prefix = stringType
+				} else if word := HomeAt(path); word != "" {
+					m.prefix = word
+				} else if word := TypeAt(path); tables[word] != "" {
+					m.prefix = word + core.AtHome
+				} else if path == sortedPath {
+					m.prefix = "sorted"
+				} else if path == coroutinesPath || path == machinePath || path == entryPath {
+					m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
+				} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {
+					names[name], m.prefix = 1, name
+				} else {
+					names[name]++
+					m.prefix = fmt.Sprintf("%s'%d", name, names[name])
+				}
+				if pkg == nil {
+					m.readKept(found)
+				} else {
+					m.read(found)
+				}
+				c.mods[path], order[i].seen[short] = m, m
+				order = append(order, m)
+			})
 		}
 	}
 	c.derive(order)
 	for _, m := range order {
 		if !m.language { // it was joined when it was made
-			m.join()
+			c.tried(m.join)
 		}
 	}
-	constants(order)
+	c.tried(func() { constants(order) })
 	for _, m := range order {
 		if !m.language {
-			m.clear()
+			c.tried(m.clear)
 		}
 	}
 	for _, m := range order {
 		m.ownNames = map[string]bool{}
 	}
 	for _, m := range order {
-		c.declareAll(m)
-		c.apartFromConstants(m)
+		c.tried(func() { c.declareAll(m) })
+		c.tried(func() { c.apartFromConstants(m) })
 	}
-	c.extend(order)
-	c.apartHomes()
-	c.storable(order)
+	c.tried(func() { c.extend(order) })
+	c.tried(c.apartHomes)
+	c.tried(func() { c.storable(order) })
 	for _, m := range order {
-		c.lawsOfTypes(m)
+		c.tried(func() { c.lawsOfTypes(m) })
 	}
-	c.definable(order)
-	c.selves(order)
-	c.list()
+	c.tried(func() { c.definable(order) })
+	c.tried(func() { c.selves(order) })
+	c.tried(c.list)
 	for _, f := range first.fns {
 		if f.Name == root.Entry && len(f.params) == 0 {
 			f.lazy = false
@@ -211,6 +213,10 @@ func load(root *Package, lib Library, proofs map[string]bool, tell func(Former))
 		}
 	}
 	c.work()
+	if c.search != nil {
+		c.triedAll(first)
+		return c.prog, "", nil
+	}
 	for _, m := range order {
 		m.noFormer()
 	}
@@ -291,10 +297,28 @@ func (m *module) read(files map[string]string) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		p := &parser{toks: lex(n, files[n]), src: m, spec: isSpec(n), shown: m.shown}
+		toks := m.lexed(n, files[n])
+		if toks == nil {
+			continue
+		}
+		p := &parser{toks: toks, src: m, spec: isSpec(n), shown: m.shown}
 		p.file()
 		spare.Put(p.toks)
 	}
+}
+
+// lexed gives the words of a file, or none if it has a mistake and somebody takes that.
+func (m *module) lexed(name, src string) (toks []token) {
+	if m.search != nil {
+		var bad *core.Diagnostic
+		defer func() {
+			if bad != nil {
+				m.search.passes(bad)
+			}
+		}()
+		defer core.Catch(&bad)
+	}
+	return lex(name, src)
 }
 
 // declareAll records what a module declares under its full name.
@@ -391,40 +415,48 @@ func where(requires, facts []*core.Expr) (out []*core.Expr) {
 func (c *checker) checkAll(m *module) {
 	c.at = context{mod: m}
 	for _, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
-		if d.alias != nil {
-			c.in(d.context(c.anyTypes(d.params, c.at)), func() { c.resolve(d.pos, d.alias, false) })
-			continue
-		}
-		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), false)
+		c.tried(func() {
+			if d.alias != nil {
+				c.in(d.context(c.anyTypes(d.params, c.at)), func() { c.resolve(d.pos, d.alias, false) })
+				return
+			}
+			c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), false)
+		})
 	}
 	for _, d := range m.machine {
-		c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
-		for _, n := range d.implements {
-			c.delivers(d, c.interfaceOf(&n))
-		}
+		c.tried(func() {
+			c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
+			for _, n := range d.implements {
+				c.delivers(d, c.interfaceOf(&n))
+			}
+		})
 	}
 	for _, d := range m.extended {
-		c.apartFromTexts(d)
-		for _, n := range d.implements {
-			c.delivers(d, c.interfaceOf(&n))
-		}
+		c.tried(func() {
+			c.apartFromTexts(d)
+			for _, n := range d.implements {
+				c.delivers(d, c.interfaceOf(&n))
+			}
+		})
 	}
 	for _, d := range m.defs {
 		if !d.lazy {
-			c.def(d, c.anyTypes(d.params, c.at))
+			c.tried(func() { c.def(d, c.anyTypes(d.params, c.at)) })
 		}
 	}
 	for _, s := range m.specs {
-		if s.Returns != nil {
-			c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
-		}
-		if !s.plain {
-			c.spec(s, c.anyTypes(s.params, c.at))
-		}
+		c.tried(func() {
+			if s.Returns != nil {
+				c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
+			}
+			if !s.plain {
+				c.spec(s, c.anyTypes(s.params, c.at))
+			}
+		})
 	}
 	for _, f := range m.fns {
 		if !f.lazy {
-			c.fn(f, c.anyTypes(f.params, c.at))
+			c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
 		}
 	}
 }
@@ -433,7 +465,7 @@ func (c *checker) later(run func()) {
 	at := c.at
 	c.queue = append(c.queue, func() {
 		c.at = at
-		run()
+		c.tried(run)
 	})
 }
 

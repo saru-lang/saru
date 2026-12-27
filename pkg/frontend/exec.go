@@ -93,6 +93,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 	if stored {
 		fields = d.Machine[0].Fields
 	}
+	c.renewsField(e, t, fields)
 	for i, f := range fields {
 		if f.Name == e.Name {
 			if m := c.made[t.Name].of; m.machine != nil {
@@ -118,6 +119,9 @@ func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
 	cases, t := d.Logic, e.Args[0].Type
 	if stored {
 		cases = d.Machine
+	}
+	for _, of := range cases {
+		c.renewsField(e, t, of.Fields)
 	}
 	found := false
 	for v, of := range cases {
