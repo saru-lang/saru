@@ -19,7 +19,6 @@ const notations = `use std::encoding::ascii85
 use std::encoding::hex
 use std::mime::quotedprintable
 use std::path
-use std::strconv
 use std::unicode::utf16
 use std::uuid
 
@@ -48,7 +47,7 @@ fn chars(s: bytes) -> List[int]:
 fn numbers(xs: List[int]) -> bytes:
     mut out: bytes = []
     for i in range(len(xs)):
-        out.append(strconv.intText(xs[i]))
+        out.append(xs[i].decimal())
         out.push(' ')
     return out
 

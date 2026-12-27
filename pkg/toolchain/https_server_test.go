@@ -38,7 +38,7 @@ fn runSafely(by: tls.Config) -> int:
         case Ok(l):
             a = l.address()
             mut out: bytes = []
-            strconv.appendInt(mut out, a.port)
+            int.appendTo(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
             seen, all_ = channel[int](100)

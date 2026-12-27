@@ -136,7 +136,7 @@ fn f(first: int, second: int, third: int) -> int:
 		"empty lines": {`
 
 
-use std::map
+use std::log
 const a = 1
 
 const b = 2
@@ -157,7 +157,7 @@ fn g(x: int) -> int:
 
 
 `, `
-use std::map
+use std::log
 
 const a = 1
 
@@ -277,11 +277,11 @@ fn unused(x: int) -> int:
 type Pair(a: int, b: int)
 const limit = 3
 use std::unicode
-use std::map
+use std::log
 `
 	expect(t, formatted(t, map[string]string{"spec.sa": src}, "spec.sa").Text, `# What this is.
 
-use std::map
+use std::log
 use std::unicode
 
 const limit = 3
@@ -439,7 +439,7 @@ func TestComments(t *testing.T) {
 	src := `# The head.
 #   as it is
 
-use std::map
+use std::log
 
 # A heading.
 
@@ -476,7 +476,7 @@ type T = A  # why A
 		return strings.Index(f.Text, s)
 	}
 	last := -1
-	for _, s := range []string{"# The head.\n#   as it is\n\n", "use std::map\n", "# Of a.\nconst a = 1  # end of a\n", "type T = A  # why A\n", "# above B\n", "| B  # why B\n",
+	for _, s := range []string{"# The head.\n#   as it is\n\n", "use std::log\n", "# Of a.\nconst a = 1  # end of a\n", "type T = A  # why A\n", "# above B\n", "| B  # why B\n",
 		"# A heading.\n\n# Of g.\nfn g(x: int) -> int:  # g\n    # first\n", "[  # open\n", "1,  # one\n", "        # above two\n        2  # two\n", "        # last\n    ]\n",
 		"        return 1\n        # still in the block\n", "    # before else\n    else:\n        return y[1]  # else\n", "# after all\n", "\n# At the end.\n"} {
 		if i := at(s); i <= last {

@@ -1550,7 +1550,7 @@ func TestMutants(t *testing.T) {
 			t.Fatalf("MUTANTS_PART is %q: %v", s, err)
 		}
 	}
-	for i, dir := range append(examples(t), "../../std/builtin/bytes", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
+	for i, dir := range append(examples(t), "../../std/builtin/bytes", "../../std/builtin/int", "../../std/builtin/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
 		if i%parts != part {
 			continue
 		}

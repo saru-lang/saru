@@ -15,7 +15,6 @@ import (
 
 const zipReads = `use std::archive::zip
 use std::io
-use std::strconv
 use std::time
 
 impl f(s: bytes) -> bytes:
@@ -28,9 +27,9 @@ impl f(s: bytes) -> bytes:
                 m = members[i].clone()
                 out.append(m.header.name)
                 out.push(' ')
-                strconv.appendInt(mut out, m.header.permissions)
+                int.appendTo(mut out, m.header.permissions)
                 out.push(' ')
-                strconv.appendInt(mut out, m.header.modified.toUnix(time.millisecond))
+                int.appendTo(mut out, m.header.modified.toUnix(time.millisecond))
                 out.push(' ')
                 out.append(m.header.comment)
                 out.push('\n')

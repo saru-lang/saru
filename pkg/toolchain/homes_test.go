@@ -7,8 +7,7 @@ import (
 
 // Small lists that a function keeps for itself are in its frame. Here some are
 // made in every round, some move out on one way only, and some grow.
-const homes = `use std::strconv
-
+const homes = `
 fn swapped(mut l: view List[int], n: int):
     require len(l) == 4 and 0 <= n < 4
     ensure len(l) == 4
@@ -43,13 +42,13 @@ fn far(n: int) -> int:
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     for i in range(100):
-        out.append(strconv.intText(inner(i, i % 20)))
+        out.append(inner(i, i % 20).decimal())
         out.push(' ')
         l = kept(i)
-        out.append(strconv.intText(len(l)))
+        out.append(len(l).decimal())
         out.push(' ')
         t = spawn far(i)
-        out.append(strconv.intText(t.wait()))
+        out.append(t.wait().decimal())
         out.push('\n')
     return out
 `

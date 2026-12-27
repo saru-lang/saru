@@ -114,13 +114,12 @@ func TestMatchesChangeAsInGo(t *testing.T) {
 	alike(t, changes, []byte(strings.Join(in, "\n")), []byte(strings.TrimSuffix(strings.Join(want, ""), "\n")))
 }
 
-const finely = `use std::strconv
-use std::time
+const finely = `use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     for line in s.split('\n'):
-        match strconv.parseInt(line, 10):
+        match int.parse(line, 10):
             case Ok(n):
                 d = n * time.nanosecond
                 text = d.text()
@@ -135,7 +134,7 @@ impl f(s: bytes) -> bytes:
             case Err(_):
                 match time.parseDuration(line):
                     case Some(d):
-                        out.append(strconv.intText(d.nanos))
+                        out.append(d.nanos.decimal())
                     case None:
                         out.append("none")
         out.push('\n')

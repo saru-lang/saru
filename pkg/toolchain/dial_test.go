@@ -46,7 +46,6 @@ func TestDialsWithin(t *testing.T) {
 use std::net
 use std::net::http
 use std::net::http::cookie
-use std::strconv
 use std::time
 impl f(port: int, ms: int, web: int) -> int:
     if ms <= 0 or ms > 60000:
@@ -54,7 +53,7 @@ impl f(port: int, ms: int, web: int) -> int:
     mut address: bytes = "127.0.0.1:".clone()
     if web == 1:
         address = "http://127.0.0.1:".clone()
-    strconv.appendInt(mut address, port)
+    int.appendTo(mut address, port)
     if web == 0:
         match net.connectWithin(address, ms * time.millisecond):
             case Ok(_):

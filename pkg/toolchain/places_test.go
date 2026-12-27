@@ -14,7 +14,6 @@ const places = `use std::errors
 use std::io
 use std::io::fs
 use std::os
-use std::strconv
 use std::time
 
 fn told(mut out: bytes, why: errors.Problem):
@@ -45,11 +44,11 @@ fn tell(mut out: bytes, tree: os.Directory) -> Result[Void, errors.Problem]:
                 if kind is File:
                     about = try tree.info(path)
                     out.push(' ')
-                    out.append(strconv.intText(about.size))
+                    out.append(about.size.decimal())
                     out.push(' ')
-                    out.append(strconv.intText(about.permissions))
+                    out.append(about.permissions.decimal())
                     out.push(' ')
-                    out.append(strconv.intText(about.modified.toUnix(time.microsecond)))
+                    out.append(about.modified.toUnix(time.microsecond).decimal())
                     out.push(' ')
                     out.append(try tree.read(path))
                 out.push('\n')
@@ -101,7 +100,7 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     show(mut out, "link is a", link.kind)
     out.push('\n')
     about = try file.info()
-    out.append(strconv.intText(about.size))
+    out.append(about.size.decimal())
     out.push('\n')
     if os.info("none") == Err(errors.NotFound):
         out.append("not there\n")

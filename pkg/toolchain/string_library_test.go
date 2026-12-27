@@ -9,11 +9,9 @@ import (
 // [spec: strings/operations-give-strings]
 func TestOperationsOfStrings(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::map
-use std::strconv
-use std::time
+	const spec = `use std::time
 
-type Money(cents: int) implements strconv.Written:
+type Money(cents: int) implements Written:
     fn text(self) -> string:
         return f"{self.cents}¢"
 fn run(n: int) -> bytes:
@@ -24,15 +22,13 @@ law splits(s: string):
 law writes(d: time.Duration, c: char):
     ensure f"{d}" == d.text() and f"{c}{true}" == c.text() + "true"
 `
-	const code = `use std::map
-use std::strconv
-use std::time
+	const code = `use std::time
 
 proof splits(s: string):
     string.splitComesBack(s, "é")
 proof writes(d: time.Duration, c: char):
     pass
-fn both[T: strconv.Written](a: T, b: T) -> string:
+fn both[T: Written](a: T, b: T) -> string:
     return f"{a}/{b}"
 impl run(n: int) -> bytes:
     mut out: string = ""
@@ -65,7 +61,7 @@ impl run(n: int) -> bytes:
 		"5¢ é true 3s é/x a/b\n"+
 		"3 2 3 -1\n")
 	refusals(t, []refusal{
-		{"does not implement", "use std::strconv\n\nfn g[T: strconv.Written](x: T) -> string:\n    return x.text()\nfn f(b: bytes) -> string:\n    return g(b)\n"},
+		{"does not implement", "fn g[T: Written](x: T) -> string:\n    return x.text()\nfn f(b: bytes) -> string:\n    return g(b)\n"},
 		{"does not declare joinTexts", "lemma f(a: bytes, b: bytes):\n    require string.isText(a) and string.isText(b)\n    ensure true\n    string.joinTexts(a, b)\n"},
 	})
 }

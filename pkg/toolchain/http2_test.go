@@ -35,14 +35,13 @@ use std::errors
 use std::net
 use std::net::http
 use std::net::http::stream
-use std::strconv
 use std::syscall
 use std::time
 fn deep(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
-    text = strconv.intText(n)
+    text = n.decimal()
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 type Whole(n: int) implements http.Handler:
@@ -87,7 +86,7 @@ impl f(pieces: int, certificates: bytes, key: bytes) -> int:
             match l:
                 case Ok(open):
                     mut out: bytes = []
-                    strconv.appendInt(mut out, open.address().port)
+                    int.appendTo(mut out, open.address().port)
                     out.push('\n')
                     _ = syscall.put(1, out)
                     run(open, by, pieces)
@@ -103,7 +102,6 @@ impl f(pieces: int, certificates: bytes, key: bytes) -> int:
 const asker = `use std::crypto::x509
 use std::net
 use std::net::http
-use std::strconv
 impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     mut out: bytes = []
     mut client = http.newClient()
@@ -130,7 +128,7 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
                 if words[0] == "PART":
                     match client.open(asked):
                         case Ok(reply):
-                            strconv.appendInt(mut out, reply.status)
+                            int.appendTo(mut out, reply.status)
                             mut some: bytes = []
                             _ = client.read(mut some, 3)
                             out.append(" ")
@@ -140,7 +138,7 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
                 else:
                     match client.send(asked):
                         case Ok(reply):
-                            strconv.appendInt(mut out, reply.status)
+                            int.appendTo(mut out, reply.status)
                             out.append(" ")
                             out.append(reply.body)
                         case Err(_):

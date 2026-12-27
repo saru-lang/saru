@@ -160,10 +160,10 @@ fn f(xs: List[P]):
 func TestTextsWithValues(t *testing.T) {
 	t.Parallel()
 	refusals(t, []refusal{
-		{`a.sa:2:15: type: an f64 can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: f64) -> bytes:
+		{`a.sa:2:15: type: an f64 can be written in several ways; choose one, as in {x.formatFixed(2)}`, `fn f(x: f64) -> bytes:
     return f"{x}"
 `},
-		{`a.sa:2:15: type: a text takes numbers, texts and what implements strconv.Written, and this is Option[int]`, `fn f(x: Option[int]) -> bytes:
+		{`a.sa:2:15: type: a text takes numbers, texts and what implements Written, and this is Option[int]`, `fn f(x: Option[int]) -> bytes:
     return f"{x}"
 `},
 		{`a.sa:2:15: syntax: there is no value between the brackets; write {{ for a bracket`, `fn f() -> bytes:
@@ -188,10 +188,9 @@ func TestTextsWithValues(t *testing.T) {
 // What a type says by strconv.Written stands in a text, in promises as in code.
 func TestTextsWithValuesOfOtherTypes(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, `use std::strconv
-use std::time
+	runsAlike(t, `use std::time
 
-type Money(cents: int) implements strconv.Written:
+type Money(cents: int) implements Written:
     fn text(self) -> string:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 
@@ -203,8 +202,7 @@ fn run(n: int) -> bytes:
 
 law saysWhatTheTypeSays(d: time.Duration, late: bool):
     ensure f"{d}{late}" == d.text() + ("true" if late else "false")
-`, `use std::strconv
-use std::time
+`, `use std::time
 
 impl Money:
     impl text(self) -> string:
@@ -216,7 +214,7 @@ impl line(d: time.Duration, t: time.Time, late: bool, m: Money) -> bytes:
 proof saysWhatTheTypeSays(d: time.Duration, late: bool):
     pass
 
-fn marked[T: strconv.Written](x: T) -> bytes:
+fn marked[T: Written](x: T) -> bytes:
     return f"<{x}>"
 
 impl run(n: int) -> bytes:

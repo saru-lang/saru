@@ -46,7 +46,6 @@ func TestWordsOfTexts(t *testing.T) {
 		}
 	}
 	alike(t, `use std::index::suffixarray
-use std::strconv
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -57,15 +56,15 @@ impl f(s: bytes) -> bytes:
         decreases len(lines) - i
         if len(lines[i]) < 0x80000000 and len(lines[i + 1]) > 0:
             index = suffixarray.Index.new(lines[i].clone())
-            out.append(strconv.formatInt(index.count(lines[i + 1]), 10))
+            out.append(index.count(lines[i + 1]).format(10))
             out.push(' ')
             few = index.findAll(lines[i + 1], 3)
-            out.append(strconv.formatInt(len(few), 10))
+            out.append(len(few).format(10))
             mut found = index.findAll(lines[i + 1], 1000000)
             found.sort()
             for k in range(len(found)):
                 out.push(' ')
-                out.append(strconv.formatInt(found[k], 10))
+                out.append(found[k].format(10))
             out.push('\n')
         i += 2
     return out

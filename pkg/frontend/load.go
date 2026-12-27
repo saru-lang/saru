@@ -141,8 +141,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				m.prefix = stringType
 			} else if word := HomeAt(path); word != "" {
 				m.prefix = word
-			} else if path == mapPath || path == setPath {
-				m.prefix = path[len("std/"):]
+			} else if word := TypeAt(path); tables[word] != "" {
+				m.prefix = word + core.AtHome
 			} else if path == coroutinesPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
 			} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {

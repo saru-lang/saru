@@ -312,12 +312,11 @@ func TestServiceSurvivesCrashes(t *testing.T) {
 
 const notesSpec = `use std::encoding::binary
 use std::net::http
-use std::strconv
 
 type Notes(count: int, last: bytes)
 
 fn look(n: Notes, r: http.Request) -> http.Response:
-    return http.Response(200, http.Plain, [], strconv.intText(n.count) + ":" + n.last)
+    return http.Response(200, http.Plain, [], n.count.decimal() + ":" + n.last)
 
 fn act(n: Notes, r: http.Request) -> http.Step[Notes]:
     return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, r.body), http.Response(200, http.Plain, [], "noted"))
@@ -365,7 +364,7 @@ const notesCode = `impl Notebook:
 
     fn look(self, r: http.Request) -> http.Response:
         mut body: bytes = []
-        strconv.appendInt(mut body, self.count)
+        int.appendTo(mut body, self.count)
         body.append(":")
         body.append(self.last)
         return http.Response(200, http.Plain, [], body)

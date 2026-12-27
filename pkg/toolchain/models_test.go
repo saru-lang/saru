@@ -60,8 +60,7 @@ impl room(f: Few) -> int:
 // function says which elements it has.
 func TestListsThatAreWrittenTwice(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::map
-
+	const spec = `
 fn below(xs: List[int], n: int) -> List[int]:
     return [x for x in xs if x < n]
 
@@ -71,8 +70,7 @@ fn clean(mut m: Map[int, bool]):
 fn zeros(xs: List[int]) -> r: List[int]:
     ensure r == [0 for x in xs] and len([0 for x in xs]) == len(xs)
 `
-	const code = `use std::map
-
+	const code = `
 impl below(xs: List[int], n: int) -> List[int]:
     return xs.filter(fn(y) = y < n)
 
@@ -100,8 +98,7 @@ lemma apart(xs: List[int], ys: List[int]):
 
 func TestSets(t *testing.T) {
 	t.Parallel()
-	const code = `use std::set
-
+	const code = `
 impl f(s: bytes) -> bytes:
     mut a = Set[int].new()
     mut b = Set[int].new()
@@ -224,7 +221,6 @@ fn heldBy[T](h: Holder[T]) -> view T:
 func TestTrees(t *testing.T) {
 	t.Parallel()
 	const code = `use std::container::tree
-use std::map
 
 impl f(s: bytes) -> bytes:
     mut t = tree.Tree[int, int].new()

@@ -1083,6 +1083,10 @@ func ConstantNamed(name string) string {
 	return "the constant " + name
 }
 
+// AtHome stands behind Map and Set in the full names of what their modules declare besides
+// the two, as Map'.Entry, because Map.Entry would be a method of the type.
+const AtHome = "'"
+
 // Several begins the names of the records that the language has for several values
 // that a function gives. The number of these ends it.
 const Several = "Results'"
@@ -1128,7 +1132,7 @@ func bracketed(text string) string {
 // Dot stands for a dot in the name of a nameless function, which is its text.
 const Dot = "·"
 
-var plain = strings.NewReplacer(Stored, "", Dot, ".", meantText, "bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
+var plain = strings.NewReplacer("Map"+AtHome+".", "Map.", "Set"+AtHome+".", "Set.", Stored, "", Dot, ".", meantText, "bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
 
 // Shown writes a type as programs write it, whether it is stored or meant.
 func (t *Type) Shown() string { return PlainName(t.String()) }

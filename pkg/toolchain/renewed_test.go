@@ -24,7 +24,6 @@ import (
 const renewed = `use std::crypto::tls
 use std::net
 use std::net::http
-use std::strconv
 use std::syscall
 use std::time
 type Site(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
@@ -42,7 +41,7 @@ fn begin(first: http.ServerTls, next: http.ServerTls) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             mut out: bytes = []
-            strconv.appendInt(mut out, l.address().port)
+            int.appendTo(mut out, l.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
             by = Share(Latest(Share(first.clone())))

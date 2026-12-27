@@ -8,13 +8,12 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 | Module | Purpose |
 | --- | --- |
-| `List`, in `builtin/list` | What a list of any type can do, as `xs.sort()`: finding, changing and sorting. It needs no `use` line, and `saru doc List` shows it. The other types of the language follow, as the last part of [`renamed.txt`](renamed.txt) says; Go has `slices` for it |
+| `List`, in `builtin/list` | What a list of any type can do, as `xs.sort()`: finding, changing and sorting. It needs no `use` line, and `saru doc List` shows it. Go has `slices` for it |
 | `bytes`, in `builtin/bytes` | What only `bytes` can do, as `b.find(", ")`: finding, splitting and changing parts, and reading characters from what may be no text, without a `use` line. `saru doc bytes` shows it; Go has `strings` and `bytes` for it |
-| `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
-| `set` | The same for `Set`, whose values are there once each |
+| `Map` and `Set`, in `builtin/map` and `builtin/set` | What the two tables do, with what `maps` does, and their laws |
 | `Plus`, `Ordered` and others, in `builtin/operators` | What makes `+`, `<` and the other operators work for a type of one's own, and `min` and `max`. A name of the program wins over them |
 | `string` and `char`, in `builtin/string` and `builtin/char` | The two types, what they can do, and the laws of which bytes are text. Letters are those of all of Unicode, as in `s.toLower()` and `c.isLetter()` |
-| `strconv` | Numbers in text |
+| `int`, `f64` and `bool`, in `builtin/int` and so on | Numbers in text and back: `int.parse(s)`, `n.format(16)`, `x.formatFixed(2)` |
 | `unicode` | The characters of a script or a category, by its name |
 | `math` | Functions on floats |
 | `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
@@ -164,12 +163,12 @@ A name that a standard gives stays if people look for it, as `sha256` or `verify
 All modules follow these rules.
 
 - What a promise means as text is a `string`, and one character a `char`: numbers that are written out, words with their letters changed, names that the library gives.
-- What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`, and `csv.parse` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
+- What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `b.unquote()` gives `bytes`, and `csv.parse` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
 - An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. `bytes` have one of the same name where there is such work on them, as `b.trim()`. It often gives a view, and that of `string` is made from it.
 - A question about a text is a method of `string`, as `s.contains("a")`, and one of `bytes` under the same name with the same answer. What gives a place, as `find`, is there for `bytes` alone, because a string has no places. A question of a module, such as the `find` of a regular expression, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes.
 - What has `Ascii` in its name changes or compares the letters of ASCII alone, and leaves all others as they are. Names of headers, hosts, schemes, kinds of content and the like are compared by it, because a protocol says so and a check for safety relies on it.
-- What a module tells a person is a `string`, which its method `text` gives, as that of an `errors.Problem`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
-- Ideas that only promises and proofs compute with stay `bytes`, as `strconv.digits`, because bytes have positions. `string.fromValid` makes the result a string, and the laws of `string` show that it is one. Where code goes through the bytes of a text and writes others for some of them, as `html.escape` does, `string.swappedIsText` shows it step by step.
+- What a module tells a person is a `string`, which its method `text` gives, as that of an `errors.Problem`. Bytes from outside stand in it as `b.quote()` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
+- Ideas that only promises and proofs compute with stay `bytes`, as `n.digits()`, because bytes have positions. `string.fromValid` makes the result a string, and the laws of `string` show that it is one. Where code goes through the bytes of a text and writes others for some of them, as `html.escape` does, `string.swappedIsText` shows it step by step.
 
 ## Where the rest of Go's library went
 
@@ -179,7 +178,7 @@ These packages have no module of their own, because something else does their wo
 
 | Go's packages | In Saru |
 | --- | --- |
-| `maps` | `map` |
+| `maps`, `strconv` | the methods of `Map` and of the numbers |
 | `sort`, `slices` | the methods of `List` |
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
 | Functions that say in one word what an expression says | that expression: `Compare` is `==` and `Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |

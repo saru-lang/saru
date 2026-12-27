@@ -26,7 +26,6 @@ use std::net::http::cookie
 use std::net::mail
 use std::net::header
 use std::net::url
-use std::strconv
 use std::time
 
 fn address(mut out: bytes, a: mail.Address):
@@ -86,7 +85,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
-                strconv.appendInt(mut out, m.toTime().toUnix(time.millisecond))
+                int.appendTo(mut out, m.toTime().toUnix(time.millisecond))
                 out.push(1)
                 out.append(mail.formatDate(m))
             case None:

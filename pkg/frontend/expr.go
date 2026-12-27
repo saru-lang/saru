@@ -442,6 +442,9 @@ func (p *parser) unary() *core.Expr {
 			}
 			targs := p.typeArgs(n.text)
 			if !p.is("(") || p.peek().newline {
+				if e.Kind == core.Var && homes[e.Name] != nil {
+					p.mayAsk(n)
+				}
 				e = node(core.Field, t.pos, e)
 				e.Name, e.Targs = n.text, targs
 				break
@@ -536,6 +539,9 @@ func (p *parser) primary() *core.Expr {
 	case "len":
 		return node(core.Len, t.pos, p.args()...)
 	case "f64":
+		if _, of := core.Functions[p.ahead(1).text]; p.is(".") && !of {
+			break // f64.parse(s) is what its home has
+		}
 		name := ""
 		if p.accept(".") {
 			name = p.next().text

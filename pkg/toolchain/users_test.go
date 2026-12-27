@@ -10,16 +10,15 @@ import (
 
 const usersCode = `use std::errors
 use std::os::user
-use std::strconv
 
 fn say(mut out: bytes, found: Result[user.User, errors.Problem]):
     match found:
         case Ok(u):
             out.append(u.name)
             out.push(':')
-            strconv.appendInt(mut out, u.id)
+            int.appendTo(mut out, u.id)
             out.push(':')
-            strconv.appendInt(mut out, u.group)
+            int.appendTo(mut out, u.group)
             out.push(':')
             out.append(u.fullName)
             out.push(':')
@@ -33,7 +32,7 @@ fn sayGroup(mut out: bytes, found: Result[user.Group, errors.Problem]):
         case Ok(g):
             out.append(g.name)
             out.push(':')
-            strconv.appendInt(mut out, g.id)
+            int.appendTo(mut out, g.id)
         case Err(why):
             out.append(why.text())
     out.push('\n')
@@ -47,7 +46,7 @@ impl f(id: int) -> bytes:
             match u.groupIds():
                 case Ok(groups):
                     for i in range(len(groups)):
-                        strconv.appendInt(mut out, groups[i])
+                        int.appendTo(mut out, groups[i])
                         out.push(' ')
                 case Err(why):
                     out.append(why.text())

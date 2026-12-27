@@ -224,18 +224,18 @@ func TestTablesRefused(t *testing.T) {
 		"    for a, b, c, d in [n]:\n        return a\n    return n\n":                "three names at most",
 		"    for k, k in {1: 2}:\n        return k\n    return n\n":                   "already in scope",
 		"    m: Map[int, int] = {1, 2}\n    return len(m)\n":                          "expected Map[int, int], found Set[int]",
-		"    m = map.Map[int, int].new()\n    return len(m)\n":                        "write Map; saru fmt",
 		"    mut m = {1: 2}\n    for k, v in m:\n        m.put(k, v)\n    return n\n": "was changed",
 	} {
-		r := check(t, map[string]string{"spec.sa": "fn f(n: int) -> int:\n    ensure true\n", "a.sa": "use std::map\nconst one = 1\nimpl f(n: int) -> int:\n" + code})
+		r := check(t, map[string]string{"spec.sa": "fn f(n: int) -> int:\n    ensure true\n", "a.sa": "const one = 1\nimpl f(n: int) -> int:\n" + code})
 		if r.OK || !strings.Contains(fmt.Sprint(r.Diagnostics), want) {
 			t.Errorf("%s\ngives %v, not %q", code, r.Diagnostics, want)
 		}
 	}
 	for spec, want := range map[string]string{
-		"type Set(a: int)\n":        "Set belongs to the language",
-		"type A = Map | B\n":        "Map belongs to the language",
-		"use std::container::set\n": "the module std::container::set is std::set now",
+		"type Set(a: int)\n": "Set belongs to the language",
+		"type A = Map | B\n": "Map belongs to the language",
+		"use std::set\n":     "there is no std::set",
+		"use std::map\n":     "there is no std::map",
 		"law l(m: Map[int, int]):\n    ensure m.first(1) == 1\n": "has no method first in promises",
 	} {
 		r := check(t, map[string]string{"spec.sa": spec})

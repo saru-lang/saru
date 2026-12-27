@@ -15,7 +15,6 @@ const windows = `
 use std::image
 use std::image::color
 use std::internal::objc
-use std::strconv
 use std::time
 use std::window
 
@@ -47,9 +46,9 @@ fn point(window: int, kind: int, x: f64, y: f64):
 fn say(mut out: bytes, what: bytes, a: int, b: int):
     out.append(what)
     out.push(' ')
-    out.append(strconv.intText(a))
+    out.append(a.decimal())
     out.push(' ')
-    out.append(strconv.intText(b))
+    out.append(b.decimal())
     out.push(';')
 
 fn whole(x: f64) -> int:

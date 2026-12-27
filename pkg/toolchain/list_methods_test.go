@@ -1,6 +1,9 @@
 package toolchain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Methods of a list read alike in promises and code, for bytes as for any other list, and
 // what code gives is what the promises say. Code for any T gives the same for u8.
@@ -178,4 +181,38 @@ impl run(n: int) -> bytes:
 		{"empty", "fn f(s: string) -> string:\n    return string.empty()\n"},
 		{"cannot prove", "lemma f(b: bytes):\n    ensure string.isText(b)\n    pass\n"},
 	})
+}
+
+// What int.parse means does not change because some type has a method of that name, so what
+// is made of it can stand in promises.
+func TestHomesBesideMethodsOfTheirNames(t *testing.T) {
+	t.Parallel()
+	const spec = `type Reader(at: int):
+    fn parse(mut self, s: bytes):
+        ensure self.at == 1
+
+fn f(s: bytes) -> bool:
+    ensure result == (int.parse(s) is Ok)
+`
+	const code = `impl Reader:
+    impl parse(mut self, s: bytes):
+        self.at = 1
+
+impl f(s: bytes) -> bool:
+    return isNumber(s)
+
+fn isNumber(s: bytes) -> bool:
+    ensure result == isSame(s)
+    return int.parse(s) is Ok
+
+fn isSame(s: bytes) -> bool:
+    return int.parse(s) is Ok
+`
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
+		t.Error(r.Diagnostics)
+	}
+	wrong := strings.Replace(code, "    return int.parse(s) is Ok\n\nfn isSame", "    return int.parse(s) is Err\n\nfn isSame", 1)
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": wrong}); r.OK {
+		t.Error("what gives the opposite was proved")
+	}
 }

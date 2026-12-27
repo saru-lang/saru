@@ -130,14 +130,13 @@ func TestAnswersOfAServer(t *testing.T) {
 const walker = `use std::errors
 use std::net::http
 use std::net::header
-use std::strconv
 use std::time
 
 fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
     ensure true
     match r:
         case Ok(reply):
-            strconv.appendInt(mut out, reply.status)
+            int.appendTo(mut out, reply.status)
             out.push(' ')
             match header.get(reply.headers, "x-own"):
                 case Some(value):
@@ -146,7 +145,7 @@ fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
                 case None:
                     pass
             if len(reply.body) > 1000:
-                strconv.appendInt(mut out, len(reply.body))
+                int.appendTo(mut out, len(reply.body))
             else:
                 out.append(reply.body)
         case Err(why):

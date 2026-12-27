@@ -14,17 +14,16 @@ import (
 
 const curves = `use std::math
 use std::math::complex
-use std::strconv
 
 fn number(s: bytes) -> f64:
-    match strconv.parseFloat(s):
+    match f64.parse(s):
         case Ok(x):
             return x
         case Err(_):
             return 0.0
 
 fn put(mut out: bytes, x: f64):
-    out.append(strconv.formatFloat(x))
+    out.append(x.text())
     out.push(' ')
 
 impl f(s: bytes) -> bytes:
@@ -33,7 +32,7 @@ impl f(s: bytes) -> bytes:
     for i in range(len(lines)):
         w = lines[i].words()
         if len(w) >= 3:
-            n = strconv.parseInt(w[0], 10)
+            n = int.parse(w[0], 10)
             x = number(w[1])
             y = number(w[2])
             if n is Ok and -100 <= n.value <= 100:

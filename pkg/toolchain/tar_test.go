@@ -15,7 +15,6 @@ import (
 const tarReads = `use std::archive::tar
 use std::errors
 use std::io
-use std::strconv
 use std::time
 
 impl f(s: bytes) -> bytes:
@@ -40,7 +39,7 @@ impl f(s: bytes) -> bytes:
                         numbers = [one.header.permissions, one.header.modified.toUnix(time.millisecond), one.header.user, one.header.group, one.size]
                         for i in range(5):
                             out.push(' ')
-                            strconv.appendInt(mut out, numbers[i])
+                            int.appendTo(mut out, numbers[i])
                         out.push(' ')
                         out.append(one.header.userName)
                         out.push('\n')

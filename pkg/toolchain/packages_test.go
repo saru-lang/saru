@@ -227,9 +227,8 @@ fn value() -> int:
 		"spec.sa": `use far
 use mid
 use new
-use std::strconv
 law values():
-    ensure far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and strconv.intText(7) == "7"
+    ensure far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and (7).decimal() == "7"
 `,
 		"a.sa": `proof values():
     pass

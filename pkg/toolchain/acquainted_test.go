@@ -30,7 +30,6 @@ import (
 const welcoming = `use std::crypto::tls
 use std::crypto::x509
 use std::net
-use std::strconv
 use std::syscall
 impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     mut ids: List[tls.Identity] = []
@@ -49,7 +48,7 @@ impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     match l:
         case Ok(open):
             mut out: bytes = []
-            strconv.appendInt(mut out, open.address().port)
+            int.appendTo(mut out, open.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
             mut n = 0

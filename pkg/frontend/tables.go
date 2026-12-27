@@ -7,7 +7,7 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Map and Set are types that the library declares, in std::map and std::set. To
+// Map and Set are types that the library declares, in std/builtin/map and std/builtin/set. To
 // promises, a Map is the list of its entries and a Set the list of its values, so
 // the kernel and the verifier know nothing of them. What the language adds is here:
 //
@@ -20,17 +20,14 @@ import (
 const (
 	mapType = "Map"
 	setType = "Set"
-	mapPath = "std/map"
-	setPath = "std/set"
+	mapPath = "std/builtin/map"
+	setPath = "std/builtin/set"
 	// tableUse stands, with the name of a type behind it, for its module.
 	tableUse = "{"
 )
 
 // tables has the modules that declare the two types.
 var tables = map[string]string{mapType: mapPath, setType: setPath}
-
-// moved has the modules that had another name in versions before 0.4.0.
-var moved = map[string]string{"std/container/set": setPath}
 
 // tableOf gives the name of the type that a full name begins with, if it is one of
 // the two.
@@ -163,7 +160,7 @@ func (c *checker) writtenTable(e *core.Expr, want *core.Type, machine bool) *cor
 		return c.ghost(items, &core.Type{Kind: core.List, Elem: elem})
 	}
 	out := node(core.Call, e.Pos, items)
-	of := c.fn(c.methodOf(c.types[e.Name+stored], "of"), args)
+	of := c.fn(c.methodOf(c.types[e.Name+stored], "from"), args)
 	of.Asks = "the values of this Set are all different"
 	if e.Name == mapType {
 		of.Asks = "the keys of this Map are all different"
@@ -301,7 +298,7 @@ func (c *checker) hasMeans(e *core.Expr) *core.Expr {
 var tableMeans = map[string]bool{"get": true, "has": true, "put": true, "remove": true}
 
 // meansOfTable gives the call that a method of a Map is in promises: the function of
-// std::map with its name, which takes the Map and gives what it is then.
+// its home with its name, which takes the Map and gives what it is then.
 func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
 	args := c.entriesOf(c.stands(t))
 	if args == nil {
@@ -426,7 +423,7 @@ func (c *checker) oldTable(m *module, name string) {
 }
 
 // mayDeclare says whether a module may give a name to a type of its own. The names of
-// the two are for std::map and std::set, and for whoever only looks at the form.
+// the two are for their own modules, and for whoever only looks at the form.
 func (m *module) mayDeclare(name string) bool {
 	return m.form || tables[name] == "" || m.is(tables[name])
 }

@@ -31,7 +31,6 @@ import (
 const sockets = `
 use std::errors
 use std::net
-use std::strconv
 use std::syscall
 use std::time
 fn say(text: bytes):
@@ -39,7 +38,7 @@ fn say(text: bytes):
 fn sayPort(l: net.Listener):
     a = l.address()
     mut out: bytes = []
-    strconv.appendInt(mut out, a.port)
+    int.appendTo(mut out, a.port)
     out.push('\n')
     say(out)
 # The number that the next file gets.
@@ -149,12 +148,12 @@ fn kinds(path: bytes) -> int:
             port = l.address().port
             t = spawn serveOne(l)
             mut to: bytes = "127.0.0.1:"
-            strconv.appendInt(mut to, port)
+            int.appendTo(mut to, port)
             n += both(to, 5)
             n += t.wait()
             u = spawn serveOne(l)
             mut six: bytes = "[::1]:"
-            strconv.appendInt(mut six, port)
+            int.appendTo(mut six, port)
             n += both(six, 5)
             n += u.wait()
         case Err(_):
@@ -307,7 +306,7 @@ fn asks(address: bytes, i: int, rounds: int) -> int:
             mut sum = 0
             for r in range(rounds):
                 mut data: bytes = []
-                strconv.appendInt(mut data, i * 1000 + r)
+                int.appendTo(mut data, i * 1000 + r)
                 _ = c.write(data)
                 match c.receive():
                     case Some(got):

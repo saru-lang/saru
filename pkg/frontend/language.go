@@ -7,7 +7,7 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// What makes an operator work for a type of a program, and min and max, belong to the
+// What makes an operator or f"{x}" work for a type of a program, and min and max, belong to the
 // language, so they are written without a use line. The module that has them is used by
 // each one that writes such a name.
 //
@@ -23,7 +23,7 @@ const (
 
 // operatorNames has what programs can write of it.
 var operatorNames = map[string]bool{
-	"Ordered": true, "Plus": true, "Minus": true, "Times": true, "Divide": true, "FloorDivide": true, "Remainder": true, "Negative": true,
+	"Ordered": true, "Plus": true, "Minus": true, "Times": true, "Divide": true, "FloorDivide": true, "Remainder": true, "Negative": true, "Written": true,
 	"min": true, "max": true,
 }
 

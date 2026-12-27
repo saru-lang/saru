@@ -491,7 +491,7 @@ func (w *deriver) table(f form, s *shape, n string) {
 		w.put(b, 1, "return %s", strings.Join(holds, " and "))
 	}
 	if w.a.held != "" {
-		says(spec, "held", maps+".unique(xs')", fmt.Sprintf("all(%s for x' in xs')", w.holds(*in, s.elem, "x'.value")))
+		says(spec, "held", maps+".isUnique(xs')", fmt.Sprintf("all(%s for x' in xs')", w.holds(*in, s.elem, "x'.value")))
 	}
 	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
 		fits := w.fits(inSpec, *in, s.elem, "x'.value")

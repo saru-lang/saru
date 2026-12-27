@@ -14,7 +14,7 @@ import (
 // is for the types whose values can stand in a text, and textOf is their method.
 const (
 	formatUse   = "\""
-	formatPath  = "std/strconv"
+	formatPath  = "std/builtin/int"
 	writtenType = "Written"
 	textOf      = "text"
 )
@@ -47,6 +47,9 @@ func formatted(pos core.Pos, src string, i int) int {
 // format reads the parts of a text with values.
 func (p *parser) format(t token) *core.Expr {
 	p.src.uses[formatUse] = token{text: formatPath, pos: t.pos}
+	if !p.src.is(operatorsPath) {
+		p.src.uses[operatorsUse] = token{text: operatorsPath, pos: t.pos}
+	}
 	e, s := node(core.Format, t.pos), t.text
 	for from := 0; from < len(s); {
 		at := from
@@ -134,7 +137,7 @@ func (p *parser) valueIn(pos core.Pos, src string) *core.Expr {
 	return e
 }
 
-// writes gives a call of a function of std::strconv.
+// writes gives a call of a function of the home of int.
 func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
 	of := node(core.Var, pos)
 	of.Name = formatUse
@@ -170,14 +173,14 @@ func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, numbe
 		x.Name = textOf
 		return x, false
 	case t.Kind == core.Float:
-		core.Fail(e.Pos, "type", "an f64 can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}")
+		core.Fail(e.Pos, "type", "an f64 can be written in several ways; choose one, as in {x.formatFixed(2)}")
 	}
-	core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements strconv.Written, and this is %s", t)
+	core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements Written, and this is %s", t)
 	return nil, false
 }
 
 func (c *checker) isWritten(t *core.Type) (ok bool) {
-	want := c.interfaces[c.mods[formatPath].full(writtenType)]
+	want := c.interfaces[c.mods[operatorsPath].full(writtenType)]
 	if of := c.opaque[t.Name]; of != nil {
 		return of == want
 	}
@@ -204,7 +207,7 @@ func (c *checker) joined(e *core.Expr, whole bool) *core.Expr {
 			a.Name = "bytes"
 		}
 		if number {
-			a = writes("intText", a.Pos, a)
+			a = writes("decimal", a.Pos, a)
 		}
 		if i == 0 {
 			out = a
@@ -246,7 +249,7 @@ func (c *checker) written(e *core.Expr, want *core.Type) *core.Expr {
 			add = node(core.Method, a.Pos, name(core.Var), a)
 			add.Name = "appendInt"
 		} else if number {
-			add = writes("appendInt", a.Pos, name(core.Borrow), a)
+			add = writes("appendTo", a.Pos, name(core.Borrow), a)
 		} else {
 			add = node(core.Method, a.Pos, name(core.Var), a)
 			add.Name = "append"

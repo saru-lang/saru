@@ -33,7 +33,10 @@ const bytesWord = "bytes"
 // programs use and needs much, as coroutines, costs nobody else anything.
 var homes = map[string][]string{
 	listWord:  {"std/builtin/list", "std/builtin/list/parallel"},
-	bytesWord: {"std/builtin/bytes", "std/builtin/bytes/utf8"},
+	bytesWord: {"std/builtin/bytes", "std/builtin/bytes/utf8", "std/builtin/bytes/quote"},
+	"int":     {formatPath},
+	"f64":     {"std/builtin/f64"},
+	"bool":    {"std/builtin/bool"},
 	// The module that declares the two has what goes with every program. These have the
 	// tables of Unicode.
 	stringType: {"std/builtin/string/letters"},
@@ -56,6 +59,11 @@ func HomeAt(path string) string {
 func TypeAt(path string) string {
 	if path == stringPath {
 		return stringType
+	}
+	for word, at := range tables {
+		if path == at {
+			return word
+		}
 	}
 	return HomeAt(path)
 }
@@ -83,7 +91,7 @@ func (c *checker) atHomeOf(word, name string) (*module, *offer) {
 // homeWith finds the module of a home that declares a name of any kind.
 func (c *checker) homeWith(word, name string) *module {
 	for _, m := range c.home(word) {
-		if _, ok := m.open[name]; ok {
+		if _, ok := m.open[name]; ok || m.cases[name] != "" {
 			return m
 		}
 	}
@@ -119,25 +127,33 @@ func (m *module) needsHomes(lib Library) {
 				continue
 			}
 			for line := range strings.Lines(lib(path)[path+"/"+specFile]) {
-				if pos, ok := m.asked[declaredIn(line)]; ok {
-					m.uses[homeUse+path] = token{text: path, pos: pos}
-					break
+				for _, name := range declaredIn(line) {
+					if pos, ok := m.asked[name]; ok {
+						m.uses[homeUse+path] = token{text: path, pos: pos}
+					}
 				}
 			}
 		}
 	}
 }
 
-// declaredIn gives the name that a line of spec.sa declares, or "".
-func declaredIn(line string) string {
+// declaredIn gives the names that a line of spec.sa declares, with the cases of a type.
+func declaredIn(line string) []string {
 	words := strings.Fields(line)
 	for len(words) > 1 && (words[0] == "pub" || words[0] == opaque) {
 		words = words[1:]
 	}
 	if len(words) < 2 || line[0] == ' ' || !slices.Contains([]string{"fn", "law", "type", "const"}, words[0]) {
-		return ""
+		return nil
 	}
-	return words[1][:strings.IndexAny(words[1]+"(", "[(:=")]
+	out := []string{words[1][:strings.IndexAny(words[1]+"(", "[(:=")]}
+	if _, cases, ok := strings.Cut(line, "="); ok && words[0] == "type" {
+		for c := range strings.SplitSeq(cases, "|") {
+			c, _, _ = strings.Cut(strings.TrimSpace(c), "(")
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // offer is a function or a law of a home.
@@ -182,10 +198,10 @@ func (o *offer) method(word string) bool {
 		return false
 	} else if word == bytesWord {
 		return isBytes(t) || t.Name == bytesWord
-	} else if textTypes[word] {
-		return t.Name == word
-	} else {
+	} else if word == listWord {
 		return t.IsSeq()
+	} else {
+		return slices.Contains(homesOf(t), word) || t.Name == word
 	}
 }
 
@@ -197,6 +213,12 @@ func homesOf(t *core.Type) []string {
 		return []string{bytesWord, listWord}
 	case t.IsSeq():
 		return []string{listWord}
+	case t.IsInt():
+		return []string{"int"}
+	case t.Kind == core.Float:
+		return []string{"f64"}
+	case t.Kind == core.Bool:
+		return []string{"bool"}
 	case isString(t):
 		return []string{stringType}
 	case isChar(t):

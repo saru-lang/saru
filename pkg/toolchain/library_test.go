@@ -136,8 +136,7 @@ func TestCharactersAreThoseOfGo(t *testing.T) {
 // are text or not, and every character of a text stays as it is.
 func TestQuotedBytesAreReadByGo(t *testing.T) {
 	t.Parallel()
-	const code = `use std::strconv
-
+	const code = `
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut at = 0
@@ -145,9 +144,9 @@ impl f(s: bytes) -> bytes:
         invariant 0 <= at
         decreases len(s) - at
         part = s[at:at + 16]
-        line = strconv.quote(part)
+        line = part.quote()
         out.append(line)
-        out.append("\n" if strconv.unquote(line) == Some(part.clone()) else " is read as something else\n")
+        out.append("\n" if line.bytes.unquote() == Some(part.clone()) else " is read as something else\n")
         at += 16
     return out
 `
@@ -185,8 +184,7 @@ impl f(s: bytes) -> bytes:
 
 // Each line of the input gives the number of places and a text, and each line
 // of the output what Go writes for it with three functions.
-const floatTexts = `use std::strconv
-
+const floatTexts = `
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut start = 0
@@ -200,14 +198,14 @@ impl f(s: bytes) -> bytes:
             end += 1
         if end - start > 2:
             places = (s[start] % 16) * 16 + s[start + 1] % 16
-            match strconv.parseFloat(s[start + 2:end]):
+            match f64.parse(s[start + 2:end]):
                 case Ok(x):
-                    strconv.appendFloat(mut out, x)
+                    f64.appendTo(mut out, x)
                     out.push(' ')
-                    fixed = strconv.formatFixed(x, places)
+                    fixed = x.formatFixed(places)
                     out.append(fixed)
                     out.push(' ')
-                    exponent = strconv.formatExponent(x, places)
+                    exponent = x.formatExponent(places)
                     out.append(exponent)
                 case Err(_):
                     out.push('!')
@@ -303,10 +301,9 @@ func TestMathIsThatOfGo(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder
 	code.WriteString(`use std::math
-use std::strconv
 
 fn number(s: bytes) -> f64:
-    match strconv.parseFloat(s):
+    match f64.parse(s):
         case Ok(x):
             return x
         case Err(_):
@@ -426,10 +423,9 @@ const sums = `use std::hash::adler32
 use std::hash::crc32
 use std::hash::crc64
 use std::hash::fnv
-use std::strconv
 
 fn put(mut out: bytes, n: int):
-    strconv.appendInt(mut out, n)
+    int.appendTo(mut out, n)
     out.push(' ')
 
 impl f(s: bytes) -> bytes:
@@ -635,11 +631,10 @@ var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5"
 // clocks of a zone and lengths of time.
 func TestTimesAreThoseOfGo(t *testing.T) {
 	t.Parallel()
-	code := `use std::strconv
-use std::time
+	code := `use std::time
 
 fn put(mut out: bytes, n: int):
-    strconv.appendInt(mut out, n)
+    int.appendTo(mut out, n)
     out.push(' ')
 
 impl f(s: bytes) -> bytes:

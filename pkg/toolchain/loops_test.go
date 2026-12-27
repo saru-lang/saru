@@ -26,7 +26,7 @@ var loops = []struct {
     while i < len(s) and s[i] != '"' and s[i] != '\\' and s[i] >= 32:
         decreases len(s) - i
         i += 1
-    strconv.appendInt(mut out, i)`, func(s []byte) string {
+    int.appendTo(mut out, i)`, func(s []byte) string {
 		i := 0
 		for i < len(s) && s[i] != '"' && s[i] != '\\' && s[i] >= 32 {
 			i++
@@ -40,7 +40,7 @@ var loops = []struct {
         decreases len(s) - i
         i += 1
         n += 3
-    strconv.appendInt(mut out, i + n)`, func(s []byte) string {
+    int.appendTo(mut out, i + n)`, func(s []byte) string {
 		i := 0
 		for i < len(s) && (s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z') {
 			i++
@@ -53,14 +53,14 @@ var loops = []struct {
         if s[i] == ',':
             at = i
             break
-    strconv.appendInt(mut out, at + 1)`, func(s []byte) string { return fmt.Sprint(bytes.IndexByte(s, ',') + 1) }},
+    int.appendTo(mut out, at + 1)`, func(s []byte) string { return fmt.Sprint(bytes.IndexByte(s, ',') + 1) }},
 	{"run", "scan", `
     if len(s) > 0:
         mut k = 1
         while k < len(s) and k < 255 and s[k] == s[0]:
             decreases len(s) - k
             k += 1
-        strconv.appendInt(mut out, k)`, func(s []byte) string {
+        int.appendTo(mut out, k)`, func(s []byte) string {
 		k := 1
 		for k < len(s) && k < 255 && s[k] == s[0] {
 			k++
@@ -76,7 +76,7 @@ var loops = []struct {
     while i < n and s[i] != ',' and s[n + i] == s[i]:
         decreases len(s) - i
         i += 1
-    strconv.appendInt(mut out, i)`, func(s []byte) string {
+    int.appendTo(mut out, i)`, func(s []byte) string {
 		i, n := 0, len(s)/2
 		for i < n && s[i] != ',' && s[n+i] == s[i] {
 			i++
@@ -132,7 +132,7 @@ var loops = []struct {
     mut sum = 0
     for i in range(len(ns)):
         sum += ns[i] * (i + 1)
-    strconv.appendInt(mut out, sum)`, func(s []byte) string { return fmt.Sprint(1234567 * len(s) * (len(s) + 1) / 2) }},
+    int.appendTo(mut out, sum)`, func(s []byte) string { return fmt.Sprint(1234567 * len(s) * (len(s) + 1) / 2) }},
 	{"sums", "fold", `
     mut a = 5
     mut b = 9
@@ -140,9 +140,9 @@ var loops = []struct {
         x = s[i]
         a += x
         b += a
-    strconv.appendInt(mut out, a)
+    int.appendTo(mut out, a)
     out.push(' ')
-    strconv.appendInt(mut out, b)`, func(s []byte) string {
+    int.appendTo(mut out, b)`, func(s []byte) string {
 		a, b := 5, 9
 		for _, x := range s {
 			a += int(x)
@@ -155,14 +155,14 @@ var loops = []struct {
     mut n = 0
     for i in range(len(s)):
         if s[i] == ',':
-            strconv.appendInt(mut out, i - from)
+            int.appendTo(mut out, i - from)
             out.push(' ')
             from = i + 1
             n += 1
         else:
             if s[i] == 'c':
                 n += i
-    strconv.appendInt(mut out, n + from)`, func(s []byte) string {
+    int.appendTo(mut out, n + from)`, func(s []byte) string {
 		var out strings.Builder
 		from, n := 0, 0
 		for i, c := range s {
@@ -187,7 +187,7 @@ var loops = []struct {
             out.push(s[i - 1])
             sum += (i - last) * i
             last = i
-    strconv.appendInt(mut out, sum + last)`, func(s []byte) string {
+    int.appendTo(mut out, sum + last)`, func(s []byte) string {
 		var out []byte
 		last, sum := 0, 0
 		for i := 1; i < len(s); i++ {
@@ -212,11 +212,11 @@ var loops = []struct {
             mut n = 0
             for k in range(i, end):
                 n = n * 10 + (s[k] - '0')
-            strconv.appendInt(mut out, n)
+            int.appendTo(mut out, n)
             out.push(' ')
         i = end
         left = end
-    strconv.appendInt(mut out, left)`, func(s []byte) string {
+    int.appendTo(mut out, left)`, func(s []byte) string {
 		var out strings.Builder
 		i, left := 0, len(s)
 		for i < len(s) && i < 100 {
@@ -238,7 +238,7 @@ var loops = []struct {
     for i in range(len(s)):
         if s[i] == ',' or s[i] > 200:
             n += 1
-    strconv.appendInt(mut out, n)`, func(s []byte) string {
+    int.appendTo(mut out, n)`, func(s []byte) string {
 		n := 0
 		for _, x := range s {
 			if x == ',' || x > 200 {
@@ -256,7 +256,7 @@ var loops = []struct {
     mut h = 0
     for i in range(len(xs)):
         h = (h * 31 + xs[i] + 0x10000000000000) % 1000003
-    strconv.appendInt(mut out, h)`, func(s []byte) string {
+    int.appendTo(mut out, h)`, func(s []byte) string {
 		h := 0
 		for i, x := range s {
 			h = (h*31 + (int(x)-100)*0x1234567*(i-7) - (i << 33) + 5 + (1 << 52)) % 1000003
@@ -273,7 +273,7 @@ var loops = []struct {
     mut h: u64 = 0
     for i in range(len(xs)):
         h = (h * 31 + f64.bits(xs[i])) % 0x10000000000000000
-    strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
+    int.appendTo(mut out, h >> 1)`, func(s []byte) string {
 		var h uint64
 		for i, c := range s {
 			x := float64(c)
@@ -294,7 +294,7 @@ var loops = []struct {
     mut h = 0
     for i in range(len(xs)):
         h = (h * 31 + xs[i]) % 1000003
-    strconv.appendInt(mut out, h)`, func(s []byte) string {
+    int.appendTo(mut out, h)`, func(s []byte) string {
 		h := 0
 		for i, c := range s {
 			x := int(c)%5 + i%2<<40
@@ -317,7 +317,7 @@ var loops = []struct {
                 if d % 2 == 0:
                     xs[j] = (xs[j] + d * i) % 1000003
     for i in range(6):
-        strconv.appendInt(mut out, xs[i])`, func(s []byte) string {
+        int.appendTo(mut out, xs[i])`, func(s []byte) string {
 		xs := []int{1, 2, 3, 4, 5, 6}
 		for _, c := range s {
 			for i := range 5 {
@@ -350,7 +350,7 @@ var loops = []struct {
     mut h: u64 = 0
     for i in range(len(xs)):
         h = (h * 31 + f64.bits(xs[i])) % 0x10000000000000000
-    strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
+    int.appendTo(mut out, h >> 1)`, func(s []byte) string {
 		var h uint64
 		for i := range 8 {
 			for j := range 32 {
@@ -368,7 +368,7 @@ var loops = []struct {
 func TestWideLoops(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
-	impl, spec := "use std::strconv\n", ""
+	impl, spec := "", ""
 	for _, l := range loops {
 		impl += "impl " + l.name + "(s: bytes) -> bytes:\n    mut out: bytes = []" + l.code + "\n    return out\n"
 		spec += "fn " + l.name + "(s: bytes) -> bytes:\n    return s\n"

@@ -16,11 +16,7 @@ type Renamed struct {
 	Release  string // the first one with the new name
 	Module   string // as in a use line, with std::
 	Old, New string
-	Why      string // what is doubtful about the new name
 }
-
-// planned is the part with the names that are still to change.
-const planned = "planned"
 
 // Is says what kind of thing the name is for whoever has to change it: "module",
 // "function", also for one of a type, "method" if a function has become one, "member" for a method or a field of a
@@ -40,24 +36,10 @@ func (r Renamed) Is() string {
 }
 
 // Renames gives all names that have changed, in the order of renamed.txt.
-var Renames = sync.OnceValue(func() []Renamed {
-	return slices.DeleteFunc(slices.Clone(lines()), func(r Renamed) bool { return r.Release == planned })
-})
-
-// Planned gives the names of the modules that are still to go into std/builtin. One that
-// stays as it is has the same name twice.
-func Planned() []Renamed {
-	return slices.DeleteFunc(slices.Clone(lines()), func(r Renamed) bool { return r.Release != planned })
-}
-
-var lines = sync.OnceValue(func() (out []Renamed) {
+var Renames = sync.OnceValue(func() (out []Renamed) {
 	release := ""
 	for line := range strings.Lines(renamed) {
 		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		if why, ok := strings.CutPrefix(strings.TrimSpace(line), "? "); ok {
-			out[len(out)-1].Why = why
 			continue
 		}
 		words := strings.Fields(line)

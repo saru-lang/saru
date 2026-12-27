@@ -5,63 +5,61 @@ import (
 	"testing"
 )
 
-const tableLaws = `use std::set
-use std::map
-
+const tableLaws = `
 law same(m: Map[int, int], k: int, v: int):
-    require map.unique(m)
-    ensure map.get(map.put(m, k, v), k, 0) == v
+    require Map.isUnique(m)
+    ensure m.put(k, v).get(k, 0) == v
 
 law other(m: Map[int, int], k: int, v: int, j: int):
-    require map.unique(m) and j != k
-    ensure map.get(map.put(m, k, v), j, 0) == map.get(m, j, 0)
+    require Map.isUnique(m) and j != k
+    ensure m.put(k, v).get(j, 0) == m.get(j, 0)
 
 law hasSame(m: Map[int, int], k: int, v: int):
-    ensure map.has(map.put(m, k, v), k)
+    ensure m.put(k, v).has(k)
 
 law hasOther(m: Map[int, int], k: int, v: int, j: int):
     require j != k
-    ensure map.has(map.put(m, k, v), j) == map.has(m, j)
+    ensure m.put(k, v).has(j) == m.has(j)
 
 law gone(m: Map[int, int], k: int):
-    require map.unique(m)
-    ensure not map.has(map.remove(m, k), k)
+    require Map.isUnique(m)
+    ensure not m.remove(k).has(k)
 
 law goneOther(m: Map[int, int], k: int, j: int):
     require j != k
-    ensure map.has(map.remove(m, k), j) == map.has(m, j)
+    ensure m.remove(k).has(j) == m.has(j)
 
 law goneMissing(m: Map[int, int], k: int):
-    require map.unique(m)
-    ensure map.get(map.remove(m, k), k, 7) == 7
+    require Map.isUnique(m)
+    ensure m.remove(k).get(k, 7) == 7
 
 law kept(m: Map[int, int], k: int, j: int):
-    require map.unique(m)
+    require Map.isUnique(m)
     require j != k
-    ensure map.get(map.remove(m, k), j, 0) == map.get(m, j, 0)
+    ensure m.remove(k).get(j, 0) == m.get(j, 0)
 
 law added(s: Set[int], x: int):
-    ensure x in set.withValue(s, x)
+    ensure x in Set.withValue(s, x)
 
 law addedOther(s: Set[int], x: int, y: int):
     require x != y
-    ensure (y in set.withValue(s, x)) == (y in s)
+    ensure (y in Set.withValue(s, x)) == (y in s)
 
 law removed(s: Set[int], x: int):
-    require set.isUnique(s)
-    ensure not (x in set.without(s, x, len(s)))
+    require Set.isUnique(s)
+    ensure not (x in Set.without(s, x, len(s)))
 
 law removedOther(s: Set[int], x: int, y: int):
     require x != y
-    ensure (y in set.without(s, x, len(s))) == (y in s)
+    ensure (y in Set.without(s, x, len(s))) == (y in s)
 
 law stillUnique(m: Map[int, int], k: int, v: int):
-    require map.unique(m)
-    ensure map.unique(map.put(m, k, v))
+    require Map.isUnique(m)
+    ensure Map.isUnique(m.put(k, v))
 
 law stillUniqueRemoved(m: Map[int, int], k: int):
-    require map.unique(m)
-    ensure map.unique(map.remove(m, k))
+    require Map.isUnique(m)
+    ensure Map.isUnique(m.remove(k))
 `
 
 const tableProofs = `proof same(m: Map[int, int], k: int, v: int):
@@ -115,8 +113,8 @@ func TestTablesAreKnown(t *testing.T) {
 		t.Fatal(r.Diagnostics)
 	}
 	for law, need := range map[string]string{
-		"other": " and j != k", "hasOther": "    require j != k\n", "gone": "    require map.unique(m)\n",
-		"kept": "    require map.unique(m)\n", "removed": "    require set.isUnique(s)\n",
+		"other": " and j != k", "hasOther": "    require j != k\n", "gone": "    require Map.isUnique(m)\n",
+		"kept": "    require Map.isUnique(m)\n", "removed": "    require Set.isUnique(s)\n",
 	} {
 		t.Run(law, func(t *testing.T) {
 			t.Parallel()
@@ -137,17 +135,16 @@ func TestTablesAreKnown(t *testing.T) {
 // type with an invariant, which is known only of what the code has at hand.
 func TestLoopsWithTables(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::map
-
+	const spec = `
 type Point(x: int, name: string)
 type Even(n: int):
     invariant self.n % 2 == 0
 
 # Where a value of xs is, for each that is not skipped.
-fn places(xs: List[KEY], skipped: List[KEY]) -> List[map.Entry[KEY, int]]:
-    ensure all(x in skipped or map.has(result, x) for x in xs)
-    ensure all(not map.has(result, x) for x in skipped)
-    ensure all(x in skipped or 0 <= map.get(result, x, -1) < len(xs) for x in xs)
+fn places(xs: List[KEY], skipped: List[KEY]) -> List[Map.Entry[KEY, int]]:
+    ensure all(x in skipped or result.has(x) for x in xs)
+    ensure all(not result.has(x) for x in skipped)
+    ensure all(x in skipped or 0 <= result.get(x, -1) < len(xs) for x in xs)
 
 # How often id is in xs[:n].
 fn count(xs: List[KEY], id: KEY, n: int) -> int:
@@ -174,26 +171,24 @@ fn others(xs: List[KEY], skipped: List[KEY]) -> Set[KEY]:
 fn allKnown(m: Map[KEY, int], s: Set[KEY], xs: List[KEY]) -> bool:
     ensure result == all(x in m and x in s for x in xs)
 `
-	const code = `use std::set
-use std::map
-
+	const code = `
 impl places(xs: List[KEY], skipped: List[KEY]) -> Map[KEY, int]:
     mut at = Map[KEY, int].new()
     for i, x in xs:
-        invariant all(map.has(at, y) for y in xs[:i])
-        invariant all(0 <= map.get(at, y, -1) < i for y in xs[:i])
+        invariant all(at.has(y) for y in xs[:i])
+        invariant all(0 <= at.get(y, -1) < i for y in xs[:i])
         at.put(x, i)
     for i, x in skipped:
-        invariant all(y in skipped[:i] or map.has(at, y) for y in xs)
-        invariant all(not map.has(at, y) for y in skipped[:i])
-        invariant all(y in skipped[:i] or 0 <= map.get(at, y, -1) < len(xs) for y in xs)
+        invariant all(y in skipped[:i] or at.has(y) for y in xs)
+        invariant all(not at.has(y) for y in skipped[:i])
+        invariant all(y in skipped[:i] or 0 <= at.get(y, -1) < len(xs) for y in xs)
         _ = at.remove(x)
     return at
 
 impl countOf(xs: List[KEY], id: KEY) -> int:
     mut seen = Map[KEY, int].new()
     for i, x in xs:
-        invariant map.get(seen, id, 0) == count(xs, id, i)
+        invariant seen.get(id, 0) == count(xs, id, i)
         invariant all(0 <= e.value <= i for e in seen)
         seen.put(x, seen.get(x, 0) + 1)
     return seen.get(id, 0)

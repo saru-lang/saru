@@ -86,7 +86,7 @@ law keeps(x: ` + of + `):
 
 func TestMapsThatJSONCannotHold(t *testing.T) {
 	t.Parallel()
-	const use = "use std::encoding::json\nuse std::map\n\n"
+	const use = "use std::encoding::json\n\n"
 	const advice = "use string, or for bytes that are no text what base64.encode gives of them"
 	record := func(of string) string { return use + "type A(x: " + of + ") implements json.Coded\n" }
 	reads := func(of string) string {
@@ -99,7 +99,7 @@ func TestMapsThatJSONCannotHold(t *testing.T) {
 		{"its field x is bytes, and Value can hold only text; " + advice, record("Option[Map[string, List[bytes]]]")},
 		{"its field x has an Option in an Option", record("Map[string, Option[Option[int]]]")},
 		{"its field x is a Set, which does not implement json.Coded", record("Map[string, Set[int]]")},
-		{"its field x is a map.Entry, which does not implement json.Coded", record("List[map.Entry[string, int]]")},
+		{"its field x is a Map.Entry, which does not implement json.Coded", record("List[Map.Entry[string, int]]")},
 		{"A: it contains itself and a Map", record("Map[string, A]")},
 		{"A: it contains itself and a Map", use + "type A(below: List[A], x: Map[string, int]) implements json.Coded\n"},
 		{"int does not implement StringKey", reads("Map[int, int]")},
@@ -111,12 +111,12 @@ func TestMapsThatJSONCannotHold(t *testing.T) {
 		{"u16 does not implement Coded", reads("Map[string, u16]")},
 		{"Map[string, Set[int]] does not implement Coded", reads("Map[string, Set[int]]")},
 		// Promises see the list of its entries as the Map, so code must not have such a list there.
-		{"map.Entry[string, int] does not implement Coded", reads("List[map.Entry[string, int]]")},
-		{"map.Entry[string, int] does not implement Coded", use + `fn whole[T: json.Coded](x: T) -> string:
+		{"Map.Entry[string, int] does not implement Coded", reads("List[Map.Entry[string, int]]")},
+		{"Map.Entry[string, int] does not implement Coded", use + `fn whole[T: json.Coded](x: T) -> string:
     require x.hasJson()
     return json.encode(x)
 
-fn g(xs: List[map.Entry[string, int]]) -> string:
+fn g(xs: List[Map.Entry[string, int]]) -> string:
     require xs.hasJson()
     mut x = whole(xs)
     return x
