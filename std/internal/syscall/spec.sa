@@ -11,6 +11,65 @@ pub extern const x86
 
 pub const most = 1073741824
 pub const noLibrary = -78
+pub const notThere = -2
+
+# Gives how a program that was started has ended: its code, or 256 and the number
+# of the signal that ended it. If it still runs, this waits, or gives running.
+pub const running = 1000
+pub const disturbed = -4  # a signal came before anything else
+
+pub const later = -35  # a call that would have had to wait
+
+# Waits until a call for one of the files would not wait, for input where whats
+# has 0 and for room to write where it has 1, and gives which one that is. A file
+# below 0 is never ready. If none is after so many nanoseconds, or a little
+# earlier, the result is late. Below 0 there is no limit.
+pub const late = -60
+
+# Signals that come to this program. One part of it at a time has them, and gets
+# the two ends of a pipe from hear, which gives taken if another part has them.
+# deaf ends that.
+pub const taken = -4095
+
+# What the system knows of a file. If it cannot tell, error is below 0. mode is as
+# above, and changed says how many seconds after the start of 1970 its last change
+# was, and nanos how many nanoseconds after that. No two files have the same device and number. user and group are the
+# numbers of those whom it belongs to.
+pub type About(
+    error: int,
+    mode: int,
+    length: int,
+    changed: int,
+    nanos: int,
+    device: int,
+    number: int,
+    user: int,
+    group: int
+):
+    invariant 0 <= self.user < 4294967296 and 0 <= self.group < 4294967296
+    invariant -4096 < self.error <= 0 and 0 <= self.mode < 65536 and 0 <= self.length
+    invariant 0 <= self.nanos < 1000000000
+
+# These are for a name in an open directory, and none of them follows a link. A
+# name ends with a zero as a path does.
+
+pub type Access = ToRead | ToWrite | ToReadAndWrite
+
+pub type Flags(
+    access: Access,
+    creates: bool,
+    onlyNew: bool,
+    empties: bool,
+    appends: bool,
+    follows: bool,
+    waits: bool,
+    onlyDirectory: bool
+)
+
+# What cannot be promised yet: which bits a system has for the flags, and what it does with
+# them. asked are the flags that it was given with the path, and flags those that it was given
+# last.
+pub type Handle(file: int, asked: Flags, mode: int, flags: Flags)
 
 # Ends the program. Nothing comes after it, so there everything holds.
 fn exit(code: int):
@@ -35,13 +94,17 @@ fn openTo(path: bytes, how: int, mode: int) -> int:
 # it to buf. The result is how much that was, and 0 at the end.
 fn read(file: int, mut buf: bytes, count: int) -> int:
     require 0 <= count
-    ensure -4096 < result <= most and result <= count and (result < 0 or len(buf) == len(old(buf)) + result)
+    ensure -4096 < result <= most
+        and result <= count
+        and (result < 0 or len(buf) == len(old(buf)) + result)
     ensure buf[:len(old(buf))] == old(buf) and (result >= 0 or buf == old(buf))
 
 # Reads like read, but from a place in the file.
 fn readAt(file: int, mut buf: bytes, count: int, start: int) -> int:
     require 0 <= count and 0 <= start
-    ensure -4096 < result <= most and result <= count and (result < 0 or len(buf) == len(old(buf)) + result)
+    ensure -4096 < result <= most
+        and result <= count
+        and (result < 0 or len(buf) == len(old(buf)) + result)
     ensure buf[:len(old(buf))] == old(buf) and (result >= 0 or buf == old(buf))
 
 # Writes some of data at a place in the file. The result is how much.
@@ -103,15 +166,6 @@ fn length(file: int) -> int:
 fn mode(file: int) -> int:
     ensure -4096 < result < 65536
 
-# What the system knows of a file. If it cannot tell, error is below 0. mode is as
-# above, and changed says how many seconds after the start of 1970 its last change
-# was, and nanos how many nanoseconds after that. No two files have the same device and number. user and group are the
-# numbers of those whom it belongs to.
-pub type About(error: int, mode: int, length: int, changed: int, nanos: int, device: int, number: int, user: int, group: int):
-    invariant 0 <= self.user < 4294967296 and 0 <= self.group < 4294967296
-    invariant -4096 < self.error <= 0 and 0 <= self.mode < 65536 and 0 <= self.length
-    invariant 0 <= self.nanos < 1000000000
-
 # If follows, a symbolic link stands for what it leads to, and else for itself.
 fn about(path: bytes, follows: bool) -> About:
     require 0 < len(path) and path[len(path) - 1] == 0
@@ -120,20 +174,23 @@ fn about(path: bytes, follows: bool) -> About:
 fn aboutOpen(file: int) -> About:
     ensure true
 
-# These are for a name in an open directory, and none of them follows a link. A
-# name ends with a zero as a path does.
+fn openAt(directory: int, path: bytes, flags: Flags, mode: int) -> Handle:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= mode < 4096
+    ensure -4096 < result.file < most and result == Handle(result.file, flags, mode, flags)
 
-# Opens what has the name, in the ways of openTo, or a directory when how is 5.
-fn openIn(directory: int, name: bytes, how: int, mode: int) -> int:
-    require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= how <= 5
-    ensure -4096 < result < most
+fn mayWait(mut handle: Handle):
+    ensure handle == old(handle).with(flags = old(handle).flags.with(waits = true))
+
+fn here() -> int:
+    return -100 if linux else -2
 
 fn aboutIn(directory: int, name: bytes) -> About:
     require 0 < len(name) and name[len(name) - 1] == 0
     ensure true
 
-fn makeIn(directory: int, name: bytes) -> int:
-    require 0 < len(name) and name[len(name) - 1] == 0
+# Makes a directory with these permissions, as far as the user lets programs give them.
+fn makeIn(directory: int, name: bytes, mode: int) -> int:
+    require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= mode < 4096
     ensure -4096 < result <= 0
 
 # Removes a file, or an empty directory.
@@ -167,8 +224,8 @@ fn remove(path: bytes) -> int:
     require 0 < len(path) and path[len(path) - 1] == 0
     ensure -4096 < result <= 0
 
-fn makeDirectory(path: bytes) -> int:
-    require 0 < len(path) and path[len(path) - 1] == 0
+fn makeDirectory(path: bytes, mode: int) -> int:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 <= mode < 4096
     ensure -4096 < result <= 0
 
 fn removeDirectory(path: bytes) -> int:
@@ -219,7 +276,8 @@ fn hostName(mut out: bytes) -> int:
 # first.
 fn pipe(mut ends: List[int]) -> int:
     ensure -4096 < result <= 0 and len(ends) == len(old(ends)) + (2 if result == 0 else 0)
-    ensure result < 0 or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
+    ensure result < 0
+        or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
 
 # Adds entries of a directory to buf, as the system writes them: bytes 16 and
 # 17 give the size of an entry. The result is how much was added, and 0 at the
@@ -245,13 +303,19 @@ fn accept(listener: int) -> int:
 # When datagrams is 1, it sends datagrams and else a stream. A read waits up to
 # so many seconds.
 fn connect(address: bytes, port: int, datagrams: int, seconds: int) -> int:
-    require (len(address) == 4 or len(address) == 16) and 0 <= port < 65536 and 0 <= datagrams <= 1 and 0 < seconds < 65536
+    require (len(address) == 4 or len(address) == 16)
+        and 0 <= port < 65536
+        and 0 <= datagrams <= 1
+        and 0 < seconds < 65536
     ensure -4096 < result < most
 
 # The same, but calls for the connection never wait, and neither does this one.
 # What came of it is told by outcome, once there is room to write.
 fn beginConnect(address: bytes, port: int, datagrams: int, seconds: int) -> int:
-    require (len(address) == 4 or len(address) == 16) and 0 <= port < 65536 and 0 <= datagrams <= 1 and 0 < seconds < 65536
+    require (len(address) == 4 or len(address) == 16)
+        and 0 <= port < 65536
+        and 0 <= datagrams <= 1
+        and 0 < seconds < 65536
     ensure -4096 < result < most
 
 # Where a socket is, as the system writes it: an address of 4 bytes or 16 with a
@@ -292,7 +356,9 @@ fn next(listener: int) -> int:
 
 fn receive(socket: int, mut buf: bytes, count: int) -> int:
     require 0 <= count
-    ensure -4096 < result <= most and result <= count and (result < 0 or len(buf) == len(old(buf)) + result)
+    ensure -4096 < result <= most
+        and result <= count
+        and (result < 0 or len(buf) == len(old(buf)) + result)
     ensure buf[:len(old(buf))] == old(buf) and (result >= 0 or buf == old(buf))
 
 fn send(socket: int, data: bytes) -> int:
@@ -416,8 +482,6 @@ fn groupsOf(name: bytes, group: int, mut out: List[int]) -> int:
     require 0 < len(name) and name[len(name) - 1] == 0 and 0 <= group < 4294967296
     ensure -4096 < result <= 0
 
-pub const notThere = -2
-
 # The nanoseconds since the start of 1970, or 0 if a clock is far beyond the year 2200.
 fn now() -> int:
     ensure 0 <= result
@@ -437,13 +501,11 @@ fn random() -> int:
 # and with variables such as "HOME=/root". It gets the three files as its files
 # 0, 1 and 2 and no others, and starts in a directory, or in that of this program
 # if there is none. The result is the number of the program.
-fn start(path: bytes, args: List[bytes], variables: List[bytes], directory: bytes, files: List[int]) -> int:
+fn start(
+    path: bytes, args: List[bytes], variables: List[bytes], directory: bytes, files: List[int]
+) -> int:
     require 0 < len(path) and path[len(path) - 1] == 0 and len(files) == 3
     ensure -4096 < result < most
-
-# Gives how a program that was started has ended: its code, or 256 and the number
-# of the signal that ended it. If it still runs, this waits, or gives running.
-pub const running = 1000
 
 fn endedProgram(program: int, waits: bool) -> int:
     ensure -4096 < result <= running
@@ -476,28 +538,14 @@ fn isProgram(path: bytes) -> bool:
 fn hurry(file: int):
     ensure true
 
-pub const disturbed = -4  # a signal came before anything else
-
-pub const later = -35  # a call that would have had to wait
-
-# Waits until a call for one of the files would not wait, for input where whats
-# has 0 and for room to write where it has 1, and gives which one that is. A file
-# below 0 is never ready. If none is after so many nanoseconds, or a little
-# earlier, the result is late. Below 0 there is no limit.
-pub const late = -60
-
 fn readyAmong(files: List[int], whats: List[int], time: int) -> int:
     require len(files) == len(whats) <= 1000
     ensure -4096 < result < len(files) or result == 0
 
-# Signals that come to this program. One part of it at a time has them, and gets
-# the two ends of a pipe from hear, which gives taken if another part has them.
-# deaf ends that.
-pub const taken = -4095
-
 fn hear(mut ends: List[int]) -> int:
     ensure -4096 < result <= 0 and (result < 0 or len(ends) == len(old(ends)) + 2)
-    ensure result < 0 or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
+    ensure result < 0
+        or 0 <= ends[len(old(ends))] < 2147483648 and 0 <= ends[len(old(ends)) + 1] < 2147483648
 
 fn deaf(input: int, output: int):
     require 0 <= input < 2147483648 and 0 <= output < 2147483648

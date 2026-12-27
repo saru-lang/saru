@@ -78,7 +78,9 @@ impl File:
             effects += [effects.Filed(step)]
         return done
 
-    pub impl lock(self, start: int, count: int, how: Lock, limit: time.Duration) -> Result[Void, errors.Problem]:
+    pub impl lock(
+        self, start: int, count: int, how: Lock, limit: time.Duration
+    ) -> Result[Void, errors.Problem]:
         done = self.locked(start, count, how, limit)
         proof:
             effects += did(disk.Marked(""), "", problemOf(done))
@@ -94,7 +96,13 @@ impl File:
         pass
 
     proof gaveMore(
-        self, was: File, now: File, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes
+        self,
+        was: File,
+        now: File,
+        a: List[effects.Effect],
+        x: bytes,
+        b: List[effects.Effect],
+        y: bytes
     ):
         effects.readJoined(self.id, a, b)
 
@@ -105,7 +113,13 @@ impl File:
         pass
 
     proof tookMore(
-        self, was: File, now: File, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes
+        self,
+        was: File,
+        now: File,
+        a: List[effects.Effect],
+        x: bytes,
+        b: List[effects.Effect],
+        y: bytes
     ):
         effects.writtenJoined(self.id, a, b)
 
@@ -115,7 +129,9 @@ impl File:
     proof holdsMore(self, start: int, x: bytes, y: bytes):
         pass
 
-    fn locked(self, start: int, count: int, how: Lock, limit: time.Duration) -> Result[Void, errors.Problem]:
+    fn locked(
+        self, start: int, count: int, how: Lock, limit: time.Duration
+    ) -> Result[Void, errors.Problem]:
         require 0 <= start and 0 < count and start + count <= 0x7fffffffffffffff
         ensure result is Ok or result.why.isPossible()
         kind = 0 if how is Shared else 1
@@ -185,41 +201,86 @@ fn stoppedBy(n: int) -> errors.Problem:
             return why
 
 pub impl open(path: bytes) -> Result[File, errors.Problem]:
-    id = opening(path, 0)
+    handle = opening(path, disk.Reading)
     proof:
-        effects += did(
-            disk.Opened(path, disk.Reading, id.value if id is Ok else 0), path, problemOf(id)
-        )
-    return Ok(File(try id))
+        effects += openedStep(path, handle)
+    return Ok(File((try handle).file))
 
-# Opens a file as syscall.openTo does, for those who say themselves what this means.
-fn opening(path: bytes, how: int) -> Result[int, errors.Problem]:
-    require 0 <= how <= 4
+fn opening(path: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]:
+    require 0 <= permissionsOf(how) < 4096
+    ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
     ensure result is Ok or result.why.isPossible()
-    return errors.toResult(syscall.openTo(try named(path), how, anyone if how > 0 else 0))
+    return handled(
+        syscall.openAt(syscall.here(), try named(path), flagsOf(how), permissionsOf(how))
+    )
+
+fn permissionsOf(how: disk.How) -> int:
+    match how:
+        case Fresh(permissions): return permissions
+        case _: return anyone
+
+fn wayOf(handle: syscall.Handle) -> disk.How:
+    asked = handle.asked
+    if asked.onlyDirectory:
+        return disk.Unfollowed
+    if asked.onlyNew:
+        return disk.Fresh(handle.mode)
+    if handle.flags.appends:
+        return disk.AtEnd
+    if asked.empties:
+        return disk.Anew
+    if asked.creates:
+        return disk.Editing
+    return disk.Reading if asked.waits else disk.Ready
+
+fn handled(handle: syscall.Handle) -> Result[syscall.Handle, errors.Problem]:
+    require -4096 < handle.file
+    ensure result is Ok and 0 <= handle.file and result.value == handle
+        or result is Err and result.why.isPossible()
+    _ = try errors.toResult(handle.file)
+    return Ok(handle)
+
+fn flagsOf(how: disk.How) -> syscall.Flags:
+    access = match how:
+        case Reading | Ready | Unfollowed: syscall.ToRead
+        case Anew | AtEnd: syscall.ToWrite
+        case Fresh(_) | Editing: syscall.ToReadAndWrite
+    return syscall.Flags(
+        access,
+        access is not ToRead,
+        how is Fresh,
+        how is Anew,
+        how is AtEnd,
+        how is not Ready and how is not Unfollowed,
+        how is not Ready,
+        how is Unfollowed
+    )
+
+fn openedStep(path: bytes, handle: Result[syscall.Handle, errors.Problem]) -> List[effects.Effect]:
+    if handle is Err:
+        return [effects.Filed(disk.Refused(path, handle.why))]
+    return [effects.Filed(disk.Opened(path, wayOf(handle.value), handle.value.file))]
 
 pub impl create(path: bytes) -> Result[File, errors.Problem]:
-    id = opening(path, 1)
+    handle = opening(path, disk.Anew)
     proof:
-        effects += did(disk.Opened(path, disk.Anew, id.value if id is Ok else 0), path, problemOf(id))
-    return Ok(File(try id))
+        effects += openedStep(path, handle)
+    return Ok(File((try handle).file))
 
 pub impl openToAppend(path: bytes) -> Result[File, errors.Problem]:
-    id = opening(path, 2)
+    handle = opening(path, disk.AtEnd)
     proof:
-        effects += did(disk.Opened(path, disk.AtEnd, id.value if id is Ok else 0), path, problemOf(id))
-    return Ok(File(try id))
+        effects += openedStep(path, handle)
+    return Ok(File((try handle).file))
 
 pub impl createNew(path: bytes) -> Result[File, errors.Problem]:
-    id = opening(path, 3)
+    handle = opening(path, disk.Fresh(anyone))
     proof:
-        effects += did(disk.Opened(path, disk.Fresh, id.value if id is Ok else 0), path, problemOf(id))
-    return Ok(File(try id))
+        effects += openedStep(path, handle)
+    return Ok(File((try handle).file))
 
 pub impl openToEdit(path: bytes) -> Result[File, errors.Problem]:
-    id = opening(path, 4)
+    handle = opening(path, disk.Editing)
     proof:
-        effects += did(
-            disk.Opened(path, disk.Editing, id.value if id is Ok else 0), path, problemOf(id)
-        )
-    return Ok(File(try id))
+        effects += openedStep(path, handle)
+    return Ok(File((try handle).file))

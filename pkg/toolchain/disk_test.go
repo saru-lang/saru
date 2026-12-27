@@ -67,7 +67,7 @@ func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 	const write, dir, sync = `disk.Opened(%q, disk.Anew, 3), disk.Put(3, "x")`, `disk.Opened(%q, disk.Reading, 4)`, `disk.Synced(%d)`
 	file := func(name string) string { return fmt.Sprintf(write, name) + ", " + fmt.Sprintf(sync, 3) }
 	synced := func(name string) string { return fmt.Sprintf(dir, name) + ", " + fmt.Sprintf(sync, 4) }
-	made := `disk.MadeDirectory("d"), `
+	made := `disk.MadeDirectory("d", 0o777), `
 	for _, c := range []struct {
 		name, path, steps string
 		kept              bool
@@ -78,7 +78,7 @@ func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 		{"another directory is", "a", file("a") + ", " + synced("d"), false},
 		{"all is synced below a new directory", "d/a", made + file("d/a") + ", " + synced("d") + ", " + synced("."), true},
 		{"the new directory has no name yet", "d/a", made + file("d/a") + ", " + synced("d"), false},
-		{"the one above the new directory has none", "d/e/a", made + `disk.MadeDirectory("d/e"), ` + file("d/e/a") + ", " + synced("d/e") + ", " + synced("d"), false},
+		{"the one above the new directory has none", "d/e/a", made + `disk.MadeDirectory("d/e", 0o777), ` + file("d/e/a") + ", " + synced("d/e") + ", " + synced("d"), false},
 		{"a new directory elsewhere", "a", file("a") + ", " + synced(".") + ", " + strings.TrimSuffix(made, ", "), true},
 		{"the sync of the directory failed", "a", file("a") + ", " + fmt.Sprintf(dir, ".") + ", disk.Broke(4), disk.Synced(4)", false},
 		{"the sync of the file failed", "a", fmt.Sprintf(write, "a") + ", disk.Broke(3), disk.Synced(3), " + synced("."), false},
@@ -163,6 +163,9 @@ func (w *world) opens(number int) {
 			old.Close()
 		}
 		w.open[number], w.how[number] = f, how
+		if how == "Fresh" {
+			how = "Fresh(0o600)"
+		}
 		w.did("Opened(%q, disk.%s, %d)", name, how, number)
 	}
 }
@@ -250,7 +253,7 @@ func (w *world) step() {
 		}
 	case 9:
 		if os.Mkdir(filepath.Join(w.dir, "d"), 0o700) == nil {
-			w.did(`MadeDirectory("d")`)
+			w.did(`MadeDirectory("d", 0o700)`)
 		}
 	}
 }

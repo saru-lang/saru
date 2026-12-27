@@ -129,7 +129,7 @@ func TestOnlyTheLibraryHasEffects(t *testing.T) {
 func TestStdTellsOfWhatItDoes(t *testing.T) {
 	t.Parallel()
 	connections := []string{"connect", "beginConnect", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve", "joinGroup"}
-	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter", "openIn", "aboutIn", "makeIn", "removeIn", "renameIn", "giveTo"}
+	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter", "openAt", "aboutIn", "makeIn", "mayWait", "removeIn", "renameIn", "giveTo"}
 	// std/builtin/effects/spec.sa says that effects leave these out: what is given to the log,
 	// other programs and signals, the rules of time zones, what the network reads of
 	// the system, such as the keys that it trusts, and what a program shows at its end.
