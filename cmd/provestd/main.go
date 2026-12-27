@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/toolchain"
 	"github.com/saru-lang/saru/std"
 )
@@ -54,6 +55,11 @@ func main() {
 	}
 	close(todo)
 	wg.Wait()
+	// The modules were checked in one process, and share what was read of them.
+	if err := frontend.KeptAsRead(); err != nil {
+		fmt.Printf("FAIL: %v, so nothing here is proved\n", err)
+		failed = true
+	}
 	if failed {
 		os.Exit(1)
 	}
