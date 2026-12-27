@@ -25,7 +25,27 @@ const listWord = "List"
 // that may have type parameters.
 func (p *parser) lends() bool {
 	t := p.peek().text
-	return textTypes[t] && !p.src.declaresText() || !p.src.mayDeclare(t) || t == listWord || t == optionType || p.ahead(1).text == "."
+	return textTypes[t] && !p.src.declaresText() || !p.src.mayDeclare(t) || t == listWord || t == optionType || p.ahead(1).text == "." ||
+		p.src.form && tables[t] != "" && p.saysImplements()
+}
+
+// saysImplements says that "implements" stands behind the type parameters of an impl.
+// Who only looks at the form of a file does not know which module it is of.
+func (p *parser) saysImplements() bool {
+	depth := 0
+	for _, t := range p.toks[p.at:] {
+		switch {
+		case t.kind == 's' && t.text == "[":
+			depth++
+		case t.kind == 's' && t.text == "]":
+			depth--
+		case depth == 0 && t.text == "implements":
+			return true
+		case depth == 0 && (t.kind == 's' || t.newline):
+			return false
+		}
+	}
+	return false
 }
 
 func (p *parser) lend(at token) {
@@ -79,6 +99,9 @@ func (c *checker) extend(mods []*module) {
 				core.Fail(d.Pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(d.params))
 			}
 			e.also = append(e.also, d)
+			if s := c.types[name+stored]; s != nil {
+				s.also = e.also
+			}
 		}
 	}
 }
@@ -103,10 +126,14 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 	switch {
 	case t.Kind == core.Named:
 		if m := c.made[t.Name]; m.of != nil {
-			name, args = m.of.name, m.args
+			if name, args = m.of.name, m.args; tableOf(name) == mapType {
+				name = mapType
+			}
 		}
 	case t.IsSeq():
-		if name = methodsOf(t, t.Kind != core.List); name == "" {
+		if of := c.entriesOf(t); of != nil && t.Kind == core.List {
+			name, args = mapType, of
+		} else if name = methodsOf(t, t.Kind != core.List); name == "" {
 			name, args = listWord, []*core.Type{t.Elem}
 		}
 	default:
@@ -115,8 +142,7 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 		}
 	}
 	e := c.types[name]
-	// A type that stands for another one is that one in promises.
-	if e == nil || !core.Same(c.stands(t), t.Logic()) {
+	if e == nil || !c.known(t) {
 		return nil, nil
 	}
 	for _, d := range slices.Concat([]*typeDecl{e.machine}, e.also) {
@@ -134,14 +160,63 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 	return nil, nil
 }
 
+// known says that promises find the methods of a type that has none in a declaration.
+// A type that stands for another one is that one there, with its methods. Only the
+// list of its entries still tells a Map.
+func (c *checker) known(t *core.Type) bool { return core.Same(c.stands(t), c.withMaps(t.Logic())) }
+
+// withMaps gives a type with what promises have for each Map in it. A type that is
+// stored in another way only because it holds one is the declared type.
+func (c *checker) withMaps(t *core.Type) *core.Type {
+	if t.IsSeq() {
+		return &core.Type{Kind: t.Kind, Elem: c.withMaps(t.Elem)}
+	}
+	m := c.made[t.Name]
+	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 && !m.of.twins() {
+		return t
+	}
+	args := make([]*core.Type, len(m.args))
+	for i, a := range m.args {
+		args[i] = c.withMaps(a.Logic())
+	}
+	switch {
+	case tableOf(m.of.name) == mapType:
+		return c.mapOf(c.here, args)
+	case m.of.twins():
+		return c.instance(c.here, m.of.machine.twin, args, false)
+	}
+	return c.instance(c.here, m.of, args, false)
+}
+
+// meantBy gives the type arguments of a promise, with the Map of each that has to
+// implement an interface as the promise finds its methods.
+func (c *checker) meantBy(params []typeParam, args []*core.Type) []*core.Type {
+	out := args
+	for i, p := range params {
+		if p.bound == nil || i >= len(args) {
+			continue
+		}
+		if t := c.withMaps(args[i]); !core.Same(t, args[i]) {
+			if &out[0] == &args[0] {
+				out = slices.Clone(args)
+			}
+			out[i] = t
+		}
+	}
+	return out
+}
+
 // ownerOf gives the name that a method of a type without a declaration goes by, and
 // the type arguments.
 func (c *checker) ownerOf(t *core.Type, method string, machine bool) (string, []*core.Type) {
 	if n := methodsOf(t, machine); n != "" || !t.IsSeq() {
 		return n, nil
 	}
-	// A type that stands for another one is that one in promises.
-	if full := listWord + "." + method; c.fns[full] == nil && c.defs[full] == nil || !core.Same(c.stands(t), t.Logic()) {
+	has := func(of string) bool { return c.fns[of+"."+method] != nil || c.defs[of+"."+method] != nil }
+	if args := c.entriesOf(t); args != nil && t.Kind == core.List && has(mapType) {
+		return mapType, args
+	}
+	if !has(listWord) || !c.known(t) {
 		return "", nil
 	}
 	return listWord, []*core.Type{t.Elem}

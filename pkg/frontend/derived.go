@@ -14,10 +14,10 @@ import (
 //
 //	parts'     the parts of a record or of a case, as the format has them
 //	at'        reads one of them
-//	to', of'   write and read a list or an Option
-//	from'      reads a list from some element on
-//	held', sure'  say of a list or an Option what keepsJson and hasJson of json.Coded do
-//	back', next'  prove that a list or an Option comes back
+//	to', of'   write and read a list, a Map or an Option
+//	from'      reads a list or a Map from some element on
+//	held', sure'  say of a list, a Map or an Option what keepsJson and hasJson of json.Coded do
+//	back', next'  prove that a list, a Map or an Option comes back
 //	sound'     has the invariants of the type
 
 // enc names the module that says why a value does not fit. What only writes does
@@ -65,6 +65,27 @@ func inQuotes(s string) string {
 func (w *deriver) itemsOf(f form) *form { return f.inner("ofList", 0, "asList", w.a) }
 func (w *deriver) partsOf(f form) *form { return f.inner("ofRecord", 1, "part", w.a) }
 
+// memberOf gives the type that a form has for a name and its value in what stands for
+// a Map. It is a record of the two, called name and value.
+func (w *deriver) memberOf(f form) *form { return f.inner("ofMembers", 0, "asMembers", w.a) }
+
+// membersOf gives the form of the values there.
+func (w *deriver) membersOf(f form) *form {
+	m := w.memberOf(f)
+	if m == nil {
+		return nil
+	}
+	d, _ := m.mod.typeNamed(m.name)
+	if len(d.params) == 0 && d.Struct && len(d.Machine) == 1 && len(d.Machine[0].Fields) == 2 {
+		if a, b := d.Machine[0].Fields[0], d.Machine[0].Fields[1]; a.Name == "name" && b.Name == "value" && a.Type.Name == stringType {
+			if of, ok := m.of(b.Type); ok {
+				return &of
+			}
+		}
+	}
+	return nil
+}
+
 // names gives the type that a form has for the names of fields.
 func (f form) names() string {
 	if g := f.method("ofRecord"); g != nil && len(g.Params) > 0 {
@@ -85,7 +106,7 @@ func (w *deriver) writes(part int, f form, s *shape, x string) string {
 		fallthrough
 	case wholeShape, truthShape, floatShape, timeShape, lengthShape:
 		return w.form(f) + ".of" + f.kind(s) + "(" + x + ")"
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		return w.to(part, s) + w.helper(f, s) + "(" + x + ")"
 	}
 	return x + "." + w.asks(f, s).write + "()"
@@ -146,7 +167,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 		} else if look != name {
 			w.put(b, depth, "%s = %s.clone()", name, look)
 		}
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		nested("of" + w.helper(f, s) + w.args + "(" + v + ")")
 	default:
 		nested(w.typed(s, part) + "." + w.asks(f, s).read + "(" + v + ")")
@@ -177,7 +198,7 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 		return w.also(f, s, x, w.nameOf(s.mod, "isTime")+"("+x+")")
 	case lengthShape:
 		return w.also(f, s, x, w.nameOf(s.mod, "isDuration")+"("+x+")")
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		return "held" + w.helper(f, s) + "(" + x + ")"
 	}
 	return x + "." + w.asks(f, s).held + "()"
@@ -207,7 +228,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		return w.also(f, s, x, "")
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		return "sure" + w.helper(f, s) + "(" + x + ")"
 	}
 	return x + "." + w.asks(f, s).sure + "()"
@@ -221,7 +242,7 @@ func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x s
 		if s.kind == stringShape && !f.hasStrings(s) {
 			w.put(b, depth, "assert string.of(%s.bytes) == Some(%s)", x, x)
 		}
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
 	default:
 		w.put(b, depth, "%s.%s()", x, w.asks(f, s).back)
@@ -253,12 +274,29 @@ func (w *deriver) helper(f form, s *shape) string {
 	}
 	n := fmt.Sprintf("%s'%d", w.mark, len(w.helpers))
 	w.helpers[key] = n
-	if s.kind == listShape {
+	switch s.kind {
+	case listShape:
 		w.list(f, s, n)
-	} else {
+	case tableShape:
+		w.table(f, s, n)
+	default:
 		w.maybe(f, s, n)
 	}
 	return n
+}
+
+// holdsMap says that a value of a shape may have a Map in it.
+func (w *deriver) holdsMap(s *shape) bool {
+	switch s.kind {
+	case listShape, maybeShape:
+		return w.holdsMap(s.elem)
+	case tableShape:
+		return true
+	case namedShape:
+		d, _ := s.mod.typeNamed(s.name)
+		return slices.ContainsFunc(s.args, w.holdsMap) || d != nil && s.mod.holdsMap(d)
+	}
+	return false
 }
 
 func (w *deriver) list(f form, s *shape, n string) {
@@ -279,9 +317,15 @@ func (w *deriver) list(f form, s *shape, n string) {
 		spec.WriteString(b.String())
 		b.Reset()
 		w.writer(&b, inCode, s, n, "xs'", F, 2)
+		all := "xs'"
+		if w.holdsMap(s.elem) { // promises have each element in another way than code
+			all = "all'"
+			w.put(&b, 1, "proof:")
+			w.put(&b, 2, "%s: %s = xs'", all, T[inSpec])
+		}
 		w.put(&b, 1, "mut out': List[%s] = []", P)
 		w.put(&b, 1, "for i' in range(len(xs')):")
-		w.put(&b, 2, "invariant out' == "+each, "xs'[:i']")
+		w.put(&b, 2, "invariant out' == "+each, all+"[:i']")
 		w.put(&b, 2, "out'.push(%s)", w.writes(inCode, *in, s.elem, "xs'[i']"))
 		w.put(&b, 1, "return %s.ofList(out')", F)
 		code.WriteString(b.String())
@@ -349,13 +393,107 @@ func (w *deriver) list(f form, s *shape, n string) {
 	}
 }
 
+// table writes the functions for a Map. A name that is there twice is refused, as that
+// of a field is.
+func (w *deriver) table(f form, s *shape, n string) {
+	w.needs(f, s, "a Map", "ofMembers", "asMembers")
+	in := w.membersOf(f)
+	if in == nil {
+		w.refuse("%s has a Map, and ofMembers of %s does not take a list of records with a name, which is a string, and a value", s.where, f.name)
+	}
+	w.simple(*in, s.elem)
+	spec, code := &w.others[inSpec], &w.others[inCode]
+	F, M, enc, maps := w.form(f), w.form(*w.memberOf(f)), w.enc(), w.module(w.c.mods[mapPath])
+	T := [2]string{w.typed(s, inSpec), w.typed(s, inCode)}
+	members := "[" + M + "(x'.key, " + w.writes(inSpec, *in, s.elem, "x'.value") + ") for x' in %s]"
+	if w.a.write != "" {
+		w.writer(spec, inSpec, s, n, "xs'", F, 2)
+		w.put(spec, 1, "return %s.ofMembers(%s)", F, fmt.Sprintf(members, "xs'"))
+		w.writer(code, inCode, s, n, "xs'", F, 2)
+		w.put(code, 1, "mut out': List[%s] = []", M)
+		w.put(code, 1, "for i', k', y' in xs':")
+		w.put(code, 2, "invariant out' == "+members, "xs'[:i']")
+		w.put(code, 2, "out'.push(%s(k'.clone(), %s))", M, w.writes(inCode, *in, s.elem, "y'"))
+		w.put(code, 1, "return %s.ofMembers(out')", F)
+	}
+	if w.a.read != "" {
+		for part, b := range []*strings.Builder{spec, code} {
+			w.put(b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], n, w.params, F, T[part], enc)
+			w.put(b, 1, "decreases size(v'), 2")
+			w.put(b, 1, "items' = try v'.asMembers() else %s", w.fail("", w.unlike("a record")))
+		}
+		step, twice := enc+".Field(n')", w.fail(enc+".Field(n')", enc+".Twice")
+		w.put(spec, 1, "return from%s%s(items', 0, [])", n, w.args)
+		w.put(spec, 0, "fn from%s%s(items': List[%s], i': int, done': %s) -> Result[%s, %s.Mismatch]:", n, w.params, M, T[inSpec], T[inSpec], enc)
+		w.put(spec, 1, "decreases size(items'), len(items') - i'")
+		w.put(spec, 1, "if i' < 0 or i' >= len(items'):")
+		w.put(spec, 2, "return Ok(done')")
+		w.put(spec, 1, "n' = items'[i'].name")
+		w.put(spec, 1, "if n' in done':")
+		w.put(spec, 2, "return %s", twice)
+		w.reads(spec, inSpec, 1, *in, s.elem, "items'[i'].value", "x'", step)
+		w.put(spec, 1, "return from%s%s(items', i' + 1, done' + [%s.Entry(n', x')])", n, w.args, maps)
+
+		step, twice = enc+".Field(items'[i'].name.clone())", w.fail(enc+".Field(items'[i'].name.clone())", enc+".Twice")
+		w.put(code, 1, "mut out': %s = Map.new()", T[inCode])
+		w.put(code, 1, "for i' in range(len(items')):")
+		w.put(code, 2, "invariant from%s%s(items', i', out') == from%s%s(items', 0, [])", n, w.args, n, w.args)
+		w.put(code, 2, "if items'[i'].name in out':")
+		w.put(code, 3, "return %s", twice)
+		w.reads(code, inCode, 2, *in, s.elem, "items'[i'].value", "x'", step)
+		w.put(code, 2, "out'.add(items'[i'].name.clone(), x')")
+		w.put(code, 1, "return Ok(out')")
+	}
+	says := func(b *strings.Builder, name string, holds ...string) {
+		w.put(b, 0, "fn %s%s%s(xs': %s) -> bool:", name, n, w.params, T[inSpec])
+		w.put(b, 1, "decreases size(xs'), 2")
+		w.put(b, 1, "return %s", strings.Join(holds, " and "))
+	}
+	if w.a.held != "" {
+		says(spec, "held", maps+".unique(xs')", fmt.Sprintf("all(%s for x' in xs')", w.holds(*in, s.elem, "x'.value")))
+	}
+	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
+		fits := w.fits(*in, s.elem, "x'.value")
+		says(spec, "sure", fmt.Sprintf("all(%s for x' in xs')", fits))
+		w.put(code, 0, "impl sure%s%s(xs': %s) -> bool:", n, w.params, T[inCode])
+		w.put(code, 1, "decreases size(xs'), 2")
+		w.put(code, 1, "for i', _, y' in xs':")
+		w.put(code, 2, "invariant all(%s for x' in xs'[:i'])", fits)
+		w.put(code, 2, "if not %s:", w.fits(*in, s.elem, "y'"))
+		w.put(code, 3, "return false")
+		w.put(code, 1, "return true")
+	}
+	if w.a.back != "" {
+		var b strings.Builder // the steps may write helpers in between
+		items := fmt.Sprintf(members, "xs'")
+		w.put(&b, 0, "lemma back%s%s(xs': %s):", n, w.params, T[inSpec])
+		w.put(&b, 1, "require held%s(xs')", n)
+		w.put(&b, 1, "ensure of%s%s(to%s(xs')) == Ok(xs')", n, w.args, n)
+		w.put(&b, 1, "decreases size(xs'), len(xs') + 2")
+		w.put(&b, 1, "assert xs'[:0] == []")
+		w.put(&b, 1, "next%s(xs', 0)", n)
+		w.put(&b, 1, "assert %s.ofMembers(%s).asMembers() == Some(%s)", F, items, items)
+		w.put(&b, 0, "lemma next%s%s(xs': %s, i': int):", n, w.params, T[inSpec])
+		w.put(&b, 1, "require held%s(xs') and 0 <= i' <= len(xs')", n)
+		w.put(&b, 1, "ensure from%s%s(%s, i', xs'[:i']) == Ok(xs')", n, w.args, items)
+		w.put(&b, 1, "decreases size(xs'), len(xs') - i'")
+		w.put(&b, 1, "if i' < len(xs'):")
+		w.comesBack(&b, 2, *in, s.elem, "xs'[i'].value")
+		w.put(&b, 2, "next%s(xs', i' + 1)", n)
+		w.put(&b, 2, "assert not xs'[:i'].has(xs'[i'].key)")
+		w.put(&b, 2, "assert %s.Entry(xs'[i'].key, xs'[i'].value) == xs'[i']", maps)
+		w.put(&b, 2, "assert xs'[:i' + 1] == xs'[:i'] + [xs'[i']]")
+		code.WriteString(b.String())
+	}
+}
+
 // simple refuses what a form cannot hold at a place.
 func (w *deriver) simple(f form, s *shape) {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		k := kinds[s.kind]
 		w.needs(f, s, k.what, "of"+f.kind(s), "as"+f.kind(s))
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		w.helper(f, s)
 	default:
 		w.asks(f, s)
@@ -477,7 +615,7 @@ func (w *deriver) law(f form, s *shape, x string) string {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		return fmt.Sprintf("%s.as%s() == Some(%s)", to, f.kind(s), f.plainOf(s, x))
-	case listShape, maybeShape:
+	case listShape, tableShape, maybeShape:
 		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)
 	default:
 		out = fmt.Sprintf("%s.%s(%s) == Ok(%s)", w.typed(s, inSpec), w.asks(f, s).read, to, x)
@@ -876,7 +1014,7 @@ func (w *deriver) found(i int, v kept, of form) {
 	for j, f := range v.fields {
 		var proof strings.Builder // the steps may write helpers in between
 		held, rank := "", "4"
-		if f.shape.kind == listShape {
+		if f.shape.kind == listShape || f.shape.kind == tableShape {
 			rank = "len(x') + 3" // above that of the proof for the list
 		}
 		if f.shape.kind == maybeShape {

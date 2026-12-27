@@ -139,6 +139,9 @@ func typesOf(ps []core.Param, result *core.Type) (out []*core.Type) {
 // is bytes, whose methods are others, and a claim that is proved for every T would
 // speak of one and the code run the other.
 func (c *checker) apartFromTexts(d *typeDecl) {
+	if m := c.mods[mapPath]; m != nil && d.mod.full(d.Name) == m.full("Entry") {
+		core.Fail(d.Pos, "type", "an Entry of a Map cannot have these methods, because promises see a list of entries as the Map, which has its own")
+	}
 	if d.Name != listWord {
 		return
 	}

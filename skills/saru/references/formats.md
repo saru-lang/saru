@@ -29,6 +29,7 @@ This text is a `Config`:
 - A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.text(why)` tells the place and the field: `at 40: servers[1].port is missing`.
 - What `encode` gives is a `string`, so it is valid UTF-8. Text that is not is an error when it is read.
 - Text is a field of the type `string`. JSON and XML have no bytes, so a field of `bytes` is refused there. What is no text goes in a `string` with what `base64.encode(b, base64.Standard, true)` gives. A database has a kind for bytes, and `sql`, `flag` and `fmt` take them.
+- A field that is a `Map[string, V]` is an object with a member for each entry, in the order of the `Map`. A key that the text has twice is an error, as a field is. Other keys than a `string` are refused, and so is a type that contains itself and a `Map`.
 - A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
 - A `time.Time` is a text of RFC 3339, `"2026-12-23T19:04:05Z"`, and a `time.Duration` one such as `"1m30s"`. In a database the first is a time of its own kind, and the second a whole number of nanoseconds.
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
@@ -36,11 +37,11 @@ This text is a `Config`:
 
 ## Values that are no record
 
-`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, a `Map[string, V]`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
-- `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
-- A `Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
-- The other formats hold types that a program declares. The rows, options and elements that they consist of need the names of fields.
+- `u8`, `u16` and `u32`, a `Map` of them, and a `List` of the last two have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
+- `xml.decode[List[Server]](text)` works for the same types but `Option` and `Map`: an element that is missing cannot be the whole, and the name of an element is not any text. `fmt.show(x)` takes them all, and `bytes`.
+- `sql` and `flag` hold types that a program declares, because a column and an option need the name of a field.
 
 ## What no format can hold
 
@@ -84,6 +85,7 @@ An interface with `by` and a type asks the compiler for its functions. The metho
 | `time.Time` | `ofTime(t)` | `asTime(self)` |
 | `time.Duration` | `ofDuration(d)` | `asDuration(self)` |
 | `List` | `ofList(items)` | `asList(self)` |
+| `Map[string, V]` | `ofMembers(members)`, a list of a type with the fields `name: string` and `value` | `asMembers(self)` |
 | `Option` that is an element of a list | `ofNone()` | `isNone(self)`, which also makes a field `None` |
 | record | `ofRecord(names, parts)`; a part is `None` for a field that is | `isRecord(self)`, `part(self, name)` |
 | choice | `ofCase(name, fields)`, or `ofCase(name)` if cases cannot have fields | `caseName(self)`, `caseFields(self)` |
@@ -104,4 +106,4 @@ pub interface Coded by Value:
 - The interface asks for as much as the format can do. `fmt.Shown` only writes. The compiler knows a function by its types, so the names are free, and an `fn(self) -> bool` without `ghost` is whether the format has all that `self` holds.
 - `hasFloat(x)` and the like say for which values the format has something. Without them it is all.
 - The types of the parts may be others than that of the whole. A row of a table has cells, and they have no `ofRecord`, so a record within a record is refused there.
-- The proofs use what the methods promise. A `law … for Value.ofInt` that `asInt` gives the number back, and one `for Value.ofRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record as `encoding.Part[string, Value]`, or with `bytes` for the names, and have this law. `asList`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.
+- The proofs use what the methods promise. A `law … for Value.ofInt` that `asInt` gives the number back, and one `for Value.ofRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record as `encoding.Part[string, Value]`, or with `bytes` for the names, and have this law. `asList`, `asMembers`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.

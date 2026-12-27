@@ -534,7 +534,11 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 				if args[i].Octet {
 					core.Fail(pos, "type", "bytes stand for a list here, and their elements do not implement %s", want.name)
 				}
-				core.Fail(pos, "type", "%s does not implement %s", arg, want.name)
+				advice := ""
+				if want.by != nil && isBytes(arg) && c.asksOf(want).form.onlyText() {
+					advice = "; " + insteadOfBytes
+				}
+				core.Fail(pos, "type", "%s does not implement %s%s", arg, want.name, advice)
 			}
 		})
 	}

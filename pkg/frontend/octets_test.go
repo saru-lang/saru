@@ -50,3 +50,16 @@ impl u8 implements Sized:
 		})
 	}
 }
+
+// Promises see a list of the entries of a Map as the Map. So an entry must have no
+// methods that a list of it would need, or there would be two for one value.
+func TestAnEntryOfAMapHasNoMethodsOfTheLibrary(t *testing.T) {
+	t.Parallel()
+	_, d := Load(&Package{Std: true, Path: "std/named", Files: map[string]string{
+		"spec.sa":  "use std::map\n\ninterface Sized:\n    fn count(self) -> int\n\npub fn map.Entry.count[K, V](self) -> int:\n    return 1\n",
+		"named.sa": "use std::map\n\nimpl map.Entry[K, V] implements Sized:\n    impl count(self) -> int:\n        return 1\n",
+	}}, std.Module)
+	if d == nil || !strings.Contains(d.Message, "an Entry of a Map cannot have these methods") {
+		t.Errorf("got %v", d)
+	}
+}

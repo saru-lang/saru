@@ -7,6 +7,8 @@
 
 use std::encoding
 use std::encoding::hex
+use std::internal::keys
+use std::map
 use std::strconv
 use std::string as texts
 use std::time
@@ -78,6 +80,14 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
     fn asList(self) -> Option[List[Value]]:
         ensure result is None or size(result.value) < size(self)
         return asList(self)
+
+    # An object whose names a program does not know before.
+    fn ofMembers(members: List[Member]) -> Value:
+        return Object(members)
+
+    fn asMembers(self) -> Option[List[Member]]:
+        ensure result is None or size(result.value) < size(self)
+        return Some(self.members) if self is Object else None
 
     # An object with a member for each part that is there.
     fn ofRecord(names: List[string], parts: List[Option[Value]]) -> Value:
@@ -252,6 +262,32 @@ pub fn List.hasJson[T: Coded](self) -> bool:
 
 pub fn List.keepsJson[T: Coded](self) -> bool:
     return all(x.keepsJson() for x in self)
+
+# A Map is an object, with its members in the order of the Map. A name that is there
+# twice is an error, as that of a field is.
+pub fn Map.toJson[K: keys.StringKey, V: Coded](self) -> Value:
+    return Object([Member(e.key.toName(), e.value.toJson()) for e in self])
+
+pub fn Map.ofJson[K: keys.StringKey, V: Coded](v: Value) -> Result[Map[K, V], encoding.Mismatch]:
+    members = try v.asMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+    return entriesOf(members, 0, [])
+
+# The entries that members stand for from place i on, behind those that are done.
+fn entriesOf[K: keys.StringKey, V: Coded](members: List[Member], i: int, done: Map[K, V]) -> Result[Map[K, V], encoding.Mismatch]:
+    decreases len(members) - i
+    if i < 0 or i >= len(members):
+        return Ok(done)
+    name = members[i].name
+    if K.ofName(name) in done:
+        return Err(encoding.Mismatch([encoding.Field(name)], encoding.Twice))
+    x = try V.ofJson(members[i].value) else why: Err(encoding.within(encoding.Field(name), why))
+    return entriesOf(members, i + 1, done + [map.Entry(K.ofName(name), x)])
+
+pub fn Map.hasJson[K: keys.StringKey, V: Coded](self) -> bool:
+    return all(e.value.hasJson() for e in self)
+
+pub fn Map.keepsJson[K: keys.StringKey, V: Coded](self) -> bool:
+    return map.unique(self) and all(e.value.keepsJson() for e in self)
 
 # Why a text gives no value of a type. at is the place in the text, and what says
 # at which field that is.

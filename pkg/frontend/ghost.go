@@ -659,6 +659,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 // meansOfType resolves T.name(...) as ofType does, for promises and proofs.
 func (c *checker) meansOfType(e *core.Expr, t *core.Type) {
 	var d *core.Def
+	t = c.withMaps(t)
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		d = c.promisedDef(t, e.Name)
 	} else if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil {
