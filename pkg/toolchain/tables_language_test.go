@@ -323,7 +323,12 @@ func TestRandomTables(t *testing.T) {
 		entries []entry
 	}
 	var code, want strings.Builder
+	const tables = 30 // each in a function of its own, since a check spends so much on one
 	code.WriteString("impl run(n: int) -> bytes:\n    mut out: bytes = []\n")
+	for i := range tables {
+		fmt.Fprintf(&code, "    table%d(mut out)\n", i)
+	}
+	code.WriteString("    return out\n")
 	line := func(s string, args ...any) { fmt.Fprintf(&code, "    "+s+"\n", args...) }
 	// Half of the tables have numbers as keys, and the others texts.
 	key := func(i int) string { return []string{"0", "1", "7", "12", "-3", "900", "4294967296"}[i] }
@@ -339,7 +344,8 @@ func TestRandomTables(t *testing.T) {
 		}
 		return fmt.Sprint((n + 3) % 97)
 	}
-	for i := range 30 {
+	for i := range tables {
+		fmt.Fprintf(&code, "\nfn table%d(mut out: bytes):\n", i)
 		m := table{name: fmt.Sprintf("m%d", i), isSet: r.Intn(2) == 0}
 		texts := r.Intn(2) == 0
 		spell, says := key, key
@@ -421,6 +427,5 @@ func TestRandomTables(t *testing.T) {
 		line("out.append(f\"{len(%s)}\\n\")", m.name)
 		fmt.Fprintf(&want, "%d\n", len(m.entries))
 	}
-	code.WriteString("    return out\n")
 	runsEverywhere(t, "fn run(n: int) -> bytes:\n    require n == 7\n    ensure true\n", code.String(), want.String())
 }

@@ -331,26 +331,15 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		rest.Args = append(rest.Args, variable(e, p.Name, p.Type))
 	}
 	w := &writer{e: e, d: d, body: body, cond: cond, sum: e.Kind == core.Total, prog: c.prog}
-	var more *core.Expr
 	empty := built(core.ListOf, e, out)
-	switch now := at(round, before); {
+	switch {
+	case w.sum && out.Kind == core.Float:
+		empty = built(core.Real, e, out)
+		empty.Name, empty.Num = "0.0", new(big.Int)
 	case w.sum:
 		empty = whole(e, 0)
-		more = built(core.Add, e, out, rest, w.adds(now))
-		if out.Kind == core.Float {
-			// Floats are added one by one from the left, as a loop does it.
-			empty = built(core.Real, e, out)
-			empty.Name, empty.Num = "0.0", new(big.Int)
-			more = built(core.Add, e, out, rest, replaced(body, now))
-			if cond != nil {
-				more = built(core.Cond, e, out, replaced(cond, now), more, rest)
-			}
-		}
-	case cond != nil:
-		more = built(core.Cond, e, out, replaced(cond, now), built(core.Concat, e, out, rest, w.adds(now)), rest)
-	default:
-		more = built(core.Concat, e, out, rest, w.adds(now))
 	}
+	more := w.after(rest, at(round, before))
 	d.Decreases = []*core.Expr{left}
 	d.Body = built(core.Cond, e, out, built(core.Le, e, boolean, n, low), empty, more)
 	if !w.sum {
@@ -586,6 +575,22 @@ func (w *writer) adds(by map[string]*core.Expr) *core.Expr {
 	return b
 }
 
+// after gives the result with one round more than had rest.
+func (w *writer) after(rest *core.Expr, by map[string]*core.Expr) *core.Expr {
+	out := w.d.Result
+	join := core.Concat
+	if w.sum {
+		join = core.Add
+	}
+	switch {
+	case w.cond == nil || w.sum && out.Kind != core.Float:
+		return built(join, w.e, out, rest, w.adds(by))
+	case w.sum: // floats are added one by one from the left, as a loop does it
+		return built(core.Cond, w.e, out, replaced(w.cond, by), built(join, w.e, out, rest, replaced(w.body, by)), rest)
+	}
+	return built(core.Cond, w.e, out, replaced(w.cond, by), built(join, w.e, out, rest, w.adds(by)), rest)
+}
+
 // shape promises how long the list is and what it holds.
 func (w *writer) shape(low, left *core.Expr) {
 	d, e := w.d, w.e
@@ -691,7 +696,7 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 		}
 		return c
 	}
-	add := func(form core.Kind, extra []core.Param, requires []*core.Expr, ensures *core.Expr) {
+	add := func(form core.Kind, extra []core.Param, requires []*core.Expr, ensures *core.Expr, steps ...*core.Stmt) {
 		ps := append(d.Params[:len(d.Params):len(d.Params)], extra...)
 		f := &core.Fn{Pos: e.Pos, Name: fmt.Sprintf("%s %d", d.Name, len(d.Lemmas)+1), Proof: true, Group: -1, Result: nothing,
 			Requires: requires, Ensures: []*core.Expr{ensures}, Decreases: []*core.Expr{n}, Locals: map[string]core.Param{}}
@@ -705,7 +710,7 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 			}
 		}
 		f.Body = []*core.Stmt{{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, whole(e, 0), n),
-			Then: []*core.Stmt{{Kind: core.Do, Pos: e.Pos, Ghost: true, Expr: again}}}}
+			Then: append([]*core.Stmt{{Kind: core.Do, Pos: e.Pos, Ghost: true, Expr: again}}, steps...)}}
 		d.Lemmas = append(d.Lemmas, &core.Lemma{Fn: f, Arg: arg, Form: form})
 		w.prog.Lemma(f)
 	}
@@ -722,6 +727,14 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 	add(core.SliceOf, []core.Param{k}, []*core.Expr{inside, bool2(core.Le, n, j), bool2(core.Le, j, size)},
 		bool2(core.Eq, run(n, seq(core.SliceOf, xs, whole(e, 0), j)), run(n, xs)))
 
+	last := func(of, count *core.Expr) *core.Expr { return built(core.Index, e, list.Type.Elem, of, sub1(count)) }
+	same := func(a, b *core.Expr) *core.Stmt {
+		return &core.Stmt{Kind: core.Assert, Pos: e.Pos, Ghost: true, Expr: bool2(core.Eq, a, b)}
+	}
+	// grows says what the last of so many rounds adds, which is about the last element of a list.
+	grows := func(count, of, about *core.Expr) *core.Stmt {
+		return same(run(count, of), w.after(run(sub1(count), of), map[string]*core.Expr{round: sub1(n), list.Name: about}))
+	}
 	set := seq(core.Set, xs, j, x)
 	old, now := map[string]*core.Expr{round: j}, map[string]*core.Expr{round: j, list.Name: set}
 	early := bool2(core.Lt, j, n)
@@ -736,7 +749,10 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 			bool2(core.Eq, next, built(core.Add, e, integer, was, built(core.Cond, e, integer, early, change, whole(e, 0)))))
 	case w.cond == nil:
 		there := built(core.Set, e, d.Result, was, j, replaced(w.body, now))
-		add(core.Set, []core.Param{k, elem}, within, bool2(core.Eq, next, built(core.Cond, e, d.Result, early, there, was)))
+		add(core.Set, []core.Param{k, elem}, within, bool2(core.Eq, next, built(core.Cond, e, d.Result, early, there, was)),
+			same(last(set, n), built(core.Cond, e, list.Type.Elem, bool2(core.Eq, j, sub1(n)), x, last(xs, n))),
+			grows(n, set, set), grows(n, xs, xs),
+			&core.Stmt{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, j, sub1(n)), Then: []*core.Stmt{same(next, there)}})
 	default:
 		passed := bool2(core.Or, replaced(w.cond, old), replaced(w.cond, now))
 		add(core.Set, []core.Param{k, elem}, within, bool2(core.Or, bool2(core.Eq, next, was), bool2(core.And, early, passed)))
@@ -748,8 +764,11 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 	if !w.sum {
 		join = core.Concat
 	}
+	both, count := seq(core.Concat, xs, m), built(core.Add, e, integer, size, n)
 	add(core.Add, []core.Param{more}, []*core.Expr{bool2(core.Le, whole(e, 0), n), bool2(core.Le, n, built(core.Len, e, integer, m))},
-		bool2(core.Eq, run(built(core.Add, e, integer, size, n), seq(core.Concat, xs, m)), built(join, e, d.Result, run(size, xs), run(n, m))))
+		bool2(core.Eq, run(count, both), built(join, e, d.Result, run(size, xs), run(n, m))),
+		same(last(both, count), last(m, n)),
+		grows(count, both, m), grows(n, m, m))
 }
 
 // render writes a checked expression so that no two different ones read the

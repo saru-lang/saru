@@ -62,14 +62,18 @@ type search struct {
 	// next fact is what the kernel computed.
 	computed map[int]bool
 	telling  bool
-	// patient lets the kernel compute for long.
+	// values has what became of each term that the kernel was asked to compute.
+	values map[int]*kernel.Term
+	undo   []func()
+	steps  []pending
+	next   int
+	limit  int
+	held   bool // whether the limit kept anything back
+	out    map[int]bool
+	// patient lets the kernel compute for as long as the effort allows.
 	patient bool
-	undo    []func()
-	steps   []pending
-	next    int
-	limit   int
-	held    bool // whether the limit kept anything back
-	out     map[int]bool
+	// cut says that a value was left out that would be computed with patience.
+	cut bool
 	// budget is spent by the work done: looks counts what was looked at since
 	// it was last charged.
 	budget int
@@ -87,66 +91,115 @@ type search struct {
 const (
 	maxGeneration = 4
 	maxCuts       = 40
-	effortLimit   = 250000
+	// FactsPerStep is how many facts cost as much as a step before anything is
+	// done with them.
+	FactsPerStep = 2
 )
 
+// Limit is how many steps the search for the proof of one claim may take, in all
+// ways to look for it together. It is the same everywhere, so that what is proved in
+// one place is in every other. A step takes one or two microseconds.
+const Limit = 150000
+
+// Effort is what a search may still spend on a claim, and what it knows to be of no
+// use after the tries so far.
+type Effort struct {
+	Left int
+	// long says that it may take more than Limit.
+	long bool
+	// ended has the lowest limit of each mode with which it saw all there is
+	// to see. More of the same would find nothing new.
+	ended map[mode]int
+	// done has the ways, without their effort, that came to an end by themselves.
+	done []try
+}
+
+func NewEffort(steps int) *Effort { return &Effort{Left: steps, long: steps > Limit} }
+
 // try is one way to search: which facts to take apart, how often what was
-// found may be used to find more, and how much effort to spend. A unit of
-// effort takes one or two microseconds.
+// found may be used to find more, and how much effort to spend.
 type try struct {
 	mode   mode
 	limit  int
 	effort int
 	// near is how many facts it looks at, those nearest to the goal, or 0 for all.
 	near int
+	// patient lets the kernel compute for as long as the effort allows.
+	patient bool
 }
 
-// No way fits all claims. These orders cost least on fifteen hundred claims of
-// the standard library and the examples, and on five hundred of a program with
-// long functions, each of which was searched in every way. The first two tries find
-// 99 of 100 proofs. Those that look at the nearest facts alone find most others at a
-// tenth of the cost, where hundreds of facts are known.
+// No way fits all claims. The first finds 96 of 100 proofs. For the others, every way was
+// tried on each hard claim of the library, the examples, the benchmarks and the tests, and
+// this order leaves the fewest of them open within Limit. A way that comes twice gets a
+// short turn first, because most of what it finds takes few steps.
 var (
-	glance = []try{{folded, 1, 6000, 0}, {usual, 2, 25000, 0}}
-	quick  = []try{
-		{folded, 1, 12000, 0}, {usual, 2, 25000, 0}, {folded, 1, 12000, 8}, {folded, 1, 25000, 16},
-		{thorough, 2, 12000, 8}, {thorough, 2, 25000, 28}, {usual, 1, 80000, 0}, {folded, 3, 25000, 0},
+	soon = []try{
+		{folded, 1, 8000, 0, false}, {plainOnly, 1, 2000, 0, false}, {usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
+		{thorough, 2, 8000, 28, false},
 	}
-	steady = []try{
-		{plainOnly, 1, effortLimit, 0}, {folded, 2, 80000, 40}, {folded, 2, effortLimit / 3, 0}, {usual, 2, effortLimit, 0},
-		{thorough, 1, 80000, 0}, {thorough, 3, effortLimit, 0},
+	rest = []try{
+		{folded, 3, 25000, 0, true}, {thorough, 2, 3000, 8, false}, {folded, 1, 1000, 8, false}, {usual, 1, 35000, 0, true},
+		{folded, 2, 90000, 0, true}, {usual, 2, 50000, 0, false}, {thorough, 3, 40000, 0, false}, {thorough, 1, 3000, 0, false},
+		{thorough, 1, 75000, 8, false}, {thorough, 2, 50000, 12, false}, {thorough, 2, 60000, 0, true}, {sealed, 2, 60000, 0, true},
+		{usual, 4, 30000, 0, true},
 	}
-	soon    = []try{{eagerly, 1, 6000, 0}}
-	helped  = []try{{eagerly, 1, 25000, 0}, {eagerly, 2, 25000, 12}, {withHelpers, 2, 25000, 0}}
-	patient = []try{
-		{usual, 1, effortLimit, 0}, {usual, 3, effortLimit, 0}, {thorough, 1, effortLimit, 0}, {thorough, 2, effortLimit, 0}, {thorough, 4, effortLimit, 0},
-		{usual, 4, effortLimit, 0}, {sealed, 2, 80000, 0},
+	// library is for claims that may take many times the limit, which only the library
+	// has. Most of them need one long turn, and some a longer one, in which the kernel
+	// can compute for longer too.
+	library = []try{
+		{folded, 1, 25000, 16, false}, {thorough, 2, 25000, 28, false}, {usual, 1, 80000, 0, false}, {plainOnly, 1, 250000, 0, true},
+		{folded, 2, 80000, 40, true}, {folded, 2, 80000, 0, true}, {usual, 2, 250000, 0, true}, {thorough, 1, 80000, 0, false},
+		{thorough, 3, 250000, 0, true}, {usual, 1, 250000, 0, true}, {usual, 3, 250000, 0, true}, {thorough, 1, 250000, 0, true},
+		{thorough, 2, 250000, 0, true}, {thorough, 4, 250000, 0, true}, {usual, 4, 250000, 0, true}, {sealed, 2, 80000, 0, false},
+		{folded, 1, 1500000, 0, true}, {plainOnly, 1, 1000000, 0, true}, {usual, 2, 1000000, 0, true}, {folded, 2, 1000000, 0, true}, {thorough, 3, 1000000, 0, true},
+		{usual, 1, 1000000, 0, true}, {thorough, 2, 1000000, 0, true},
 	}
+	glance = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
+	first  = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}}
+	helped = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
-// Quick searches for a proof with little effort, which is enough for nearly all
-// claims that hold.
-func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, quick) }
+// Soon searches in the ways that are enough for nearly all claims that hold.
+func Soon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	return newNotes().schedule(env, sq, soon, e)
+}
+
+// Rest searches in the ways that are left after Soon.
+func Rest(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	n := newNotes()
+	p := n.schedule(env, sq, rest, e)
+	if p == nil && e.long {
+		p = n.schedule(env, sq, library, e)
+	}
+	return p
+}
 
 // Glance gives up at once on what is not plain.
-func Glance(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, glance) }
+func Glance(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	one := &Effort{Left: e.Left}
+	p := newNotes().schedule(env, sq, glance, one)
+	e.Left = one.Left
+	return p
+}
 
-// Steady does what mostly helps after Quick.
-func Steady(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, steady) }
-
-// Prove tries all that is left. It is for claims that no input is known to
-// break.
-func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, patient) }
+// Prove searches in all ways that need no helpers.
+func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	n, e := newNotes(), NewEffort(Limit)
+	if p := n.schedule(env, sq, soon, e); p != nil {
+		return p
+	}
+	return n.schedule(env, sq, rest, e)
+}
 
 // HelpedSoon searches with lemmas that no step names, and gives up at once. It
 // finds two of three proofs that Helped finds.
-func HelpedSoon(env *kernel.Env, sq kernel.Sequent, by []*Helper) *kernel.Step {
-	return with(by).schedule(env, sq, soon)
+func HelpedSoon(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
+	return with(by).schedule(env, sq, first, e)
 }
 
 // Helped does what mostly helps after HelpedSoon.
-func Helped(env *kernel.Env, sq kernel.Sequent, by []*Helper) *kernel.Step {
-	return with(by).schedule(env, sq, helped)
+func Helped(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
+	return with(by).schedule(env, sq, helped, e)
 }
 
 func with(by []*Helper) *notes {
@@ -155,27 +208,34 @@ func with(by []*Helper) *notes {
 	return n
 }
 
-func schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
-	return newNotes().schedule(env, sq, tries)
-}
-
-func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
-	// ended has the lowest limit of each mode with which it saw all there is
-	// to see. More of the same would find nothing new.
-	ended := map[mode]int{}
+func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Effort) *kernel.Step {
+	if e.ended == nil {
+		e.ended = map[mode]int{}
+	}
 	if !n.plain(sq.Goal) {
-		ended[plainOnly] = 0
+		e.ended[plainOnly] = 0
 	}
 	for _, t := range tries {
-		if limit, ok := ended[t.mode]; ok && t.limit >= limit || t.near*worthChoosing > len(sq.Hyps) {
+		if e.Left <= 0 {
+			return nil
+		}
+		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) ||
+			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
 		}
-		p, more := attempt(env, sq, n, t)
-		if p != nil {
+		t.effort = min(t.effort, e.Left)
+		p, more, cut, used := attempt(env, sq, n, t)
+		if e.Left -= used; p != nil {
 			return p
 		}
 		if !more && t.near == 0 {
-			ended[t.mode] = t.limit
+			e.ended[t.mode] = t.limit
+		}
+		if used < t.effort { // it saw all that it may see, so more effort is of no use
+			e.done = append(e.done, try{t.mode, t.limit, 0, t.near, t.patient})
+			if !cut { // and patience of none either
+				e.done = append(e.done, try{t.mode, t.limit, 0, t.near, true})
+			}
 		}
 	}
 	return nil
@@ -215,13 +275,13 @@ func (n *notes) plain(t *kernel.Term) bool {
 }
 
 // attempt also says whether a higher limit or more effort could make a
-// difference.
-func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (*kernel.Step, bool) {
+// difference, whether patience could, and how much it spent.
+func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.Step, more, cut bool, used int) {
 	limit, m, effort := t.limit, t.mode, t.effort
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
 	s.helping, s.eager = m == withHelpers || m == eagerly, m == eagerly
 	if m == folded {
@@ -232,7 +292,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (*kernel.Step,
 	}
 	as := sq.Assumptions()
 	s.next = len(as)
-	order := n.order(as, t.near)
+	order := n.order(env, as, t.near)
 	var end *result
 	for _, i := range order {
 		h := as[i]
@@ -246,10 +306,12 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (*kernel.Step,
 	if end == nil {
 		end = s.run()
 	}
+	// To know a fact costs something too, though it may be of no use.
+	used = min(effort, max(1, len(order)/FactsPerStep+effort-s.budget+s.looks/7+s.arith.work/160))
 	if end == nil {
-		return nil, s.held || s.budget <= 0
+		return nil, s.held || s.budget <= 0, s.cut, used
 	}
-	return s.wrap(0, end).step, false
+	return s.wrap(0, end).step, false, false, used
 }
 
 func leaf(step *kernel.Step, uses ...int) *result {
@@ -652,6 +714,11 @@ func (s *search) run() *result {
 				continue
 			}
 			if best = s.signs(); best < 0 {
+				if added, end := s.sameProducts(); end != nil {
+					return s.wrap(mark, end)
+				} else if added {
+					continue
+				}
 				if added, end := s.inParts(); end != nil {
 					return s.wrap(mark, end)
 				} else if added {

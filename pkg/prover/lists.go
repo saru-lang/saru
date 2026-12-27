@@ -290,10 +290,9 @@ type part struct {
 
 // inParts says what is known of all elements of a list for those that are known as
 // elements of its parts. It leads away from other proofs, so it is for a branch that
-// has nothing else left to do, and once is enough there. In the long tries, which
-// come last, it would cost much and find nothing more.
+// has nothing else left to do, and once is enough there.
 func (s *search) inParts() (added bool, end *result) {
-	if s.patient || !s.once("parts") {
+	if !s.once("parts") {
 		return false, nil
 	}
 	terms := s.terms[:len(s.terms):len(s.terms)]

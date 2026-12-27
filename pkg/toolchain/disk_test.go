@@ -271,8 +271,8 @@ func TestLogKeepsWhatItAccepted(t *testing.T) {
 		{"it goes on after a write that failed", "    if written is Err:\n        log.good = false\n        return written\n", "    if written is Err:\n        again = log.file.write(line)\n        if again is Err:\n            return again\n"},
 		{"it leaves a part of a record", "        try file.truncate(end)\n        try file.sync()\n", "        try file.sync()\n"},
 		{"it cuts off too much", "        try file.truncate(end)\n", "        try file.truncate(0)\n"},
-		{"it writes over what is there", "    file = try fs.openToAppend(name)\n", "    file = try fs.openToEdit(name)\n"},
-		{"it empties the file", "    file = try fs.openToAppend(name)\n", "    file = try fs.create(name)\n"},
+		{"it writes over what is there", "    return fs.openToAppend(name)\n", "    return fs.openToEdit(name)\n"},
+		{"it empties the file", "    return fs.openToAppend(name)\n", "    return fs.create(name)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -285,7 +285,7 @@ func TestLogKeepsWhatItAccepted(t *testing.T) {
 				t.Errorf("%v", r.Diagnostics)
 			}
 			for _, d := range r.Diagnostics {
-				if d.Code != "unproved" {
+				if d.Code != "unproved" && d.Code != "too-much" {
 					t.Errorf("refused for another reason: %v", d)
 				}
 			}

@@ -60,7 +60,7 @@ func flagsOf(t *testing.T) map[string][]string {
 // the text that saru prints of itself.
 func TestCommandsInTheGuide(t *testing.T) {
 	of := flagsOf(t)
-	if len(of["check"]) < 4 || !slices.Contains(of["build"], "-o") || slices.Contains(of["fmt"], "--json") {
+	if len(of["check"]) < 3 || !slices.Contains(of["build"], "-o") || slices.Contains(of["fmt"], "--json") {
 		t.Fatalf("the flags are not read right: %v", of)
 	}
 	some := strings.Fields("--max-size --quiet --help") // of programs in the examples

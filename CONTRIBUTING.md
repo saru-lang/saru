@@ -24,6 +24,8 @@ go vet ./... && go test ./... && go run ./cmd/provestd
 
 `go test` tests the compiler and the prover, and `cmd/provestd` proves the standard library as a step of building `saru`. The compiler contains the standard library. `SARU_STD=std bin/saru check std::net::url` checks a module as it is on disk, without a new build. It takes the other modules by their promises, and a build proves the code of all that it uses.
 
+A check spends at most 150,000 steps of the prover on a claim and 700,000 on a function. Functions of the library from before these limits that need more are in [over.txt](cmd/provestd/over.txt), each with the steps it may take, and only `provestd` and the tests read that. No function is added, and `provestd` fails when an entry is no longer needed or allows more than twice of what its function takes. `go run ./cmd/provestd -less` then takes out or lowers what it can. After a conflict in the list, keep the lines of both sides and run it.
+
 `SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
 
 `PROGRAMS=1000 SEED=1 go test -run RandomPrograms ./pkg/toolchain` compares the machine code of 1000 random programs with the interpreter. CI does so every night with other ones. A failure shows a short program and the optimization that spoils it, and `saru run --without thread` runs a program of your own without the optimization `thread`, or without any with `all`.

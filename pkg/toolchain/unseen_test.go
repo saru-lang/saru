@@ -403,6 +403,11 @@ fn drop(mut rows: List[Row], at: int):
 fn width(t: Table) -> int:
     ensure result == len(t.rows)
 
+fn filled(n: int) -> List[Row]:
+    require 0 <= n < 1000
+    ensure len(result) == 2 and result[0].id == 5 and result[1].id == 7
+    ensure len(result[1].tally.seen) == 2
+
 fn run(n: int) -> int:
     require 0 <= n < 1000
     ensure result == 21
@@ -447,12 +452,16 @@ impl drop(mut rows: List[Row], at: int):
 impl width(t: Table) -> int:
     return len(t.rows)
 
-impl run(n: int) -> int:
+impl filled(n: int) -> List[Row]:
     mut rows: List[Row] = []
     open(mut rows, 5)
     open(mut rows, 7)
     add(mut rows, 1, n)
     add(mut rows, 1, n)
+    return rows
+
+impl run(n: int) -> int:
+    mut rows = filled(n)
     match find(rows, 7):
         case Some(i):
             many = rows[i].tally.many()

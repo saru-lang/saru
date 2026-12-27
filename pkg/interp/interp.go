@@ -34,9 +34,24 @@ var Budget = 200000
 
 const maxDepth = 2000
 
+// purse is how many steps some runs may take together, or nil if nobody counts them.
+type purse struct{ left int }
+
+// machine gives one that may take so many steps, which pay takes from the purse.
+func (p *purse) machine(prog *core.Program, steps int) *machine {
+	return &machine{prog: prog, steps: steps, given: steps}
+}
+
+func (p *purse) pay(m *machine) {
+	if p != nil {
+		p.left -= m.given - max(m.steps, 0)
+	}
+}
+
 type machine struct {
 	prog  *core.Program
 	steps int
+	given int
 	depth int
 	// constants has those that were worked out, by their names in code and in promises.
 	constants map[string]*Value
@@ -308,7 +323,7 @@ func (m *machine) quantify(e *core.Expr, in scope) bool {
 // Run executes a fn and returns its result, or the final value of its &mut
 // parameter when it returns none.
 func Run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, err error) {
-	out, final, err := run(prog, f, args)
+	out, final, err := run(nil, prog, f, args)
 	if err == nil && f.Result.Kind == core.Unit {
 		for i, p := range f.Params {
 			if p.Mode == core.MutRef {
@@ -320,9 +335,10 @@ func Run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, err error) 
 }
 
 // run also returns the values that the parameters end with.
-func run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Value, err error) {
+func run(p *purse, prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Value, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: Budget}
+	m := p.machine(prog, Budget)
+	defer p.pay(m)
 	final = make([]*Value, len(args))
 	for i, a := range args {
 		final[i] = a.copy()
@@ -330,9 +346,10 @@ func run(prog *core.Program, f *core.Fn, args []*Value) (out *Value, final []*Va
 	return m.call(f, final), final, nil
 }
 
-func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, err error) {
+func holds(p *purse, prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, err error) {
 	defer guard(&err)
-	m := &machine{prog: prog, steps: 10 * Budget}
+	m := p.machine(prog, 10*Budget)
+	defer p.pay(m)
 	for _, e := range es {
 		if !m.eval(e, at).B {
 			return e, nil
@@ -342,18 +359,19 @@ func holds(prog *core.Program, es []*core.Expr, at scope) (failed *core.Expr, er
 }
 
 // modelled gives what a value stands for in specifications.
-func modelled(prog *core.Program, v *Value, t *core.Type) (out *Value, err error) {
+func modelled(p *purse, prog *core.Program, v *Value, t *core.Type) (out *Value, err error) {
 	means := prog.Meaning(t)
 	if means == nil {
 		return v, nil
 	}
 	defer guard(&err)
-	m := &machine{prog: prog, steps: Budget}
+	m := p.machine(prog, Budget)
+	defer p.pay(m)
 	return m.eval(means, scope{"self": v}), nil
 }
 
 // sound says whether a value and its parts meet what always holds of them.
-func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
+func sound(p *purse, prog *core.Program, v *Value, t *core.Type) (ok bool) {
 	var err error
 	defer func() { ok = ok && err == nil }()
 	defer guard(&err)
@@ -362,21 +380,22 @@ func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
 	}
 	switch {
 	case t.Kind == core.Coroutine || t.Kind == core.Lent:
-		return sound(prog, v, t.Elem)
+		return sound(p, prog, v, t.Elem)
 	case t.IsSeq():
-		for _, p := range v.Parts {
-			if !sound(prog, p, t.Elem) {
+		for _, part := range v.Parts {
+			if !sound(p, prog, part, t.Elem) {
 				return false
 			}
 		}
 	case t.Kind == core.Named && prog.Type(t.Name).Machine != nil:
 		d := prog.Type(t.Name)
 		for i, f := range d.Machine[v.Variant].Fields {
-			if !sound(prog, v.Parts[i], f.Type) {
+			if !sound(p, prog, v.Parts[i], f.Type) {
 				return false
 			}
 		}
-		m := &machine{prog: prog, steps: Budget}
+		m := p.machine(prog, Budget)
+		defer p.pay(m)
 		for _, x := range d.Always {
 			if !m.eval(x, scope{"self": v}).B {
 				return false
@@ -396,23 +415,32 @@ func bind(ps []core.Param, args []*Value) scope {
 
 // Admits says whether args meet the precondition of s.
 func Admits(prog *core.Program, s *core.Spec, args []*Value) (bool, error) {
-	failed, err := holds(prog, s.Requires, bind(s.Params, args))
+	return admits(nil, prog, s, args)
+}
+
+func admits(p *purse, prog *core.Program, s *core.Spec, args []*Value) (bool, error) {
+	failed, err := holds(p, prog, s.Requires, bind(s.Params, args))
 	return failed == nil && err == nil, err
 }
 
 // Judge returns why out is a wrong answer for args, or "" when it is right.
 func Judge(prog *core.Program, s *core.Spec, args []*Value, out *Value) (why string, err error) {
+	return judge(nil, prog, s, args, out)
+}
+
+func judge(p *purse, prog *core.Program, s *core.Spec, args []*Value, out *Value) (why string, err error) {
 	at := bind(s.Params, args)
 	if s.Returns != nil {
 		defer guard(&err)
-		m := &machine{prog: prog, steps: 10 * Budget}
+		m := p.machine(prog, 10*Budget)
+		defer p.pay(m)
 		if want := m.eval(s.Returns, at); !want.equal(out) {
 			return "the spec says " + want.String(), nil
 		}
 		return "", nil
 	}
 	at[s.Result.Name] = out
-	return complaint(holds(prog, s.Checks, at))
+	return complaint(holds(p, prog, s.Checks, at))
 }
 
 func complaint(failed *core.Expr, err error) (string, error) {
