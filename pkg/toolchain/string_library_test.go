@@ -281,9 +281,9 @@ lemma names(b: bytes):
 fn main(args: List[bytes]):
     u = User(named(" é "), [key("a=b"), "漢"])
     s = json.encode(u)
-    _ = os.output().write(s)
+    _ = os.stdout().write(s)
     if json.decode[User](s) == Ok(u):
-        _ = os.output().write(" same")
+        _ = os.stdout().write(" same")
 `})
 	r, err := Check(dir)
 	if err != nil || !r.OK {

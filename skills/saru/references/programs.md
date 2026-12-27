@@ -62,7 +62,7 @@ use std::os
 fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try fs.read(args[i])
-        try os.output().write(data)
+        try os.stdout().write(data)
     return Ok
 ```
 
@@ -93,9 +93,9 @@ fn main(args: List[bytes]) -> int:
             return copyAll(options, files)
         case Ok(Help):
             about = ["leave out what is larger", "go into directories", "only what has this name"]
-            return 0 if os.output().write(cli.help("copy", usual, about, "FILE...")) is Ok else 1
+            return 0 if os.stdout().write(cli.help("copy", usual, about, "FILE...")) is Ok else 1
         case Err(why):
-            _ = os.errorOutput().write(f"{why.text()}\n")
+            _ = os.stderr().write(f"{why.text()}\n")
             return 2
 ```
 

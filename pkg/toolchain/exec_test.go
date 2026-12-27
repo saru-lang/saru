@@ -26,7 +26,7 @@ fn code(out: Result[process.Output, errors.Problem]) -> int:
         case Err(_):
             return -1
         case Ok(o):
-            match o.end:
+            match o.status:
                 case Code(n):
                     return n
                 case Signal(n):
@@ -35,7 +35,7 @@ fn code(out: Result[process.Output, errors.Problem]) -> int:
 fn says(out: Result[process.Output, errors.Problem], end: int, data: bytes, problems: bytes) -> bool:
     if out is Err:
         return false
-    return code(out) == end and out.value.data == data and out.value.errorOutput == problems
+    return code(out) == end and out.value.stdout == data and out.value.stderr == problems
 
 fn many() -> int:
     out = shell("cat; exit 3", "some text")
@@ -43,14 +43,14 @@ fn many() -> int:
 
 fn talks() -> Result[int, errors.Problem]:
     pCommand = process.command("cat", [])
-    mut p = try pCommand.start(process.Pipe, process.Pipe, process.Same)
+    mut p = try pCommand.start(process.Pipe, process.Pipe, process.Inherit)
     first = try p.poll()
-    if first is Some or p.input is None or p.output is None:
+    if first is Some or p.stdin is None or p.stdout is None:
         return Ok(1)
-    try p.input.value.write("one ")
-    try p.input.value.write("two")
-    p.closeInput()
-    match p.takeOutput():
+    try p.stdin.value.write("one ")
+    try p.stdin.value.write("two")
+    p.closeStdin()
+    match p.takeStdout():
         case None:
             return Ok(1)
         case Some(out):
@@ -64,14 +64,14 @@ fn talks() -> Result[int, errors.Problem]:
         return Ok(3)
     try p.signal(9)
     sleeperCommand = process.command("sleep", ["60"])
-    mut sleeper = try sleeperCommand.start(process.Nowhere, process.Nowhere, process.Nowhere)
+    mut sleeper = try sleeperCommand.start(process.Null, process.Null, process.Null)
     try sleeper.signal(15)
     killed = try sleeper.wait()
     if killed != process.Signal(15):
         return Ok(4)
     file = try fs.create("out")
     writerCommand = process.command("echo", ["hello"])
-    mut writer = try writerCommand.start(process.Nowhere, process.To(file.id), process.Same)
+    mut writer = try writerCommand.start(process.Null, process.File(file.id), process.Inherit)
     _ = try writer.wait()
     mut back = try fs.open("out")
     told = try io.readAll(mut back, 100)
@@ -83,16 +83,16 @@ fn talks() -> Result[int, errors.Problem]:
 # goes on, and one that takes no input.
 fn limits() -> bool:
     ensure true
-    quick = process.command("cat", []).runWithin("some text", 10 * time.second)
+    quick = process.command("cat", []).run("some text", Some(10 * time.second))
     if not says(quick, 0, "some text", ""):
         return false
     for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
         begun = time.monotonic()
-        late = process.command("sh", ["-c", line.clone()]).runWithin("text", 100 * time.millisecond)
+        late = process.command("sh", ["-c", line.clone()]).run("text", Some(100 * time.millisecond))
         took = time.monotonic() - begun
         if late is Ok or late.why is not TimedOut or not 90 * time.millisecond <= took < 5 * time.second:
             return false
-    none = process.command("sleep", ["60"]).runWithin("", time.zero)
+    none = process.command("sleep", ["60"]).run("", Some(time.zero))
     return none is Err and none.why is TimedOut
 
 impl f(s: bytes) -> int:
@@ -111,15 +111,15 @@ impl f(s: bytes) -> int:
     if not says(quick, 0, "", ""):
         return 4
     unknown = process.command("no such program", [])
-    none = unknown.run("")
+    none = unknown.run()
     if none is Ok or none.why != errors.NotFound:
         return 5
     halves = process.command("echo", ["a\0b"])
-    odd = halves.run("")
+    odd = halves.run()
     if odd is Ok or odd.why != errors.Invalid:
         return 6
     place = process.Command("sh", ["-c", "pwd; echo $WORD; echo $HOME"], "/", Some(["WORD=a b"]))
-    there = place.run("")
+    there = place.run()
     if not says(there, 0, "/\na b\n\n", ""):
         return 7
     given = shell("echo $SARU_WORD", "")

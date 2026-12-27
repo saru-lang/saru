@@ -130,14 +130,14 @@ fn lifetime() -> Result[int, errors.Problem]:
     return Ok(0)
 
 fn failed(out: process.Output) -> bool:
-    match out.end:
+    match out.status:
         case Code(n):
             return n != 0
         case Signal(_):
             return true
 
 fn says(out: process.Output, text: bytes) -> bool:
-    return out.data.contains(text) or out.errorOutput.contains(text)
+    return out.stdout.contains(text) or out.stderr.contains(text)
 
 fn writerBlocks() -> Result[int, errors.Problem]:
     f = try fs.openToEdit("db")
@@ -147,7 +147,7 @@ fn writerBlocks() -> Result[int, errors.Problem]:
         return Ok(2)
     if f.lock(0x40000002, 510, fs.Exclusive, time.zero) is Err:
         return Ok(3)
-    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
+    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run()
     if not failed(read) or not says(read, "database is locked"):
         return Ok(4)
     return Ok(0)
@@ -156,28 +156,28 @@ fn sharedAllowsRead() -> Result[int, errors.Problem]:
     f = try fs.openToEdit("db")
     if f.lock(0x40000002, 510, fs.Shared, time.zero) is Err:
         return Ok(1)
-    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
+    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run()
     if failed(read) or not says(read, "1"):
         return Ok(2)
-    write = try process.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]).run("")
+    write = try process.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]).run()
     if not failed(write) or not says(write, "locked"):
         return Ok(3)
     return Ok(0)
 
 fn sqliteBlocks() -> Result[int, errors.Problem]:
-    mut p = try process.command("sqlite3", ["db"]).start(process.Pipe, process.Pipe, process.Nowhere)
-    if p.input is None or p.output is None:
+    mut p = try process.command("sqlite3", ["db"]).start(process.Pipe, process.Pipe, process.Null)
+    if p.stdin is None or p.stdout is None:
         return Ok(1)
-    try p.input.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
+    try p.stdin.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
     mut answer: bytes = []
-    n = try p.output.value.read(mut answer, 100)
+    n = try p.stdout.value.read(mut answer, 100)
     if n <= 0 or not answer.contains("1"):
         return Ok(2)
     f = try fs.openToEdit("db")
     if not timedOut(f.lock(0x40000002, 510, fs.Shared, time.zero)):
         return Ok(3)
-    try p.input.value.write("COMMIT;\n")
-    p.closeInput()
+    try p.stdin.value.write("COMMIT;\n")
+    p.closeStdin()
     end = try p.wait()
     if end != process.Code(0):
         return Ok(4)
