@@ -46,6 +46,11 @@ var groupOfTest = map[string]string{
 
 var split = []string{"TestRandomPrograms"}
 
+// Tests that run the same program are in the same part, so that only one part makes it.
+var sameProgram = [][]string{
+	{"TestAcquainted", "TestCertificatesAreReplaced", "TestHTTP2ForGo", "TestHTTPSServer"},
+}
+
 var testFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
 
 // chosen gives the tests that TESTS, PART and CHANGED ask for, and false without them.
@@ -77,12 +82,20 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 		}
 	}
 	i := 0
+	partOfProgram := map[int]int{}
 	return slices.DeleteFunc(out, func(test string) bool {
 		if slices.Contains(split, test) {
 			return false
 		}
-		i++
-		return (i-1)%parts != of
+		program := slices.IndexFunc(sameProgram, func(tests []string) bool { return slices.Contains(tests, test) })
+		if in, ok := partOfProgram[program]; ok {
+			return in != of
+		}
+		in := i % parts
+		if i++; program >= 0 {
+			partOfProgram[program] = in
+		}
+		return in != of
 	}), true, nil
 }
 
@@ -153,6 +166,14 @@ func TestGroups(t *testing.T) {
 	slices.Sort(joined)
 	if !slices.Equal(all, joined) {
 		t.Errorf("the parts of the groups have %d tests, and there are %d", len(joined), len(all))
+	}
+	for _, tests := range sameProgram {
+		for _, part := range []string{"0/3", "1/3", "2/3"} {
+			here := slices.DeleteFunc(names("language,library,slow", part, ""), func(name string) bool { return !slices.Contains(tests, name) })
+			if len(here) != 0 && len(here) != len(tests) {
+				t.Errorf("part %s has only %v of the tests that share a program", part, here)
+			}
+		}
 	}
 	for _, name := range split {
 		for _, part := range []string{"0/3", "1/3", "2/3"} {

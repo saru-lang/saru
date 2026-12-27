@@ -16,17 +16,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/pkg/native"
-	"github.com/saru-lang/saru/std"
 )
 
 // both is a server that gives back what it gets: whole, or piece by piece.
@@ -37,12 +32,12 @@ use std::net::http
 use std::net::http::stream
 use std::syscall
 use std::time
-fn deep(n: int) -> int:
+fn sink(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
     text = n.decimal()
-    r = deep(n - 1)
+    r = sink(n - 1)
     return r + len(text) if r < 1000 else r
 type Whole(n: int) implements http.Handler:
     fn isRight(self, r: http.Request, a: http.Response) -> bool:
@@ -52,7 +47,7 @@ type Whole(n: int) implements http.Handler:
         if r.target == "/slow":
             _ = time.sleep(500 * time.millisecond)
         if r.target == "/deep":
-            _ = time.sleep(deep(1000000000) * time.millisecond)
+            _ = time.sleep(sink(1000000000) * time.millisecond)
         if r.target == "/none":
             return http.Response(204, http.Plain, [], "")
         return http.Response(200, http.Plain, [], r.body.clone())
@@ -60,7 +55,7 @@ type Pieces(n: int) implements stream.Handler:
     fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
         if r.target == "/deep":
-            _ = time.sleep(deep(1000000000) * time.millisecond)
+            _ = time.sleep(sink(1000000000) * time.millisecond)
         if r.target == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
@@ -70,7 +65,7 @@ type Pieces(n: int) implements stream.Handler:
             if n == 0:
                 return Ok
             try talk.write(piece)
-fn run(l: net.Listener, by: tls.Config, pieces: int):
+fn runBoth(l: net.Listener, by: tls.Config, pieces: int):
     require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Latest(Share(http.newServerTls(by)))
@@ -78,7 +73,7 @@ fn run(l: net.Listener, by: tls.Config, pieces: int):
         stream.serveSecure(l, place, Pieces(1), limits)
     else:
         http.serveSecure(l, place, Whole(1), limits)
-impl f(pieces: int, certificates: bytes, key: bytes) -> int:
+impl both(pieces: int, certificates: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificates, key):
         case Some(id):
             by = tls.newConfig([id], [])
@@ -89,7 +84,7 @@ impl f(pieces: int, certificates: bytes, key: bytes) -> int:
                     int.appendTo(mut out, open.address().port)
                     out.push('\n')
                     _ = syscall.put(1, out)
-                    run(open, by, pieces)
+                    runBoth(open, by, pieces)
                 case Err(_):
                     return 1
         case None:
@@ -221,22 +216,10 @@ func answersHead(t *testing.T, address string, pool *x509.CertPool, method, path
 }
 
 func TestHTTP2ForGo(t *testing.T) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: bytes, key: bytes) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Target: tested(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "server")
-	if err := writeProgram(exe, code); err != nil {
-		t.Fatal(err)
-	}
 	by := filesFor(t)
 	for pieces, name := range []string{"whole", "in pieces"} {
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command(exe, fmt.Sprint(pieces), by.chain, by.key)
+			cmd := tlsServer(t, "both", pieces, by.chain, by.key)
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
 			if err != nil {

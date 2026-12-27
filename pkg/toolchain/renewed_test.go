@@ -8,15 +8,9 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/pkg/native"
-	"github.com/saru-lang/saru/std"
 )
 
 // renewed is a server whose handler puts another certificate in place when a
@@ -26,7 +20,7 @@ use std::net
 use std::net::http
 use std::syscall
 use std::time
-type Site(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
+type Renewed(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
     fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
@@ -45,11 +39,11 @@ fn begin(first: http.ServerTls, next: http.ServerTls) -> int:
             out.push('\n')
             _ = syscall.put(1, out)
             by = Share(Latest(Share(first.clone())))
-            http.serveSecure(l, by.value, Site(by.clone(), Share(next.clone())), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
+            http.serveSecure(l, by.value, Renewed(by.clone(), Share(next.clone())), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
             return 0
         case Err(_):
             return 1
-impl f(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:
+impl renewed(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:
     match identity(chain, key):
         case Some(first):
             match identity(chain2, key2):
@@ -65,18 +59,6 @@ impl f(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:
 // the connections that are open.
 func TestCertificatesAreReplaced(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": renewed, "spec.sa": "fn f(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Target: tested(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "server")
-	if err := writeProgram(exe, code); err != nil {
-		t.Fatal(err)
-	}
 	a, b := filesFor(t), filesFor(t)
 	pool := x509.NewCertPool()
 	for _, f := range []siteFiles{a, b} {
@@ -87,7 +69,7 @@ func TestCertificatesAreReplaced(t *testing.T) {
 	}
 	for _, version := range []string{"HTTP/1.1", "HTTP/2.0"} {
 		t.Run(version, func(t *testing.T) {
-			cmd := exec.Command(exe, a.chain, a.key, b.chain, b.key)
+			cmd := tlsServer(t, "renewed", 0, a.chain, a.key, b.chain, b.key)
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
 			if err != nil {

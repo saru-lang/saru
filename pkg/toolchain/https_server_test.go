@@ -23,10 +23,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/pkg/native"
-	"github.com/saru-lang/saru/std"
 )
 
 // safeSite is the server of site with TLS, and gives its files a name on the
@@ -65,24 +61,7 @@ impl safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> 
 
 func TestHTTPSServer(t *testing.T) {
 	t.Parallel()
-	target := tested(t)
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "site")
-	files := map[string]string{
-		"a.sa":    strings.Replace(site, "use std::net\n", "use std::crypto::tls\nuse std::net\n", 1) + safeSite,
-		"spec.sa": siteSpec + "fn safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> int:\n    ensure true\n",
-	}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	code, err := executable(prog, prog.Fn("safely"), native.Options{CheckMemory: true, Target: target})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeProgram(exe, code); err != nil {
-		t.Fatal(err)
-	}
 
 	made := func(k crypto.Signer, err error) crypto.Signer {
 		if err != nil {
@@ -140,7 +119,7 @@ func TestHTTPSServer(t *testing.T) {
 			own := issue(t, c.key, &ca, plain)
 			chain := write(filepath.Join(here, "chain.pem"), append(block("CERTIFICATE", own.Certificate[0]), block("CERTIFICATE", ca.Certificate[0])...))
 			another := issue(t, first, &ca, func(c *x509.Certificate) { c.DNSNames = []string{"another.example"} })
-			cmd := exec.Command(exe, chain, write(filepath.Join(here, "key.pem"), c.file),
+			cmd := tlsServer(t, "safely", 0, chain, write(filepath.Join(here, "key.pem"), c.file),
 				write(filepath.Join(here, "another.pem"), block("CERTIFICATE", another.Certificate[0])), write(filepath.Join(here, "another.key"), modern(first)))
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
