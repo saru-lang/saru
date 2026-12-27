@@ -439,8 +439,10 @@ func (l *loops) blame(o *Obligation, of *kernel.Term) string {
 // i@2 is the i of some round, and nobody wrote those that begin with a dot. The
 // beginning that is taken from the end is mostly 0.
 func counted(env *kernel.Env, rounds *kernel.Term) string {
-	if end, start := rounds.Args[0], rounds.Args[1]; start.Op == kernel.OpMul && start.Args[1].Op == kernel.OpNum && start.Args[1].Num.Sign() == 0 {
-		rounds = end
+	if rounds.Op == kernel.OpAdd && len(rounds.Args) == 2 {
+		if start := rounds.Args[1]; start.Op == kernel.OpMul && start.Args[1].Op == kernel.OpNum && start.Args[1].Num.Sign() == 0 {
+			rounds = rounds.Args[0]
+		}
 	}
 	return ofRound.ReplaceAllString(hidden.ReplaceAllString(show(env, rounds), "…"), "$1")
 }

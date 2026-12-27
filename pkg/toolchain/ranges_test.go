@@ -201,6 +201,22 @@ impl f(n: int, xs: List[Line]) -> int:
             s += x.price * x.count
     return s
 `, "s grows by up to 1000000000000 in a round of the loop in line 4, so a require has to limit n to 9223372 at most"},
+		{"counting down", `
+fn f(n: int) -> int:
+    require n <= 40
+    decreases n
+    return 1 if n <= 0 else 2 * f(n - 1)
+`, `
+impl f(n: int) -> int:
+    mut out = 1
+    mut left = n
+    while left > 0:
+        invariant left <= n and f(n) == out * f(left)
+        decreases left
+        out = out * 2
+        left -= 1
+    return out
+`, "cannot prove that the result fits in int"},
 		{"no end", `
 fn f(n: int) -> int:
     ensure false
