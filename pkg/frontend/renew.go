@@ -23,7 +23,8 @@ func Renewed(file, src string, beside ...string) string {
 	for _, m := range std.AtHome() {
 		names[lastOf(m)] = m
 	}
-	return renewed(file, src, names, movesIn(append([]string{src}, beside...)))
+	texts := append([]string{src}, beside...)
+	return asAsked(renewed(file, src, names, movesIn(texts)), texts)
 }
 
 // ofLibrary begins the path of a module of the library in a use line.
@@ -80,6 +81,9 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 		if t.newline && inUse {
 			use := useOf(toks, i)
 			m := moves[use.short]
+			if m != nil && m.from == use.path && m.from == m.to {
+				m = nil // only names of it are others now
+			}
 			if m != nil && m.split && m.from == use.path && !m.whole {
 				if b.WriteString(src[done:offset(t)]); m.goesHere {
 					b.WriteString(m.line())
@@ -111,17 +115,23 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 		if m := moves[t.text]; m != nil && !inUse && t.kind == 'n' && is(1, ".") && (i == 0 || !toks[i-1].is(".")) {
 			if now, away := m.goes(toks[i+2].text); away {
 				called[i], called[i+2] = m.short, now
-			} else if !m.split {
-				called[i] = m.short
+			} else {
+				if !m.split {
+					called[i] = m.short
+				}
 				m.rename(toks[i+2:], i+2, called)
 			}
 		}
 		module := names[t.text]
 		if module == "" && i+2 < len(toks) {
-			module = wentHome(t.text, toks[i+2].text, moves, uses)
+			module = isMethodNow(t.text, toks[i+2].text, moves, uses)
 		}
 		if strings.HasPrefix(module, ofLibrary) && t.kind == 'n' && is(1, ".") && (i == 0 || toks[i-1].text != ".") {
-			if out, end := atItsHome(toks, i, module, func(from, to int) string {
+			short := t.text
+			if called[i] != "" {
+				short = called[i]
+			}
+			if out, end := atItsHome(toks, i, module, short, func(from, to int) string {
 				if from == to {
 					return ""
 				}
@@ -176,6 +186,16 @@ type move struct {
 	whole    bool // whether nothing is left of the old one, and the files gave it a name themselves
 	goesHere bool // whether the file at hand needs the other one
 	stays    bool // whether it needs the old one too
+
+	// The names of before are meant, also those that mean something else now: the use lines are
+	// of the form of before, or the module had another path.
+	before bool
+}
+
+// isMeant says that a name of the module in a file is the one of before. In a file of the new
+// form it is if there is no such name now.
+func (m *move) isMeant(name string) bool {
+	return m.before || !declaredBy(m.to, name)
 }
 
 // line gives the use line of the other module.
@@ -189,10 +209,15 @@ func (m *move) line() string {
 // goes says that a name of the module belongs to the other one now.
 func (m *move) goes(name string) (string, bool) {
 	r, ok := std.Now(m.from, name)
-	if in, now, away := r.Elsewhere(); ok && away && in == m.to {
+	if in, now, away := r.Elsewhere(); ok && away && m.split && in == m.to {
 		return now, true
 	}
 	return "", false
+}
+
+// hasNewNames says that some names of a module are others now, though it has its path.
+func hasNewNames(module string) bool {
+	return slices.ContainsFunc(std.Renames(), func(r std.Renamed) bool { return r.Module == module })
 }
 
 // splitOff gives the module that some names of this one went to, if there is one.
@@ -223,13 +248,18 @@ func movesIn(texts []string) map[string]*move {
 				now, ok := std.Now("", u.path)
 				if ok = ok && now.New != ""; moves[u.short] == nil {
 					if ok {
-						moves[u.short] = &move{from: u.path, to: now.New, short: u.short}
+						moves[u.short] = &move{from: u.path, to: now.New, short: u.short, before: true}
 					} else if to := splitOff(u.path); to != "" {
-						moves[u.short] = &move{from: u.path, to: to, split: true}
+						moves[u.short] = &move{from: u.path, to: to, split: true, before: true}
+					} else if hasNewNames(u.path) {
+						moves[u.short] = &move{from: u.path, to: u.path, short: u.short, before: true}
 					}
 					if named[u.short] = u.named; ok && !u.named {
 						order = append(order, u.short)
 					}
+				}
+				if m := moves[u.short]; m != nil && m.from == u.path && toks[min(i+2, len(toks)-1)].text == "::" {
+					m.before = ok // whoever wrote this line knew the new form
 				}
 				for taken[u.short] = u.path; i+1 < len(toks) && !toks[i+1].newline; {
 					i++
@@ -256,8 +286,12 @@ func movesIn(texts []string) map[string]*move {
 			continue
 		}
 		goes, stays := m.usedIn(short, files)
-		if m.shadowed || !goes {
+		if m.shadowed {
 			delete(moves, short)
+			continue
+		}
+		if !goes {
+			m.split, m.to, m.short = false, m.from, short
 			continue
 		}
 		if m.whole = named[short] && !stays; m.whole {
@@ -331,21 +365,29 @@ func words(src string) (out []token) {
 // rename notes what the names behind that of the module are called now, which begin at the word
 // with the number at: a function, a type or a constant, and what a type has.
 func (m *move) rename(toks []token, at int, called map[int]string) {
-	if m.shadowed || toks[0].kind != 'n' {
+	if m.shadowed || toks[0].kind != 'n' || !m.isMeant(toks[0].text) && !(len(toks) > 2 && toks[1].is(".")) {
 		return
 	}
-	plain := func(name string) bool { return !strings.ContainsAny(name, "( ") }
+	in := m.to
+	if m.split {
+		in = m.from
+	}
+	plain := func(name string) bool { return !strings.ContainsAny(name, "( :") }
 	if len(toks) > 2 && toks[1].is(".") {
-		if r, ok := std.Now(m.to, toks[0].text+"."+toks[2].text); ok && plain(r.New) {
+		whole := toks[0].text + "." + toks[2].text
+		if r, ok := std.Now(in, whole); ok && plain(r.New) && (m.before || !declaredBy(in, whole)) {
 			if of, name, ok := strings.Cut(r.New, "."); ok {
 				called[at], called[at+2] = of, name
 				return
 			}
 		}
+		if !m.isMeant(toks[0].text) {
+			return
+		}
 	}
 	r, ok := std.Now(m.from, toks[0].text)
 	if !ok {
-		r, ok = std.Now(m.to, toks[0].text)
+		r, ok = std.Now(in, toks[0].text)
 	}
 	if ok && plain(r.New) && !strings.Contains(r.New, ".") {
 		called[at] = r.New
@@ -357,7 +399,7 @@ func (m *move) rename(toks []token, at int, called map[int]string) {
 func isTwice(toks []token, i int, moves map[string]*move) bool {
 	use := useOf(toks, i)
 	m := moves[use.short]
-	if m == nil || m.split || m.from != use.path || m.short != lastOf(m.to) {
+	if m == nil || m.split || m.from == m.to || m.from != use.path || m.short != lastOf(m.to) {
 		return false
 	}
 	for k, t := range toks {
@@ -444,7 +486,7 @@ func goneUse(toks []token) bool {
 
 // atItsHome writes module.name(...), which begins at toks[i], in its new form, and says
 // where the words behind it begin. text gives some words, renewed as well.
-func atItsHome(toks []token, i int, module string, text func(from, to int) string) (out string, end int) {
+func atItsHome(toks []token, i int, module, short string, text func(from, to int) string) (out string, end int) {
 	now, ok := std.Now(module, toks[i+2].text)
 	if !ok {
 		return "", 0
@@ -508,7 +550,10 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 		}
 		return out, end
 	}
-	_, name, _ := cutLast(now.New)
+	of, name, _ := cutLast(now.New)
+	if homes[of] == nil && !takesSelf(module, now.New) {
+		return short + "." + now.New + text(i+3, end), end
+	}
 	rest := ""
 	if len(args) > 1 {
 		rest = text(args[1][0], args[len(args)-1][1])
@@ -563,18 +608,25 @@ func pathsOf(toks []token) map[string]string {
 	return out
 }
 
-// wentHome gives the module that a file calls short if its function with this name is a method
-// of a type of the language now, as the padLeft of std::text::format is one of string.
-func wentHome(short, name string, moves map[string]*move, uses map[string]string) string {
-	path := uses[short]
-	if m := moves[short]; m != nil && !m.split {
+// isMethodNow gives the module that a file calls short if its function with this name is a
+// method now, of a type of the module or of one of the language, or is written in another way:
+// padLeft of std::text::format is one of string, and possible of std::errors one of Problem.
+func isMethodNow(short, name string, moves map[string]*move, uses map[string]string) string {
+	path, m := uses[short], moves[short]
+	if m != nil && m.shadowed {
+		return ""
+	}
+	if m != nil && !m.split {
 		path = m.to
 	}
 	if !strings.HasPrefix(path, ofLibrary) {
 		return ""
 	}
 	r, ok := std.Now(path, name)
-	if of, _, _ := strings.Cut(r.New, "."); !ok || r.Is() != "method" || homes[of] == nil {
+	if _, _, away := r.Elsewhere(); !ok || away || r.Is() != "method" && (r.Is() != "function" || !strings.Contains(r.New, "(")) {
+		return ""
+	}
+	if m != nil && !m.isMeant(name) || m == nil && declaredBy(path, name) {
 		return ""
 	}
 	return path

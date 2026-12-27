@@ -867,7 +867,7 @@ func (c *checker) definable(mods []*module) {
 	// one belongs to, the others do not count.
 	known := func(m *module, in receivers, e *core.Expr) bool {
 		t := c.typeAhead(m, in, e.Args[0])
-		if d := c.homeAhead(t.typ, e.Name); d != nil {
+		if d := c.homeAhead(t.typ, e.Name); d != nil || t.typ != nil && t.typ.Kind == core.Named && t.typ.Name == mapType && tableMeans[e.Name] {
 			return true
 		}
 		of := c.simple(t)

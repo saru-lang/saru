@@ -20,6 +20,9 @@ import (
 type Formatted struct {
 	Files       []*format.File
 	Diagnostics []*core.Diagnostic
+	// Left has what a person still has to change, if some of the files had forms of before: one
+	// mistake of each declaration, as far as they can be told.
+	Left []*core.Diagnostic
 }
 
 // Format gives the files of the package in dir their layout and their order.
@@ -29,7 +32,18 @@ func Format(dir string, only bool) (*Formatted, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := formatted(files, func(renewed map[string]string) { rename(dir, renewed) })
+	moved := false
+	r := formatted(files, func(renewed map[string]string) { moved = rename(dir, files, renewed) })
+	if moved {
+		now := maps.Clone(files)
+		for _, f := range r.Files {
+			now[f.Name] = f.Text
+		}
+		r.Left = left(dir, now)
+	}
+	for _, d := range r.Left {
+		d.Pos.File = filepath.Join(dir, d.Pos.File)
+	}
 	for _, f := range r.Files {
 		f.Name = filepath.Join(dir, f.Name)
 	}
@@ -46,24 +60,32 @@ func Format(dir string, only bool) (*Formatted, error) {
 	return r, nil
 }
 
-// rename gives the methods that a package calls by a name of before their new one. Only the
-// types tell which these are, so the package is read with all that it uses, if it can be.
-func rename(dir string, files map[string]string) {
+// rename gives what a package calls by a name of before its new one where only the types tell
+// what is meant, so the package is read with all that it uses, if it can be. files has the new
+// forms of those in was. It says whether any of them had something of before.
+func rename(dir string, was, files map[string]string) bool {
+	moved := !maps.Equal(was, files)
 	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), frontend.HasFormer) {
-		return
+		return moved
 	}
-	root, err := packages.Load(dir)
-	if err != nil {
-		return // check says what is wrong
-	}
-	root.Files, root.Shown = files, std.Embedded()
+	found, _ := formers(dir, files)
 	calls := map[string][]frontend.Former{}
-	for _, f := range frontend.Formers(root, std.Module) {
+	for _, f := range found {
 		calls[f.Pos.File] = append(calls[f.Pos.File], f)
 	}
 	for n, all := range calls {
 		files[n] = frontend.Rename(files[n], all)
 	}
+	return moved || len(found) > 0
+}
+
+func formers(dir string, files map[string]string) (found []frontend.Former, left []*core.Diagnostic) {
+	root, err := packages.Load(dir)
+	if err != nil {
+		return nil, nil // check says what is wrong
+	}
+	root.Files, root.Shown = files, std.Embedded()
+	return frontend.Formers(root, std.Module)
 }
 
 // formatted goes through the modules one by one, because the spec.sa of each

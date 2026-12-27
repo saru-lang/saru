@@ -3,6 +3,7 @@ package toolchain
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,68 @@ func TestFormatSplitsBytesByBytes(t *testing.T) {
 	}
 	if got := content(t, dir, "code.sa"); got != now {
 		t.Errorf("got:\n%s", got)
+	}
+}
+
+// Fields and cases are told by the type of a value as well.
+func TestFormatRenamesFieldsAndCasesByTheirType(t *testing.T) {
+	t.Parallel()
+	dir := written(t, map[string]string{
+		"a.sa": "use std::errors\nuse std::net::http\n\ntype Own(path: int, what: int)\n\nfn f(r: http.Request, own: Own) -> int:\n    return own.path if r.path == r.method else own.what\n\nfn g(p: errors.Problem) -> int:\n    match p:\n        case Cut: return 1\n        case Closed | Garbled: return 2\n        case _: return 3 if p is Cut else 4\n",
+	})
+	if r, err := Format(dir, false); err != nil || len(r.Diagnostics) != 0 || len(r.Left) != 0 {
+		t.Fatalf("got %v, %v", r, err)
+	}
+	if got, want := content(t, dir, "a.sa"), "use std::errors\nuse std::net::http\n\ntype Own(path: int, what: int)\n\nfn f(r: http.Request, own: Own) -> int:\n    return own.path if r.target == r.method else own.what\n\nfn g(p: errors.Problem) -> int:\n    match p:\n        case Truncated: return 1\n        case Closed | Malformed: return 2\n        case _: return 3 if p is Truncated else 4\n"; got != want {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+// Nothing else is kept from its new form by a mistake, and what a person has to do is told at once:
+// for each declaration the first place, and none that is wrong only because of another one.
+// [spec: formatting/goes-on-past-mistakes]
+func TestFormatGoesOnPastMistakes(t *testing.T) {
+	t.Parallel()
+	dir := written(t, map[string]string{
+		"a.sa": `use std.net.http
+
+fn wrong(r: http.Request) -> int:
+    n: int = "a"
+    if r.path == "":
+        return n
+    return 1
+
+fn char(n: int) -> int:
+    return n
+
+fn usesWrong(n: int) -> int:
+    return char(n)
+
+type Bad(x: Nothing)
+
+fn usesBad(b: Bad) -> int:
+    return 1
+
+fn right(r: http.Request) -> bool:
+    return r.path == ""
+`,
+	})
+	r, err := Format(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := content(t, dir, "a.sa"); strings.Contains(got, ".path") || strings.Count(got, "r.target") != 2 {
+		t.Errorf("got:\n%s", got)
+	}
+	var lines []int
+	for _, d := range r.Left {
+		lines = append(lines, d.Pos.Line)
+	}
+	if !slices.Equal(lines, []int{4, 9, 13, 15}) {
+		t.Errorf("left at %v: %v", lines, r.Left)
+	}
+	if r, err = Format(dir, false); err != nil || len(r.Files) != 0 || len(r.Left) != 0 {
+		t.Errorf("a second time it says %v, %v", r, err)
 	}
 }
 

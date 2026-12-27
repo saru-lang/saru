@@ -226,6 +226,8 @@ fn takeBirds(mut tree: Tree) -> List[string]:
 
 ## Order and layout
 
+A program for an older version of Saru gets the names and forms of this one from `saru fmt`, which then lists what only a person can settle, such as a `string` where `bytes` stood. Repair those places before `saru check`, which stops at the first.
+
 `saru fmt` puts right what is out of place, and says which declaration went from which line to which. Because lines move, run it when a piece of work is done and not between edits. The order is:
 
 1. `use` lines by the alphabet, and then each `const`.

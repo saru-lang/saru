@@ -51,7 +51,7 @@ func Renewed(files map[string]string) map[string]string {
 }
 
 // Module gives the files of a directory the layout and the order that they
-// should have. A file that cannot be read stays as it is, with a diagnostic.
+// should have. A file that cannot be read keeps its layout, with a diagnostic.
 // What older versions wrote in another way gets its new form.
 func Module(files map[string]string) ([]*File, []*core.Diagnostic) {
 	return ModuleAs(files, Renewed(files))
@@ -84,8 +84,17 @@ func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagno
 		f, asks, d := file(n, files[n], renewed[n], read[n], by)
 		if d != nil {
 			bad = append(bad, d)
+			left := []string{n}
 			if isSpec(n) {
-				break // the others follow its order
+				left = names // the others follow its order
+			}
+			for _, n := range left {
+				if renewed[n] != files[n] {
+					out = append(out, unread(n, files[n], renewed[n]))
+				}
+			}
+			if isSpec(n) {
+				break
 			}
 			continue
 		}
@@ -95,6 +104,13 @@ func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagno
 		out = append(out, f)
 	}
 	return out, bad
+}
+
+// unread gives a file that cannot be read, or whose order nobody knows, only its new forms.
+func unread(name, src, renewed string) *File {
+	f := &File{Name: name, Text: renewed, changed: true}
+	f.Lines, f.First = lines(src, renewed)
+	return f
 }
 
 // rounds is how often a file is written until nothing changes. Once is enough

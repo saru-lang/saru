@@ -93,13 +93,15 @@ func (c *checker) derive(order []*module) {
 				if of == nil || of.by == nil {
 					continue
 				}
-				a := c.asksOf(of)
-				if !m.has(d, a) {
-					if !d.spec && !d.derived && m.holdsMap(d) {
-						m.promise(d)
+				c.tried(func() {
+					a := c.asksOf(of)
+					if !m.has(d, a) {
+						if !d.spec && !d.derived && m.holdsMap(d) {
+							m.promise(d)
+						}
+						c.write(m, d, n, a)
 					}
-					c.write(m, d, n, a)
-				}
+				})
 			}
 		}
 	}
