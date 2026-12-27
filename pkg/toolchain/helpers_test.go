@@ -65,6 +65,30 @@ lemma sums(n: int, xs: List[int]):
 	}
 }
 
+// What a lemma says of its types when it calls another holds for each type that it is
+// used with, and not for the first alone.
+func TestLemmaForSeveralTypesCallsAnother(t *testing.T) {
+	t.Parallel()
+	r := check(t, map[string]string{
+		"spec.sa": "fn run(n: int) -> int:\n    return n\n\nlaw twice(n: int):\n    ensure run(n) == n\n",
+		"a.sa": `
+lemma inner[T](x: T):
+    ensure x == x
+    pass
+
+lemma outer[T](x: T):
+    ensure x == x
+    inner[T](x)
+
+proof twice(n: int):
+    outer(1)
+    outer([2])
+`})
+	for _, d := range r.Diagnostics {
+		t.Error(d)
+	}
+}
+
 // Each of these is false, and its lemmas prove each other if the order of them is
 // not kept. All of them say of a def what it takes an induction to refute.
 func TestLemmasThatWouldProveEachOther(t *testing.T) {

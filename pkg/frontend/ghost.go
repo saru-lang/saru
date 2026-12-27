@@ -539,6 +539,7 @@ func (c *checker) proofOf(s *core.Stmt, e *core.Expr, t *fnDecl, given []*core.T
 	if t == nil || !t.Proof {
 		core.Fail(s.Pos, "unknown-name", "there is no proof named %s", e.Name)
 	}
+	given = slices.Clone(given) // what the text says is for other types as well
 	for i := range given {
 		given[i] = c.resolve(e.Pos, given[i], false)
 	}
