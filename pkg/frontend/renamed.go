@@ -54,7 +54,11 @@ func (c *checker) nowOf(t *core.Type, name string) string {
 	if d == nil {
 		return ""
 	}
-	out := d.mod.now(d.Name + "." + name)
+	short := strings.TrimSuffix(d.Name, stored)
+	out := d.mod.now(short + "." + name)
+	if r, ok := std.Before(usePath(d.mod.path), short); ok && out == "" {
+		out = d.mod.now(r.Old + "." + name) // the list has the name with that of the type before
+	}
 	c.promisesOfAll(e, func(of *interfaceDecl) {
 		if out == "" {
 			out = of.mod.now(of.name + "." + name)
