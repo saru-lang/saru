@@ -9,7 +9,6 @@ import (
 )
 
 const scans = `use std::text::scanner
-use std::strconv
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -36,15 +35,15 @@ impl f(s: bytes) -> bytes:
             case scanner.End:
                 out.append("end")
         out.append(" ")
-        out.append(strconv.intText(t.start))
+        out.append(t.start.decimal())
         out.append(" ")
-        out.append(strconv.intText(t.end))
+        out.append(t.end.decimal())
         out.append(" ")
         if 0 <= t.start <= len(s):
             p = scanner.position(s, t.start)
-            out.append(strconv.intText(p.line))
+            out.append(p.line.decimal())
             out.append(":")
-            out.append(strconv.intText(p.column))
+            out.append(p.column.decimal())
         out.append("\n" if t.isValid else " wrong\n")
     return out
 `

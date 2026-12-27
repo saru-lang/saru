@@ -43,8 +43,7 @@ func init() {
 	}
 }
 
-const layoutsCode = `use std::strconv
-use std::time
+const layoutsCode = `use std::time
 
 # A line has seconds, nanoseconds, minutes of an offset and a layout.
 impl f(s: bytes) -> bytes:
@@ -55,7 +54,7 @@ impl f(s: bytes) -> bytes:
     return out
 
 fn number(s: bytes) -> int:
-    match strconv.parseInt(s, 10):
+    match int.parse(s, 10):
         case Ok(n):
             return n
         case Err(_):

@@ -13,7 +13,6 @@ const fakeDriver = `
 use std::database::sql
 use std::database::sql::driver
 use std::errors
-use std::strconv
 use std::time
 
 type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Connection:
@@ -110,7 +109,7 @@ fn deep(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
-    text = strconv.formatInt(n, 10)
+    text = n.format(10)
     r = deep(n - 1)
     return r + 1 if text.countBytes() > 3 and r < 1000 else r
 
@@ -118,7 +117,7 @@ fn told(r: Result[driver.Changes, driver.Problem]) -> bytes:
     ensure true
     match r:
         case Ok(d):
-            mut out = strconv.formatInt(d.rows, 10)
+            mut out = d.rows.format(10)
             if d.key is Some:
                 out.push('t')
             out.push(' ')
@@ -166,7 +165,7 @@ impl f(s: bytes) -> bytes:
     out.append(told(p.exec("e", [])))
     match p.rows("q", [driver.Null, driver.Null, driver.Null], 2):
         case Ok(rows):
-            out.append(strconv.formatInt(len(rows), 10))
+            out.append(len(rows).format(10))
         case Err(_):
             pass
     match p.firstRow("q", []):
@@ -187,9 +186,9 @@ impl f(s: bytes) -> bytes:
             fresh += 1
         if n > 0 and done < 100:
             done += 1
-    out.append(strconv.formatInt(fresh, 10))
+    out.append(fresh.format(10))
     out.push('/')
-    out.append(strconv.formatInt(done, 10))
+    out.append(done.format(10))
     out.push(' ')
     # Coroutines that fail in the middle of a command leave their places to
     # others.

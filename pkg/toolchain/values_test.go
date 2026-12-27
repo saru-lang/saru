@@ -383,8 +383,7 @@ func bothWays(t *testing.T, code string) string {
 
 func TestFunctionsKeptRun(t *testing.T) {
 	t.Parallel()
-	const all = `use std::map
-interface Shape:
+	const all = `interface Shape:
     fn area(self) -> int
     fn seen(self, take f: fn(int) -> int) -> int:
         ensure true

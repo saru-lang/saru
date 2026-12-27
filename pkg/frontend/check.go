@@ -1636,14 +1636,7 @@ func (c *checker) named(e *core.Expr, machine bool) {
 	switch {
 	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
 		of := e.Args[0].Name
-		if m := c.homeWith(of, e.Name); m != nil {
-			c.shown(m, e.Name)
-			if m.consts[e.Name] != nil {
-				c.puts(e, m, e.Name, machine)
-			}
-			return
-		}
-		if _, ok := c.at.mod.uses[of]; !ok {
+		if _, ok := c.at.mod.uses[of]; !ok && c.homeWith(of, e.Name) == nil {
 			return
 		}
 		name = of + "." + name
@@ -1652,7 +1645,9 @@ func (c *checker) named(e *core.Expr, machine bool) {
 	}
 	mod, short := c.at.mod, name
 	if of, rest, ok := strings.Cut(name, "."); ok {
-		mod, short = c.at.mod.seen[of], rest
+		if mod, short = c.at.mod.seen[of], rest; mod == nil {
+			mod = c.homeWith(of, rest)
+		}
 	}
 	if n := mod.consts[short]; n != nil {
 		if c.shown(mod, short); mod == c.at.mod {

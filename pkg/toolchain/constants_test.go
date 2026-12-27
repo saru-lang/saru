@@ -228,7 +228,7 @@ fn f(n: int) -> int:
     s = Seen("", n)
     return s.n
 `}},
-		{`a.sa:3:15: constant: the constant a cannot be worked out when the program is built: a hash is another number in each run at std/map/map.sa:`, map[string]string{"a.sa": `use std::encoding::json
+		{`a.sa:3:15: constant: the constant a cannot be worked out when the program is built: a hash is another number in each run at std/builtin/map/map.sa:`, map[string]string{"a.sa": `use std::encoding::json
 
 const a = json.encode({"a": 1})
 `}},

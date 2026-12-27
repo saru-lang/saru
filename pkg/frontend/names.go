@@ -119,6 +119,10 @@ func (c *checker) absolute(name string) string {
 	}
 	if path := tables[tableOf(name)]; path != "" {
 		if m := c.mods[path]; m != nil && strings.Contains(name, ".") {
+			_, rest, _ := strings.Cut(name, ".")
+			if _, own := m.open[name]; !own && m.open[rest] {
+				return m.full(rest) // Map.Entry, or the law Map.putGives
+			}
 			c.shown(m, name)
 		}
 		return name

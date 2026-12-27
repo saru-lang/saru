@@ -12,7 +12,6 @@ use std::net::ip
 use std::net::header
 use std::net::url
 use std::outside
-use std::strconv
 use std::time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
@@ -122,7 +121,7 @@ pub type Response(status: int, kind: Kind, headers: List[header.Header], body: b
 
     # An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
     fn encode(self, keep: bool, bare: bool) -> bytes:
-        return headText(self, "Content-Length: " + strconv.intText(len(self.body)) + "\r\n", keep)
+        return headText(self, "Content-Length: " + len(self.body).decimal() + "\r\n", keep)
             + ("" if bare or hasNoBody(self.status) else self.body)
 
     # The start of an answer whose body follows in chunks, or up to the end of the
@@ -133,12 +132,12 @@ pub type Response(status: int, kind: Kind, headers: List[header.Header], body: b
     # The same for a body of just so many bytes.
     fn encodeSizedStart(self, length: int, keep: bool) -> bytes:
         require 0 <= length
-        return headText(self, "Content-Length: " + strconv.intText(length) + "\r\n", keep)
+        return headText(self, "Content-Length: " + length.decimal() + "\r\n", keep)
 
     # The headers of an answer. length is that of its body, or None if nobody knows it yet.
     fn toHeaders(self, length: Option[int]) -> List[header.Header]:
         kind = [header.Header("content-type", self.kind.text())] if not hasNoBody(self.status) else []
-        size = [header.Header("content-length", strconv.intText(length.value))] if length is Some and not hasNoBody(self.status) else []
+        size = [header.Header("content-length", length.value.decimal())] if length is Some and not hasNoBody(self.status) else []
         return kind + size + [header.Header(h.name.toLowerAscii(), h.value) for h in self.headers if not isAboutConnection(h.name)]
 
 # Sends the client to another place, such as "/notes": with 303 after a form was taken, and
@@ -241,9 +240,9 @@ fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: tim
         if len(codings) > 1 or len(lengths) > 0 or not new:
             return Refused(400)
         return Opened(r, end, bodies.chunked(), keep, new, waits) if codings[0].isSameIgnoringAsciiCase("chunked") else Refused(501)
-    if len(lengths) > 1 or not all(strconv.isNumber(v) for v in lengths):
+    if len(lengths) > 1 or not all(int.areDigits(v) for v in lengths):
         return Refused(400)
-    return Opened(r, end, bodies.sized(strconv.number(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
+    return Opened(r, end, bodies.sized(int.fromDigits(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
 
 fn decodeRequestStart(s: bytes, at: time.Time) -> RequestStart:
     head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
@@ -400,7 +399,7 @@ fn headerLines(hs: List[header.Header], n: int) -> bytes:
     return headerLines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
 
 fn headText(r: Response, length: bytes, keep: bool) -> bytes:
-    return "HTTP/1.1 " + strconv.intText(r.status) + " " + statusText(r.status).bytes + "\r\n"
+    return "HTTP/1.1 " + r.status.decimal() + " " + statusText(r.status).bytes + "\r\n"
         + ("" if hasNoBody(r.status) else "Content-Type: " + r.kind.text().bytes + "\r\n" + length)
         + headerLines(r.headers, len(r.headers))
         + ("\r\n" if keep else "Connection: close\r\n\r\n")
@@ -656,7 +655,7 @@ pub type Call(method: string, host: string, target: string, headers: List[header
     # The headers of a call to a server of this scheme.
     fn toHeaders(self, scheme: string) -> List[header.Header]:
         first = [header.Header(":method", self.method), header.Header(":scheme", scheme), header.Header(":authority", self.host), header.Header(":path", self.target)]
-        size = [header.Header("content-length", strconv.intText(len(self.body)))] if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH" else []
+        size = [header.Header("content-length", len(self.body).decimal())] if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH" else []
         return first + size + [header.Header(h.name.toLowerAscii(), h.value) for h in self.headers if not isAboutConnection(h.name)]
 
     # Whether nothing in a call could end a line or a word too early.
@@ -669,7 +668,7 @@ pub type Call(method: string, host: string, target: string, headers: List[header
         require self.isValid()
         return self.method.bytes + " " + self.target.bytes + " HTTP/1.1\r\nHost: " + self.host.bytes + "\r\n"
             + ("" if keep else "Connection: close\r\n") + headerLines(self.headers, len(self.headers))
-            + ("Content-Length: " + strconv.intText(len(self.body)) + "\r\n" if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH" else "")
+            + ("Content-Length: " + len(self.body).decimal() + "\r\n" if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH" else "")
             + "\r\n" + self.body
 
     # The call as a proxy takes it that sees what is asked, which is one for http.
@@ -700,7 +699,7 @@ fn headerIn(line: bytes) -> header.Header:
 
 fn isStatus(line: bytes) -> bool:
     return len(line) >= 13 and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
-        and strconv.isNumber(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
+        and int.areDigits(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
 
 # The body that follows a head. Some replies never have one.
 fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
@@ -712,7 +711,7 @@ fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
     lengths = values(lines, "content-length")
     if len(lengths) == 0:
         return bodies.Endless
-    return bodies.sized(strconv.number(lengths[0])) if all(strconv.isNumber(v) and v == lengths[0] for v in lengths) else bodies.Wrong
+    return bodies.sized(int.fromDigits(lengths[0])) if all(int.areDigits(v) and v == lengths[0] for v in lengths) else bodies.Wrong
 
 # What s begins with: the head of a reply, which ends before next, with the body
 # to come, and whether the connection can serve for another call after that; a
@@ -733,7 +732,7 @@ fn decodeReplyStart(method: bytes, s: bytes) -> r: ReplyStart:
     lines = s[:end - 3].split('\n')
     if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
         return NoReply
-    status = strconv.number(lines[0][9:12])
+    status = int.fromDigits(lines[0][9:12])
     if status < 200 and status != 101:
         return later(decodeReplyStart(method, s[end:]), end)
     body = bodyAfter(method, status, lines[1:])
@@ -839,13 +838,13 @@ fn isExempt(part: bytes, to: url.Url) -> bool:
     slash = part.cut("/")
     if slash is Some:
         net = ip.parse(slash.value.before)
-        return net is Some and literal is Some and len(net.value) == len(literal.value) and strconv.isNumber(slash.value.after)
-            and strconv.number(slash.value.after) <= 8 * len(net.value) and ip.isInNetwork(literal.value, net.value, strconv.number(slash.value.after))
+        return net is Some and literal is Some and len(net.value) == len(literal.value) and int.areDigits(slash.value.after)
+            and int.fromDigits(slash.value.after) <= 8 * len(net.value) and ip.isInNetwork(literal.value, net.value, int.fromDigits(slash.value.after))
     if ip.parse(bareHost(part)) is Some:
         return literal == ip.parse(bareHost(part))
     colon = part.findLast(":")
     name = part[:colon.value] if colon is Some else part
-    if colon is Some and (strconv.isNumber(part[colon.value + 1:]) implies strconv.number(part[colon.value + 1:]) != effectivePort(to)):
+    if colon is Some and (int.areDigits(part[colon.value + 1:]) implies int.fromDigits(part[colon.value + 1:]) != effectivePort(to)):
         return false
     if literal is Some:
         return ip.parse(bareHost(name)) == literal
@@ -863,7 +862,7 @@ pub law throughIsSound(c: Call, proxy: url.Url):
 # What asks a proxy for a connection to a host, over which TLS goes then.
 fn encodeConnect(host: bytes, port: int, proxy: url.Url) -> bytes:
     require 0 <= port < 65536
-    place = host + ":" + strconv.intText(port)
+    place = host + ":" + port.decimal()
     return "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
 
 # A place that takes calls.
@@ -877,7 +876,7 @@ fn isSafeMethod(method: bytes) -> bool:
     return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
 
 fn addressOf(site: Site) -> bytes:
-    return site.host.bytes + ":" + strconv.intText(site.port)
+    return site.host.bytes + ":" + site.port.decimal()
 
 # Whether a connection goes to a site, and with TLS where its scheme asks for that.
 pub fn isTo(line: outside.Line, site: Site) -> bool:

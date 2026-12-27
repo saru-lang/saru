@@ -22,11 +22,11 @@ func TestRenewed(t *testing.T) {
 		},
 		"tables": {
 			"use std::map\nuse std.container.set\nfn f(a: map.Map[int, set.Set[int]]) -> bytes:\n    return f\"{len(map.Map[int, int].new())} map.Map\"\n",
-			"use std::map\nuse std::set\nfn f(a: Map[int, Set[int]]) -> bytes:\n    return f\"{len(Map[int, int].new())} map.Map\"\n",
+			"fn f(a: Map[int, Set[int]]) -> bytes:\n    return f\"{len(Map[int, int].new())} map.Map\"\n",
 		},
 		"tables by other names": {
 			"use std::map as tables\nuse std::container::set as sets\nuse my::set\nx = tables.Map[int, sets.Set[int]].new() + set.Set.new() + tables.found\n",
-			"use std::map as tables\nuse std::set as sets\nuse my::set\nx = Map[int, Set[int]].new() + set.Set.new() + tables.found\n",
+			"use my::set\nx = Map[int, Set[int]].new() + set.Set.new() + Map.found\n",
 		},
 		"what only looks like it": {
 			"# a float\nx = \"Bytes\" + s.floatOf + errors.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
@@ -47,6 +47,10 @@ func TestRenewed(t *testing.T) {
 		"names of the language that the file has": {
 			"use std::cmp\n\nfn min(a: int) -> int:\n    return cmp.min(a, 1)\n",
 			"\nfn min(a: int) -> int:\n    return cmp.min(a, 1)\n",
+		},
+		"numbers and tables": {
+			"use std::strconv\nuse std::map\n\nimpl f(s: bytes) -> string:\n    n = strconv.parseInt(s, 16)\n    if strconv.isNumber(s) and n == Err(strconv.TooLarge):\n        return strconv.formatInt(n + 1, 16) + strconv.quote(s)\n    map.putGives(m, 1, 2, 3, 0)\n    e = map.Entry(1, strconv.formatFloat(x))\n",
+			"\nimpl f(s: bytes) -> string:\n    n = int.parse(s, 16)\n    if int.areDigits(s) and n == Err(int.TooLarge):\n        return (n + 1).format(16) + s.quote()\n    Map.putGives(m, 1, 2, 3, 0)\n    e = Map.Entry(1, x.text())\n",
 		},
 		"another module of that name": {
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
@@ -76,7 +80,6 @@ func TestOldFormsAreRefused(t *testing.T) {
 	for src, want := range map[string]string{
 		"use std.errors\n":                                            "write use std::errors; saru fmt",
 		"use std.html.template as pages\n":                            "write use std::html::template as pages; saru fmt",
-		"use std::container::set\n":                                   "the module std::container::set is std::set now; saru fmt",
 		"use std::net.http\n":                                         "write use std::net::http; saru fmt",
 		"fn f(x: float) -> int:\n    return 1\n":                      `found "float"; write f64`,
 		"fn f(x: Bytes) -> int:\n    return 1\n":                      `found "Bytes"; write bytes`,

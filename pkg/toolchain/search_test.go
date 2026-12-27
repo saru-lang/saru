@@ -8,12 +8,11 @@ import (
 	"testing"
 )
 
-const searchCode = `use std::strconv
-
+const searchCode = `
 fn say(mut out: bytes, found: Option[int]):
     match found:
         case Some(at):
-            strconv.appendInt(mut out, at)
+            int.appendTo(mut out, at)
         case None:
             out.push('-')
     out.push(' ')
@@ -34,10 +33,10 @@ impl f(s: bytes) -> bytes:
         text = s[start + m:start + m + n]
         say(mut out, text.find(part))
         say(mut out, text.findLast(part))
-        strconv.appendInt(mut out, text.countOf(part))
+        int.appendTo(mut out, text.countOf(part))
         new = text.replace(part, "<>")
         out.push(' ')
-        strconv.appendInt(mut out, len(new))
+        int.appendTo(mut out, len(new))
         out.push('\n')
         at = start + m + n
     return out

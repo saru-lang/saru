@@ -30,15 +30,14 @@ func numbersToWrite(r *rand.Rand) []int64 {
 func TestInterpreterWritesNumbers(t *testing.T) {
 	t.Parallel()
 	const code = `use std::encoding::json
-use std::strconv
 
 impl f(xs: List[int]) -> List[int]:
     mut out: List[int] = []
     mut raw: bytes = []
     for x in xs:
         put(mut out, f"{x} n{x}")
-        put(mut out, strconv.formatInt(x, 10))
-        put(mut out, strconv.formatInt(x, 16))
+        put(mut out, x.format(10))
+        put(mut out, x.format(16))
         raw.push(x % 256)
         match string.from(raw.clone()):
             case Some(s):

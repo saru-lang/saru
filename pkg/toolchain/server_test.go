@@ -28,14 +28,13 @@ import (
 const site = `
 use std::net
 use std::net::http
-use std::strconv
 use std::syscall
 use std::time
 fn deep(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
-    text = strconv.intText(n)
+    text = n.decimal()
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 type Site(seen: Sender[int]) implements http.Handler
@@ -52,7 +51,7 @@ impl Site:
             for _ in range(1000000):
                 body.push('x')
         if r.target == "/deep":
-            strconv.appendInt(mut body, deep(1000000000))
+            int.appendTo(mut body, deep(1000000000))
         if r.target == "/huge":
             body.reserve(1 << 55)
         body.append(r.method)
@@ -79,7 +78,7 @@ fn run(idle: int, read: int, write: int) -> int:
         case Ok(l):
             a = l.address()
             mut out: bytes = []
-            strconv.appendInt(mut out, a.port)
+            int.appendTo(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
             seen, all_ = channel[int](100)

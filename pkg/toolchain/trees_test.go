@@ -24,18 +24,16 @@ func TestTreesInMemory(t *testing.T) {
 // whatever lies in its parts.
 func TestKeysWithCases(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `use std::map
-use std::strconv
-
+	exe := program(t, `
 fn key(n: int) -> Key:
     ensure true
     k = n & 1023
     if k % 5 == 0:
         return Number(k)
     if k % 5 == 1:
-        return Name(strconv.formatInt(k, 10))
+        return Name(k.format(10))
     if k % 5 == 2:
-        return Pair(strconv.formatInt(k, 2), strconv.formatInt(k, 10))
+        return Pair(k.format(2), k.format(10))
     if k % 5 == 3:
         return Several([Number(k), Name("x"), Number(1)])
     return Nested(Several([Nested(Number(k))]))

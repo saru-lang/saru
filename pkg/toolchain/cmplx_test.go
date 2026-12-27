@@ -22,10 +22,9 @@ func TestComplexNumbers(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder
 	code.WriteString(`use std::math::complex
-use std::strconv
 
 fn number(s: bytes) -> f64:
-    match strconv.parseFloat(s):
+    match f64.parse(s):
         case Ok(x):
             return x
         case Err(_):
@@ -50,9 +49,9 @@ impl f(s: bytes) -> bytes:
         w = lines[i].words()
         if len(w) >= 5:
             r = call(w[0], complex.Complex(number(w[1]), number(w[2])), complex.Complex(number(w[3]), number(w[4])))
-            out.append(strconv.formatFloat(r.re))
+            out.append(r.re.text())
             out.push(' ')
-            out.append(strconv.formatFloat(r.im))
+            out.append(r.im.text())
             out.push('\n')
     return out
 `)

@@ -9,14 +9,6 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// notYet has the modules whose names are still to follow the rules of std/README.md, each
-// with all below it, and why.
-var notYet = map[string]string{
-	"map":     "it is open which of its names become methods of the types of the language",
-	"set":     "it is open which of its names become methods of the types of the language",
-	"strconv": "it is open which of its names become methods of the types of the language",
-}
-
 const (
 	operator = "an operator has the name of its method, which reads as a phrase"
 	signs    = "people look for the name that the standard gives, and v.verify(...) reads as the question that it answers"
@@ -30,6 +22,9 @@ const (
 
 // exceptions has the names that break a rule, and why each is better than one that does not.
 var exceptions = map[string]string{
+	"builtin::map.Map.remove":                acts,
+	"builtin::set.Set.add":                   acts,
+	"builtin::set.Set.remove":                acts,
 	"builtin::operators.Ordered.before":      operator,
 	"builtin::operators.int.before":          operator,
 	"builtin::operators.bool.before":         operator,
@@ -98,22 +93,13 @@ var (
 	taken = regexp.MustCompile(`^(?:opaque )?fn \w+(?:\[[^(]*\])?\((?:mut )?\w+: (\w+)`)
 )
 
-func waits(module string) bool {
-	for m := range notYet {
-		if module == m || strings.HasPrefix(module, m+"::") {
-			return true
-		}
-	}
-	return false
-}
-
 // The public names of the library follow the rules in std/README.md as far as a program
 // can tell.
 func TestNames(t *testing.T) {
 	t.Parallel()
 	all, needed := library(t), map[string]bool{}
 	for _, n := range names(all) {
-		if waits(n.Module) || n.Kind == aLaw {
+		if n.Kind == aLaw {
 			continue
 		}
 		full, last := n.Module+"."+n.Name, n.Name[strings.LastIndexByte(n.Name, '.')+1:]
@@ -182,7 +168,7 @@ func TestRenamed(t *testing.T) {
 			t.Errorf("renamed.txt says that %s is %s now", r.Old, r.New)
 		case r.Module == "":
 		case slices.Contains(std.AtHome(), r.Module):
-			if name := strings.TrimSuffix(r.New, "()"); !home[name] && (r.Is() == "method" || r.IsOfType()) {
+			if name := strings.TrimSuffix(r.New, "()"); !home[name] && !home[name[strings.LastIndexByte(name, '.')+1:]] && (r.Is() == "method" || r.IsOfType()) {
 				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
 			}
 		case home[strings.TrimSuffix(r.New, "()")]:

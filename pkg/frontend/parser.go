@@ -345,7 +345,11 @@ func (p *parser) path() token {
 	p.needsTable(t)
 	if p.is(".") {
 		p.next()
-		t.text += "." + p.name().text
+		n := p.name()
+		if homes[t.text] != nil {
+			p.mayAsk(n)
+		}
+		t.text += "." + n.text
 	}
 	return t
 }
@@ -427,6 +431,11 @@ func (p *parser) typ() *core.Type {
 		return p.together(t, out)
 	}
 	switch {
+	case homes[t.text] != nil && p.is("."): // a type that the home of this one has
+		p.next()
+		n := p.name()
+		p.mayAsk(n)
+		return named(t.text + "." + n.text)
 	case t.kind != 'n':
 	case t.text == "fn":
 		p.at--
@@ -437,11 +446,6 @@ func (p *parser) typ() *core.Type {
 		return float
 	case t.text == "int":
 		return word64
-	case homes[t.text] != nil && p.is("."): // a type that the home of this one has
-		p.next()
-		n := p.name()
-		p.mayAsk(n)
-		return named(t.text + "." + n.text)
 	case t.text == "bytes":
 		return ownBytes
 	case t.text == "List":
@@ -681,7 +685,7 @@ func (p *parser) constant() {
 	}
 }
 
-// use parses "use std::map", after which map names the module, or "use std::map as
+// use parses "use std::log", after which log names the module, or "use std::log as
 // tree", after which tree does.
 func (p *parser) use() {
 	t := p.name()
@@ -706,9 +710,6 @@ func (p *parser) use() {
 		core.Fail(t.pos, "syntax", "what std::builtin::string has belongs to string and char and needs no use line")
 	} else if word := HomeAt(t.text); word != "" {
 		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
-	}
-	if now := moved[t.text]; now != "" {
-		core.Fail(t.pos, "syntax", "the module %s is %s now; saru fmt changes it by itself", usePath(t.text), usePath(now))
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)

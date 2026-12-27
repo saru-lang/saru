@@ -48,7 +48,6 @@ func guardedProgram(t *testing.T, code string, starves bool) string {
 const guardedStart = `
 use std::errors
 use std::syscall
-use std::strconv
 type Door(name: int, note: bytes)
 impl Door:
     name: int
@@ -79,7 +78,7 @@ fn work(n: int) -> int:
     a = Door.new(0)
     mut out: List[bytes] = []
     for i in range(5):
-        mut line = strconv.intText(i)
+        mut line = i.decimal()
         line.append(" and more")
         out.push(line)
     b = Door.new(1)
@@ -104,11 +103,11 @@ type Room(doors: List[Door], names: List[bytes])
 fn fill(mut room: Room, n: int):
     for i in range(n):
         room.doors.push(Door.new(i))
-        room.names.push(strconv.intText(i))
+        room.names.push(i.decimal())
 fn more(mut text: bytes, mut doors: List[Door]):
     text.append("0123456789 0123456789")
     doors.push(Door.new(15))
-    text.append(strconv.intText(123))
+    text.append((123).decimal())
 fn work(n: int) -> int:
     mut room = Room([], [])
     fill(mut room, 3)
@@ -134,7 +133,7 @@ fn eat(take t: Thing) -> int:
             _ = Door.new(21)
             return left.name
         case Nought:
-            return len(strconv.intText(12))
+            return len((12).decimal())
 fn tried(i: int) -> Result[Door, errors.Problem]:
     d = Door.new(i)
     if i > 3:
@@ -157,7 +156,7 @@ fn part(i: int) -> Door:
     e = Door.new(i + 1)
     return e
 fn quiet(take d: Door):
-    _ = strconv.intText(d.name)
+    _ = d.name.decimal()
 fn work(n: int) -> int:
     _ = Door.new(12)
     mut ts: List[Coroutine[Door]] = []
@@ -177,7 +176,7 @@ fn feed(out: Sender[Door], n: int):
 fn count(inbox: Receiver[Door]) -> int:
     mut n = 0
     for d in inbox:
-        x = strconv.intText(d.name)
+        x = d.name.decimal()
         n += len(x)
     return n
 fn work(n: int) -> int:
@@ -197,20 +196,20 @@ fn tree(n: int) -> Share[Tree]:
         return Share(Leaf)
     return Share(Node(tree(n - 1), Share(Door.new(n)), tree(n - 2)))
 fn work(n: int) -> int:
-    a = Share(Room(Door.new(0), [strconv.intText(3)]))
+    a = Share(Room(Door.new(0), [(3).decimal()]))
     b = [a.clone(), a.clone()]
     t = tree(3)
     _ = t.clone()
-    mut names = Share([strconv.intText(1), strconv.intText(2)])
+    mut names = Share([(1).decimal(), (2).decimal()])
     _ = names.clone()
-    names.value.push(strconv.intText(4))
+    names.value.push((4).decimal())
     names.value[0].append("and more than there was room for")
     return len(names.value) + len(b)
 `,
 	"places": `
 fn takes(place: Latest[Door]) -> int:
     a = place.now()
-    b = strconv.intText(a.value.name)
+    b = a.value.name.decimal()
     _ = place.now()
     return len(b)
 fn work(n: int) -> int:
@@ -282,7 +281,7 @@ fn deep(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
-    text = strconv.intText(n)
+    text = n.decimal()
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 fn work(n: int) -> int:
@@ -298,7 +297,7 @@ impl Room:
         decreases n
         if n <= 0:
             return 0
-        self.names.push(strconv.intText(n))
+        self.names.push(n.decimal())
         r = self.fill(n - 1)
         return len(self.names) if r < 1000 else r
 fn work(n: int) -> int:
@@ -317,7 +316,7 @@ fn work(n: int) -> int:
 		"memory of a list": `
 fn work(n: int) -> int:
     _ = Door.new(3)
-    mut xs: List[bytes] = [strconv.intText(5)]
+    mut xs: List[bytes] = [(5).decimal()]
     _ = Door.new(5)
     xs.reserve(1 << 50)
     return len(xs)
@@ -329,7 +328,7 @@ fn work(n: int) -> int:
     mut c: Chain = End
     for i in range(1000000):
         before = c.replace(End)
-        c = More(strconv.intText(i), [before])
+        c = More(i.decimal(), [before])
     _ = Door.new(5)
     return 1
 `,
@@ -345,13 +344,12 @@ fn work(n: int) -> int:
 }
 
 const failures = `
-use std::strconv
 fn deep(n: int) -> int:
     ensure true
     decreases n
     if n <= 0:
         return 0
-    text = strconv.intText(n)
+    text = n.decimal()
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 fn large() -> int:

@@ -16,7 +16,6 @@ import (
 )
 
 const users = `use std::encoding::json
-use std::strconv
 
 type User(name: string, age: int, height: f64, admin: bool, friends: List[User])
 
@@ -41,9 +40,9 @@ fn show(mut out: bytes, u: User, deep: int):
     decreases deep
     out.append(u.name)
     out.push(' ')
-    strconv.appendInt(mut out, u.age)
+    int.appendTo(mut out, u.age)
     out.push(' ')
-    strconv.appendInt(mut out, f64.bits(u.height) // 2)
+    int.appendTo(mut out, f64.bits(u.height) // 2)
     out.push('+' if u.admin else '-')
     if deep > 0:
         for i in range(len(u.friends)):

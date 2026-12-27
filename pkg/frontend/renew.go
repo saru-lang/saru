@@ -17,7 +17,7 @@ import (
 // slices.sort(xs) is xs.sort(). Nothing else changes, not even a space. A file whose words cannot be
 // read stays as it is.
 func Renewed(file, src string) string {
-	names := map[string]string{"map": mapType, "set": setType}
+	names := map[string]string{}
 	for _, m := range std.AtHome() {
 		names[m[strings.LastIndexByte(m, ':')+1:]] = m
 	}
@@ -88,8 +88,7 @@ func renewed(file, src string, names map[string]string) (out string) {
 		case needless > 0:
 			needless--
 			text = ""
-		case inUse && t.text == "container" && i > 1 && toks[i-2].text == "std" && is(2, "set"),
-			t.kind == 'n' && names[t.text] != "" && is(1, ".") && is(2, names[t.text]) && (i == 0 || toks[i-1].text != "."):
+		case t.kind == 'n' && names[t.text] != "" && is(1, ".") && is(2, names[t.text]) && (i == 0 || toks[i-1].text != "."):
 			needless = 1
 			text = ""
 		case t.kind == 'n' && newWord[t.text] != "":
@@ -119,7 +118,8 @@ func goneUse(toks []token) bool {
 		}
 		path += t.text
 	}
-	return slices.Contains(std.AtHome(), path)
+	path = strings.ReplaceAll(path, ".", "::") // as before 0.4.0
+	return path == "std::container::set" || slices.Contains(std.AtHome(), path)
 }
 
 // atItsHome writes module.name(...), which begins at toks[i], in its new form, and says
@@ -128,6 +128,9 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 	now, ok := std.Now(module, toks[i+2].text)
 	if !ok {
 		return "", 0
+	}
+	if tables[now.New] != "" {
+		return now.New, i + 3
 	}
 	if operatorNames[now.New] {
 		if declaresHere(toks, now.New) {
@@ -244,16 +247,14 @@ func tablesUsed(toks []token, names map[string]string) {
 			words = words[:n]
 		}
 		delete(names, short)
-		switch strings.Join(words, "/") {
-		case mapPath:
-			names[short] = mapType
-		case setPath, "std/container/set":
-			names[short] = setType
-		default:
-			if path := usePath(strings.Join(words, "/")); goneUse([]token{{text: path}}) {
-				names[short] = path
-			}
+		path := usePath(strings.Join(words, "/"))
+		if path == "std::container::set" {
+			path = "std::set" // as it was called in between
 		}
+		if goneUse([]token{{text: path}}) {
+			names[short] = path
+		}
+
 	}
 }
 

@@ -306,9 +306,8 @@ fn f(n: int, take xs: List[int]):
 // Code divides as promises do: it rounds down.
 func TestDivisionRoundsDown(t *testing.T) {
 	t.Parallel()
-	const code = `use std::strconv
-fn put(mut out: bytes, n: int):
-    out.append(strconv.formatInt(n, 10))
+	const code = `fn put(mut out: bytes, n: int):
+    out.append(n.format(10))
     out.push(' ')
 fn by(n: int, d: int) -> int:
     require d > 0

@@ -563,6 +563,10 @@ func (c *checker) look(e *core.Expr) *core.Expr {
 	if c.passing(e); c.fleeting(e) {
 		return e
 	}
+	if e.Kind == core.Var && e.Move { // a chain ended with it, and whoever reads it has to free it
+		held := *e
+		return behind(c.hoist(&held))
+	}
 	return c.lookAs(e, nil)
 }
 
@@ -636,14 +640,21 @@ var former = map[string]string{"cut": "; truncate leaves the first elements of a
 
 // execMethod turns a method call in code that runs into a call or a builtin.
 func (c *checker) execMethod(e *core.Expr) {
+	r, fresh := c.methodOn(e)
+	c.goesOn(e, r, fresh)
+}
+
+// methodOn does so, and gives what the method is called on, and the name of that if it is a
+// value that nobody owns yet.
+func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	if name, given, ok := c.method(e); ok {
 		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
-		return
+		return r, fresh
 	}
-	r := e.Args[0]
+	r = e.Args[0]
 	if t := c.at.args[r.Name]; t != nil && r.Kind == core.Var && c.scope[r.Name] == nil {
 		c.ofType(e, t)
-		return
+		return r, fresh
 	}
 	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
 		c.named(r, true)
@@ -653,7 +664,11 @@ func (c *checker) execMethod(e *core.Expr) {
 	} else if e.Name == "clone" {
 		r = c.look(r)
 	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
-		r = behind(c.hoist(r))
+		r = c.hoist(r)
+		if fresh = c.byID(r.Name); r.Type.Kind == core.Lent {
+			fresh = nil
+		}
+		r = behind(r)
 	}
 	t := r.Type
 	if !commonly(e) && c.functionField(t, e.Name, true) {
@@ -669,22 +684,22 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	if t.Kind == core.Coroutine && e.Name != "replace" {
 		c.wait(e)
-		return
+		return r, fresh
 	}
 	if t.IsEnd() && e.Name != "replace" {
 		c.talk(e)
-		return
+		return r, fresh
 	}
 	if t.Kind == core.Latest && e.Name != "replace" {
 		c.publish(e)
-		return
+		return r, fresh
 	}
 	if name := c.atHome(e, t, true); name != "" {
 		d := c.fns[name]
 		ordered(e, c.asks(d))
 		f := c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
 		c.callOn(e, r, f)
-		return
+		return r, fresh
 	}
 	if of, args := c.ownerOf(t, e.Name, true); t.Kind == core.Named || c.awayFromHome(of+"."+e.Name) {
 		var f *core.Fn
@@ -706,7 +721,7 @@ func (c *checker) execMethod(e *core.Expr) {
 				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
 			}
 			c.callOn(e, r, f)
-			return
+			return r, fresh
 		}
 	}
 	if c.noText(e, t); !builtins[e.Name] {
@@ -714,12 +729,52 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	unnamed(e)
 	e.Kind = core.Builtin
+	return r, fresh
+}
+
+// goesOn lets a method that changes a value stand within an expression if nobody owns the
+// value yet: people.filter(f).sortBy(g).map(h) is
+//
+//	held = people.filter(f)
+//	held.sortBy(g)
+//	held.map(h)
+//
+// as it reads in promises, where sortBy gives the list in its order. What stands there for
+// the verifier is these statements, and no more is known of the value than of a name that a
+// program gives it. A value that somebody owns would change behind their back, so there the
+// method still stands alone.
+func (c *checker) goesOn(e, r *core.Expr, fresh *binding) {
+	if fresh == nil || r.Kind != core.Var {
+		return
+	}
+	switch e.Kind {
+	case core.Call:
+		if f := c.prog.Fn(e.Name); f == nil || len(f.Params) == 0 || f.Params[0].Mode != core.MutRef || f.Result.Kind != core.Unit {
+			return
+		}
+	case core.Builtin:
+		if !builtins[e.Name] || commonly(e) || e.Name == "pop" {
+			return
+		}
+	default:
+		return
+	}
+	change := *e
+	fresh.mut = true
+	s := &core.Stmt{Kind: core.Do, Pos: e.Pos, Expr: &change}
+	c.stmt(s)
+	fresh.mut = false
+	c.hoisted = append(c.hoisted, s)
+	*e = core.Expr{Kind: core.Var, Pos: e.Pos, Name: r.Name}
 }
 
 // callOn makes the call of a method that e is one of the function f, which takes r first.
 func (c *checker) callOn(e, r *core.Expr, f *core.Fn) {
 	switch f.Params[0].Mode {
 	case core.MutRef:
+		if k := r.Kind; k != core.Var && k != core.Field && k != core.Index && k != core.Shown {
+			core.Fail(e.Pos, "immutable", "%s changes what it is called on, and this is only a view of what somebody owns; clone it first, as in x.clone().%s(...)", e.Name, e.Name)
+		}
 		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
 	case core.Own:
 		c.moves(r) // it was checked as a place, which does not move it

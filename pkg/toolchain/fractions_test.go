@@ -12,7 +12,6 @@ import (
 )
 
 const fractions = `use std::math::big
-use std::strconv
 
 fn show(mut out: bytes, a: big.Fraction):
     ensure true
@@ -25,7 +24,7 @@ fn show(mut out: bytes, a: big.Fraction):
     out.append(big.format(a.floor(), 10))
     x = a.toFloat()
     out.push(' ')
-    strconv.appendInt(mut out, f64.bits(x) // 2)
+    int.appendTo(mut out, f64.bits(x) // 2)
     out.push(' ')
     match big.Fraction.fromFloat(x):
         case Some(b):

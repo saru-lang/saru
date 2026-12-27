@@ -112,6 +112,19 @@ func (c *checker) resultOf(full string) receiver {
 // anyList stands for a list of which the elements do not matter here.
 var anyList = &core.Type{Kind: core.List, Elem: &core.Type{Kind: core.Int, Octet: true}}
 
+// ofTypeAhead finds what TYPE.NAME(...) calls, as int.parse(s), whatever has a method of
+// that name.
+func (c *checker) ofTypeAhead(in receivers, e *core.Expr) (*module, *offer) {
+	of := e.Args[0]
+	if of.Kind != core.Var || in[of.Name].typ != nil {
+		return nil, nil
+	}
+	if m, o := c.atHomeOf(of.Name, e.Name); o != nil && !o.method(of.Name) {
+		return m, o
+	}
+	return nil, nil
+}
+
 // homeAhead finds what promises know of a method that a list or a string has.
 func (c *checker) homeAhead(t *core.Type, name string) *core.Def {
 	word := ""

@@ -191,12 +191,10 @@ Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two
 
 ## Values in a text
 
-`f"paid {m}"` writes what the type of `m` gives with the method `text` of `strconv.Written`, in promises and code alike:
+`f"paid {m}"` writes what the type of `m` gives with the method `text` of `Written`, in promises and code alike:
 
 ```python
-use std::strconv
-
-type Money(cents: int) implements strconv.Written:
+type Money(cents: int) implements Written:
     fn text(self) -> string:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 ```

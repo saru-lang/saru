@@ -1,5 +1,3 @@
-use std::map
-use std::strconv
 use stock
 
 # An order as it is kept: its items are count of those in the book, from a
@@ -185,7 +183,7 @@ impl Store:
 fn fair(shop: Shop) -> bool:
     return sound(shop)
         and stock.inOrder(shop.shelves)
-        and map.unique(shop.money)
+        and Map.isUnique(shop.money)
         and len(shop.money) <= limit
         and worth(shop) <= limit * len(shop.money)
         and all(fits(shop, o) for o in shop.orders)
@@ -194,9 +192,9 @@ lemma fairAfterCustomer(shop: Shop, id: int, money: int):
     require fair(shop) and 0 <= money <= limit
     ensure fair(addCustomer(shop, id, money).shop)
     if addCustomer(shop, id, money).answer is Ok:
-        fairWithCustomer(shop, map.Entry(id, money), addCustomer(shop, id, money).shop)
+        fairWithCustomer(shop, Map.Entry(id, money), addCustomer(shop, id, money).shop)
 
-lemma fairWithCustomer(shop: Shop, e: map.Entry[int, int], after: Shop):
+lemma fairWithCustomer(shop: Shop, e: Map.Entry[int, int], after: Shop):
     require fair(shop) and e.key not in shop.money and after == shop.with(money = shop.money + [e])
     require 0 <= e.value <= limit and len(shop.money) < limit
     ensure fair(after)
@@ -211,11 +209,11 @@ lemma fairAfterProduct(shop: Shop, id: int, price: int, count: int):
     if id not in shop.shelves:
         fairWithProduct(
             shop,
-            map.Entry(id, stock.Product(price, count, 0)),
+            Map.Entry(id, stock.Product(price, count, 0)),
             addProduct(shop, id, price, count).shop
         )
 
-lemma fairWithProduct(shop: Shop, e: map.Entry[int, stock.Product], after: Shop):
+lemma fairWithProduct(shop: Shop, e: Map.Entry[int, stock.Product], after: Shop):
     require fair(shop)
         and e.key not in shop.shelves
         and after == shop.with(shelves = shop.shelves + [e])
@@ -282,9 +280,9 @@ lemma fairWithOrder(shop: Shop, o: Order, after: Shop):
 
 # Paying keeps the customers and, if enough is there, keeps them out of debt.
 lemma fairAfterPaying(money: Map[int, int], customer: int, amount: int):
-    require map.unique(money) and all(0 <= e.value for e in money) and customer in money
+    require Map.isUnique(money) and all(0 <= e.value for e in money) and customer in money
     require 0 <= money.get(customer, 0) + amount
-    ensure map.unique(pay(money, customer, amount))
+    ensure Map.isUnique(pay(money, customer, amount))
         and all(0 <= e.value for e in pay(money, customer, amount))
     ensure sameCustomers(money, pay(money, customer, amount))
     pass
@@ -357,8 +355,8 @@ lemma paid(money: Map[int, int], customer: int, amount: int):
     ensure pay(money, customer, amount)
         == set(
             money,
-            map.find(money, customer, len(money)).value,
-            map.Entry(customer, money.get(customer, 0) + amount)
+            Map.findFirst(money, customer, len(money)).value,
+            Map.Entry(customer, money.get(customer, 0) + amount)
         )
     ensure sum(e.value for e in pay(money, customer, amount))
         == sum(e.value for e in money) + amount
@@ -514,17 +512,17 @@ fn others(rest: bytes) -> List[bytes]:
 fn readAmounts(rest: bytes, mut ns: List[int]) -> bool:
     require len(rest) == 0 or rest[0] == ','
     ensure result == all(amount(p) for p in others(rest))
-    ensure result implies ns == [strconv.number(p) for p in others(rest)]
+    ensure result implies ns == [int.fromDigits(p) for p in others(rest)]
     proof:
         mut done: List[bytes] = []
     mut left: view bytes = rest
     ns.clear()
     while len(left) > 0:
         invariant others(rest) == done + others(left) and (len(left) == 0 or left[0] == ',')
-        invariant all(amount(p) for p in done) and ns == [strconv.number(p) for p in done]
+        invariant all(amount(p) for p in done) and ns == [int.fromDigits(p) for p in done]
         decreases len(left)
         part = left[1:]
-        first = strconv.leadingNumber(part)
+        first = int.parseStart(part)
         end = first.digits
         if end < len(part) and part[end] != ',':
             proof:
@@ -562,18 +560,18 @@ lemma asksNothing(line: bytes):
 
 lemma asks(line: bytes, ns: List[int]):
     require all(amount(p) for p in line.split(',')[1:])
-    require ns == [strconv.number(p) for p in line.split(',')[1:]]
+    require ns == [int.fromDigits(p) for p in line.split(',')[1:]]
     ensure request(line) == asked(line.split(',')[0], ns)
     ensure all(0 <= n <= limit for n in ns)
     amountsInBounds(line.split(',')[1:])
 
 lemma amountsInBounds(given: List[bytes]):
     require all(amount(p) for p in given)
-    ensure all(0 <= n <= limit for n in [strconv.number(p) for p in given])
-    ns = [strconv.number(p) for p in given]
+    ensure all(0 <= n <= limit for n in [int.fromDigits(p) for p in given])
+    ns = [int.fromDigits(p) for p in given]
     assert all(0 <= ns[k] <= limit for k in range(len(ns))):
         assert amount(given[k])
-        strconv.numberPositive(given[k], len(given[k]))
+        int.numberPositive(given[k], len(given[k]))
 
 # A request once its amounts are read.
 fn asked(word: bytes, ns: List[int]) -> Option[Request]:
@@ -628,12 +626,12 @@ fn writeAnswer(mut out: bytes, answer: Result[Answer, Problem]):
                     out.append("stocked")
                 case Sold(id, total):
                     out.append("order ")
-                    strconv.appendInt(mut out, id)
+                    int.appendTo(mut out, id)
                     out.append(" costs ")
-                    strconv.appendInt(mut out, total)
+                    int.appendTo(mut out, total)
                 case Refunded(total):
                     out.append("refunded ")
-                    strconv.appendInt(mut out, total)
+                    int.appendTo(mut out, total)
 
 # What one more line does to the day before it.
 lemma nextDay(done: List[bytes], line: bytes):
@@ -697,7 +695,7 @@ lemma fairAfterLine(shop: Shop, line: bytes):
 lemma requestInBounds(line: bytes):
     ensure request(line) is None or inBounds(request(line).value)
     if all(amount(p) for p in line.split(',')[1:]):
-        ns = [strconv.number(p) for p in line.split(',')[1:]]
+        ns = [int.fromDigits(p) for p in line.split(',')[1:]]
         asks(line, ns)
         askedInBounds(line.split(',')[0], ns)
 

@@ -15,7 +15,6 @@ import (
 
 const patterns = `use std::encoding::hex
 use std::regexp
-use std::strconv
 
 fn put(mut out: bytes, m: regexp.Match):
     for i in range(len(m.groups)):
@@ -24,9 +23,9 @@ fn put(mut out: bytes, m: regexp.Match):
             case None:
                 out.append("- ")
             case Some(span):
-                out.append(strconv.intText(span.start))
+                out.append(span.start.decimal())
                 out.push(',')
-                out.append(strconv.intText(span.end))
+                out.append(span.end.decimal())
                 out.push(' ')
     out.push(';')
 
@@ -179,8 +178,7 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 	alike(t, patterns, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
 }
 
-const names = `use std::strconv
-use std::unicode
+const names = `use std::unicode
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -188,7 +186,7 @@ impl f(s: bytes) -> bytes:
     for i in range(len(names)):
         spans = unicode.spansOf(names[i])
         for k in range(len(spans)):
-            out.append(strconv.intText(spans[k]))
+            out.append(spans[k].decimal())
             out.push(' ')
         out.push('\n')
     return out

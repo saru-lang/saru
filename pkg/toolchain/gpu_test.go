@@ -14,7 +14,6 @@ import (
 const drawing = `
 use std::gpu
 use std::image
-use std::strconv
 use std::time
 use std::window
 
@@ -25,7 +24,7 @@ fn show(mut out: bytes, p: image.Image, x: int, y: int):
         c = p.at(x, y)
         for n in range(4):
             v = c.red if n == 0 else c.green if n == 1 else c.blue if n == 2 else c.opacity
-            out.append(strconv.intText(v))
+            out.append(v.decimal())
             out.push(' ')
         out.push(';')
 

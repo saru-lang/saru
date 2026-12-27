@@ -8,7 +8,7 @@ A generic claim is proved once for every `T`, so what it says of the methods of 
 
 ## A Map
 
-To promises, a `Map` is [the list of its entries](0008-tables-are-what-the-library-stores-and-a-list-in-promises.md), so `impl Map[K: keys.StringKey, V: Coded] implements Coded` gives methods to a list of `map.Entry`. For one value to have one meaning, no `Entry` may be `Coded`: then `List[T: Coded]` never stands for a list of entries, and code that has such a list is refused. The checker refuses an `impl` that would change this.
+To promises, a `Map` is [the list of its entries](0008-tables-are-what-the-library-stores-and-a-list-in-promises.md), so `impl Map[K: keys.StringKey, V: Coded] implements Coded` gives methods to a list of `Map.Entry`. For one value to have one meaning, no `Entry` may be `Coded`: then `List[T: Coded]` never stands for a list of entries, and code that has such a list is refused. The checker refuses an `impl` that would change this.
 
 The law compares values in their order, and what `keepsJson` says of a `Map` includes that no key is there twice. A key that a text has twice is an error, as a field is, because to keep one of the two values would hide that the other is lost.
 

@@ -15,7 +15,6 @@ const asksServers = `use std::errors
 use std::net
 use std::net::dns
 use std::net::ip
-use std::strconv
 use std::time
 
 fn show(mut out: bytes, r: dns.Record):
@@ -34,7 +33,7 @@ fn show(mut out: bytes, r: dns.Record):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    port = strconv.parseInt(s, 10)
+    port = int.parse(s, 10)
     if port is Err or not 0 < port.value < 65536:
         return out
     server = net.Address([127, 0, 0, 1], port.value)

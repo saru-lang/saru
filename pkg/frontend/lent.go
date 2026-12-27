@@ -87,6 +87,9 @@ func (c *checker) extend(mods []*module) {
 	for _, m := range mods {
 		for _, d := range m.extended {
 			name := m.full(d.Name)
+			if d.Name == mapType+".Entry" {
+				core.Fail(d.Pos, "type", "an Entry of a Map cannot have these methods, because promises see a list of entries as the Map, which has its own")
+			}
 			e := c.types[name]
 			if e == nil && (builtinTypes[d.Name] != nil || d.Name == listWord) {
 				c.types[name] = &typeEntry{name: name, params: d.params, machine: d}

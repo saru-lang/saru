@@ -219,13 +219,11 @@ proof light(a: Mark):
     pass
 `, "type"},
 		{"a map", `
-use std::map
 fn some(m: Map[int, int]) -> int:
     ensure result >= 0
 law same(m: Map[int, int]):
     ensure some(m) == some(m)
 `, `
-use std::map
 impl some(m: Map[int, int]) -> int:
     return 0
 proof same(m: Map[int, int]):

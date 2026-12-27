@@ -894,6 +894,10 @@ func (c *checker) definable(mods []*module) {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
+			} else if at, o := c.ofTypeAhead(in, e); o != nil {
+				if n := at.full(e.Name); c.fns[n] != nil && c.defs[n] == nil && !is[c.fns[n]] {
+					return false
+				}
 			} else if of.Kind == core.Var && textTypes[of.Name] {
 				if c.defs[of.Name+"."+e.Name] == nil { // of the type itself, whose name is no variable
 					return false

@@ -137,13 +137,11 @@ use std::bufio
 use std::compress::gzip
 use std::container::heap
 use std::container::deque
-use std::set
 use std::container::tree
 use std::encoding::json::jsontext
 use std::errors
 use std::io
 use std::io::fs
-use std::map
 use things
 
 type Box[T](one: T, more: Option[List[T]])
