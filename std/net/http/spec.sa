@@ -18,10 +18,11 @@ use std::time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
-# path has the query behind it, such as "/notes?page=2". head holds the header lines,
-# and at is when the request came. parts are what a route of
-# std::net::http::routes has found in the path, and none before that.
-type Request(method: bytes, path: bytes, head: bytes, body: bytes, at: time.Time, parts: List[url.Field])
+# path has the query behind it, such as "/notes?page=2", and only visible signs of ASCII if
+# it came over a connection, because parse refuses others. head holds the header lines,
+# whose values can have any bytes, and at is when the request came. parts are what a route
+# of std::net::http::routes has found in the path, and none before that.
+type Request(method: string, path: string, head: bytes, body: bytes, at: time.Time, parts: List[url.Field])
 
 # What the part of the path is that a route calls so, or "" if it names none. Only a part
 # that stands for all the rest of a path can be "" otherwise.
@@ -30,14 +31,14 @@ fn part(r: Request, name: bytes) -> bytes:
     return found.value if found is Some else ""
 
 # The path without the query, as it was sent, and the fields of the query.
-fn place(r: Request) -> bytes:
-    return r.path[:url.find(r.path, '?', 0)]
+fn place(r: Request) -> string:
+    return string.ofValid(r.path.bytes[:url.find(r.path, '?', 0)])
 
 fn query(r: Request) -> List[url.Field]:
-    return url.fields(r.path[url.find(r.path, '?', 0) + 1:])
+    return url.fields(r.path.bytes[url.find(r.path, '?', 0) + 1:])
 
 # What the body of an answer is. Other is a type as mime.typeOf gives it.
-pub type Kind = Plain | Json | Html | Other(name: bytes)
+pub type Kind = Plain | Json | Html | Other(name: string)
 
 # headers are those that the server does not write itself, such as Location. An
 # answer with a status from 100 to 199, 204 or 304 has no body.
@@ -125,7 +126,7 @@ pub type Opening = Opened(request: Request, next: int, body: bodies.Stage, keep:
     | Refused(status: int)
 
 fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time) -> Opening:
-    if len(first) != 3 or first[0] == "" or first[1] == "":
+    if len(first) != 3 or not textproto.isName(first[0]) or first[1] == "" or not url.isClean(first[1]):
         return Refused(400)
     if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
         return Refused(505)
@@ -137,7 +138,7 @@ fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: tim
     keep = new and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
     waits = any(asksToWait(line) for line in lines)
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-    r = Request(first[0], first[1], s[start:end - 3], "", at, [])
+    r = Request(string.ofValid(first[0]), string.ofValid(first[1]), s[start:end - 3], "", at, [])
     if len(codings) > 0:
         # Two answers to how long a body is would let one request hide another.
         if len(codings) > 1 or len(lengths) > 0 or not new:
@@ -245,13 +246,13 @@ fn hasLogin(r: Request, one: Login) -> bool:
 # mean. trusted are the other sites that may, such as "https://example.com". Browsers say it
 # with Sec-Fetch-Site or Origin. What says neither comes from no browser, and what only
 # looks changes nothing.
-fn isForged(r: Request, trusted: List[bytes]) -> bool:
+fn isForged(r: Request, trusted: List[string]) -> bool:
     return not onlyLooks(r) and r.method != "OPTIONS" and isFromElsewhere(r, trusted)
 
 # The same for any request, also one that only looks.
-fn isFromElsewhere(r: Request, trusted: List[bytes]) -> bool:
+fn isFromElsewhere(r: Request, trusted: List[string]) -> bool:
     origin = header(r, "origin")
-    if origin is Some and origin.value in trusted:
+    if origin is Some and any(site == origin.value for site in trusted):
         return false
     site = header(r, "sec-fetch-site")
     if site is Some and site.value != "":
@@ -263,7 +264,7 @@ fn isOwn(origin: bytes, host: Option[bytes]) -> bool:
     return parts is Some and host is Some and strings.equalFold(parts.value.after, host.value)
 
 # What a status means, in words.
-fn reason(status: int) -> bytes:
+fn reason(status: int) -> string:
     if status == 200:
         return "OK"
     if status == 201:
@@ -335,7 +336,7 @@ fn reason(status: int) -> bytes:
     return "Other"
 
 # What the header Content-Type says.
-fn kindText(k: Kind) -> bytes:
+fn kindText(k: Kind) -> string:
     match k:
         case Plain:
             return "text/plain; charset=utf-8"
@@ -378,8 +379,8 @@ fn headerLines(hs: List[textproto.Header], n: int) -> bytes:
     return headerLines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
 
 fn headText(r: Response, length: bytes, keep: bool) -> bytes:
-    return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n" + length)
+    return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status).bytes + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind).bytes + "\r\n" + length)
         + headerLines(r.headers, len(r.headers))
         + ("\r\n" if keep else "Connection: close\r\n\r\n")
 
@@ -410,7 +411,8 @@ fn onlyLooks(r: Request) -> bool:
 
 # The log on disk holds each request that may change something: its size, its
 # time and a checksum as 7 bytes each, then the request as it was sent. A
-# record that is cut off or damaged ends the log.
+# record that is cut off or damaged ends the log. Behind one that is whole and
+# holds something else than a request, more can follow, so no server goes on there.
 
 fn lowBytes(n: int, count: int) -> bytes:
     decreases count
@@ -600,7 +602,7 @@ fn headOf(hs: List[textproto.Header]) -> bytes:
 # The same request as one that came in lines. at is when it came.
 fn requestOf(hs: List[textproto.Header], head: bytes, body: bytes, at: time.Time) -> Request:
     require h2.isRequest(hs) and head == headOf(hs)
-    return Request(hs[0].value, hs[3].value, head, body, at, [])
+    return Request(string.ofValid(hs[0].value), string.ofValid(hs[3].value), head, body, at, [])
 
 # These say something about a single connection, for which HTTP/2 has other ways.
 fn isAboutConnection(name: bytes) -> bool:
@@ -613,7 +615,7 @@ fn fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
     return kind + size + [textproto.Header(h.name.toLower(), h.value) for h in r.headers if not isAboutConnection(h.name)]
 
 # The headers of a call to a server of this scheme.
-fn callFields(c: Call, scheme: bytes) -> List[textproto.Header]:
+fn callFields(c: Call, scheme: string) -> List[textproto.Header]:
     first = [textproto.Header(":method", c.method), textproto.Header(":scheme", scheme), textproto.Header(":authority", c.host), textproto.Header(":path", c.target)]
     size = [textproto.Header("content-length", strconv.intText(len(c.body)))] if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else []
     return first + size + [textproto.Header(h.name.toLower(), h.value) for h in c.headers if not isAboutConnection(h.name)]
@@ -660,17 +662,17 @@ fn refusal(m: Message) -> bytes:
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 
 # target is a path with its query, such as "/a?b=1".
-pub type Call(method: bytes, host: bytes, target: bytes, headers: List[textproto.Header], body: bytes)
+pub type Call(method: string, host: string, target: string, headers: List[textproto.Header], body: bytes)
 
 # Whether nothing in a call could end a line or a word too early.
 fn isSound(c: Call) -> bool:
-    return textproto.isName(c.method) and len(c.host) > 0 and url.isClean(c.host) and len(c.target) > 0 and url.isClean(c.target)
+    return textproto.isName(c.method) and c.host != "" and url.isClean(c.host) and c.target != "" and url.isClean(c.target)
         and all(isFree(h) for h in c.headers)
 
 # keep says that the connection is to stay open.
 fn writeCall(c: Call, keep: bool) -> bytes:
     require isSound(c)
-    return c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\n"
+    return c.method.bytes + " " + c.target.bytes + " HTTP/1.1\r\nHost: " + c.host.bytes + "\r\n"
         + ("" if keep else "Connection: close\r\n") + headerLines(c.headers, len(c.headers))
         + ("Content-Length: " + strconv.intText(len(c.body)) + "\r\n" if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else "")
         + "\r\n" + c.body
@@ -750,7 +752,7 @@ fn readReply(method: bytes, s: bytes, ended: bool) -> Read:
             return Broken
 
 # What to ask for, and where.
-pub type Errand(to: url.Url, method: bytes, headers: List[textproto.Header], body: bytes)
+pub type Errand(to: url.Url, method: string, headers: List[textproto.Header], body: bytes)
 
 fn isReady(e: Errand) -> bool:
     return url.isSound(e.to) and (e.to.scheme == "http" or e.to.scheme == "https")
@@ -758,8 +760,8 @@ fn isReady(e: Errand) -> bool:
 
 # The call that asks for it. cookies is what goes into the header Cookie.
 fn callFor(e: Errand, cookies: bytes) -> Call:
-    host = e.to.host.bytes + (":" + strconv.intText(e.to.port.value) if e.to.port is Some else "")
-    target = e.to.path.bytes + ("?" + e.to.query.bytes if e.to.query != "" else "")
+    host = e.to.host + (f":{e.to.port.value}" if e.to.port is Some else "")
+    target = e.to.path + ("?" + e.to.query if e.to.query != "" else "")
     return Call(e.method, host, target, e.headers + ([textproto.Header("Cookie", cookies)] if cookies != "" else []), e.body)
 
 pub law callsAreSound(e: Errand, cookies: bytes):
@@ -872,7 +874,7 @@ fn tunnelTo(host: bytes, port: int, proxy: url.Url) -> bytes:
     return "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
 
 # A place that takes calls.
-pub type Site(scheme: bytes, host: bytes, port: int)
+pub type Site(scheme: string, host: string, port: int)
 
 pub fn siteOf(to: url.Url) -> Site:
     return Site(to.scheme, to.host, portOf(to))
@@ -882,7 +884,7 @@ fn changesNothing(method: bytes) -> bool:
     return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
 
 fn addressOf(site: Site) -> bytes:
-    return site.host + ":" + strconv.intText(site.port)
+    return site.host.bytes + ":" + strconv.intText(site.port)
 
 # Whether a connection goes to a site, and with TLS where its scheme asks for that.
 pub fn isTo(line: outside.Line, site: Site) -> bool:
@@ -1294,14 +1296,14 @@ fn get(address: bytes) -> Result[Reply, errors.Problem]:
     ensure result is Err or outside.hasHeard(acts)
 
 # The errand to send a body to an address, and to get what it gives.
-fn errand(method: bytes, address: bytes, kind: bytes, body: bytes) -> Option[Errand]:
+fn errand(method: string, address: bytes, kind: string, body: bytes) -> Option[Errand]:
     require textproto.isName(method) and textproto.isText(kind)
     to = try url.parse(address)
     if to.scheme != "http" and to.scheme != "https":
         return None
     return Some(Errand(to, method, [textproto.Header("Content-Type", kind)] if kind != "" else [], body))
 
-pub law errandIsReady(method: bytes, address: bytes, kind: bytes, body: bytes, e: Errand):
+pub law errandIsReady(method: string, address: bytes, kind: string, body: bytes, e: Errand):
     require textproto.isName(method) and textproto.isText(kind) and errand(method, address, kind, body) == Some(e)
     ensure isReady(e)
 
@@ -1332,9 +1334,22 @@ pub interface Server:
 # Serves the requests that come to a place, such as "8080" for this machine only or
 # "0.0.0.0:8080" for others as well. The file has each request that may change
 # something before anybody hears the answer, and the server begins with the state that
-# the file leads to, which is first when there is no file yet. It returns only when the system fails it. The file is Garbled when
-# load cannot read the state that it begins with. A connection that does nothing for a
-# minute is closed.
-fn serveLogged[S: Server](place: bytes, file: bytes, first: S) -> Result[Void, errors.Problem]:
+# the file leads to, which is first when there is no file yet. A record that was cut off when
+# the last server stopped is dropped. It returns only when the system fails it, or at once and
+# without a change to the file, when it cannot read all of that. A connection that does
+# nothing for a minute is closed.
+fn serveLogged[S: Server](place: bytes, file: bytes, first: S) -> Result[Void, Stop]:
     require first.after("", [])
     ensure true
+
+# Why serveLogged has returned. In the file, at is the byte where the state or the record
+# begins that it cannot read: load knows no such state, or the record is whole and parse
+# takes its request no more, as after a new version of this library.
+pub type Stop = Lost(why: errors.Problem) | Unreadable(at: int)
+
+fn text(s: Stop) -> string:
+    match s:
+        case Lost(why):
+            return errors.text(why)
+        case Unreadable(at):
+            return f"the file of the server cannot be read from byte {at} on, and stays as it is"

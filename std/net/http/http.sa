@@ -1,10 +1,13 @@
+use std::net::textproto
+use std::net::url
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
 pub impl Request:
-    pub method: view bytes
-    pub path: view bytes
+    pub method: string
+    pub path: string
     pub head: view bytes
     pub body: bytes
     pub at: time.Time
@@ -273,7 +276,7 @@ fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: tim
     require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
     ensure result == openingOf(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
-    if len(first.method) == 0 or len(first.path) == 0:
+    if not textproto.isName(first.method) or len(first.path) == 0 or not url.isClean(first.path):
         return Refused(400)
     newest = first.version == "HTTP/1.1\r"
     if not newest and first.version != "HTTP/1.0\r":
@@ -287,12 +290,15 @@ fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: tim
         return Refused(400)
     assert head == s[start:end - 3]
     keep = newest and not seen.close
+    proof:
+        textproto.nameIsText(first.method)
+        texts.asciiIsText(first.path)
     if seen.te > 0:
         if seen.te > 1 or seen.lengths > 0 or not newest:
             return Refused(400)
         if not seen.chunked:
             return Refused(501)
-        return Opened(Request(first.method, first.path, head, [], at, []), end, bodies.chunked(), keep, newest, seen.waits)
+        return Opened(Request(string.ofValid(first.method.clone()), string.ofValid(first.path.clone()), head, [], at, []), end, bodies.chunked(), keep, newest, seen.waits)
     if seen.lengths > 1 or not seen.numbers:
         return Refused(400)
     proof:
@@ -300,7 +306,7 @@ fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: tim
         lengths = values(lines, "content-length")
     assert len(values(lines, "transfer-encoding")) == 0 and all(isHeader(line) for line in lines)
     assert seen.length == (strconv.number(lengths[0]) if len(lengths) > 0 else 0)
-    return Opened(Request(first.method, first.path, head, [], at, []), end, bodies.sized(seen.length), keep, newest, seen.waits)
+    return Opened(Request(string.ofValid(first.method.clone()), string.ofValid(first.path.clone()), head, [], at, []), end, bodies.sized(seen.length), keep, newest, seen.waits)
 
 impl taken(at: bodies.Stage, s: bytes) -> Taken:
     mut b = bodies.body(at)
@@ -414,21 +420,21 @@ lemma sizedTaken(n: int, s: bytes):
 
 # Finds the request at the start of what a connection has sent.
 pub impl parse(s: bytes, at: time.Time) -> Message from s:
-    o = parseOpening(s, at)
-    match o:
+    match take parseOpening(s, at):
         case Incomplete:
             return More
         case Refused(status):
             return Bad(status)
-        case Opened(r, next, body, keep, _, _):
+        case Opened(opened, next, body, keep, _, _):
             proof:
                 openingBounds(s, at)
+            mut r = opened
             rest = s[next:]
             match body:
                 case Over:
                     proof:
                         sizedTaken(0, rest)
-                    return Got(Request(r.method, r.path, r.head, [], r.at, r.parts.clone()), next, keep)
+                    return Got(r, next, keep)
                 case Rest(left):
                     if left > bodyLimit:
                         return Bad(413)
@@ -443,13 +449,15 @@ pub impl parse(s: bytes, at: time.Time) -> Message from s:
                     assert body == bodies.sized(left)
                     assert not isTooLong(body)
                     assert taken(body, s[next:]) == All(data, left)
-                    return Got(Request(r.method, r.path, r.head, data, r.at, r.parts.clone()), next + left, keep)
+                    r.body = data
+                    return Got(r, next + left, keep)
                 case _:
-                    match taken(body, rest):
+                    match take taken(body, rest):
                         case All(data, last):
                             if last > bodyLimit:
                                 return Bad(413)
-                            return Got(Request(r.method, r.path, r.head, data, r.at, r.parts.clone()), next + last, keep)
+                            r.body = data
+                            return Got(r, next + last, keep)
                         case Short:
                             if len(rest) >= bodyLimit:
                                 return Bad(413)
@@ -549,7 +557,7 @@ pub impl cookie(r: Request, name: bytes) -> Option[bytes]:
         case None:
             return None
 
-pub impl reason(status: int) -> view bytes:
+pub impl reason(status: int) -> view string:
     if status == 200:
         return "OK"
     if status == 201:
@@ -620,7 +628,7 @@ pub impl reason(status: int) -> view bytes:
         return "HTTP Version Not Supported"
     return "Other"
 
-pub impl kindText(k: Kind) -> bytes:
+pub impl kindText(k: Kind) -> view string:
     match k:
         case Plain:
             return "text/plain; charset=utf-8"
@@ -629,7 +637,7 @@ pub impl kindText(k: Kind) -> bytes:
         case Html:
             return "text/html; charset=utf-8"
         case Other(name):
-            return name.clone()
+            return name
 
 pub impl formatDate(t: time.Time) -> string
 
@@ -658,8 +666,8 @@ lemma headerLineNext(hs: List[textproto.Header], n: int):
 
 # The first line of an answer and what its body is.
 fn appendStatus(mut out: bytes, r: Response):
-    ensure out == old(out) + "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n")
+    ensure out == old(out) + "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status).bytes + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind).bytes + "\r\n")
     out.append("HTTP/1.1 ")
     strconv.appendInt(mut out, r.status)
     out.push(' ')
@@ -735,8 +743,8 @@ pub impl writeSwitch(protocol: bytes, headers: List[textproto.Header]) -> bytes:
     return out
 
 lemma startIs(r: Response, length: bytes, keep: bool):
-    ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n")
+    ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status).bytes + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind).bytes + "\r\n")
         + ("" if hasNoBody(r.status) else length)
         + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
     pass

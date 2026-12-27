@@ -119,9 +119,9 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
         if len(words) != 2:
             break
         mut sent = body.clone()
-        mut method: bytes = "POST".clone()
+        mut method = "POST"
         if words[0] != "POST":
-            method = "GET".clone()
+            method = "GET"
             sent = ""
         e = http.errand(method, words[1], "text/plain" if method == "POST" else "", sent)
         match e:
@@ -188,9 +188,9 @@ func filesFor(t *testing.T) siteFiles {
 	return a
 }
 
-// answersHead sends a request whose names and path net/http would not send, and says
+// answersHead sends a request whose words net/http would not send, and says
 // whether an answer comes and no reset of the stream.
-func answersHead(t *testing.T, address string, pool *x509.CertPool, path, name string) bool {
+func answersHead(t *testing.T, address string, pool *x509.CertPool, method, path, name string) bool {
 	t.Helper()
 	c, err := tls.Dial("tcp", strings.TrimPrefix(address, "https://"), &tls.Config{RootCAs: pool, ServerName: "localhost", NextProtos: []string{"h2"}})
 	if err != nil {
@@ -199,7 +199,7 @@ func answersHead(t *testing.T, address string, pool *x509.CertPool, path, name s
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	var block []byte
-	for _, h := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", "localhost"}, {":path", path}, {name, "a"}} {
+	for _, h := range [][2]string{{":method", method}, {":scheme", "https"}, {":authority", "localhost"}, {":path", path}, {name, "a"}} {
 		block = append(append(block, 0, byte(len(h[0]))), h[0]...)
 		block = append(append(block, byte(len(h[1]))), h[1]...)
 	}
@@ -335,14 +335,17 @@ func TestHTTP2ForGo(t *testing.T) {
 			}
 
 			for _, c := range []struct {
-				path, name string
-				ok         bool
+				method, path, name string
+				ok                 bool
 			}{
-				{"/", "x-own", true}, {"/", "X-Own", false}, {"/", "x own", false}, {"/", "x-\xff", false},
-				{"/", "x-é", false}, {"/", "x\r\nhost", false}, {"/", "x:y", false}, {"/", "", false}, {"/", "x-own", true},
+				{"GET", "/", "x-own", true}, {"GET", "/", "X-Own", false}, {"GET", "/", "x own", false}, {"GET", "/", "x-\xff", false},
+				{"GET", "/", "x-é", false}, {"GET", "/", "x\r\nhost", false}, {"GET", "/", "x:y", false}, {"GET", "/", "", false},
+				{"GET", "/a?%C3%A9=/../~", "x-own", true}, {"GET", "/é", "x-own", false}, {"GET", "/\xff", "x-own", false},
+				{"GET", "/a b", "x-own", false}, {"GET", "/\x1b[2J", "x-own", false}, {"GET", "/a\r\nx: y", "x-own", false}, {"GET", "", "x-own", false},
+				{"OWN", "/", "x-own", true}, {"G T", "/", "x-own", false}, {"G\xc9T", "/", "x-own", false}, {"", "/", "x-own", false},
 			} {
-				if got := answersHead(t, address, by.pool, c.path, c.name); got != c.ok {
-					t.Errorf("a request for %q with the header %q: answered is %v", c.path, c.name, got)
+				if got := answersHead(t, address, by.pool, c.method, c.path, c.name); got != c.ok {
+					t.Errorf("%q for %q with the header %q: answered is %v", c.method, c.path, c.name, got)
 				}
 			}
 

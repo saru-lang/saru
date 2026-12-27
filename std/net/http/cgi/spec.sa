@@ -9,6 +9,7 @@ use std::net::netip
 use std::net::textproto
 use std::net::url
 use std::strconv
+use std::string as texts
 use std::strings
 
 # For the program
@@ -56,7 +57,7 @@ fn targetOf(variables: List[bytes]) -> bytes:
 
 # What variables say of a request, for one whose body is known. Its fields are
 # those of http.Request.
-pub type Asked(method: bytes, target: bytes, head: bytes)
+pub type Asked(method: string, target: string, head: bytes)
 
 # None if they tell of no request.
 fn asked(variables: List[bytes]) -> Option[Asked]:
@@ -66,7 +67,7 @@ fn asked(variables: List[bytes]) -> Option[Asked]:
     if not textproto.isName(method) or target == "" or not url.isClean(target):
         return None
     hs = headersOf(variables, len(variables)) + ([textproto.Header("Content-Type", kind)] if kind != "" and textproto.isValue(kind) else [])
-    return Some(Asked(method, target, headOf(hs)))
+    return Some(Asked(string.ofValid(method), string.ofValid(target), headOf(hs)))
 
 # Where it came from. ip is "" if nothing says so.
 fn client(variables: List[bytes]) -> net.Addr:
@@ -80,7 +81,7 @@ fn client(variables: List[bytes]) -> net.Addr:
 # An answer as the program writes it.
 fn write(r: http.Response) -> bytes:
     first = [
-        textproto.Header("Status", strconv.intText(r.status) + " " + http.reason(r.status)),
+        textproto.Header("Status", strconv.intText(r.status) + " " + http.reason(r.status).bytes),
         textproto.Header("Content-Type", http.kindText(r.kind))]
     return textproto.write(first + r.headers) + r.body
 
@@ -169,9 +170,9 @@ fn variables(s: Script, r: http.Request, client: net.Addr) -> List[bytes]:
         "SERVER_SOFTWARE=saru",
         "SERVER_PROTOCOL=HTTP/1.1",
         "GATEWAY_INTERFACE=CGI/1.1",
-        "REQUEST_METHOD=" + r.method,
-        "REQUEST_URI=" + r.path,
-        "QUERY_STRING=" + (r.path[len(path) + 1:] if len(path) < len(r.path) else ""),
+        "REQUEST_METHOD=" + r.method.bytes,
+        "REQUEST_URI=" + r.path.bytes,
+        "QUERY_STRING=" + (r.path.bytes[len(path) + 1:] if len(path) < len(r.path.bytes) else ""),
         "SCRIPT_NAME=" + s.root,
         "SCRIPT_FILENAME=" + s.path,
         "PATH_INFO=" + (path[len(s.root):] if strings.hasPrefix(path, s.root) else path),
@@ -202,10 +203,10 @@ fn answer(output: bytes) -> Option[http.Response]:
             kind = textproto.get(head.headers, "content-type")
             if kind is None and textproto.get(head.headers, "status") is None and textproto.get(head.headers, "location") is None:
                 return None
-            if kind is Some and not textproto.isText(kind.value):
+            if kind is Some and (not textproto.isText(kind.value) or string.of(kind.value) is None):
                 return None
             others = [h for h in head.headers if http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
-            return Some(http.Response(status, http.Other(kind.value) if kind is Some else http.Plain, others, output[head.next:]))
+            return Some(http.Response(status, http.Other(string.ofValid(kind.value)) if kind is Some else http.Plain, others, output[head.next:]))
         case Err(_):
             return None
 
@@ -215,6 +216,7 @@ pub law answerIsSafe(output: bytes, r: http.Response):
 
 # What a program writes with write is what a server reads.
 pub law comesBack(r: http.Response):
+    require texts.isText(http.kindText(r.kind))
     require http.isSafe(r) and r.status >= 200 and textproto.isSound(r.headers) and textproto.isValue(http.kindText(r.kind))
     require not any(strings.equalFold(h.name, "status") or strings.equalFold(h.name, "content-type") for h in r.headers)
     ensure answer(write(r)) == Some(r.with(kind = http.Other(http.kindText(r.kind))))
