@@ -34,7 +34,7 @@ fn lookUp(xs: List[int], i: int) -> int:
     return xs[i]
 ```
 
-- `decreases` gives one or more numbers, compared in order, that get smaller with each call of itself and are not negative. `size(x)` is larger than that of any part of `x`. A function of `spec.sa` has to end for every input, so its `require` does not count there: a call with `xs[n - 1]` stands behind `if n <= 0 or n > len(xs)`.
+- `decreases` gives one or more numbers, compared in order, that get smaller with each call of itself and are not negative. `size(x)` is larger than that of any part of `x`. A function of `spec.sa` has to end for every input, also outside of its `require`: a call with `xs[n - 1]` stands behind `if n <= 0 or n > len(xs)`. Only where a call goes on from what a function with a `require` promises, as `count(s, end + 1)` does after `end = afterSpaces(s, at)`, does the `require` of `count` hold too, and then nothing is known of `count` outside of it.
 - A list that is read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - `opaque fn` hides how a function says its answer from other modules, which know its `ensure` lines and laws alone. In the other files it hides the code from whatever calls it. This keeps proofs short where the way is long.
 - Of a function that judges, a proof knows what `ensure` says, and that it gives the same whenever it is given the same. So its `impl` cannot depend on the system or on chance, unless `ensure` speaks of nothing that would then differ.

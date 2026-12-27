@@ -66,6 +66,7 @@ type checker struct {
 	opaque     map[string]*interfaceDecl
 	calls      map[string][]string
 	promised   map[string][]string
+	required   map[string][]string
 	waiting    []waiting
 	standing   map[string]standing // the structs that say what they stand for
 	proofOnly  map[string]bool     // what interfaces promise for proofs alone

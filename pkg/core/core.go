@@ -465,9 +465,14 @@ type Def struct {
 	Params     []Param
 	Result     *Type
 	ResultName string
-	Checks     []*Expr
-	Decreases  []*Expr
-	Body       *Expr
+	// Requires says where the checks hold, which they say as well. It is there
+	// where the def itself may hold only within it. Partial says that there are
+	// such checks, also where they were not needed so far.
+	Requires  []*Expr
+	Partial   bool
+	Checks    []*Expr
+	Decreases []*Expr
+	Body      *Expr
 	// Sense computes it where a program is tried and not proved. Proofs do not
 	// know it.
 	Sense *Expr
@@ -479,8 +484,9 @@ type Def struct {
 	Module string
 	Ghost  bool
 	// Instance says that this is generic code for particular types, which was
-	// checked for all types at once.
+	// checked for all types at once, as the def Generic.
 	Instance bool
+	Generic  string
 	// Asked says that it was made because a proof speaks of it, so the module it
 	// belongs to was proved without it.
 	Asked bool
