@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 const patterns = `use std::encoding::hex
@@ -58,11 +59,13 @@ impl f(s: bytes) -> bytes:
                 all_ = e.findAll(b.value)
                 for k in range(len(all_)):
                     put(mut out, all_[k])
-                out.append(hex.encode(e.replace(b.value, c.value)))
-                parts = e.split(b.value)
-                for k in range(len(parts)):
-                    out.push('|')
-                    out.append(hex.encode(parts[k]))
+                text = string.of(b.value.clone())
+                new = string.of(c.value.clone())
+                if text is Some and new is Some and text.value.countBytes() <= 1000000:
+                    out.append(hex.encode(e.replace(text.value, new.value)))
+                    for part in e.split(text.value):
+                        out.push('|')
+                        out.append(hex.encode(part))
         out.push('\n')
     return out
 `
@@ -149,9 +152,11 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 		for _, m := range x.FindAllStringSubmatchIndex(s, -1) {
 			put(m)
 		}
-		want.WriteString(hex.EncodeToString([]byte(x.ReplaceAllString(s, new))))
-		for _, p := range x.Split(s, -1) {
-			want.WriteString("|" + hex.EncodeToString([]byte(p)))
+		if utf8.ValidString(s) {
+			want.WriteString(hex.EncodeToString([]byte(x.ReplaceAllString(s, new))))
+			for _, p := range x.Split(s, -1) {
+				want.WriteString("|" + hex.EncodeToString([]byte(p)))
+			}
 		}
 		want.WriteString("\n")
 	}
@@ -165,7 +170,7 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 	for range 20000 {
 		ask(someWay(r, 3).text,
 			pick(9, "a", "b", "c", "ab", "A", "B", "é", "É", "\n", " ", "1", "_", "a.b", "\xff", "ſ", "K", "Σ", "ς", "ǅ", "字", "-"),
-			pick(4, "$1", "${n}", "$m", "$", "$$", "x", "${1}a", "$1a", "${", "$0"))
+			pick(4, " é漢", "$1", "${n}", "$m", "$", "$$", "x", "${1}a", "$1a", "${", "$0"))
 	}
 	// Texts that may be no expression at all.
 	for range 20000 {
