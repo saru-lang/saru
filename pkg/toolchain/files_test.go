@@ -32,7 +32,7 @@ use std::time
 
 # With a certificate it speaks HTTPS.
 impl f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:
-    match take pages(root):
+    match move pages(root):
         case Ok(site):
             return served(address, site, certificate, key)
         case Err(_):
@@ -56,7 +56,7 @@ fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
 fn rest(r: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], r.part("path"))
 
-fn served(address: bytes, take site: routes.Table, certificate: bytes, key: bytes) -> int:
+fn served(address: bytes, move site: routes.Table, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):
         case Some(id):
             return 0 if stream.serveSecureAt(address, tls.newConfig([id], []), site) is Ok else 1

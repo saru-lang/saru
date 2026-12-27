@@ -125,6 +125,14 @@ func TestRenewed(t *testing.T) {
 			"use std::flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
 			"use std::cli as flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
 		},
+		"take, which gives something another owner": {
+			"interface I:\n    fn go(take self, g: fn(int) -> int)\nimpl f[T](mut xs: List[T],\n    take x: T) -> int:\n    y = match take x:\n        case _: 1\n    match take self.next(y):\n        case _: pass\n",
+			"interface I:\n    fn go(move self, g: fn(int) -> int)\nimpl f[T](mut xs: List[T],\n    move x: T) -> int:\n    y = match move x:\n        case _: 1\n    match move self.next(y):\n        case _: pass\n",
+		},
+		"take as a name": {
+			"fn take(take: int, xs: List[int]) -> int:\n    # take x: T\n    match take:\n        case _ if take in xs: return take(take, xs) + r.take(1)\n    match take(1, take) :\n        case _: return take\n",
+			"fn take(take: int, xs: List[int]) -> int:\n    # take x: T\n    match take:\n        case _ if take in xs: return take(take, xs) + r.take(1)\n    match take(1, take) :\n        case _: return take\n",
+		},
 		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
 		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
 		"nothing":                    {"", ""},
@@ -158,6 +166,11 @@ func TestRenewedBeside(t *testing.T) {
 func TestOldFormsAreRefused(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{
+		"interface I:\n    fn f(take self) -> int\n":                        `found "self"; take is move now`,
+		"fn f(n: int, take xs: List[int]) -> int:\n    return n\n":          `found "xs"; take is move now`,
+		"fn f(x: A) -> int:\n    match take x:\n        case _: return 1\n": `found "x"; take is move now`,
+		"fn f(x: A) -> int:\n    return match take x:\n        case _: 1\n": `found "x"; take is move now`,
+		"fn move(x: int) -> int:\n    return x\n":                           `found "move"; move stands before a parameter`,
 		"use std.errors\n":                                            "write use std::errors; saru fmt",
 		"use std.html.template as pages\n":                            "write use std::template::pages as pages; saru fmt",
 		"use std::net.http\n":                                         "write use std::net::http; saru fmt",

@@ -490,7 +490,7 @@ func (c *checker) adoptOperator(f *core.Fn, t *fnDecl, of *interfaceDecl, p *fnD
 func (c *checker) onlyReads(f *core.Fn, t *fnDecl) {
 	for _, q := range f.Params {
 		if q.Mode == core.MutRef || q.Ghost || q.Mode == core.Own && c.prog.Owns(q.Type) {
-			core.Fail(t.Pos, "signature", "%s only reads what it is given, so %s has no mut, take or ghost", strings.ReplaceAll(t.Name, stored, ""), q.Name)
+			core.Fail(t.Pos, "signature", "%s only reads what it is given, so %s has no mut, move or ghost", strings.ReplaceAll(t.Name, stored, ""), q.Name)
 		}
 	}
 }

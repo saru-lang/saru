@@ -150,7 +150,7 @@ func (p *parser) tried(b []*core.Stmt) []*core.Stmt {
 		}
 		rest := append([]*core.Stmt{s}, p.tried(b[i+1:])...)
 		if s.Kind == core.Match && whole {
-			s.Take = true
+			s.Move = true
 		}
 		for k := len(found) - 1; k >= 0; k-- {
 			found[k].Arms[0].Body = rest

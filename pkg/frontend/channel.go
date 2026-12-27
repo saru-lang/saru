@@ -119,7 +119,7 @@ func (c *checker) talk(e *core.Expr) {
 			core.Fail(e.Pos, "channel", "close gives up an end that a variable has; this one is a part of something, and goes with it")
 		}
 		if b := c.byID(r.Name); b.mode != core.Own || b.bound {
-			core.Fail(e.Pos, "channel", "%s is only lent here, and its owner gives it up; write take before the parameter to own it", r.Name)
+			core.Fail(e.Pos, "channel", "%s is only lent here, and its owner gives it up; write move before the parameter to own it", r.Name)
 		}
 		r.Move = true
 		delete(c.live, r.Name)

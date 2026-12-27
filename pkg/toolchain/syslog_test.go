@@ -14,9 +14,9 @@ import (
 const loggers = `use std::log::syslog
 use std::net
 
-fn sent(take w: Result[syslog.Writer, errors.Problem], text: string) -> bool:
+fn sent(move w: Result[syslog.Writer, errors.Problem], text: string) -> bool:
     ensure true
-    match take w:
+    match move w:
         case Ok(given):
             mut to = given
             first = to.write(syslog.Notice, text)

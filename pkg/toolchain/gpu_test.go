@@ -54,7 +54,7 @@ fn draws(mut out: bytes) -> Result[Void, gpu.Problem]:
     s = try g.newShader(source, "place", "paint")
     v = try g.newVertices(gpu.encodeFloats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]), 8)
     canvas = try g.newCanvas(64, 48)
-    match take canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
+    match move canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
             f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
@@ -66,7 +66,7 @@ fn draws(mut out: bytes) -> Result[Void, gpu.Problem]:
     show(mut out, p, 32, 24)
     show(mut out, p, 2, 2)
     show(mut out, p, 2, 46)
-    match take canvas.newFrame(gpu.Color(1.0, 1.0, 1.0, 1.0)):
+    match move canvas.newFrame(gpu.Color(1.0, 1.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
             f.setData(gpu.encodeFloats([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
@@ -77,7 +77,7 @@ fn draws(mut out: bytes) -> Result[Void, gpu.Problem]:
     q = canvas.toImage()
     show(mut out, q, 2, 46)
     show(mut out, q, 60, 2)
-    match take canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
+    match move canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
             f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
@@ -96,7 +96,7 @@ fn onWindow() -> Result[bool, gpu.Problem]:
     g = try gpu.open()
     s = try g.newShader(source, "place", "paint")
     v = try g.newVertices(gpu.encodeFloats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5]), 8)
-    match take window.openScreen():
+    match move window.openScreen():
         case Err(_):
             return Ok(true)
         case Ok(got):
@@ -106,7 +106,7 @@ fn onWindow() -> Result[bool, gpu.Problem]:
             mut shown = false
             for _ in range(5):
                 _ = screen.next(time.millisecond)
-                match take t.newFrame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
+                match move t.newFrame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
                     case Some(first):
                         mut f = first
                         f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))

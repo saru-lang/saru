@@ -135,7 +135,7 @@ fn told(r: Result[driver.Changes, driver.Problem]) -> bytes:
 
 fn left(p: sql.Pool[Fake]) -> bytes:
     ensure true
-    match take p.session():
+    match move p.session():
         case Ok(session):
             mut s = session
             _ = s.begin(driver.Serializable, false)
@@ -378,7 +378,7 @@ impl f(s: bytes) -> bytes:
 type One(n: int) implements sql.Coded
 
 fn records(p: sql.Pool[Wordy]):
-    match take p.session():
+    match move p.session():
         case Ok(session):
             mut s = session
             found = s.records[Wordy, One]("refused", [], 0)
@@ -391,7 +391,7 @@ fn records(p: sql.Pool[Wordy]):
             say("no session")
 
 fn transaction(p: sql.Pool[Wordy], keep: bool):
-    match take p.session():
+    match move p.session():
         case Ok(session):
             mut s = session
             _ = s.begin(driver.Default, false)

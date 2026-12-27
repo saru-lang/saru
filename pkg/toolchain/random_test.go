@@ -375,9 +375,9 @@ fn seenLast(ss: List[Scene], n: int) -> int:
     return out
 fn bump(n: int) -> int:
     return (n + 1) % 1001
-fn reader(take xs: List[int], take s: bytes, k: int) -> Turn:
+fn reader(move xs: List[int], move s: bytes, k: int) -> Turn:
     return fn(n) = (at(xs, n % 8) + byteAt(s, n) * k) % 1001
-fn then(take f: Turn, take g: Turn) -> Turn:
+fn then(move f: Turn, move g: Turn) -> Turn:
     return fn(n) = g(f(n))
 fn small(w: u64) -> int:
     return w % 1001
@@ -389,9 +389,9 @@ fn keyIf(on: bool) -> bytes:
     if on:
         return "key".clone()
     return "desc".clone()
-fn ints(take xs: List[int]) -> List[int]:
+fn ints(move xs: List[int]) -> List[int]:
     return xs
-fn raw(take s: bytes) -> bytes:
+fn raw(move s: bytes) -> bytes:
     return s
 fn orElse(o: Option[int], n: int) -> int:
     match o:

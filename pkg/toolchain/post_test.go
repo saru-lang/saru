@@ -35,9 +35,9 @@ fn note(mut out: bytes, what: bytes, r: Result[Void, smtp.Problem]):
             out.append(why.text())
     out.push('\n')
 
-fn talk(mut out: bytes, take met: Result[smtp.Client, smtp.Problem]):
+fn talk(mut out: bytes, move met: Result[smtp.Client, smtp.Problem]):
     ensure true
-    match take met:
+    match move met:
         case Ok(client):
             mut c = client
             if not c.isEncrypted():

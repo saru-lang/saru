@@ -120,7 +120,7 @@ fn f(a: Has, b: Has) -> bool:
     place.set(3) #!`, "type", ""},
 		{"a place of a value", `fn f():
     _ = Latest(3) #!`, "type", "takes a Share"},
-		{"moved out", `fn f(take s: Share[Room]) -> Room:
+		{"moved out", `fn f(move s: Share[Room]) -> Room:
     return s.value #!`, "moved", ""},
 		{"a change while a part is in view", `fn f() -> int:
     mut s = Share(Room(["a"], 1))
@@ -237,7 +237,7 @@ fn room(n: int) -> Share[Room]:
 fn name(mut names: List[bytes], from: Share[Room], n: int):
     names.push(text(from.value.n))
     names.push(text(n))
-fn hang(mut r: Room, take other: Share[Room]):
+fn hang(mut r: Room, move other: Share[Room]):
     if len(r.next) < 3:
         r.next.push(other)
 fn show(r: Share[Room], mut out: List[int], deep: int):

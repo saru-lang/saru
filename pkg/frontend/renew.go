@@ -12,7 +12,7 @@ import (
 
 // Renewed gives a file with the forms of version 0.4.0 in the place of those that
 // it took over from: use std.strings is use std::strings, float is f64, and
-// Bytes is bytes. Map and Set need no module ahead of them, and that of Set is
+// Bytes is bytes, and take is move where it speaks of an owner. Map and Set need no module ahead of them, and that of Set is
 // std::set. What went into std/builtin is written as std/renamed.txt has it:
 // slices.sort(xs) is xs.sort(). A module of the library that has another path now gets it, with
 // the names in it that changed: rand.Rand.unknown() is seeded.Generator.random(). Nothing else
@@ -142,6 +142,8 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 			text = core.EffectsName
 		case t.kind == 'n' && newWord[t.text] != "":
 			text = newWord[t.text]
+		case t.kind == 'n' && t.text == formerMove && givesAway(toks, i):
+			text = "move"
 		case t.kind == 'w':
 			text = "f\"" + renewedText(t.pos, t.text, names, moves) + "\""
 		case inUse && t.kind == 's' && t.text == "." && !toks[i+1].newline:
@@ -387,6 +389,22 @@ func lastOf(path string) string { return path[strings.LastIndexByte(path, ':')+1
 
 // formerEffects is what the list of effects was called before 0.4.0.
 const formerEffects = "acts"
+
+// formerMove is the word for move before 0.4.0. It can be a name now.
+const formerMove = "take"
+
+// givesAway says that the word at toks[i] stands where move does: before a parameter, or
+// between match and a value.
+func givesAway(toks []token, i int) bool {
+	if i == 0 {
+		return false
+	}
+	before, next := toks[i-1], toks[i+1]
+	if before.kind == 'n' && before.text == "match" {
+		return !next.newline && next.kind == 'n' && !slices.Contains([]string{"and", "or", "if", "is", "in", "not"}, next.text)
+	}
+	return (before.is("(") || before.is(",")) && next.kind == 'n' && (next.text == "self" || toks[i+2].is(":"))
+}
 
 // speaksOfEffects says that the word means this list in a file: a use line has the module that
 // described it, or the word stands there and nothing has it as its name.

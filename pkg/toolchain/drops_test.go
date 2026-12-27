@@ -25,7 +25,7 @@ impl Door:
     fn drop(self):
         _ = syscall.put(1, self.note)
 type Room(door: Door, other: Option[Door])
-fn keep(take d: Door):
+fn keep(move d: Door):
     say(",")
 fn say(text: bytes):
     _ = syscall.put(1, text)
@@ -115,7 +115,7 @@ func TestWrongDrops(t *testing.T) {
 		"outside of the library": {false, door, "extern"},
 		"a copy":                 {true, door + "fn f():\n    d = Door.new()\n    _ = d.clone()\n", "owner"},
 		"a comparison":           {true, door + "fn f(mut out: bytes):\n    d = Door.new()\n    e = Door.new()\n    if d == e:\n        out.push(1)\n", "owner"},
-		"a use after it moved":   {true, door + "fn eat(take d: Door):\n    pass\nfn f():\n    d = Door.new()\n    eat(d)\n    eat(d)\n", "moved"},
+		"a use after it moved":   {true, door + "fn eat(move d: Door):\n    pass\nfn f():\n    d = Door.new()\n    eat(d)\n    eat(d)\n", "moved"},
 		"more to say":            {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self, m: int):\n        pass\n", "signature"},
 		"a result":               {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self) -> int:\n        return 1\n", "signature"},
 	} {

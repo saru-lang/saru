@@ -362,7 +362,7 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}
 		if kept && machine && c.function(t) != nil && c.mixes[t.Name] == nil {
-			core.Fail(v.Pos, "type", "%s is a function that is only lent here, so another one cannot keep it; write take before the parameter", way(v)[strings.IndexByte(way(v), ' ')+1:])
+			core.Fail(v.Pos, "type", "%s is a function that is only lent here, so another one cannot keep it; write move before the parameter", way(v)[strings.IndexByte(way(v), ' ')+1:])
 		}
 		args = append(args, t)
 	}
@@ -407,7 +407,7 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 	return c.instance(e.Pos, of, args, machine)
 }
 
-// lentHere says that a variable of type t is a view, or a parameter without take, of
+// lentHere says that a variable of type t is a view, or a parameter without move, of
 // what has memory, so that nothing can become its owner.
 func (c *checker) lentHere(v *core.Expr, t *core.Type) bool {
 	if v.Kind != core.Var || t.Kind == core.Slice {
@@ -771,7 +771,7 @@ func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
 		s := c.function(want)
 		if c.onlyLent(e) {
 			if machine {
-				core.Fail(e.Pos, "type", "%s is a function that is only lent here, so nothing can keep it; write take before the parameter", e.Name)
+				core.Fail(e.Pos, "type", "%s is a function that is only lent here, so nothing can keep it; write move before the parameter", e.Name)
 			}
 			*e = *caller(e.Pos, e.Name, len(s.takes))
 		}

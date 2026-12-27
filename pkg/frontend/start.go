@@ -76,7 +76,7 @@ func (c *checker) start(e *core.Expr) {
 	f := c.prog.Fn(call.Name)
 	for _, p := range f.Params {
 		if p.Mode == core.MutRef {
-			core.Fail(e.Pos, "coroutine", "%s changes %s, and a coroutine shares nothing that changes; let it take the value and give the new one back", f.Name, p.Name)
+			core.Fail(e.Pos, "coroutine", "%s changes %s, and a coroutine shares nothing that changes; let the value move into it, and give the new one back", f.Name, p.Name)
 		}
 	}
 	if c.prog.Views(f.Result) && !c.prog.Generic(f.Result) {
@@ -155,7 +155,7 @@ func (c *checker) coroutine(pos core.Pos, t *core.Type, machine bool) *core.Type
 }
 
 func misplaced(pos core.Pos) {
-	core.Fail(pos, "coroutine", "a coroutine can be in a variable, in a list that is a variable, and in a take parameter, and nowhere else")
+	core.Fail(pos, "coroutine", "a coroutine can be in a variable, in a list that is a variable, and in a move parameter, and nowhere else")
 }
 
 func noCoroutines(pos core.Pos, ts []*core.Type) {
@@ -175,7 +175,7 @@ func still(pos core.Pos, t *core.Type) {
 func (c *checker) coroutines(f *core.Fn) {
 	for _, p := range f.Params {
 		if p.Type.Coroutines() && (p.Mode != core.Own || p.Type.Kind == core.Slice) {
-			core.Fail(f.Pos, "coroutine", "%s holds a coroutine, so write take before it", p.Name)
+			core.Fail(f.Pos, "coroutine", "%s holds a coroutine, so write move before it", p.Name)
 		}
 	}
 	if f.Result.Coroutines() {

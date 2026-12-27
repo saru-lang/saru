@@ -209,7 +209,7 @@ func Reserved(word string) bool { return reserved[word] }
 
 func init() {
 	for _, w := range strings.Fields(`
-		use const type interface implements fn impl pub mut take view if elif else match case for in range while
+		use const type interface implements fn impl pub mut move view if elif else match case for in range while
 		return break continue pass and or not is try spawn true false self Self
 		law proof lemma ghost opaque represents require ensure invariant decreases assert implies all any old
 		len int bool f64 u8 u16 u32 u64 List bytes float Bytes i8 i16 i32 f32 string char`) {
@@ -284,7 +284,9 @@ var foreign = map[string]string{
 	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
-	"i8": later, "i16": later, "i32": later, "f32": later,
+	"take": "; take is move now, and saru fmt writes it",
+	"move": "; move stands before a parameter, and behind match, for a value that gets another owner, so nothing can have this name",
+	"i8":   later, "i16": later, "i32": later, "f32": later,
 }
 
 // later is said of the words that are kept for types to come.
@@ -582,7 +584,7 @@ func (p *parser) params(of string, types *[]typeParam) []core.Param {
 			q.Mode, q.Ghost = core.Own, true
 		case p.accept("mut"):
 			q.Mode = core.MutRef
-		case p.accept("take"):
+		case p.accept("move"):
 			q.Mode = core.Own
 		}
 		p.unproven()
@@ -602,12 +604,12 @@ func (p *parser) params(of string, types *[]typeParam) []core.Param {
 		} else {
 			p.expect(":")
 			if t := p.peek(); p.is("mut") || p.is("&") {
-				core.Fail(t.pos, "syntax", "write mut or take before the name of the parameter")
+				core.Fail(t.pos, "syntax", "write mut or move before the name of the parameter")
 			}
 			if at := p.peek(); at.text == "fn" && at.kind == 'n' {
 				s := p.signature()
 				if p.promises && q.Mode == unsettled {
-					core.Fail(at.pos, "syntax", "a method of an interface has one code for all functions that it is given, so it keeps them: write take before the parameter")
+					core.Fail(at.pos, "syntax", "a method of an interface has one code for all functions that it is given, so it keeps them: write move before the parameter")
 				}
 				if types == nil || q.Mode != unsettled {
 					q.Type = s.kept()
@@ -632,7 +634,7 @@ func (p *parser) params(of string, types *[]typeParam) []core.Param {
 			}
 		}
 		if p.spec && !p.promises && q.Mode == core.Own && !q.Ghost {
-			core.Fail(n.pos, "syntax", "take is about memory, so it belongs in the impl")
+			core.Fail(n.pos, "syntax", "move is about memory, so it belongs in the impl")
 		}
 		out = append(out, q)
 	})
@@ -1536,7 +1538,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return node(core.Cond, s.Pos, s.Expr, a, b)
 		}
 	case core.Match:
-		if s.Take && !strings.HasPrefix(s.Expr.Name, ".try") {
+		if s.Move && !strings.HasPrefix(s.Expr.Name, ".try") {
 			return nil
 		}
 		e := node(core.Case, s.Pos, s.Expr)
@@ -1762,7 +1764,7 @@ func (p *parser) stmt() []*core.Stmt {
 			s.Else = p.scope(t.col)
 		}
 	case p.accept("match"):
-		s.Kind, s.Take, s.Expr = core.Match, p.accept("take"), p.expr()
+		s.Kind, s.Move, s.Expr = core.Match, p.accept("move"), p.expr()
 		p.arms(t.col, func(a *core.Arm, of int) { a.Body = p.scope(of) }, &s.Arms)
 	case p.accept("while"):
 		s.Kind, s.Expr = core.While, p.expr()

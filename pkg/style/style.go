@@ -335,7 +335,7 @@ func (f *file) plain(i int, l *line) bool {
 		return false
 	}
 	kind := i + 2
-	for slices.Contains([]string{"view", "take", "List", "["}, f.Words[kind].Text) {
+	for slices.Contains([]string{"view", "move", "List", "["}, f.Words[kind].Text) {
 		kind++
 	}
 	t := f.Words[kind].Text

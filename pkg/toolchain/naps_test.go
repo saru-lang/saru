@@ -18,7 +18,7 @@ func TestWaitsForATimeBesideAListener(t *testing.T) {
 use std::time
 
 impl f(address: bytes) -> int:
-    match take net.listen(address):
+    match move net.listen(address):
         case Ok(l):
             for c in l:
                 spawn tell(c)
@@ -26,7 +26,7 @@ impl f(address: bytes) -> int:
         case Err(_):
             return 1
 
-fn tell(take given: net.Connection):
+fn tell(move given: net.Connection):
     c = given
     for _ in range(5):
         match c.write("tick"):

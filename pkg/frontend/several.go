@@ -226,7 +226,7 @@ func (c *checker) moveApart(b []*core.Stmt) (out []*core.Stmt, n int) {
 		give.Expr = variableAt(s.Pos, arm.Binds[i])
 		arm.Body = append(arm.Body, give)
 	}
-	return append(out, &core.Stmt{Kind: core.Match, Pos: b[0].Pos, Take: true, Expr: whole, Arms: []*core.Arm{arm}}), n
+	return append(out, &core.Stmt{Kind: core.Match, Pos: b[0].Pos, Move: true, Expr: whole, Arms: []*core.Arm{arm}}), n
 }
 
 // severally requires that a value that is taken apart has as many parts as there

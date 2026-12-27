@@ -36,7 +36,7 @@ fn tally(inbox: Receiver[Job]) -> int:
     return most
 fn give(out: Sender[int]):
     _ = out.send(1)
-fn keep(take out: Sender[int]):
+fn keep(move out: Sender[int]):
     _ = out.send(1)
 fn first(inbox: Receiver[int]) -> int:
     match inbox.receive():
@@ -140,7 +140,7 @@ fn f(out: Sender[Option[Box]]): #!
     _ = out.receive() #!`, "unknown-name", "a Sender[int] has no method receive"},
 		{"to close what is lent", `fn f(out: Sender[int]):
     out.close() #!`, "channel", "only lent"},
-		{"to close a part", `fn f(take b: Both):
+		{"to close a part", `fn f(move b: Both):
     b.out.close() #!`, "channel", "a part of something"},
 		{"to send after close", `fn f():
     out, _ = channel[int](1)

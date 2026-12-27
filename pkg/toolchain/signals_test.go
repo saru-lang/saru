@@ -28,7 +28,7 @@ fn busy(n: int) -> int:
         sum = (sum * 31 + i) % 1000003
     return sum
 
-fn passOn(numbers: List[int], take out: Sender[int]) -> Result[Void, errors.Problem]:
+fn passOn(numbers: List[int], move out: Sender[int]) -> Result[Void, errors.Problem]:
     require all(signal.canWatch(n) for n in numbers)
     watcher = try signal.watch(numbers)
     for _ in range(3):

@@ -180,14 +180,14 @@ fn writers():
     _ = g.flush()
 
 fn trees():
-    match take tar.open(io.Buffer.from("x")):
+    match move tar.open(io.Buffer.from("x")):
         case Ok(t):
             _ = t.list("")
             mut w = files.walk(t, ".")
             _ = w.receive()
         case Err(_):
             pass
-    match take zip.open(io.Buffer.from("x")):
+    match move zip.open(io.Buffer.from("x")):
         case Ok(t):
             _ = t.info("")
         case Err(_):
@@ -227,7 +227,7 @@ fn single() -> int:
     _ = ranks.max()
     return b.one.number() + ranks[1].number()
 
-fn boxed(take r: things.Rank) -> Box[things.Rank]:
+fn boxed(move r: things.Rank) -> Box[things.Rank]:
     ensure result.one == r
     return Box(r, Some([]))
 
@@ -235,7 +235,7 @@ fn filled(b: Box[things.Rank]) -> int:
     ensure 0 <= result < 1000
     return b.one.number()
 
-fn kept(take r: Box[Box[things.Rank]]) -> Result[Option[Box[Box[things.Rank]]], errors.Problem]:
+fn kept(move r: Box[Box[things.Rank]]) -> Result[Option[Box[Box[things.Rank]]], errors.Problem]:
     ensure result is Ok
     return Ok(Some(r))
 `

@@ -111,7 +111,7 @@ fn apply(f: fn(int) -> (int, int), n: int) -> bytes:
     a, b = f(n)
     return f"{a} {b}"
 
-fn three(take a: bytes) -> (bytes, bytes, List[int]):
+fn three(move a: bytes) -> (bytes, bytes, List[int]):
     b = a.clone()
     return (a, b, [1, 2])
 
@@ -148,7 +148,7 @@ fn run(n: int) -> bytes:
         self.n -= 1
         return (self.n + 1, self.n)
 
-pub impl exchanged[A, B](take a: A, take b: B) -> (B, A):
+pub impl exchanged[A, B](move a: A, move b: B) -> (B, A):
     return (b, a)
 
 pub impl split(
@@ -175,7 +175,7 @@ impl run(n: int) -> bytes:
 fn both(n: int) -> (bytes, int):
     return (f"{n}", n)
 
-fn drain[T: Source](take s: T) -> int:
+fn drain[T: Source](move s: T) -> int:
     mut t = s
     mut last = 0
     for _ in range(3):
@@ -286,10 +286,10 @@ fn g(p: P) -> int:
     a = x.clone()
     return (a[:1], 1)
 `},
-		{`a.sa:2:16: moved: x was moved`, `fn g(take x: bytes) -> (bytes, bytes):
+		{`a.sa:2:16: moved: x was moved`, `fn g(move x: bytes) -> (bytes, bytes):
     return (x, x)
 `},
-		{`a.sa:6:16: moved: a was moved`, `fn h(take x: bytes) -> (bytes, int):
+		{`a.sa:6:16: moved: a was moved`, `fn h(move x: bytes) -> (bytes, int):
     return (x, 1)
 fn g(n: int) -> int:
     a, _ = h("a")
@@ -390,8 +390,8 @@ law weights(m: int, k: int):
     act(mut out, None)
     return out
 
-fn first(take o: Option[bytes], take other: bytes) -> bytes:
-    text = match take o:
+fn first(move o: Option[bytes], move other: bytes) -> bytes:
+    text = match move o:
         case Some(t): t
         case None: return other
     mut out = text.clone()
@@ -466,7 +466,7 @@ proof weights(m: int, k: int):
         case None: return "a"
     return x
 `},
-		{`a.sa:6:21: moved: a was moved`, `fn f(o: Option[int], take a: bytes) -> bytes:
+		{`a.sa:6:21: moved: a was moved`, `fn f(o: Option[int], move a: bytes) -> bytes:
     x = match o:
         case Some(n): n
         case None: return a
@@ -511,16 +511,16 @@ law same(f: fn(Request) -> bytes, r: Request):
 fn run(n: int) -> bytes:
     ensure true
 `
-	const code = `pub impl plain(take f: fn(Request) -> bytes) -> Page:
+	const code = `pub impl plain(move f: fn(Request) -> bytes) -> Page:
     return Page(f)
 
 proof same(f: fn(Request) -> bytes, r: Request):
     pass
 
-pub impl both(take f: fn(Request) -> bytes, n: int) -> Page:
+pub impl both(move f: fn(Request) -> bytes, n: int) -> Page:
     return Page(f)
 
-pub impl page(take f: fn(Request) -> bytes) -> Handler:
+pub impl page(move f: fn(Request) -> bytes) -> Handler:
     return Page(f)
 
 fn about(r: Request) -> bytes:
@@ -532,7 +532,7 @@ impl run(n: int) -> bytes:
 `
 	runsAlike(t, spec, code, "about x")
 	t.Run("only lent", func(t *testing.T) {
-		settles(t, map[string]string{"spec.sa": spec, "a.sa": strings.Replace(code, "impl plain(take f", "impl plain(f", 1)}, "type", "f is a function that is only lent here, so nothing can keep it; write take before the parameter")
+		settles(t, map[string]string{"spec.sa": spec, "a.sa": strings.Replace(code, "impl plain(move f", "impl plain(f", 1)}, "type", "f is a function that is only lent here, so nothing can keep it; write move before the parameter")
 	})
 }
 

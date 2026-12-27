@@ -291,9 +291,9 @@ fn taken(xs: List[Option[int]]) -> int:
         k += 1
     return k
 `}, "unproved", "the invariant holds after an iteration")
-	refusedFor(t, map[string]string{"a.sa": `fn eat(take xs: List[int]):
+	refusedFor(t, map[string]string{"a.sa": `fn eat(move xs: List[int]):
     pass
-fn f(n: int, take xs: List[int]):
+fn f(n: int, move xs: List[int]):
     for i in range(n):
         if i == 5:
             eat(xs)
@@ -425,6 +425,12 @@ fn width(r: Range, as: int) -> int:
     require 0 <= r.from <= r.as < 100 and 0 <= as < 100
     from = r.from
     return r.as - from + as
+
+fn take(take: int) -> int:
+    require 0 <= take < 100
+    match take:
+        case 1: return take
+        case _: return take + 1
 
 fn push(mut result: List[int], x: int):
     ensure result == old(result) + [x]

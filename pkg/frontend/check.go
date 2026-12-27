@@ -1337,19 +1337,19 @@ func (c *checker) waits(pos core.Pos) func() {
 }
 
 func (c *checker) match(s *core.Stmt) {
-	if k := s.Expr.Kind; !c.proof && (s.Try && !s.Take || k == core.Call || k == core.Method) {
+	if k := s.Expr.Kind; !c.proof && (s.Try && !s.Move || k == core.Call || k == core.Method) {
 		c.matchCall(s)
 		return
 	}
 	var t *core.Type
 	var root *binding
-	if s.Take {
+	if s.Move {
 		if c.proof || s.Expr.Kind != core.Var {
-			core.Fail(s.Pos, "moved", "match take needs a variable that holds the value")
+			core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
 		}
 		s.Expr = c.value(s.Expr, nil)
 		if t = s.Expr.Type; t.Kind == core.Lent {
-			s.Take, s.Expr = false, behind(s.Expr) // the parts stay where they are
+			s.Move, s.Expr = false, behind(s.Expr) // the parts stay where they are
 			t = t.Elem
 		}
 	} else if c.proof {
@@ -1384,15 +1384,15 @@ func (c *checker) match(s *core.Stmt) {
 		}
 		var held []string
 		for k, n := range a.Binds {
-			owned := s.Take && c.prog.Owns(fields[k].Type)
+			owned := s.Move && c.prog.Owns(fields[k].Type)
 			if n == "_" && owned {
 				n = fmt.Sprintf(".unused%d", k)
 			}
 			if n == "_" {
 				continue
 			}
-			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Take}
-			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Latest) {
+			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Move}
+			if !s.Move && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Latest) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)
@@ -1412,7 +1412,7 @@ func (c *checker) match(s *core.Stmt) {
 // matchCall gives the result of a call a name, so that its parts can move.
 func (c *checker) matchCall(s *core.Stmt) {
 	inner := *s
-	inner.Take = true
+	inner.Move = true
 	c.taken[".match"]++
 	inner.Expr = &core.Expr{Kind: core.Var, Pos: s.Expr.Pos, Name: fmt.Sprintf(".match%d", c.taken[".match"])}
 	name := &core.Stmt{Kind: core.Let, Pos: s.Pos, Name: inner.Expr.Name, Expr: s.Expr, Within: s.Within}

@@ -22,9 +22,9 @@ impl f(s: bytes) -> bytes:
     mut from = tar.Reader.new(io.Buffer.from(s))
     for _ in range(1000):
         found = from.next()
-        match take found:
+        match move found:
             case Ok(entry):
-                match take entry:
+                match move entry:
                     case Some(one):
                         out.append(one.header.name)
                         match one.header.kind:
@@ -71,9 +71,9 @@ impl f(s: bytes) -> bytes:
     mut from = tar.Reader.new(io.Buffer.from(s))
     for _ in range(1000):
         found = from.next()
-        match take found:
+        match move found:
             case Ok(entry):
-                match take entry:
+                match move entry:
                     case Some(one):
                         if one.size < 0 or one.size >= tar.largest or not one.header.isValid():
                             return "strange".clone()

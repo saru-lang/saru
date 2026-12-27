@@ -254,7 +254,7 @@ fn cost(p: Payment, day: Option[int]) -> int:
 - The first case that fits is taken. All together have to cover every value, and a case that nothing is left for is an error.
 - What a case does stands in a block, or behind the colon if it is one statement without a block of its own.
 - With `=` or `return` ahead, each case gives a value. Behind `=`, a case can have `return` instead, which leaves the function: `case None: return 0`.
-- `match take x:` moves the parts out of `x` in place of looking at them.
+- `match move x:` moves the parts out of `x` in place of looking at them.
 
 ## Several results
 
@@ -355,9 +355,9 @@ A parameter is lent for reading unless it says otherwise. The caller writes `mut
 | --- | --- | --- |
 | `xs: List[int]` | `f(xs)` | reads, and also takes a view |
 | `mut xs: List[int]` | `f(mut xs)` | changes the caller's value |
-| `take xs: List[int]` | `f(xs)` | becomes the owner |
+| `move xs: List[int]` | `f(xs)` | becomes the owner |
 
-`take` is about memory, so an `impl` says it and the promise does not.
+`move` is about memory, so an `impl` says it and the promise does not.
 
 ```python
 fn shorter(a: bytes, b: bytes) -> view bytes from a, b:

@@ -185,7 +185,7 @@ func withValues(promise, impl []string) []string {
 	values := map[string]string{}
 	name := func(q string) string {
 		of, _, _ := strings.Cut(q, ":")
-		return strings.TrimPrefix(of, "take ")
+		return strings.TrimPrefix(of, "move ")
 	}
 	text := strings.Join(promise, "\n")
 	for _, at := range parametersIn(text) {

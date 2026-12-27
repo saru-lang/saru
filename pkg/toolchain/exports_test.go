@@ -59,7 +59,7 @@ pub impl Queue:
     pub impl add(mut self, x: int):
         self.items.push(x)
 
-pub impl eat(take xs: List[int]) -> int:
+pub impl eat(move xs: List[int]) -> int:
     return len(xs)
 
 pub impl isSpace(c: int) -> bool
@@ -73,7 +73,7 @@ proof soundAdds(shop: Shop, x: int):
 func TestExports(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, code, refused, says string }{
-		{"an impl", "fn f(take xs: List[int]) -> int:\n    return stock.eat(xs)\n", "", ""},
+		{"an impl", "fn f(move xs: List[int]) -> int:\n    return stock.eat(xs)\n", "", ""},
 		{"an impl without a body", "fn f() -> bool:\n    ensure result\n    return stock.isSpace(' ')\n", "", ""},
 		{"a constant and the cases of a type", "fn f() -> stock.Colour:\n    return stock.Red if stock.limit > 5 else stock.Green\n", "", ""},
 		{"a type with an impl", "fn f() -> stock.Queue:\n    ensure result == [1]\n    mut q = stock.Queue.new()\n    q.add(1)\n    return q\n", "", ""},
@@ -84,7 +84,7 @@ func TestExports(t *testing.T) {
 		{"but not written", "lemma f():\n    ensure stock.positive(3)\n    pass\n", "private", "only the module stock can use positive"},
 		{"an idea in code", "fn g(s: stock.Shop) -> bool:\n    return stock.sound(s)\n\nfn f(mut n: int, s: stock.Shop):\n    if g(s):\n        n = 1\n", "private", "pub impl sound"},
 		{"a method that code cannot call", "fn f(s: stock.Shop) -> int:\n    return s.total()\n", "private", "only the module stock can use Shop.total"},
-		{"an argument that was given away", "fn f(take xs: List[int]) -> int:\n    n = stock.eat(xs)\n    return n + len(xs)\n", "moved", "xs was moved"},
+		{"an argument that was given away", "fn f(move xs: List[int]) -> int:\n    n = stock.eat(xs)\n    return n + len(xs)\n", "moved", "xs was moved"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

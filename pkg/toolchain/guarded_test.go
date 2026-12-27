@@ -128,7 +128,7 @@ fn made(i: int) -> Thing:
     if i % 3 == 1:
         return Two(Door.new(i), Some(Door.new(i + 10)))
     return Nought
-fn eat(take t: Thing) -> int:
+fn eat(move t: Thing) -> int:
     match t:
         case One(d):
             _ = Door.new(20)
@@ -159,7 +159,7 @@ fn part(i: int) -> Door:
     _ = Door.new(i)
     e = Door.new(i + 1)
     return e
-fn quiet(take d: Door):
+fn quiet(move d: Door):
     _ = d.name.decimal()
 fn work(n: int) -> int:
     _ = Door.new(12)

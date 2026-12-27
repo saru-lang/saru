@@ -35,7 +35,7 @@ fn bits(n: int) -> int:
     a = spawn bits(n - 1)
     b = bits(n - 2)
     return turn(a.wait(), b)
-fn halves(take xs: List[int]) -> List[int]:
+fn halves(move xs: List[int]) -> List[int]:
     decreases len(xs)
     if len(xs) < 2:
         return xs
@@ -61,7 +61,7 @@ fn made(xs: view List[int], name: bytes, i: int, share: f64, tag: u8) -> Load:
     mut own = name.clone()
     own.push(97 + i % 26)
     return Load(own, parts, share * f64(i), tag, i * 1000 % 4294967296, i % 3 == 0)
-fn seen(take l: Load) -> int:
+fn seen(move l: Load) -> int:
     mut n = l.tag + l.wide + (1 if l.on else 0)
     for k in range(len(l.parts)):
         for j in range(len(l.parts[k])):
@@ -77,7 +77,7 @@ fn shaped(xs: view List[int], i: int) -> Figure:
     if i % 3 == 1:
         return Count(len(xs))
     return Path(xs.clone(), "line".clone())
-fn sized(take s: Figure) -> int:
+fn sized(move s: Figure) -> int:
     match s:
         case Empty:
             return 1
@@ -85,7 +85,7 @@ fn sized(take s: Figure) -> int:
             return n
         case Path(points, name):
             return len(points) * 100 + len(name)
-fn relay(take t: Coroutine[int], n: int) -> int:
+fn relay(move t: Coroutine[int], n: int) -> int:
     u = spawn turn(n, 1)
     return turn(t.wait(), u.wait())
 fn inside(i: int, n: int) -> int:

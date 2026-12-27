@@ -30,7 +30,7 @@ fn startStream(id: int) -> Stream:
     require 0 < id
     return Stream(id, [], 0, 0, false, NoWait)
 
-fn addPiece(mut rec: Stream, take data: bytes):
+fn addPiece(mut rec: Stream, move data: bytes):
     require len(data) > 0
     if rec.head == len(rec.pieces):
         rec.pieces.clear()
@@ -94,12 +94,12 @@ fn readPiece(mut rec: Stream, most: int) -> bytes:
     rec.off = o
     return out
 
-fn putWait(mut rec: Stream, take w: Wait):
+fn putWait(mut rec: Stream, move w: Wait):
     rec.wait = w
 
 fn takeRead(mut rec: Stream) -> Option[ReadWait]:
     w = rec.wait.replace(NoWait)
-    match take w:
+    match move w:
         case WaitRead(m, back):
             return Some(ReadWait(m, back))
         case WaitWrite(back):
@@ -110,7 +110,7 @@ fn takeRead(mut rec: Stream) -> Option[ReadWait]:
 
 fn takeWrite(mut rec: Stream) -> Option[Sender[Reply]]:
     w = rec.wait.replace(NoWait)
-    match take w:
+    match move w:
         case WaitWrite(back):
             return Some(back)
         case WaitRead(m, back):
@@ -128,7 +128,7 @@ pub impl Line:
 
     represents Line(self.stream)
 
-    fn open(stream: int, take toOwner: Sender[Ask]) -> Line:
+    fn open(stream: int, move toOwner: Sender[Ask]) -> Line:
         require 0 < stream
         return Line(stream, toOwner)
 
@@ -141,11 +141,11 @@ pub impl Line:
             case Ok:
                 pass
         reply = wait.receive()
-        match take reply:
+        match move reply:
             case None:
                 return Err(errors.Closed)
             case Some(r):
-                match take r:
+                match move r:
                     case LineData(data):
                         if len(data) > most:
                             return Err(errors.Malformed)
@@ -156,7 +156,7 @@ pub impl Line:
                     case LineAck:
                         return Err(errors.Closed)
 
-    pub impl answer(self, status: int, take headers: List[header.Header], take body: bytes, ends: bool) -> Result[Void, errors.Problem]:
+    pub impl answer(self, status: int, move headers: List[header.Header], move body: bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AnswerLast(self.stream, status, headers, body))
             match sent:
@@ -172,7 +172,7 @@ pub impl Line:
             case Ok:
                 pass
         reply = wait.receive()
-        match take reply:
+        match move reply:
             case Some(r):
                 match r:
                     case LineAck:
@@ -182,7 +182,7 @@ pub impl Line:
             case None:
                 return Err(errors.Closed)
 
-    pub impl add(self, take piece: bytes, ends: bool) -> Result[Void, errors.Problem]:
+    pub impl add(self, move piece: bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AddLast(self.stream, piece))
             match sent:
@@ -198,7 +198,7 @@ pub impl Line:
             case Ok:
                 pass
         reply = wait.receive()
-        match take reply:
+        match move reply:
             case Some(r):
                 match r:
                     case LineAck:
@@ -231,7 +231,7 @@ pub impl Duty:
             self.line.giveUp()
 
 # Reads what comes over the connection below, for the owner that decrypts it.
-fn readBelow(take c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
+fn readBelow(move c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
     mut line = c
     mut last = time.ticks()
     while true:
@@ -272,7 +272,7 @@ fn readBelow(take c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], 
                     _ = sender.send(Ended)
                     return
 
-fn serveOne[A: Answerer](a: A, take headers: List[header.Header], take body: bytes, take line: Line):
+fn serveOne[A: Answerer](a: A, move headers: List[header.Header], move body: bytes, move line: Line):
     require h2.isRequest(headers)
     mut duty = Duty.of(line)
     a.begin(headers, body, line)
@@ -295,9 +295,9 @@ fn wakeRead(mut streams: List[Stream], i: int, sid: int, mut machine: h2.Machine
     ensure machine.limits == old(machine).limits and machine.whole == old(machine).whole
     ensure machine.asked == old(machine).asked
     w = takeRead(mut streams[i])
-    match take w:
+    match move w:
         case Some(rw):
-            match take rw:
+            match move rw:
                 case ReadWait(waitMost, back):
                     mut cap = waitMost
                     if cap > most:
@@ -326,7 +326,7 @@ fn flushWriters(mut streams: List[Stream], machine: h2.Machine):
         invariant 0 <= i <= len(streams)
         decreases len(streams) - i
         w = takeWrite(mut streams[i])
-        match take w:
+        match move w:
             case Some(back):
                 if machine.waiting(streams[i].id) == 0:
                     _ = back.send(LineAck)
@@ -393,12 +393,12 @@ fn handleAsk(
     mut line: net.SecureConnection,
     write: time.Duration,
     limits: h2.Limits,
-    take m: Ask
+    move m: Ask
 ) -> Handled:
     require 0 <= last and last <= machine.asked and machine.limits == limits
     ensure 0 <= last and last <= machine.asked
     ensure machine.limits == limits
-    match take m:
+    match move m:
         case Came(data, raw):
             mut pending: List[Pending] = []
             mut plain: bytes = []
@@ -442,7 +442,7 @@ fn handleAsk(
                     event = events.pop()
                     proof:
                         assert h2.isAsked(event, wholeNow, askedNow, mostNow)
-                    match take event:
+                    match move event:
                         case h2.Asked(stream, headers, body):
                             proof:
                                 assert h2.isRequest(headers)
@@ -695,10 +695,10 @@ fn handleAsk(
                 return Handled(false, [])
             return Handled(true, [])
 
-pub impl run[A: Answerer](take conn: net.SecureConnection, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, take a: A):
+pub impl run[A: Answerer](move conn: net.SecureConnection, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, move a: A):
     mut line = conn
     below = line.underlying()
-    match take below:
+    match move below:
         case Err(_):
             return
         case Ok(c):
@@ -706,12 +706,12 @@ pub impl run[A: Answerer](take conn: net.SecureConnection, whole: bool, limits: 
 
 fn runWith[A: Answerer](
     mut line: net.SecureConnection,
-    take belowConn: net.Connection,
+    move belowConn: net.Connection,
     whole: bool,
     limits: h2.Limits,
     idle: time.Duration,
     write: time.Duration,
-    take a: A
+    move a: A
 ):
     ensure true
     poll = min(idle, time.second)
@@ -748,11 +748,11 @@ fn ownWith[A: Answerer](
     mut line: net.SecureConnection,
     mut machine: h2.Machine,
     mut outgoing: bytes,
-    take out: Sender[Ask],
-    take inbox: Receiver[Ask],
+    move out: Sender[Ask],
+    move inbox: Receiver[Ask],
     limits: h2.Limits,
     write: time.Duration,
-    take a: A
+    move a: A
 ):
     require machine.limits == limits
     mut streams: List[Stream] = []
@@ -761,7 +761,7 @@ fn ownWith[A: Answerer](
         invariant 0 <= last and last <= machine.asked
         invariant machine.limits == limits
         msg = inbox.receive()
-        match take msg:
+        match move msg:
             case None:
                 break
             case Some(m):
@@ -769,7 +769,7 @@ fn ownWith[A: Answerer](
                 while len(handled.pending) > 0:
                     decreases len(handled.pending)
                     p = handled.pending.pop()
-                    match take p:
+                    match move p:
                         case Pending(stream, headers, body):
                             if 0 < stream and h2.isRequest(headers):
                                 coroutineLine = Line.open(stream, out.clone())

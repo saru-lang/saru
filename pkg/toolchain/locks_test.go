@@ -86,7 +86,7 @@ fn basic() -> Result[int, errors.Problem]:
         return Ok(24)
     return Ok(0)
 
-fn release(take f: fs.File, ms: int) -> int:
+fn release(move f: fs.File, ms: int) -> int:
     _ = time.sleep(ms * time.millisecond)
     _ = f.unlock(0, 10)
     return 0
