@@ -158,16 +158,16 @@ func TestMessagesHiddenWithRSA(t *testing.T) {
 
 const groups = `use std::errors
 use std::net
+use std::net::ip
 use std::time
 
-fn heard(address: bytes, group: bytes, to: bytes) -> Result[bytes, errors.Problem]:
-    require len(group) == 4 or len(group) == 16
+fn heard(address: bytes, group: ip.Address, to: bytes) -> Result[bytes, errors.Problem]:
     ensure true
     mut l = try net.openDatagramSocket(address)
     try l.joinGroup(group)
     port = l.localAddress().port
     from = try net.openDatagramSocket(to)
-    try from.sendTo("to all", net.Address(group.clone(), port))
+    try from.sendTo("to all", net.Address(Some(group.clone()), port))
     l.setReadDeadline(time.now() + 2 * time.second)
     mut into: bytes = []
     into.reserve(100)
@@ -180,13 +180,13 @@ fn heard(address: bytes, group: bytes, to: bytes) -> Result[bytes, errors.Proble
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    match heard("0.0.0.0:0", [239, 1, 2, 3], "0.0.0.0:0"):
+    match heard("0.0.0.0:0", ip.Address([239, 1, 2, 3]), "0.0.0.0:0"):
         case Ok(got):
             out.append(got)
         case Err(why):
             out.append(why.text())
     out.push('\n')
-    match heard("[::]:0", [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0x84], "[::]:0"):
+    match heard("[::]:0", ip.Address([0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0x84]), "[::]:0"):
         case Ok(got):
             out.append(got)
         case Err(why):

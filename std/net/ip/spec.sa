@@ -1,9 +1,49 @@
-# Addresses of the internet protocol. An address is the bytes that a packet has
-# for it: 4 of them for version 4, and 16 for version 6.
-
 use std::encoding::binary
 use std::encoding::hex
 use std::math::bits
+
+pub type Address(octets: bytes):
+    invariant len(self.octets) == 4 or len(self.octets) == 16
+
+    fn text(self) -> string:
+        return string.fromValid(fourText(self.octets) if len(self.octets) == 4 else sixText(self.octets))
+
+    fn isInNetwork(self, first: Address, length: int) -> bool:
+        require 0 <= length <= 8 * len(first.octets)
+        return hasSameStart(self.octets, first.octets, length)
+
+    fn next(self) -> Option[Address]:
+        return fromBytes(try nextBytes(self.octets))
+
+    fn previous(self) -> Option[Address]:
+        return fromBytes(try previousBytes(self.octets))
+
+    fn unmap(self) -> Address:
+        return Address(self.octets[12:]) if holdsFour(self.octets) else self
+
+    fn isLoopback(self) -> bool:
+        return hasSameStart(unmapped(self.octets), [127, 0, 0, 0], 8) or self.octets == zeros(15) + [1]
+
+    fn isPrivate(self) -> bool:
+        plain = unmapped(self.octets)
+        return hasSameStart(plain, [10, 0, 0, 0], 8)
+            or hasSameStart(plain, [172, 16, 0, 0], 12)
+            or hasSameStart(plain, [192, 168, 0, 0], 16)
+            or hasSameStart(plain, [0xfc] + zeros(15), 7)
+
+    fn isLinkLocal(self) -> bool:
+        return hasSameStart(unmapped(self.octets), [169, 254, 0, 0], 16)
+            or hasSameStart(self.octets, [0xfe, 0x80] + zeros(14), 10)
+
+    fn isMulticast(self) -> bool:
+        return hasSameStart(unmapped(self.octets), [224, 0, 0, 0], 4)
+            or hasSameStart(self.octets, [0xff] + zeros(15), 8)
+
+    fn isUnspecified(self) -> bool:
+        return unmapped(self.octets) == zeros(4) or self.octets == zeros(16)
+
+fn fromBytes(s: bytes) -> Option[Address]:
+    return Some(Address(s)) if len(s) == 4 or len(s) == 16 else None
 
 # Version 4 is written as four numbers up to 255 without extra zeros in front,
 # as in "192.0.2.1".
@@ -85,8 +125,11 @@ fn six(s: bytes) -> Option[bytes]:
         return None
     return Some(sideBytes(left) + zeros(16 - known) + sideBytes(right))
 
-fn parse(s: bytes) -> Option[bytes]:
-    return Some(four(s)) if isFour(s) else six(s)
+fn parse(s: bytes) -> Option[Address]:
+    return fromBytes(four(s)) if isFour(s) else fromBytes(try six(s))
+
+law parsesWhatIsWritten(s: bytes):
+    ensure (parse(s) is Some) == (isFour(s) or six(s) is Some)
 
 # Version 6 is written after RFC 5952: small letters, no zeros in front, and
 # "::" for the longest run of two or more groups of zeros, the first of equals.
@@ -135,8 +178,6 @@ fn fourText(a: bytes) -> bytes:
     require len(a) == 4
     return a[0].digits() + "." + a[1].digits() + "." + a[2].digits() + "." + a[3].digits()
 
-# An address of version 4 can be written as one of version 6, and looks like it
-# then, as in "::ffff:192.0.2.1".
 fn holdsFour(a: bytes) -> bool:
     return len(a) == 16 and a[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
 
@@ -150,59 +191,39 @@ fn sixText(a: bytes) -> bytes:
         return groupsText(a, 0, 8)
     return groupsText(a, 0, at) + "::" + groupsText(a, at + n, 8)
 
-fn format(a: bytes) -> string:
-    require len(a) == 4 or len(a) == 16
-    return string.fromValid(fourText(a) if len(a) == 4 else sixText(a))
+pub law textComesBack(a: Address):
+    require len(a.octets) == 4 and all(0 <= b < 256 for b in a.octets)
+    ensure parse(a.text()) == Some(a)
 
-pub law fourComesBack(a: bytes):
+law fourComesBack(a: bytes):
     require len(a) == 4 and all(0 <= b < 256 for b in a)
     ensure isFour(fourText(a)) and four(fourText(a)) == a
 
-# Whether the first bits of two addresses of one version are the same, as they
-# are when both belong to the network that is written net/length.
 fn bit(a: bytes, i: int) -> int:
     require 0 <= i < 8 * len(a)
     return a[i // 8] // bits.two(7 - i % 8) % 2
 
-fn isInNetwork(a: bytes, net: bytes, length: int) -> bool:
-    require 0 <= length <= 8 * len(net)
-    return len(a) == len(net) and all(bit(a, i) == bit(net, i) for i in range(length))
+fn hasSameStart(a: bytes, b: bytes, length: int) -> bool:
+    require 0 <= length <= 8 * len(b)
+    return len(a) == len(b) and all(bit(a, i) == bit(b, i) for i in range(length))
 
-# The address after this one, and the one before it. None at the end of all.
-fn next(a: bytes) -> Option[bytes]:
+fn nextBytes(a: bytes) -> Option[bytes]:
     return None if all(b == 255 for b in a) else Some(binary.toBig(binary.readBig(a, 0, len(a)) + 1, len(a)))
 
-fn previous(a: bytes) -> Option[bytes]:
+fn previousBytes(a: bytes) -> Option[bytes]:
     return None if all(b == 0 for b in a) else Some(binary.toBig(binary.readBig(a, 0, len(a)) - 1, len(a)))
 
-pub law nextAndBack(a: bytes):
+pub law nextAndBack(a: Address):
+    require len(a.octets) in [4, 16] and all(0 <= b < 256 for b in a.octets)
+    ensure (a.next() is None) == all(b == 255 for b in a.octets)
+    ensure (a.previous() is None) == all(b == 0 for b in a.octets)
+    ensure a.next() is None or a.next().value.previous() == Some(a)
+    ensure a.previous() is None or a.previous().value.next() == Some(a)
+
+law bytesAndBack(a: bytes):
     require all(0 <= b < 256 for b in a)
-    ensure next(a) is None or previous(next(a).value) == Some(a)
-    ensure previous(a) is None or next(previous(a).value) == Some(a)
+    ensure nextBytes(a) is None or previousBytes(nextBytes(a).value) == Some(a)
+    ensure previousBytes(a) is None or nextBytes(previousBytes(a).value) == Some(a)
 
-# The address of version 4 that one of version 6 holds, or else a itself.
-fn unmap(a: bytes) -> bytes:
+fn unmapped(a: bytes) -> bytes:
     return a[12:] if holdsFour(a) else a
-
-# What the ranges are for that the IANA has set aside.
-
-# This computer itself.
-fn isLoopback(a: bytes) -> bool:
-    return isInNetwork(unmap(a), [127, 0, 0, 0], 8) or a == zeros(15) + [1]
-
-# Networks of a house or a company, which nobody outside can reach.
-fn isPrivate(a: bytes) -> bool:
-    p = unmap(a)
-    return isInNetwork(p, [10, 0, 0, 0], 8) or isInNetwork(p, [172, 16, 0, 0], 12) or isInNetwork(p, [192, 168, 0, 0], 16) or isInNetwork(p, [0xfc] + zeros(15), 7)
-
-# The same cable or radio, where computers name themselves.
-fn isLinkLocal(a: bytes) -> bool:
-    return isInNetwork(unmap(a), [169, 254, 0, 0], 16) or isInNetwork(a, [0xfe, 0x80] + zeros(14), 10)
-
-# Many computers at once.
-fn isMulticast(a: bytes) -> bool:
-    return isInNetwork(unmap(a), [224, 0, 0, 0], 4) or isInNetwork(a, [0xff] + zeros(15), 8)
-
-# The address that stands for none, or for all of this computer.
-fn isUnspecified(a: bytes) -> bool:
-    return a == zeros(4) or a == zeros(16)

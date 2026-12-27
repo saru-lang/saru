@@ -6,7 +6,7 @@ use std::time
 
 # What the library of the system says, or the file of hosts. The result is None
 # if a name server has to be asked. name is host with a zero at its end.
-fn known(name: bytes, host: bytes) -> Option[List[bytes]]:
+fn known(name: bytes, host: bytes) -> Option[List[ip.Address]]:
     require len(name) > 0 and name[len(name) - 1] == 0
     mut packed: bytes = []
     packed.reserve(17 * 32)
@@ -16,7 +16,7 @@ fn known(name: bytes, host: bytes) -> Option[List[bytes]]:
     written = inHosts(host)
     return Some(written) if len(written) > 0 else None
 
-fn lookup(host: bytes) -> List[bytes]:
+fn lookup(host: bytes) -> List[ip.Address]:
     match syscall.ended(host):
         case None:
             return []
@@ -27,30 +27,37 @@ fn lookup(host: bytes) -> List[bytes]:
                 case None:
                     return askForBothKinds(nameServers(), host)
 
-fn askForBothKinds(servers: List[bytes], host: bytes) -> List[bytes]:
+fn askForBothKinds(servers: List[bytes], host: bytes) -> List[ip.Address]:
     require all(len(s) == 4 or len(s) == 16 for s in servers)
-    mut out: List[bytes] = []
-    for kind in [dns.V4, dns.V6]:
+    mut out: List[ip.Address] = []
+    for kind in [dns.A, dns.Aaaa]:
         asked = try dns.question(syscall.random() % 65536, host, kind) else out
         if not 12 <= len(asked) < 65536:
             return out
         match askServers(servers, asked, kind).said:
             case Ok(addresses):
                 for address in addresses:
-                    out.push(address.clone())
+                    addTo(mut out, address)
             case Err(why):
                 if why is Unknown or why is Silent:
                     return out
     return out
 
 # The addresses as syscall.resolve gives them.
-fn unpacked(s: bytes) -> List[bytes]:
-    mut out: List[bytes] = []
+fn unpacked(s: bytes) -> List[ip.Address]:
+    mut out: List[ip.Address] = []
     for i in range(len(s) // 17):
         count = s[17 * i]
         if count <= 16:
-            out.push(s[17 * i + 1:17 * i + 1 + count].clone())
+            addTo(mut out, s[17 * i + 1:17 * i + 1 + count])
     return out
+
+fn addTo(mut out: List[ip.Address], octets: bytes):
+    match ip.fromBytes(octets):
+        case Some(address):
+            out.push(address.clone())
+        case None:
+            pass
 
 type Lookup(said: Result[List[bytes], dns.Problem], ghost did: List[dns.Attempt])
 
@@ -198,9 +205,9 @@ fn linesOf(path: bytes) -> List[List[bytes]]:
     return out
 
 # What the file for that names the addresses of a host to be.
-fn inHosts(host: bytes) -> List[bytes]:
+fn inHosts(host: bytes) -> List[ip.Address]:
     lines = linesOf("/etc/hosts\0")
-    mut out: List[bytes] = []
+    mut out: List[ip.Address] = []
     for line in lines:
         for k in range(1, len(line)):
             if line[k].isSameIgnoringAsciiCase(host):
@@ -232,4 +239,4 @@ fn nameServerIn(line: List[bytes]) -> Option[bytes]:
     if line[0] != "nameserver":
         return None
     server = try ip.parse(line[1])
-    return Some(server) if len(server) == 4 or len(server) == 16 else None
+    return Some(server.octets.clone())

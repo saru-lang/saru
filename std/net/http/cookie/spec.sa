@@ -5,25 +5,60 @@ use std::net::ip
 use std::net::url
 use std::time
 
-# domain and path say where it goes: to that host alone if isHostOnly is true, and
-# otherwise to all hosts whose names end with it as well. Servers give any bytes for value.
-pub type Cookie(name: string, value: bytes, domain: string, path: string, isHostOnly: bool, isSecure: bool, expires: Option[time.Time]):
-    # Whether a cookie goes with a call to u.
-    fn isFor(self, u: url.Url, at: time.Time) -> bool:
-        return (u.host == self.domain if self.isHostOnly else isWithin(u.host, self.domain)) and isBelow(u.path, self.path)
-            and (u.scheme == "https" or not self.isSecure) and (self.expires is None or at < self.expires.value)
+pub type SameSite = Strict | Lax | CrossSite
 
-    # Whether encode makes something of it that decode can read.
+# isFor leaves sameSite out, as a program has no site that its requests come from.
+pub type Cookie(name: string, value: bytes, domain: string, path: string, isHostOnly: bool, isSecure: bool, isHttpOnly: bool, sameSite: Option[SameSite], expires: Option[time.Time]):
+    fn isFor(self, address: url.Url, at: time.Time) -> bool:
+        return (address.host == self.domain if self.isHostOnly else isWithin(address.host, self.domain))
+            and isBelow(address.path, self.path)
+            and (address.scheme == "https" or not self.isSecure)
+            and (self.expires is None or at < self.expires.value)
+
     fn isValid(self) -> bool:
         return self.name != "" and url.isClean(self.name) and not ('=' in self.name.bytes) and not (';' in self.name.bytes)
-            and all(isPlain(s) and trimmed(s) == s for s in [self.value, self.domain.bytes, self.path.bytes]) and self.path.bytes[:1] == "/"
+            and all(isPlain(s) and trimmed(s) == s for s in [self.value, self.domain.bytes, self.path.bytes])
+            and self.path.bytes[:1] == "/"
+            and (self.sameSite == Some(CrossSite) implies self.isSecure)
 
-    # The value of the header Set-Cookie with which a server gives a cookie. Words
-    # such as "; HttpOnly; SameSite=Lax" may follow it.
     fn encode(self, at: time.Time) -> bytes:
         require self.isValid()
-        return self.name.bytes + "=" + self.value + "; Path=" + self.path.bytes + ("" if self.isHostOnly else "; Domain=" + self.domain.bytes) + ("; Secure" if self.isSecure else "")
-            + ("; Max-Age=" + ((self.expires.value - at) // time.second if self.expires.value > at else 0).decimal() if self.expires is Some else "")
+        return self.name.bytes + "=" + self.value + attributesText(attributesOf(self, at))
+
+fn attributesOf(cookie: Cookie, at: time.Time) -> List[Pair]:
+    age = (cookie.expires.value - at) // time.second if cookie.expires is Some and cookie.expires.value > at else 0
+    return [Pair("Path", cookie.path.bytes)]
+        + ([] if cookie.isHostOnly else [Pair("Domain", cookie.domain.bytes)])
+        + ([Pair("Secure", "")] if cookie.isSecure else [])
+        + ([Pair("HttpOnly", "")] if cookie.isHttpOnly else [])
+        + ([] if cookie.sameSite is None else [Pair("SameSite", sameSiteText(cookie.sameSite.value))])
+        + ([] if cookie.expires is None else [Pair("Max-Age", age.decimal())])
+
+fn sameSiteText(sameSite: SameSite) -> bytes:
+    match sameSite:
+        case Strict: return "Strict"
+        case Lax: return "Lax"
+        case CrossSite: return "None"
+
+fn sameSiteOf(written: bytes) -> Option[SameSite]:
+    if written.isSameIgnoringAsciiCase("strict"):
+        return Some(Strict)
+    if written.isSameIgnoringAsciiCase("lax"):
+        return Some(Lax)
+    return Some(CrossSite) if written.isSameIgnoringAsciiCase("none") else None
+
+fn sameSiteIn(attributes: List[Pair]) -> Option[SameSite]:
+    return sameSiteOf(try attribute(attributes, "samesite"))
+
+fn attributesText(attributes: List[Pair]) -> bytes:
+    decreases len(attributes)
+    return "" if len(attributes) == 0 else "; " + attributeText(attributes[0]) + attributesText(attributes[1:])
+
+fn attributeText(attribute: Pair) -> bytes:
+    return attribute.name if attribute.value == "" else attribute.name + "=" + attribute.value
+
+fn newCookie(name: string, value: bytes) -> Cookie:
+    return Cookie(name, value, "", "/", true, true, true, Some(Lax), None)
 
 type Pair(name: bytes, value: bytes)
 
@@ -110,27 +145,29 @@ fn end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
 fn isPlain(s: bytes) -> bool:
     return all(' ' <= c != 127 and c != ';' for c in s)
 
-# What the header Set-Cookie of an answer from u means. None if it is no cookie
-# that this server may set: not one for other hosts, and not one for all hosts
-# under a name without a dot, such as "com". Its name has only visible signs of ASCII, and
-# its path is text, since no address has another one.
-fn decode(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
+fn decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     parts = [pair(part) for part in line.split(';')]
     first = parts[0]
     if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not line.contains("="):
         return None
     given = attribute(parts[1:], "domain")
     named = given.value.trimPrefix(".").toLowerAscii() if given is Some else ""
-    alone = named == "" or named == u.host.bytes and not named.contains(".")
-    if not alone and not (named.contains(".") and isWithin(u.host, named)):
+    alone = named == "" or named == address.host.bytes and not named.contains(".")
+    if not alone and not (named.contains(".") and isWithin(address.host, named)):
         return None
     wanted = attribute(parts[1:], "path")
-    path = try string.from(wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(u.path))
-    domain = try string.from(u.host.bytes if alone else named)
-    secure = attribute(parts[1:], "secure") is Some
-    if secure and u.scheme != "https":
+    path = try string.from(wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(address.path))
+    domain = try string.from(address.host.bytes if alone else named)
+    if hasAttribute(parts[1:], "secure") and address.scheme != "https":
         return None
-    return Some(Cookie(string.fromValid(first.name), first.value, domain, path, alone, secure, end(parts[1:], at)))
+    return Some(cookieWith(first, domain, path, alone, parts[1:], at))
+
+fn hasAttribute(attributes: List[Pair], name: bytes) -> bool:
+    return attribute(attributes, name) is Some
+
+fn cookieWith(first: Pair, domain: string, path: string, isHostOnly: bool, attributes: List[Pair], at: time.Time) -> Cookie:
+    require url.isClean(first.name)
+    return Cookie(string.fromValid(first.name), first.value, domain, path, isHostOnly, hasAttribute(attributes, "secure"), hasAttribute(attributes, "httponly"), sameSiteIn(attributes), end(attributes, at))
 
 fn isSame(a: Cookie, b: Cookie) -> bool:
     return a.name == b.name and a.domain == b.domain and a.path == b.path and a.isHostOnly == b.isHostOnly
@@ -213,13 +250,13 @@ fn get(header: bytes, name: bytes) -> Option[bytes]:
     found = [pair(part).value for part in header.split(';') if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None
 
-pub law writtenComesBack(c: Cookie, u: url.Url, at: time.Time):
-    require string.isText(c.path.bytes) and string.isText(u.host.bytes)
-    require c.isValid() and c.isHostOnly and c.domain == u.host
-    require u.scheme == "https" or not c.isSecure
+pub law writtenComesBack(c: Cookie, address: url.Url, at: time.Time):
+    require string.isText(c.path.bytes) and string.isText(address.host.bytes)
+    require c.isValid() and c.isHostOnly and c.domain == address.host
+    require address.scheme == "https" or not c.isSecure
     require at.isValid() and (c.expires is None or c.expires.value.isValid() and at < c.expires.value)
     require c.expires is None or c.expires.value - at <= longest and (c.expires.value - at) % time.second == time.zero
-    ensure decode(c.encode(at), u, at) == Some(c)
+    ensure decode(c.encode(at), address, at) == Some(c)
 
 fn newJar() -> Jar:
     ensure result == Jar([], Suffixes([]))

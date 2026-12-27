@@ -20,8 +20,8 @@ use std::time
 fn show(mut out: bytes, r: dns.Record):
     ensure true
     match r:
-        case dns.Address(ip):
-            out.append(net.Address(ip.clone(), 1).text())
+        case dns.Address(address):
+            out.append(net.Address(Some(address.clone()), 1).text())
         case dns.Name(name):
             out.append(name)
         case dns.MailServer(preference, name):
@@ -36,13 +36,13 @@ impl f(s: bytes) -> bytes:
     port = int.parse(s, 10)
     if port is Err or not 0 < port.value < 65536:
         return out
-    server = net.Address([127, 0, 0, 1], port.value)
-    kinds = [dns.V4, dns.V6, dns.Alias, dns.Host, dns.Mail, dns.Servers, dns.Services, dns.Texts]
+    server = net.Address(Some(ip.Address([127, 0, 0, 1])), port.value)
+    kinds = [dns.A, dns.Aaaa, dns.Cname, dns.Ptr, dns.Mx, dns.Ns, dns.Srv, dns.Txt]
     for name in ["example.org", "long.example.org", "none.example.org", "no.example.org", "bad.example.org", "loop.example.org", "silent.example.org", "a..b"]:
         for kind in kinds:
             out.append(name)
             out.append(": ")
-            match dns.ask(server, name, kind, 300 * time.millisecond):
+            match dns.query(server, name, kind, 300 * time.millisecond):
                 case Ok(found):
                     for r in found:
                         show(mut out, r)
@@ -52,12 +52,11 @@ impl f(s: bytes) -> bytes:
             out.push('\n')
             if name != "example.org":
                 break
-    out.append(dns.reverseName([1, 2, 30, 255]))
+    out.append(dns.reverseName(ip.Address([1, 2, 30, 255])))
     out.push('\n')
     match ip.parse("2001:db8::567:89ab"):
-        case Some(ip):
-            if len(ip) == 16:
-                out.append(dns.reverseName(ip))
+        case Some(address):
+            out.append(dns.reverseName(address))
         case None:
             pass
     return out

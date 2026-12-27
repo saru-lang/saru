@@ -5,49 +5,38 @@ use std::encoding::binary
 use std::errors
 use std::internal::dns
 use std::net
+use std::net::ip
 use std::time
 
-# What to ask for.
-pub type Kind = V4  # addresses with 4 bytes
-    | V6  # addresses with 16 bytes
-    | Alias  # the name that this one stands for (CNAME)
-    | Host  # the name of an address, which reverseName writes as a name (PTR)
-    | Mail  # who takes the mail (MX)
-    | Servers  # the name servers (NS)
-    | Services  # where a service is, for a name such as "_imaps._tcp.example.org" (SRV)
-    | Texts  # what somebody has written there (TXT)
+pub type Kind = A | Aaaa | Cname | Ptr | Mx | Ns | Srv | Txt
 
-# What comes. A name and a text are bytes, because a name server can put any there. Of
-# mail servers the one with the lowest preference is the first to
-# try, and of services that with the lowest priority; weight says which part of
-# those with the same one goes there.
-pub type Record = Address(ip: bytes) | Name(name: bytes) | MailServer(preference: int, name: bytes)
+pub type Record = Address(ip: ip.Address) | Name(name: bytes) | MailServer(preference: int, name: bytes)
     | Service(priority: int, weight: int, port: int, name: bytes) | Text(value: bytes)
 
 fn numberOf(kind: Kind) -> int:
     match kind:
-        case V4:
+        case A:
             return 1
-        case V6:
+        case Aaaa:
             return 28
-        case Alias:
+        case Cname:
             return 5
-        case Host:
+        case Ptr:
             return 12
-        case Mail:
+        case Mx:
             return 15
-        case Servers:
+        case Ns:
             return 2
-        case Services:
+        case Srv:
             return 33
-        case Texts:
+        case Txt:
             return 16
 
 # The question as it goes to a server. None if the name is none. id is a number
 # that nobody can foresee, so that nobody else can answer in time.
 fn encodeQuestion(id: int, name: bytes, kind: Kind) -> Option[bytes]:
     require 0 <= id < 65536
-    q = try dns.question(id, name, dns.V4)
+    q = try dns.question(id, name, dns.A)
     return Some(q[:len(q) - 3] + [numberOf(kind), 0, 1])
 
 # The name that begins at at. A length above 191 is the first of two bytes that say
@@ -82,19 +71,19 @@ fn textAt(s: bytes, at: int, stop: int) -> Option[bytes]:
 fn recordAt(s: bytes, at: int, stop: int, kind: Kind) -> r: Option[Record]:
     require 0 <= at <= stop <= len(s)
     match kind:
-        case V4:
-            return Some(Address(s[at:stop])) if stop - at == 4 else None
-        case V6:
-            return Some(Address(s[at:stop])) if stop - at == 16 else None
-        case Mail:
+        case A:
+            return Some(Address(ip.Address(s[at:stop]))) if stop - at == 4 else None
+        case Aaaa:
+            return Some(Address(ip.Address(s[at:stop]))) if stop - at == 16 else None
+        case Mx:
             if stop - at < 3:
                 return None
             return Some(MailServer(binary.readBig16(s, at), try nameAt(s, at + 2, longest)))
-        case Services:
+        case Srv:
             if stop - at < 7:
                 return None
             return Some(Service(binary.readBig16(s, at), binary.readBig16(s, at + 2), binary.readBig16(s, at + 4), try nameAt(s, at + 6, longest)))
-        case Texts:
+        case Txt:
             return Some(Text(try textAt(s, at, stop)))
         case _:
             return Some(Name(try nameAt(s, at, longest)))
@@ -158,19 +147,20 @@ fn isReply(asked: bytes, reply: bytes) -> bool:
         and reply[4:6] == asked[4:6]
         and reply[12:len(asked)] == asked[12:]
 
-# The name under which the name of an address is found, such as
-# "4.3.2.1.in-addr.arpa" for 1.2.3.4.
-fn reverseName(ip: bytes) -> string:
-    require len(ip) == 4 or len(ip) == 16
-    return string.fromValid(partsBack(ip, len(ip)) + ("in-addr.arpa" if len(ip) == 4 else "ip6.arpa"))
+fn reverseName(address: ip.Address) -> string:
+    octets = address.octets
+    return string.fromValid(partsBack(octets, len(octets)) + ("in-addr.arpa" if len(octets) == 4 else "ip6.arpa"))
 
-fn partsBack(ip: bytes, n: int) -> bytes:
+pub law reverseOfVersion4():
+    ensure reverseName(ip.Address([1, 2, 3, 4])) == "4.3.2.1.in-addr.arpa"
+
+fn partsBack(octets: bytes, n: int) -> bytes:
     decreases n
-    if n <= 0 or n > len(ip):
+    if n <= 0 or n > len(octets):
         return ""
-    c = ip[n - 1]
-    part = c.decimal() + "." if len(ip) == 4 else [digit(c % 16), '.', digit(c // 16), '.']
-    return part + partsBack(ip, n - 1)
+    c = octets[n - 1]
+    part = c.decimal() + "." if len(octets) == 4 else [digit(c % 16), '.', digit(c // 16), '.']
+    return part + partsBack(octets, n - 1)
 
 fn digit(n: int) -> int:
     require 0 <= n < 16
@@ -178,12 +168,12 @@ fn digit(n: int) -> int:
 
 # The name servers that this computer uses, in their order.
 fn servers() -> List[net.Address]:
-    ensure all(len(a.ip) in [4, 16] and a.port == 53 for a in result)
+    ensure all(a.ip is Some and a.port == 53 for a in result)
 
-# Asks a server, up to three times within so much time. Whoever can change
-# what goes over the network can change the answer.
-fn ask(server: net.Address, name: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
-    require len(server.ip) in [4, 16] and 0 < server.port < 65536
+# That it takes no longer than limit cannot be promised yet, nor that nobody on the way has
+# changed the answer.
+fn query(server: net.Address, name: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
+    require server.ip is Some and 0 < server.port < 65536
     ensure result is Ok or result.why.isPossible()
 
 # Asks the servers of this computer, one after the other until one answers.

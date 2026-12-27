@@ -44,7 +44,7 @@ impl Pages:
             return http.Response(204, http.Plain, [], [])
         if request.target == "/new":
             now = time.fromUnix(1766577600, time.second)
-            crumb = cookie.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
+            crumb = cookie.Cookie("crumb", self.name.clone(), "", "/", true, false, true, Some(cookie.Strict), Some(now + time.minute))
             hs.push(header.Header("Set-Cookie", crumb.encode(now)))
             hs.push(header.Header("X-Own", "one, two"))
             return http.Response(201, http.Other("image/x-own"), hs, "made")

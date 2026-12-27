@@ -38,7 +38,6 @@ const gateways = `use std::net
 use std::net::http
 use std::net::http::fcgi
 use std::net::http::proxy
-use std::net::ip
 use std::net::header
 use std::net::url
 use std::time
@@ -66,8 +65,8 @@ impl Tells:
             case None:
                 pass
         body.push(' ')
-        if len(client.ip) == 4 or len(client.ip) == 16:
-            body.append(ip.format(client.ip))
+        if client.ip is Some:
+            body.append(client.ip.value.text())
         body.push(' ')
         match request.header("X-Two"):
             case Some(two):

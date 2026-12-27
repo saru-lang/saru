@@ -2,6 +2,58 @@ use std::encoding::binary
 use std::encoding::hex
 use std::math::bits
 
+impl Address:
+    pub impl text(self) -> string:
+        if len(self.octets) == 4:
+            proof:
+                fourIsText(self.octets)
+            return string.fromValid(fourText(self.octets))
+        proof:
+            sixIsText(self.octets)
+        return string.fromValid(sixText(self.octets))
+
+    pub impl isInNetwork(self, first: Address, length: int) -> bool
+
+    pub impl next(self) -> Option[Address]
+
+    pub impl previous(self) -> Option[Address]
+
+    pub impl unmap(self) -> Address:
+        return Address(self.octets[12:].clone()) if holdsFour(self.octets) else self.clone()
+
+    pub impl isLoopback(self) -> bool:
+        return hasSameStart(unmapped(self.octets), [127, 0, 0, 0], 8) or isEnd(self.octets, 16, 1)
+
+    pub impl isPrivate(self) -> bool:
+        plain = unmapped(self.octets)
+        mut local: bytes = [0xfc]
+        local.append(zeros(15))
+        proof:
+            zerosAre(15)
+        return hasSameStart(plain, [10, 0, 0, 0], 8)
+            or hasSameStart(plain, [172, 16, 0, 0], 12)
+            or hasSameStart(plain, [192, 168, 0, 0], 16)
+            or hasSameStart(plain, local, 7)
+
+    pub impl isLinkLocal(self) -> bool:
+        mut six: bytes = [0xfe, 0x80]
+        six.append(zeros(14))
+        proof:
+            zerosAre(14)
+        return hasSameStart(unmapped(self.octets), [169, 254, 0, 0], 16)
+            or hasSameStart(self.octets, six, 10)
+
+    pub impl isMulticast(self) -> bool:
+        mut six: bytes = [0xff]
+        six.append(zeros(15))
+        proof:
+            zerosAre(15)
+        return hasSameStart(unmapped(self.octets), [224, 0, 0, 0], 4)
+            or hasSameStart(self.octets, six, 8)
+
+    pub impl isUnspecified(self) -> bool:
+        return isEnd(unmapped(self.octets), 4, 0) or isEnd(self.octets, 16, 0)
+
 impl isPart(s: bytes) -> bool:
     if len(s) < 1 or len(s) > 3:
         return false
@@ -516,22 +568,41 @@ fn parseFour(s: bytes) -> r: Option[bytes]:
         assert not isFour(s)
     return None
 
-pub impl parse(s: bytes) -> Option[bytes]:
+pub impl fromBytes(s: bytes) -> Option[Address]:
+    return Some(Address(s.clone())) if len(s) == 4 or len(s) == 16 else None
+
+lemma sixIsLong(s: bytes):
+    ensure six(s) is None or len(six(s).value) == 16
+    at = gap(s, len(s))
+    if at is Some:
+        left = side(s[:at.value])
+        right = side(s[at.value + 2:])
+        if isSide(left, false) and isSide(right, true):
+            known = len(sideBytes(left)) + len(sideBytes(right))
+            if known <= 14:
+                zerosAre(16 - known)
+
+proof parsesWhatIsWritten(s: bytes):
+    sixIsLong(s)
+
+pub impl parse(s: bytes) -> Option[Address]:
+    proof:
+        sixIsLong(s)
     if not hasDot(s):
         proof:
             noDotSplit(s)
             assert not isFour(s)
-        return six(s)
+        return fromBytes(try six(s))
     match parseFour(s):
         case Some(b):
             proof:
                 assert isFour(s)
                 assert b == four(s)
-            return Some(b)
+            return fromBytes(b)
         case None:
             proof:
                 assert not isFour(s)
-            return six(s)
+            return fromBytes(try six(s))
 
 impl hexText(n: int) -> bytes:
     decreases n
@@ -622,15 +693,6 @@ impl sixText(a: bytes) -> bytes:
     out.append(groupsText(a, at + n, 8))
     return out
 
-pub impl format(a: bytes) -> string:
-    if len(a) == 4:
-        proof:
-            fourIsText(a)
-        return string.fromValid(fourText(a))
-    proof:
-        sixIsText(a)
-    return string.fromValid(sixText(a))
-
 lemma hexIsText(n: int):
     require 0 <= n
     ensure string.isText(hexText(n))
@@ -705,16 +767,16 @@ impl bit(a: bytes, i: int) -> int:
     k = 7 - i % 8
     return (a[i // 8] >> k) % 2
 
-pub impl isInNetwork(a: bytes, net: bytes, length: int) -> bool:
-    if len(a) != len(net):
+impl hasSameStart(a: bytes, b: bytes, length: int) -> bool:
+    if len(a) != len(b):
         return false
     for i in range(length):
-        invariant all(bit(a, k) == bit(net, k) for k in range(i))
-        if bit(a, i) != bit(net, i):
+        invariant all(bit(a, k) == bit(b, k) for k in range(i))
+        if bit(a, i) != bit(b, i):
             return false
     return true
 
-pub impl next(a: bytes) -> Option[bytes]:
+impl nextBytes(a: bytes) -> Option[bytes]:
     n = len(a)
     mut i = n - 1
     while i >= 0 and a[i] == 255:
@@ -736,7 +798,7 @@ pub impl next(a: bytes) -> Option[bytes]:
         out.push(0)
     return Some(out)
 
-pub impl previous(a: bytes) -> Option[bytes]:
+impl previousBytes(a: bytes) -> Option[bytes]:
     n = len(a)
     mut i = n - 1
     while i >= 0 and a[i] == 0:
@@ -850,18 +912,18 @@ lemma glue(a: bytes, i: int, x: int, tail: bytes):
 
 lemma stepOn(a: bytes, n: int):
     require n == len(a) and not all(c == 255 for c in a)
-    ensure next(a) == Some(binary.toBig(binary.readBig(a, 0, n) + 1, n))
+    ensure nextBytes(a) == Some(binary.toBig(binary.readBig(a, 0, n) + 1, n))
     pass
 
 lemma stepBack(a: bytes, n: int):
     require n == len(a) and not all(c == 0 for c in a)
-    ensure previous(a) == Some(binary.toBig(binary.readBig(a, 0, n) - 1, n))
+    ensure previousBytes(a) == Some(binary.toBig(binary.readBig(a, 0, n) - 1, n))
     pass
 
 lemma backFromNext(a: bytes, i: int):
     require 0 <= i < len(a) and all(0 <= b < 256 for b in a)
     require a[i] < 255 and all(a[k] == 255 for k in range(i + 1, len(a)))
-    ensure next(a) is Some and previous(next(a).value) == Some(a)
+    ensure nextBytes(a) is Some and previousBytes(nextBytes(a).value) == Some(a)
     n = len(a)
     nextForm(a, i, n)
     assert a[:n] == a
@@ -871,7 +933,7 @@ lemma backFromNext(a: bytes, i: int):
     turned: bytes = [a[i] + 1]
     rest = zeros(n - 1 - i)
     b = front + turned + rest
-    assert next(a) == Some(b)
+    assert nextBytes(a) == Some(b)
     assert len(front) == i and len(b) == n
     assert b[i] == a[i] + 1
     assert all(b[k] == 0 for k in range(i + 1, n)):
@@ -895,13 +957,13 @@ lemma backFromNext(a: bytes, i: int):
     assert y == a
     assert len(b) == n
     stepBack(b, n)
-    assert previous(b) == Some(y)
-    assert previous(b) == Some(a)
+    assert previousBytes(b) == Some(y)
+    assert previousBytes(b) == Some(a)
 
 lemma backFromPrev(a: bytes, i: int):
     require 0 <= i < len(a) and all(0 <= b < 256 for b in a)
     require a[i] > 0 and all(a[k] == 0 for k in range(i + 1, len(a)))
-    ensure previous(a) is Some and next(previous(a).value) == Some(a)
+    ensure previousBytes(a) is Some and nextBytes(previousBytes(a).value) == Some(a)
     n = len(a)
     prevForm(a, i, n)
     assert a[:n] == a
@@ -910,7 +972,7 @@ lemma backFromPrev(a: bytes, i: int):
     turned: bytes = [a[i] - 1]
     rest = ones(n - 1 - i)
     b = front + turned + rest
-    assert previous(a) == Some(b)
+    assert previousBytes(a) == Some(b)
     assert len(front) == i and len(b) == n
     assert b[i] == a[i] - 1
     assert all(b[k] == 255 for k in range(i + 1, n)):
@@ -935,25 +997,25 @@ lemma backFromPrev(a: bytes, i: int):
     assert y == a
     assert len(b) == n
     stepOn(b, n)
-    assert next(b) == Some(y)
-    assert next(b) == Some(a)
+    assert nextBytes(b) == Some(y)
+    assert nextBytes(b) == Some(a)
 
-proof nextAndBack(a: bytes):
+proof bytesAndBack(a: bytes):
     n = len(a)
     i = lastOther(a, 255, n)
     if i >= 0:
         backFromNext(a, i)
     else:
         assert all(c == 255 for c in a)
-        assert next(a) is None
+        assert nextBytes(a) is None
     j = lastOther(a, 0, n)
     if j >= 0:
         backFromPrev(a, j)
     else:
         assert all(c == 0 for c in a)
-        assert previous(a) is None
+        assert previousBytes(a) is None
 
-pub impl unmap(a: bytes) -> view bytes:
+impl unmapped(a: bytes) -> view bytes:
     if holdsFour(a):
         return a[12:]
     return a
@@ -973,40 +1035,6 @@ fn isEnd(a: bytes, n: int, last: u8) -> bool:
     proof:
         assert a[n - 1] != last or a == zeros(n - 1) + [last]
     return a[n - 1] == last
-
-pub impl isLoopback(a: bytes) -> bool:
-    net: bytes = [127, 0, 0, 0]
-    return isInNetwork(unmap(a), net, 8) or isEnd(a, 16, 1)
-
-pub impl isPrivate(a: bytes) -> bool:
-    p = unmap(a)
-    ten: bytes = [10, 0, 0, 0]
-    house: bytes = [172, 16, 0, 0]
-    home: bytes = [192, 168, 0, 0]
-    mut local: bytes = [0xfc]
-    local.append(zeros(15))
-    proof:
-        zerosAre(15)
-    return isInNetwork(p, ten, 8) or isInNetwork(p, house, 12) or isInNetwork(p, home, 16) or isInNetwork(p, local, 7)
-
-pub impl isLinkLocal(a: bytes) -> bool:
-    four: bytes = [169, 254, 0, 0]
-    mut six: bytes = [0xfe, 0x80]
-    six.append(zeros(14))
-    proof:
-        zerosAre(14)
-    return isInNetwork(unmap(a), four, 16) or isInNetwork(a, six, 10)
-
-pub impl isMulticast(a: bytes) -> bool:
-    four: bytes = [224, 0, 0, 0]
-    mut six: bytes = [0xff]
-    six.append(zeros(15))
-    proof:
-        zerosAre(15)
-    return isInNetwork(unmap(a), four, 4) or isInNetwork(a, six, 8)
-
-pub impl isUnspecified(a: bytes) -> bool:
-    return isEnd(a, 4, 0) or isEnd(a, 16, 0)
 
 lemma splitFirstGe1(s: bytes, by: int, n: int):
     require n >= 0
@@ -1123,3 +1151,27 @@ proof fourComesBack(a: bytes):
     digitsNumber(a[1])
     digitsNumber(a[2])
     digitsNumber(a[3])
+
+proof textComesBack(a: Address):
+    fourComesBack(a.octets)
+
+lemma bytesStayLong(a: bytes):
+    ensure nextBytes(a) is None or len(nextBytes(a).value) == len(a)
+    ensure previousBytes(a) is None or len(previousBytes(a).value) == len(a)
+    pass
+
+proof nextAndBack(a: Address):
+    bytesAndBack(a.octets)
+    bytesStayLong(a.octets)
+    after = nextBytes(a.octets)
+    if after is Some:
+        assert len(after.value) == len(a.octets)
+        assert len(after.value) == 4 or len(after.value) == 16
+        assert fromBytes(after.value) == Some(Address(after.value))
+        assert a.next() == Some(Address(after.value))
+    before = previousBytes(a.octets)
+    if before is Some:
+        assert len(before.value) == len(a.octets)
+        assert len(before.value) == 4 or len(before.value) == 16
+        assert fromBytes(before.value) == Some(Address(before.value))
+        assert a.previous() == Some(Address(before.value))

@@ -32,6 +32,7 @@ const sockets = `
 use std::errors
 use std::internal::syscall
 use std::net
+use std::net::ip
 use std::time
 fn say(text: bytes):
     _ = syscall.put(1, text)
@@ -127,6 +128,12 @@ fn pour(c: net.Connection, size: int) -> int:
             return 0
         case Err(_):
             return -2
+fn versionOf(address: net.Address) -> int:
+    match address.ip:
+        case Some(number):
+            return 4 if len(number.octets) == 4 else 6
+        case None:
+            return 0
 fn textOf(a: net.Address) -> bytes:
     return a.text()
 # All kinds of address, with a server and a client in one program.
@@ -187,7 +194,7 @@ fn kinds(path: bytes) -> int:
 fn serveOne(l: net.Listener) -> int:
     match l.accept():
         case Ok(c):
-            if len(c.remoteAddress().ip) != len(c.localAddress().ip):
+            if versionOf(c.remoteAddress()) != versionOf(c.localAddress()):
                 return -100000
             for data in c:
                 match c.write(data):
@@ -208,7 +215,7 @@ fn datagrams(address: bytes) -> int:
                     t = spawn back(b)
                     mut to = b.localAddress()
                     if address == "0.0.0.0:0":
-                        to = net.Address([127, 0, 0, 1], to.port)
+                        to = net.Address(Some(ip.Address([127, 0, 0, 1])), to.port)
                     mut got: bytes = []
                     a.setReadDeadline(time.now() + 5 * time.second)
                     match a.sendTo("hello", to):
