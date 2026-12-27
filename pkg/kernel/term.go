@@ -250,7 +250,11 @@ func (t *Term) Closed() bool {
 	return t.closed > 0
 }
 
-func (t *Term) Subst(m map[string]*Term) *Term {
+// Subst puts terms in the place of variables. A part that stands in several places is done
+// once, and stands in as many afterwards.
+func (t *Term) Subst(m map[string]*Term) *Term { return t.subst(m, map[*Term]*Term{}) }
+
+func (t *Term) subst(m map[string]*Term, done map[*Term]*Term) *Term {
 	touched := false
 	for n := range t.Free() {
 		if m[n] != nil {
@@ -264,6 +268,15 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 	if t.Op == OpVar {
 		return m[t.Name]
 	}
+	if old := done[t]; old != nil {
+		return old
+	}
+	out := t.replaced(m, done)
+	done[t] = out
+	return out
+}
+
+func (t *Term) replaced(m map[string]*Term, done map[*Term]*Term) *Term {
 	if t.Op == OpForall {
 		bound, body := t.Args[0], t.Args[1]
 		inner, clash := map[string]*Term{}, false
@@ -287,7 +300,7 @@ func (t *Term) Subst(m map[string]*Term) *Term {
 	}
 	args := make([]*Term, len(t.Args))
 	for i, a := range t.Args {
-		args[i] = a.Subst(m)
+		args[i] = a.subst(m, done)
 	}
 	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
 }
@@ -612,14 +625,16 @@ func (t *Term) Poly() *Poly {
 		p = &Poly{Const: t.Num}
 	case OpAdd:
 		// A long sum is a tree of sums. Their parts are summed up once, and
-		// the sums inside keep no sum of their own.
+		// the sums inside keep no sum of their own, but for one that stands there twice.
 		var addends []*Poly
+		seen := map[*Term]bool{}
 		var gather func(u *Term)
 		gather = func(u *Term) {
-			if u.Op != OpAdd || u.poly != nil {
+			if u.Op != OpAdd || u.poly != nil || seen[u] {
 				addends = append(addends, u.Poly())
 				return
 			}
+			seen[u] = true
 			for _, a := range u.Args {
 				gather(a)
 			}

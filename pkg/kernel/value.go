@@ -69,15 +69,22 @@ func Value(env *Env, t *Term, steps int) (*Term, int, error) {
 		}
 		return Not(t), took, nil
 	}
-	is := env.literal(v, t.Sort)
+	is := (&writer{env, map[*any]*Term{}}).literal(v, t.Sort)
 	if is == nil {
 		return nil, took, errOpen
 	}
 	return Eq(t, is), took, nil
 }
 
+// writer writes values as terms. It remembers the records it has written, because one may stand
+// in many places of another.
+type writer struct {
+	env     *Env
+	written map[*any]*Term // by the first of its fields
+}
+
 // literal writes a value as a term, or gives nil if a part of it is hidden.
-func (e *Env) literal(v any, s Sort) *Term {
+func (w *writer) literal(v any, s Sort) *Term {
 	switch v := v.(type) {
 	case *big.Int:
 		return BigNum(v)
@@ -89,7 +96,7 @@ func (e *Env) literal(v any, s Sort) *Term {
 	case []any:
 		list := Empty(s)
 		for _, x := range v {
-			is := e.literal(x, s.Elem())
+			is := w.literal(x, s.Elem())
 			if is == nil {
 				return nil
 			}
@@ -100,13 +107,24 @@ func (e *Env) literal(v any, s Sort) *Term {
 		return nil
 	}
 	r := v.(record)
+	if len(r.fields) == 0 {
+		return Con(s, r.variant)
+	}
+	if old, done := w.written[&r.fields[0]]; done {
+		return old
+	}
 	args := make([]*Term, len(r.fields))
+	var out *Term
 	for i, f := range r.fields {
-		if args[i] = e.literal(f, e.Data[s].Variants[r.variant].Fields[i]); args[i] == nil {
-			return nil
+		if args[i] = w.literal(f, w.env.Data[s].Variants[r.variant].Fields[i]); args[i] == nil {
+			break
 		}
 	}
-	return Con(s, r.variant, args...)
+	if args[len(args)-1] != nil {
+		out = Con(s, r.variant, args...)
+	}
+	w.written[&r.fields[0]] = out
+	return out
 }
 
 // frame holds what the variables of a definition stand for in one call, and
