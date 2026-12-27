@@ -21,6 +21,16 @@ pub impl appendTo(mut out: bytes, x: f64):
         proof:
             assert out[len(old(out)):] == "NaN"
             assert isReadAs("NaN", x)
+            assert x.wholeNumber() is None
+        return
+    whole = x.wholeNumber()
+    if whole is Some:
+        int.appendTo(mut out, whole.value)
+        proof:
+            text = whole.value.decimal()
+            assert out == old(out) + text
+            assert out[len(old(out)):] == text
+            wholeComesBack(x, whole.value)
         return
     size = f64.bits(x) % negative
     start = len(out)
@@ -50,6 +60,80 @@ pub impl appendTo(mut out: bytes, x: f64):
         assert out[start:] == sign + body
         signIsRead(sign, body)
         decimalComesBack(sign + body, x)
+
+lemma wholeComesBack(x: f64, n: int):
+    require x.wholeNumber() == Some(n)
+    ensure isReadAs(n.decimal(), x)
+    size = f64.bits(x) % negative
+    count = -n if n < 0 else n
+    digits = count.digits()
+    if f64.bits(x) == 0:
+        nothingIsNear(0)
+    else:
+        wholeIsNear(size, 1075 - size // unit)
+    assert big.nearestBits(count, 1) == size
+    digitsAreWhole(count)
+    sign: bytes = "-" if n < 0 else ""
+    signIsRead(sign, digits)
+    assert n.decimal() == sign + digits
+    decimalComesBack(sign + digits, x)
+
+lemma wholeIsNear(size: int, places: int):
+    require unit <= size < infinite and 0 <= places <= 52 and size // unit == 1075 - places
+    require (unit + size % unit) % (1 << places) == 0
+    ensure big.nearestBits((unit + size % unit) // (1 << places), 1) == size
+    parts = unit + size % unit
+    scale = 1 << places
+    count = parts // scale
+    assert big.wholeOf(size) == parts and big.shiftOf(size) == -places
+    big.floatIsNearest(size)
+    assert scale > 0 and parts == count * scale
+    big.nearestIsOfQuotient(count, 1, scale)
+    if places == 0:
+        assert scale == 1 and parts << 0 == parts
+
+lemma digitsAreWhole(count: int):
+    require 0 <= count
+    ensure isDecimal(count.digits()) and withoutSign(count.digits()) == count.digits()
+    ensure nearestTo(decimalOf(count.digits())) == big.nearestBits(count, 1)
+    digits = count.digits()
+    digitsAreNumber(count)
+    wholeIsRead(digits, "")
+    assert digits + "" == digits
+    assert decimalOf(digits) == Decimal(count, 0)
+    assert big.raised(10, 0) == 1
+
+lemma digitsAreNumber(n: int):
+    require 0 <= n
+    ensure all(bytes.isDigit(c) for c in n.digits()) and len(n.digits()) > 0
+    ensure int.numberFirst(n.digits(), len(n.digits())) == n
+    decreases n
+    if n >= 10:
+        head = (n // 10).digits()
+        digitsAreNumber(n // 10)
+        samePrefixes(head, ['0' + n % 10], len(head))
+
+lemma samePrefixes(head: bytes, rest: bytes, n: int):
+    require 0 <= n <= len(head)
+    ensure int.numberFirst(head + rest, n) == int.numberFirst(head, n)
+    decreases n
+    if n > 0:
+        samePrefixes(head, rest, n - 1)
+
+lemma wholeIsRead(whole: bytes, end: bytes):
+    require len(whole) > 0 and all(bytes.isDigit(c) for c in whole)
+    require end == "" or end[0] == 'e' and isExponent(end[1:])
+    ensure isDecimal(whole + end) and withoutSign(whole + end) == whole + end
+    ensure decimalOf(whole + end)
+        == Decimal(int.numberFirst(whole, len(whole)), powerOf(end[1:]) if end != "" else 0)
+    s = whole + end
+    n = len(whole)
+    assert s[:n] == whole and s[0] == whole[0]
+    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
+        assert s[k] == whole[k]
+    if end != "":
+        assert s[n] == 'e' and s[n + 1:] == end[1:]
+    digitsEndStops(s, 0, n)
 
 lemma infinityComesBack(sign: bytes, x: f64):
     require not f64.isNan(x) and f64.bits(x) % negative == infinite
@@ -113,7 +197,6 @@ fn writeSize(mut out: bytes, size: u64):
 fn shortest(size: u64) -> Short:
     require 0 < size < infinite
     ensure -400 <= result.p <= 400
-    unit = 0x10000000000000
     whole = size % unit + (unit if size >= unit else 0)
     power: int = size // unit if size >= unit else 1
     width = bits.bitLength64(whole)
@@ -124,23 +207,6 @@ fn shortest(size: u64) -> Short:
     found = shortFloat(high, power - 1075 - (64 - width))
     trimmed = trimDecimal(found.d, found.p)
     return Short(trimmed.d, trimmed.p)
-
-lemma digitsAreNumber(n: int):
-    require 0 <= n
-    ensure all(bytes.isDigit(c) for c in n.digits()) and len(n.digits()) > 0
-    ensure int.numberFirst(n.digits(), len(n.digits())) == n
-    decreases n
-    if n >= 10:
-        head = (n // 10).digits()
-        digitsAreNumber(n // 10)
-        samePrefixes(head, ['0' + n % 10], len(head))
-
-lemma samePrefixes(head: bytes, rest: bytes, n: int):
-    require 0 <= n <= len(head)
-    ensure int.numberFirst(head + rest, n) == int.numberFirst(head, n)
-    decreases n
-    if n > 0:
-        samePrefixes(head, rest, n - 1)
 
 lemma layoutIsRead(digits: bytes, power: int):
     require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
@@ -284,21 +350,6 @@ lemma partsAreRead(s: bytes, whole: bytes, places: bytes, part: int):
     digitsEndStops(s, n + 1, part)
     assert partEnd(s, n) == part
     assert writtenDigits(s, n, part) == whole + places
-
-lemma wholeIsRead(whole: bytes, end: bytes):
-    require len(whole) > 0 and all(bytes.isDigit(c) for c in whole)
-    require end == "" or end[0] == 'e' and isExponent(end[1:])
-    ensure isDecimal(whole + end) and withoutSign(whole + end) == whole + end
-    ensure decimalOf(whole + end)
-        == Decimal(int.numberFirst(whole, len(whole)), powerOf(end[1:]) if end != "" else 0)
-    s = whole + end
-    n = len(whole)
-    assert s[:n] == whole and s[0] == whole[0]
-    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
-        assert s[k] == whole[k]
-    if end != "":
-        assert s[n] == 'e' and s[n + 1:] == end[1:]
-    digitsEndStops(s, 0, n)
 
 lemma zerosCountNothing(digits: bytes, n: int):
     require 0 <= n
@@ -447,7 +498,6 @@ fn exactly(size: u64) -> Exact:
     require 0 < size < infinite
     ensure 0 <= result.digits and -1100 <= result.power <= 0
     ensure nearestTo(Decimal(result.digits, result.power)) == size
-    unit = 0x10000000000000
     whole: int = size % unit + (unit if size >= unit else 0)
     power: int = size // unit if size >= unit else 1
     shift = power - 1075
@@ -489,3 +539,22 @@ lemma signIsRead(sign: bytes, body: bytes):
     ensure isDecimal(sign + body) and withoutSign(sign + body) == body
     if sign == "-":
         assert (sign + body)[1:] == body
+
+pub impl wholeNumber(number: f64) -> Option[int]:
+    written = f64.bits(number)
+    if written == 0:
+        return Some(0)
+    size = written % negative
+    power: int = size // unit
+    if power < 1023 or power > 1075:
+        return None
+    places = 1075 - power
+    parts = unit + size % unit
+    proof:
+        bits.twoGrows(places, 52)
+        assert bits.two(52) == unit
+    scale: u64 = 1 << places
+    if parts % scale != 0:
+        return None
+    n: int = parts // scale
+    return Some(-n if written >= negative else n)
