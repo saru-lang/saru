@@ -482,11 +482,10 @@ impl Size:
 		"a law without a proof": {ordered, `use std::cmp
 impl Size:
     n: int`, "missing-method"},
-		"a type without an order": {`use std::slices
-type Size(n: int)
+		"a type without an order": {`type Size(n: int)
 fn least(xs: List[Size]) -> Size:
     require len(xs) > 0
-    return slices.min(xs)`, "", "type"},
+    return xs.min()`, "", "type"},
 		"methods for numbers": {`fn int.twice(self) -> int:
     return 2 * self`, "", "syntax"},
 		"a law for other types": {`fn same[T](x: T) -> T:
@@ -559,7 +558,6 @@ impl size(xs: List[int]) -> int:
 func TestTypeOfCodeForAPromise(t *testing.T) {
 	t.Parallel()
 	const version = `use std::cmp
-use std::slices
 type Version(n: int) implements cmp.Ordered
 impl Version:
     n: int
@@ -575,23 +573,23 @@ impl top(xs: List[int]) -> int:
     mut vs: List[Version] = []
     for i in range(len(xs)):
         vs.push(Version(xs[i]))
-    return slices.max(vs).n if len(vs) > 0 else 0
+    return vs.max().n if len(vs) > 0 else 0
 `
 	const top = "fn top(xs: List[int]) -> int:\n    ensure true\n"
 	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	const known = "use std::cmp\nuse std::slices\ntype Version(n: int) implements cmp.Ordered\n" + top
+	const known = "use std::cmp\ntype Version(n: int) implements cmp.Ordered\n" + top
 	hidden := strings.Replace(version, "type Version(n: int) implements cmp.Ordered\n", "", 1)
 	for name, more := range map[string]string{
 		"its type":              "",
 		"a method":              "fn first(a: Version, b: Version) -> bool:\n    return a.before(b)\n",
-		"a generic function":    "fn most(vs: List[Version]) -> Version:\n    require len(vs) > 0\n    return slices.max(vs)\n",
+		"a generic function":    "fn most(vs: List[Version]) -> Version:\n    require len(vs) > 0\n    return vs.max()\n",
 		"a method in an ensure": "fn first(a: Version, b: Version) -> bool:\n    ensure result == a.before(b)\n",
 	} {
 		spec, impl := known+more, hidden
 		if more == "" {
-			impl, spec = version, "use std::slices\n"+top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
+			impl, spec = version, top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
 		}
 		ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl}).Diagnostics
 		if len(ds) == 0 || ds[0].Code != "weakened-spec" {
@@ -988,35 +986,35 @@ fn f(xs: List[int]) -> int:
 // What is given for a parameter that is a function.
 func TestFunctionsAsParameters(t *testing.T) {
 	t.Parallel()
-	const head = "use std::slices\ntype Person(name: bytes, age: int)\n"
+	const head = "type Person(name: bytes, age: int)\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
 		{"a function", `fn ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(q) = q.age)`, "", ""},
+    return ps.map(fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
+    return ps.map(fn(q) = q.age)`, "", ""},
 		{"another function", `fn ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(p) = len(p.name))`, "unproved", "the result equals spec ages"},
+    return ps.map(fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
+    return ps.map(fn(p) = len(p.name))`, "unproved", "the result equals spec ages"},
 		{"another value", `fn above(xs: List[int], least: int, other: int) -> List[int]:
-    return slices.filter(xs, fn(x) = x > least)`, `impl above(xs: List[int], least: int, other: int) -> List[int]:
-    return slices.filter(xs, fn(x) = x > other)`, "unproved", "the result equals spec above"},
+    return xs.filter(fn(x) = x > least)`, `impl above(xs: List[int], least: int, other: int) -> List[int]:
+    return xs.filter(fn(x) = x > other)`, "unproved", "the result equals spec above"},
 		{"a result that does not fit", `fn next(xs: List[int]) -> r: List[int]:
     ensure len(r) == len(xs)`, `impl next(xs: List[int]) -> List[int]:
-    return slices.map(xs, fn(x) = x + 1)`, "unproved", "int"},
+    return xs.map(fn(x) = x + 1)`, "unproved", "int"},
 		{"a place out of range", `fn picked(xs: List[int], ks: List[int]) -> r: List[int]:
     ensure len(r) == len(ks)`, `impl picked(xs: List[int], ks: List[int]) -> List[int]:
-    return slices.map(ks, fn(k) = xs[k])`, "unproved", "range"},
+    return ks.map(fn(k) = xs[k])`, "unproved", "range"},
 		{"a function of the other files", `fn ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, age)`, `fn age(p: Person) -> int:
+    return ps.map(age)`, `fn age(p: Person) -> int:
     return p.age`, "weakened-spec", "a promise cannot use age"},
 		{"a function that uses one of the other files", `fn ages(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(p) = age(p))`, `fn age(p: Person) -> int:
+    return ps.map(fn(p) = age(p))`, `fn age(p: Person) -> int:
     return p.age
 fn before(ps: List[Person]) -> List[int]:
-    return slices.map(ps, fn(p) = age(p))`, "weakened-spec", "a promise cannot use age"},
+    return ps.map(fn(p) = age(p))`, "weakened-spec", "a promise cannot use age"},
 		{"what is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
     ensure len(r) >= 0`, `impl sorted(xs: List[int]) -> List[int]:
     mut ys = xs.clone()
-    slices.sortBy(mut ys, fn(x) = 0 if len(ys) == 0 else ys[0])
+    ys.sortBy(fn(x) = 0 if len(ys) == 0 else ys[0])
     return ys`, "aliasing", "ys is read and changed by one call"},
 		{"a record that is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
     ensure len(r) >= 0`, `type Box(ks: List[int], one: Person)
@@ -1024,11 +1022,11 @@ fn same(b: Box, x: int) -> bool:
     return len(b.ks) == x
 impl sorted(xs: List[int]) -> List[int]:
     mut b = Box(xs.clone(), Person([], 1))
-    slices.sortBy(mut b.ks, fn(x) = same(b, x))
+    b.ks.sortBy(fn(x) = same(b, x))
     return b.ks.clone()`, "aliasing", "b is read and changed by one call"},
 		{"a part of what a function holds", `fn names(ps: List[Person], one: Person) -> r: List[bytes]:
     ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[bytes]:
-    return slices.map(ps, fn(p) = one.name)`, "", ""},
+    return ps.map(fn(p) = one.name)`, "", ""},
 		{"a function to keep", `fn f(x: int) -> int:
     _ = fn(y) = y
     return x`, "", "type", "the type of this function is not known here"},
@@ -1037,17 +1035,17 @@ impl sorted(xs: List[int]) -> List[int]:
 		{"a function compared with itself", `fn f(g: fn(int) -> int) -> bool:
     return g == g`, "", "type", "functions cannot be compared"},
 		{"too many parameters", `fn f(xs: List[int]) -> List[int]:
-    return slices.map(xs, fn(x, y) = x)`, "", "type", "takes 2 parameters, and 1 are wanted"},
+    return xs.map(fn(x, y) = x)`, "", "type", "takes 2 parameters, and 1 are wanted"},
 		{"too many arguments", `fn f(x: int, g: fn(int) -> int) -> int:
     return g(x, x)`, "", "type", "g takes 1 arguments, found 2"},
 		{"a circle", `type Tree(kids: List[Tree])
 fn deep(t: Tree) -> List[int]:
-    return slices.map(t.kids, fn(k) = len(deep(k)))`, "", "termination", ""},
+    return t.kids.map(fn(k) = len(deep(k)))`, "", "termination", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"spec.sa": head + c.spec + "\n"}
 			if c.impl != "" {
-				files["a.sa"] = "use std::slices\n" + c.impl + "\n"
+				files["a.sa"] = c.impl + "\n"
 			}
 			ds := check(t, files).Diagnostics
 			if c.code == "" {

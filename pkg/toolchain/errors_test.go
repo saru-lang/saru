@@ -278,9 +278,8 @@ fn f(x: int) -> Result[int, Problem]:
     ensure x == x
     y = try small(x)
     assert y == y`, "try", ""},
-		{"a nameless function", "", `use std::slices
-fn f(xs: List[int]) -> Option[List[int]]:
-    return Some(slices.map(xs, fn(x) = try small(x)))`, "try", ""},
+		{"a nameless function", "", `fn f(xs: List[int]) -> Option[List[int]]:
+    return Some(xs.map(fn(x) = try small(x)))`, "try", ""},
 		{"a value of an Err", "", `fn f(x: int) -> int:
     r = small(x)
     return r.value`, "unproved", "the value is Ok"},

@@ -505,6 +505,7 @@ func (c *checker) proofCall(s *core.Stmt) {
 				r = c.stands(r)
 			}
 			m := c.made[r.Name]
+			c.atHome(e, r, false)
 			if of, _ := c.ownerOf(r, e.Name, false); of != "" {
 				if of == "int" {
 					of = "i64" // the laws of all whole numbers are the same
@@ -620,7 +621,11 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && c.defs[m.name+"."+e.Name] == nil {
+		c.obscures(e, t)
 		t = c.stands(t)
+	}
+	if c.meansAtHome(e, t) {
+		return
 	}
 	name, _ := c.ownerOf(t, e.Name, false)
 	if t.Kind != core.Named && name == "" {
@@ -637,8 +642,10 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if t.Kind == core.Named {
 		name = c.made[t.Name].of.name
 	}
+	if name += "." + e.Name; c.defs[name] == nil {
+		c.noText(e, t)
+	}
 	c.offered(e.Pos, t, e.Name, false)
-	name += "." + e.Name
 	if c.defs[name] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name))
 	}

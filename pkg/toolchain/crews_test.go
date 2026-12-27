@@ -3,7 +3,6 @@ package toolchain
 // crews makes values by coroutines that own memory, from threads that also use
 // and free memory of their own, over and over.
 const crews = `
-use std::slices
 type Item(name: bytes, parts: List[List[int]], share: f64, tag: u8)
 fn steep(n: int) -> int:
     decreases n
@@ -25,7 +24,7 @@ fn made(xs: List[int], names: List[bytes], i: int) -> Item:
         for j in range(k * 9 + i % 3):
             part.push(j * i - k)
         parts.push(part)
-    inner = slices.mapParallel([q for q in range(i % 11)], fn(q) = mix(i, q, 7))
+    inner = [q for q in range(i % 11)].mapParallel(fn(q) = mix(i, q, 7))
     mut n = 0
     for k in range(len(inner)):
         n += inner[k]
@@ -49,7 +48,7 @@ impl crews(xs: List[int]) -> List[int]:
     mut out: List[int] = []
     mut names: List[bytes] = []
     mut kept: List[List[Item]] = []
-    waves = slices.mapParallel([i for i in range(300)], fn(i) = wave(i, 1.5))
+    waves = [i for i in range(300)].mapParallel(fn(i) = wave(i, 1.5))
     mut sum = 0.0
     for i in range(len(waves)):
         sum = sum + waves[i]

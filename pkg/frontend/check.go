@@ -210,7 +210,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		return c.fn(u, nil)
 	}
 	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
-	if t.lazy && f.Instance {
+	if (t.lazy || c.sparing(t.mod)) && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
 	c.origin(name, t, f.Instance)
@@ -405,6 +405,9 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	}
 	s := c.spec(of, args)
 	f.Implements = s
+	if of.Returns != nil && c.sparing(of.mod) {
+		c.def(c.defs[of.mod.full(of.Name)], args) // with the laws for it, which checkAll asks for otherwise
+	}
 	if !f.Missing && slices.ContainsFunc(of.params, func(q typeParam) bool { return q.sig != nil && c.mixes[solved[q.name].Name] != nil }) {
 		// Any function can be a value, so this is an impl for any.
 		c.spec(of, c.anyTypes(of.params, sp)).Met = true
@@ -1767,6 +1770,10 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 	r := e.Args[0]
 	switch {
 	case r.Kind == core.Var && c.scope[r.Name] == nil:
+		c.formerly(e, r.Name)
+		if name, ok := c.ofHome(e, r.Name); ok {
+			return name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
+		}
 		if _, module := c.at.mod.uses[r.Name]; module {
 			return r.Name + "." + e.Name, e.Targs, true
 		}

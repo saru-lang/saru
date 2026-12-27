@@ -32,6 +32,15 @@ func TestRenewed(t *testing.T) {
 			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
 			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
 		},
+		"methods of lists": {
+			"use std::cmp\nuse std::slices  # for lists\n\nimpl f(mut xs: List[int]):\n    slices.sort(mut xs)\n    ys = slices.map[int, int](a + b, fn(x) = slices.max([x, 1]))\n    if slices.contains(f(xs, 1), y) and slices.count(-x, 2) == slices.min(\n        xs):\n        slices.sortHas(xs, y)\n    z = f\"{slices.index(xs.ys, ',')}\"\n",
+			"use std::cmp\n\nimpl f(mut xs: List[int]):\n    xs.sort()\n    ys = (a + b).map[int, int](fn(x) = [x, 1].max())\n    if (y in f(xs, 1)) and (-x).count(2) == xs.min():\n        List.sortHas(xs, y)\n    z = f\"{xs.ys.index(',')}\"\n",
+		},
+		"another module of that name": {
+			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
+			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
+		},
+		"the module by another name": {"use std::slices as l\nx = l.sort(xs)\n", "x = xs.sort()\n"},
 		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
 		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
 		"nothing":                    {"", ""},

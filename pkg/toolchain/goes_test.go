@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -193,6 +194,9 @@ func libraryNames(t *testing.T) map[string]bool {
 			}
 			if name := spec[at[4]:at[5]]; at[2] >= 0 || written[name] {
 				full := strings.ReplaceAll(strings.TrimPrefix(m, "std::"), "::", ".") + "." + name
+				if of := frontend.HomeAt(strings.ReplaceAll(m, "::", "/")); of != "" {
+					full = of + "." + name
+				}
 				out[full] = true
 				for _, f := range method.FindAllStringSubmatch(spec[at[0]:end], -1) {
 					out[full+"."+f[1]] = true

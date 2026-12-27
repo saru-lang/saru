@@ -309,13 +309,12 @@ func TestDeepAndGrayPictures(t *testing.T) {
 }
 
 const sortedFloats = `use std::encoding::binary
-use std::slices
 
 impl f(s: bytes) -> bytes:
     mut xs: List[f64] = []
     for i in range(len(s) // 8):
         xs.push(f64.ofBits(binary.readLittle64(s, 8 * i)))
-    slices.sort(mut xs)
+    xs.sort()
     mut out: bytes = []
     for i in range(len(xs)):
         n = f64.bits(xs[i])

@@ -10,7 +10,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | --- | --- |
 | `cmp` | Which of two values comes first |
 | `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
-| `slices` | Finding, changing and sorting lists of any type |
+| `List`, in `builtin/list` | What a list of any type can do, as `xs.sort()`: finding, changing and sorting. It needs no `use` line, and `saru doc List` shows it. The other types of the language follow, as the last part of [`renamed.txt`](renamed.txt) says; Go has `slices` for it |
 | `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
 | `set` | The same for `Set`, whose values are there once each |
 | `string` | The types `string` and `char`, which need no `use` line |
@@ -182,9 +182,9 @@ These packages have no module of their own, because something else does their wo
 | --- | --- |
 | `bytes` | `strings` |
 | `maps` | `map` |
-| `sort` | `slices` |
+| `sort`, `slices` | the methods of `List` |
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
-| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `indexAny(…) is Some`, `ContainsFunc` is `find(…) is Some` |
+| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `indexAny(…) is Some`, `ContainsFunc` is `any(…)` |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
 | `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
