@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/cache"
@@ -1566,9 +1567,21 @@ func TestMutants(t *testing.T) {
 				}
 				return p
 			}
-			if _, d := frontend.Load(changed(files), std.Module); d != nil {
+			right, d := frontend.Load(changed(files), std.Module)
+			if d != nil {
 				t.Fatal(d) // then the mutants would be refused for nothing
 			}
+			// Some functions need more steps than the interpreter allows, as f64 does to write
+			// the smallest number in full. That says nothing about a change.
+			long := sync.OnceValue(func() map[string]bool {
+				out := map[string]bool{}
+				for _, f := range right.Fns {
+					if bad, _ := interp.Counterexample(right, f); strings.HasSuffix(bad, interp.Endless) {
+						out[f.Name] = true
+					}
+				}
+				return out
+			})
 			all := mutantsOf(files)
 			chosen := shareOfMutants(all, sample, seed, i, of, parts)
 			refused := 0
@@ -1585,7 +1598,7 @@ func TestMutants(t *testing.T) {
 					if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 						continue
 					}
-					if bad, _ := interp.Counterexample(r.program, f); bad != "" {
+					if bad, _ := interp.Counterexample(r.program, f); bad != "" && !(strings.HasSuffix(bad, interp.Endless) && long()[f.Name]) {
 						t.Errorf("proved a wrong program: %s (%s)", bad, m.where)
 					}
 				}
