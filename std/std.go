@@ -4,6 +4,7 @@ package std
 import (
 	"embed"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -61,16 +62,17 @@ func Public(module string) bool {
 // read keeps the files of the embedded modules by their path.
 var read sync.Map
 
-// Module returns the files of the module at a path under std, or nil. Nobody changes them.
+// Module returns the files of the module at a path under std, or nil. The map is the
+// caller's own.
 func Module(name string) map[string]string {
 	if !Embedded() {
 		return module(name)
 	}
-	if kept, ok := read.Load(name); ok {
-		return kept.(map[string]string)
+	kept, ok := read.Load(name)
+	if !ok {
+		kept, _ = read.LoadOrStore(name, module(name))
 	}
-	kept, _ := read.LoadOrStore(name, module(name))
-	return kept.(map[string]string)
+	return maps.Clone(kept.(map[string]string))
 }
 
 func module(name string) map[string]string {
