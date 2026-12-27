@@ -297,7 +297,7 @@ impl go(n: int) -> int:
 		"what holds an end":    {"type Box[T](x: T)\nlemma l(s: List[Box[Receiver[int]]]):\n    ensure len(s.clone()) == len(s)", "channel", "one owner"},
 		"a Latest":             {"lemma l(s: Latest[C]):\n    ensure s.clone() == s", "unknown-name", "has no method clone"},
 		"a connection":         {"use std::net\nlemma l(s: net.Connection):\n    ensure s.clone() == s", "owner", "there is only one"},
-		"another method":       {"lemma l(cs: List[C]):\n    ensure cs.pop() == cs[0]", "unknown-name", "no methods"},
+		"another method":       {"lemma l(cs: List[C]):\n    ensure cs.pop() == cs[0]", "unknown-name", "has no method pop"},
 		"another value":        {"lemma l(cs: List[C], ds: List[C]):\n    ensure cs.clone() == ds", "unproved", ""},
 		"a clone of its own":   {"type Own(n: int)\nimpl Own:\n    n: int\n    fn clone(self) -> Own:\n        return Own(self.n + 1)", "duplicate", "by itself"},
 		"a replace of its own": {"type Own(n: int)\nimpl Own:\n    n: int\n    fn replace(mut self, x: Own) -> Own:\n        self.n = x.n\n        return Own(7)", "duplicate", "by itself"},
