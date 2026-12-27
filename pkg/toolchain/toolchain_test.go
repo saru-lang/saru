@@ -105,6 +105,11 @@ func check(t *testing.T, files map[string]string) *Result {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, d := range r.Diagnostics {
+		if d.Code == verify.Fault {
+			t.Fatal(d) // no test is about code that Saru itself fails at
+		}
+	}
 	return r
 }
 

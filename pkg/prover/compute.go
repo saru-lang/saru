@@ -19,6 +19,7 @@ const fewSteps = 1 << 14
 // computed is what became of a term: the fact that says its value, or how many
 // steps were too few.
 type computed struct {
+	of    *kernel.Term
 	fact  *kernel.Term
 	tried int
 	took  int
@@ -43,12 +44,27 @@ func (s *search) fact(t *kernel.Term) *kernel.Term {
 // pays for what another claim has computed, so that a search takes the same course
 // in every run.
 func (s *search) value(t *kernel.Term) *kernel.Term {
-	if f, asked := s.values[t.Key()]; asked {
-		return f
+	if v, asked := s.values[t.Key()]; asked {
+		if sameText(v.of, t) {
+			return v.fact
+		}
+		return s.buy(t)
 	}
 	f := s.buy(t)
-	s.values[t.Key()] = f
+	s.values[t.Key()] = computed{of: t, fact: f}
 	return f
+}
+
+// sameText says that two terms are written in the same way. Terms that mean the same have one
+// key, and yet the kernel may compute one and not the other: x < x has the key of 0 < 0, also
+// where x is an element that is not there.
+func sameText(a, b *kernel.Term) bool {
+	if a == b {
+		return true
+	}
+	a.Settle()
+	b.Settle()
+	return a.Print() == b.Print()
 }
 
 func (s *search) buy(t *kernel.Term) *kernel.Term {
@@ -69,7 +85,7 @@ func (s *search) buy(t *kernel.Term) *kernel.Term {
 		return c.fact
 	}
 	if s.env.Computed != nil {
-		if c, ok := s.env.Computed.Load(t.Key()); ok && (c.(computed).fact != nil || c.(computed).tried >= steps) {
+		if c, ok := s.env.Computed.Load(t.Key()); ok && sameText(c.(computed).of, t) && (c.(computed).fact != nil || c.(computed).tried >= steps) {
 			return pay(c.(computed))
 		}
 	}
@@ -77,7 +93,8 @@ func (s *search) buy(t *kernel.Term) *kernel.Term {
 	if f != nil {
 		f.Settle()
 	}
-	c := computed{f, steps, took}
+	c := computed{t, f, steps, took}
+	t.Settle() // others may look at it
 	if s.env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
 		s.env.Computed.Store(t.Key(), c)
 	}

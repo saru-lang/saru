@@ -1,8 +1,6 @@
 package prover
 
 import (
-	"fmt"
-
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
@@ -162,7 +160,7 @@ func (s *search) agree(a, b known) (bool, *result) {
 	step := &kernel.Step{Rule: kernel.Least, Terms: []*kernel.Term{kernel.Forall(k, kernel.Or(kernel.Lt(n, k), same(k))), w}}
 	branches, err := kernel.Apply(s.env, s.scope, step)
 	if err != nil {
-		panic(fmt.Sprintf("prover took an invalid step: %v", err))
+		panic(Invalid{err})
 	}
 	step.Out = s.next
 	first := step.Out + len(branches[0])

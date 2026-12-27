@@ -1,8 +1,6 @@
 package prover
 
 import (
-	"fmt"
-
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
@@ -79,6 +77,11 @@ func (n *notes) not(f *kernel.Term) *kernel.Term {
 	return g
 }
 
+// Invalid is what a search panics with when it takes a step that the kernel refuses.
+type Invalid struct{ Why error }
+
+func (i Invalid) Error() string { return "the search took a step that is none: " + i.Why.Error() }
+
 // apply gives the facts that follow by a step without cases.
 func (s *search) apply(step *kernel.Step) []*kernel.Term {
 	var p premise
@@ -96,7 +99,7 @@ func (s *search) apply(step *kernel.Step) []*kernel.Term {
 	}
 	branches, err := kernel.Apply(s.env, s.scope, step)
 	if err != nil {
-		panic(fmt.Sprintf("prover took an invalid step: %v", err))
+		panic(Invalid{err})
 	}
 	if p != (premise{}) {
 		s.follows[p] = branches[0]

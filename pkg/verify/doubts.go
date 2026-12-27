@@ -1,7 +1,6 @@
 package verify
 
 import (
-	"fmt"
 	"path"
 	"slices"
 	"sync"
@@ -64,23 +63,25 @@ func NeverReturns(f *core.Fn) bool {
 
 // founded gives the doubts that a proof confirms. Little effort goes into each,
 // because nearly none is.
-func founded(doubts []*doubt) ([]*core.Diagnostic, error) {
-	found, failed := make([]*core.Diagnostic, len(doubts)), make([]error, len(doubts))
+func founded(doubts []*doubt) []*core.Diagnostic {
+	found := make([]*core.Diagnostic, len(doubts))
 	var wg sync.WaitGroup
 	for i, d := range doubts {
 		wg.Go(func() {
 			InTurn(func() {
 				for _, way := range d.ways {
 					effort := prover.NewEffort(prover.Limit)
-					proof := prover.AtOnce(d.env, way, effort)
-					if proof == nil {
-						proof = prover.Soon(d.env, way, effort)
+					proof, err := accepted(d.env, way, func() *kernel.Step {
+						if proof := prover.AtOnce(d.env, way, effort); proof != nil {
+							return proof
+						}
+						return prover.Soon(d.env, way, effort)
+					})
+					if err != nil {
+						found[i] = &core.Diagnostic{Pos: d.pos, Function: d.fn}
+						fault(found[i], err)
 					}
 					if proof == nil {
-						return
-					}
-					if err := kernel.Check(d.env, way, proof); err != nil {
-						failed[i] = fmt.Errorf("the kernel rejected a proof that %s: %w", d.message, err)
 						return
 					}
 				}
@@ -89,10 +90,5 @@ func founded(doubts []*doubt) ([]*core.Diagnostic, error) {
 		})
 	}
 	wg.Wait()
-	for _, err := range failed {
-		if err != nil {
-			return nil, err
-		}
-	}
-	return slices.DeleteFunc(found, func(d *core.Diagnostic) bool { return d == nil }), nil
+	return slices.DeleteFunc(found, func(d *core.Diagnostic) bool { return d == nil })
 }
