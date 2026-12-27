@@ -2,6 +2,7 @@ package interp
 
 import (
 	"math/big"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -144,6 +145,10 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	if e.Kind == core.Make && m.prog.Partial(e.Type) {
 		unknowable(e, "%s has a field that only proofs know", e.Type.Shown())
 	}
+	if e.Kind == core.Make && m.fixed && isMap(e.Type) && core.Foreign(e.Pos.File) {
+		// A small one takes no hash, but nobody should learn that from the entry that is too many.
+		fail(e.Pos, "a Map or Set finds its keys by a hash, which is another number in each run; write a list, or make it in a function")
+	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {
 		args[i] = m.run(a, at)
@@ -160,6 +165,8 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	}
 	return v
 }
+
+func isMap(t *core.Type) bool { return strings.HasPrefix(t.Name, "Map"+core.Stored) }
 
 // goesOver runs all, any and a list made with for.
 func (m *machine) goesOver(e *core.Expr, at scope) *Value {

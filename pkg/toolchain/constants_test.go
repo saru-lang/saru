@@ -228,9 +228,13 @@ fn f(n: int) -> int:
     s = Seen("", n)
     return s.n
 `}},
-		{`a.sa:3:15: constant: the constant a cannot be worked out when the program is built: a hash is another number in each run at std/builtin/map/map.sa:`, map[string]string{"a.sa": `use std::encoding::json
+		{`a.sa:3:15: constant: the constant a cannot be worked out when the program is built: a Map or Set finds its keys by a hash, which is another number in each run; write a list, or make it in a function at std/builtin/map/map.sa:`, map[string]string{"a.sa": `use std::encoding::json
 
 const a = json.encode({"a": 1})
+`}},
+		{`a.sa:1:32: constant: the constant a cannot be worked out when the program is built: a Map or Set finds its keys by a hash, which is another number in each run; write a list, or make it in a function at std/builtin/map/map.sa:`, map[string]string{"a.sa": `const a: Map[int, List[int]] = {1: [2]}
+`}},
+		{`a.sa:1:21: constant: the constant a cannot be worked out when the program is built: a Map or Set finds its keys by a hash, which is another number in each run; write a list, or make it in a function at std/builtin/map/map.sa:`, map[string]string{"a.sa": `const a: Set[int] = {1, 2}
 `}},
 		{`a.sa:1:14: type: the element type of [] is not known here`, map[string]string{"a.sa": `const none = []
 `}},

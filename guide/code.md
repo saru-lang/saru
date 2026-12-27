@@ -182,7 +182,7 @@ impl bounds(xs: List[int]) -> (int, int):
 
 - There are at most four values. A caller that takes nothing apart writes `bounds(xs).first`. `case (a, b):` looks at them, also within `Ok(…)`. `Result[(int, int), Problem]` can fail as a whole. A field or a parameter cannot have several types: declare a type with named fields.
 - Each name in front of `=` is a new one, with `mut` ahead of it if it is to change, or a variable that changes.
-- A constant is anything that promises can compute from other constants, in about a second. A type behind its name says what the value does not, as for `[]` or `None`. Code reads it as a view, so `colors.clone()` gives a list of one's own. What is closed when it is given up, such as a file, is no constant.
+- A constant is anything that promises can compute from other constants, in about a second. A type behind its name says what the value does not, as for `[]` or `None`. Code reads it as a view, so `colors.clone()` gives a list of one's own. It cannot hold a `Map` or a `Set`, whose hashes differ in each run: write a list, or make the table in a function. What is closed when it is given up, such as a file, is no constant.
 - Parameters with a value stand last, and only the promise says the value.
 
 ## Failures
