@@ -13,7 +13,15 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-type fault struct{ msg string }
+// fault ends a run that goes wrong, with the read outside of a list if that is why.
+type fault struct {
+	msg    string
+	read   *core.Expr
+	index  *Value
+	length int
+	// under is the call that led there from what is looked at.
+	under *core.Expr
+}
 
 var errBudget = errors.New("step budget exhausted")
 
@@ -63,7 +71,10 @@ type machine struct {
 	// constants has those that were worked out, by their names in code and in promises.
 	constants map[string]*Value
 	free      *answers
-	fixed     bool // whether the value of a constant is worked out, which is the same in each run
+	// under is the call at hand of those in own.
+	own   map[*core.Expr]bool
+	under *core.Expr
+	fixed bool // whether the value of a constant is worked out, which is the same in each run
 }
 
 type scope map[string]*Value
@@ -78,7 +89,7 @@ func (s scope) with(name string, v *Value) scope {
 }
 
 func fail(e core.Pos, format string, args ...any) {
-	panic(fault{fmt.Sprintf(format, args...) + " at " + e.String()})
+	panic(fault{msg: fmt.Sprintf(format, args...) + " at " + e.String()})
 }
 
 func (m *machine) tick() {
@@ -184,7 +195,7 @@ func pure(e *core.Expr, a []*Value) *Value {
 	case core.Field:
 		return part(e, a[0])
 	}
-	panic(fault{"a proof-only expression cannot run at " + e.Pos.String()})
+	panic(fault{msg: "a proof-only expression cannot run at " + e.Pos.String()})
 }
 
 // part gives a field of a value, which has it only in one of its cases.
@@ -231,7 +242,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	case core.Index:
 		l, i := arg(0).Parts, arg(1).I
 		if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
-			fail(e.Pos, "the spec reads index %s of a list of length %d", i, len(l))
+			m.outOfRange(e, number(i), len(l))
 		}
 		return l[i.Int64()]
 	case core.Set:
@@ -272,6 +283,10 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		return m.eval(m.prog.Type(e.Args[0].Type.Name).Model, scope{"self": arg(0)})
 	case core.Call:
 		defer m.enter()()
+		if m.own[e] {
+			defer func(was *core.Expr) { m.under = was }(m.under)
+			m.under = e
+		}
 		d := m.prog.Def(e.Name)
 		if d.Constant {
 			return m.constant("def "+d.Name, func() *Value { return m.eval(d.Body, scope{}) })
@@ -316,7 +331,7 @@ var operations = map[string]core.Kind{"both": core.BitAnd, "either": core.BitOr,
 
 func (m *machine) quantify(e *core.Expr, in scope) bool {
 	if len(e.Args) == 1 {
-		panic(fault{"an unbounded quantifier cannot run at " + e.Pos.String()})
+		panic(fault{msg: "an unbounded quantifier cannot run at " + e.Pos.String()})
 	}
 	stop := e.Kind == core.Any
 	holds := func(v *Value) bool { return m.eval(e.Args[len(e.Args)-1], in.with(e.Name, v)).B }

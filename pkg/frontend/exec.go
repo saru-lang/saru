@@ -90,7 +90,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 	}
 	if d == nil {
 		c.aheadOfHome(e)
-		core.Fail(e.Pos, "type", "%s has no fields", t)
+		core.Fail(e.Pos, "type", "%s has no fields%s", t, c.behind(e))
 	}
 	if !d.Struct {
 		c.fieldOfCase(e, d, stored)
@@ -116,7 +116,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 			return
 		}
 	}
-	core.Fail(e.Pos, "type", "%s has no field %s%s", t, e.Name, c.nowOf(t, e.Name))
+	core.Fail(e.Pos, "type", "%s has no field %s%s", t, e.Name, c.nowOf(t, e.Name)+c.behind(e))
 }
 
 // fieldOfCase checks a field that one case of a choice has. It has a value only
@@ -141,7 +141,7 @@ func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
 		}
 	}
 	if !found {
-		core.Fail(e.Pos, "type", "no case of %s has a field %s%s", t, e.Name, c.nowOf(t, e.Name))
+		core.Fail(e.Pos, "type", "no case of %s has a field %s%s", t, e.Name, c.nowOf(t, e.Name)+c.behind(e))
 	}
 }
 

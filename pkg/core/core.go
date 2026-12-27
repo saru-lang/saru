@@ -504,6 +504,9 @@ type Def struct {
 	Lent bool
 	// Constant says that it is the value of a constant.
 	Constant bool
+	// Offered says that others may use it although nothing at hand does: it has pub, or
+	// is a method of a type that has pub or implements an interface.
+	Offered bool
 	// Gathers says that it was written for a sum or a list made with for.
 	Gathers bool
 	// Circular has the defs in the invariants of its parameters that rest on it in turn, so

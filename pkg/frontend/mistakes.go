@@ -92,6 +92,8 @@ type mistakes struct {
 	asPromise map[string][]*core.Diagnostic
 	// blocks counts the blocks that were read.
 	blocks int
+	// idle asks about functions instead, see Idle.
+	idle []*Idle
 }
 
 func (s *mistakes) passes(d *core.Diagnostic) { s.left = append(s.left, d) }

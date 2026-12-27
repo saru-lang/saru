@@ -375,7 +375,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			break
 		}
 		if m == nil || m.machine == nil {
-			core.Fail(e.Pos, "type", "%s has no fields", e.Args[0].Type)
+			core.Fail(e.Pos, "type", "%s has no fields%s", e.Args[0].Type, c.behind(e))
 		}
 		if e.Kind == core.Holds {
 			e.Type = boolean
@@ -649,7 +649,9 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if name += "." + e.Name; c.defs[name] == nil {
 		c.noText(e, t)
 	}
-	c.offered(e.Pos, t, e.Name, false)
+	if c.defs[name] != nil || c.behind(e) == "" {
+		c.offered(e.Pos, t, e.Name, false)
+	}
 	if c.defs[name] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name)+c.behind(e))
 	}

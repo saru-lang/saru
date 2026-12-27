@@ -72,6 +72,8 @@ If you cannot read a promise, do not approve it. Ask the agent to say it more si
 
 At its end, `saru check` may list functions as `unsaid`. No promise says anything about what they give, change or do outside, so any code would pass there. Ask for a promise, or accept that only trying the program will show whether it is right.
 
+Two more lines are about functions of `spec.sa` that nothing uses yet. `outside` names one that reads an element which a list does not have, with an input for which it does. The promise has no meaning there, so ask for a `require` or a condition that keeps such inputs out. `no impl` counts those that only say what is wanted, while no code computes it. Ask whether that code is still to come.
+
 ## Keeping it that way
 
 Once you have approved a `spec.sa`, a change to it is a change to what the program is. Let the repository ask you. On GitHub, this line in `CODEOWNERS` does so, together with a branch rule that requires a review from code owners:

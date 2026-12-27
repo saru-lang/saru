@@ -69,6 +69,14 @@ type Result struct {
 	// open, so that no proof covers it.
 	Unsaid []Unsaid `json:"unsaid,omitempty"`
 
+	// Unmade names the functions of spec.sa that cannot run as they are and have no
+	// impl, and that nothing uses, which is why no check asks for one.
+	Unmade []string `json:"unmade,omitempty"`
+
+	// Outside has the places where a function of spec.sa that nothing uses yet reads
+	// outside of a list, so that no impl could be shown to do the same.
+	Outside []interp.Outside `json:"outside,omitempty"`
+
 	// Style has what makes the package harder to read than it has to be.
 	Style []style.Hint `json:"style,omitempty"`
 
@@ -364,6 +372,12 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			}
 		}
 	}
+	unused := make(chan left, 1)
+	if whole := fn == "" && !own && !o.again && o.Entry == "" && o.among == nil; whole {
+		go func() { unused <- leftOf(root, prog) }()
+	} else {
+		unused <- left{}
+	}
 	report, err := verify.Verify(prog, verify.Options{
 		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
 		Wrong: func(name string) string {
@@ -385,6 +399,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		},
 		Found: func(failures []*core.Diagnostic) {
 			explain(prog, failures)
+			if !o.again {
+				outsideNote(prog, failures)
+			}
 			tell(failures...)
 		},
 	})
@@ -419,6 +436,8 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			r.Style = style.Module(root.Files)
 		}
 		r.Idle = root.Idle
+		still := <-unused
+		r.Unmade, r.Outside = still.unmade, still.outside
 	}
 	return r, nil
 }
