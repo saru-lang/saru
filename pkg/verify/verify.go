@@ -145,7 +145,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		}
 	}
 	for _, o := range todo {
-		settleAll(o.Env, o.Sequent)
+		settleAll(o.Env, o.all())
 	}
 	w := &work{
 		opt: opt, by: &printer{search: pkg.Search()}, kept: openLibrary(opt, time.Now()),

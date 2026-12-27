@@ -108,8 +108,8 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 			k.Params = append(k.Params, at[p.Name])
 		}
 		k.Claim = kernel.And(g.meanings(s.Checks, at)...)
-		if len(s.Requires) > 0 {
-			k.Claim = kernel.Implies(kernel.And(g.meanings(s.Requires, at)...), k.Claim)
+		if when := append(claimsOf(g.lastingOf(s.Params, at, s.Name)), g.meanings(s.Requires, at)...); len(when) > 0 {
+			k.Claim = kernel.Implies(kernel.And(when...), k.Claim)
 		}
 		admit(out.Defs, s.About, k)
 	}
@@ -565,6 +565,15 @@ type contract struct {
 	pos  core.Pos
 	what string
 	f    *kernel.Term
+	// lasting says that it follows from the types of what is given.
+	lasting bool
+}
+
+func claimsOf(cs []contract) (out []*kernel.Term) {
+	for _, c := range cs {
+		out = append(out, c.f)
+	}
+	return out
 }
 
 func (g *gen) requires(f *core.Fn, in env) []contract {
@@ -576,9 +585,14 @@ func (g *gen) requires(f *core.Fn, in env) []contract {
 	}
 	if f.Implements != nil {
 		es, at = f.Implements.Requires, g.specInputs(f, in)
+		if f.Proof && f.Implements.Law {
+			out = g.lastingOf(f.Implements.Params, at, f.Name)
+		}
+	} else if f.Proof && !f.Wide && !f.Extern {
+		out = g.lastingOf(f.Params, in, f.Name)
 	}
 	for _, e := range es {
-		out = append(out, contract{e.Pos, what, g.meaning(e, at)})
+		out = append(out, contract{pos: e.Pos, what: what, f: g.meaning(e, at)})
 	}
 	return out
 }
@@ -615,7 +629,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 		if at[core.EffectsName] == nil && e.Reads(core.EffectsName) {
 			continue // the caller does not know which effects were those of this call
 		}
-		out = append(out, contract{e.Pos, "a promise of " + f.Name, g.meaning(e, at)})
+		out = append(out, contract{pos: e.Pos, what: "a promise of " + f.Name, f: g.meaning(e, at)})
 	}
 	s := f.Implements
 	if s == nil {
@@ -639,7 +653,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 		} else {
 			answer = g.meaning(s.Returns, at)
 		}
-		out = append(out, contract{s.Returns.Pos, "the result equals spec " + s.Name, same(result, answer)})
+		out = append(out, contract{pos: s.Returns.Pos, what: "the result equals spec " + s.Name, f: same(result, answer)})
 	}
 	if !s.Law {
 		at[s.Result.Name] = result
@@ -650,10 +664,10 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 			args[i] = at[p.Name]
 		}
 		answer := kernel.App(s.Name, sortOf(s.Result.Type), args...)
-		out = append(out, contract{s.Pos, s.Name + " gives the same each time", same(result, answer)})
+		out = append(out, contract{pos: s.Pos, what: s.Name + " gives the same each time", f: same(result, answer)})
 	}
 	for _, e := range s.Checks {
-		out = append(out, contract{e.Pos, "a check of spec " + s.Name, g.meaning(e, at)})
+		out = append(out, contract{pos: e.Pos, what: "a check of spec " + s.Name, f: g.meaning(e, at)})
 	}
 	return out
 }
@@ -716,9 +730,9 @@ func (g *gen) function(f *core.Fn) {
 		case f.Proof || p.Ghost:
 			// A proof speaks of all values, not only of those that fit in memory.
 		case f.Private && p.Name == "self":
-			st.assume(g.held(v, p.Type)...)
+			g.learn(st, v, p.Type, g.held)
 		default:
-			st.assume(g.stored(v, p.Type)...)
+			g.learn(st, v, p.Type, g.stored)
 		}
 	}
 	g.entry = in
@@ -727,7 +741,7 @@ func (g *gen) function(f *core.Fn) {
 		st.env[core.EffectsName] = kernel.Empty(sortOf(g.prog.Effects))
 	}
 	for _, c := range g.requires(f, in) {
-		st.assume(c.f)
+		st.takes(c)
 	}
 	g.returns = nil
 	if at := promisedRequire(f); at != nil {
@@ -755,11 +769,11 @@ func (g *gen) admits(f *core.Fn, in env) {
 			delete(st.env, p.Name) // what holds of its type is what is asked here
 			st.assume(g.fits(in[p.Name], p.Wider, 0)...)
 		} else if !p.Ghost {
-			st.assume(g.stored(in[p.Name], p.Type)...)
+			g.learn(st, in[p.Name], p.Type, g.stored)
 		}
 	}
 	for _, c := range g.requires(f, in) {
-		st.assume(c.f)
+		st.takes(c)
 	}
 	for _, p := range f.Params {
 		if p.Wider != nil {
@@ -910,7 +924,7 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		if !g.ghost {
 			for i, f := range g.prog.Type(s.Expr.Type.Name).Machine[a.Variant].Fields {
 				if a.Binds[i] != "_" {
-					arm.assume(g.stored(arm.env[a.Binds[i]], f.Type)...)
+					g.learn(arm, arm.env[a.Binds[i]], f.Type, g.stored)
 				}
 			}
 		}

@@ -157,6 +157,7 @@ var (
 		{usual, 1, 1000000, 0, true}, {thorough, 2, 1000000, 0, true},
 	}
 	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
+	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
 	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
 	ofTables = []try{{withLaws, 2, 34000, 0, false}}
 	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
@@ -165,6 +166,11 @@ var (
 // Soon searches in the ways that are enough for nearly all claims that hold.
 func Soon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	return newNotes().schedule(env, sq, soon, e)
+}
+
+// Briefly gives up long before Soon does.
+func Briefly(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	return newNotes().schedule(env, sq, briefly, e)
 }
 
 // Rest searches in the ways that are left after Soon.

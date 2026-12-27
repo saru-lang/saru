@@ -155,7 +155,7 @@ func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 func TestAnotherSearchFindsNoKeptProofs(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
 	o := &Obligation{Fn: "f", Env: &kernel.Env{}, Sequent: kernel.Sequent{Goal: kernel.Num(0)}}
-	of := func(search string) print { return (&printer{search: search}).of(o) }
+	of := func(search string) print { return (&printer{search: search}).of(o, o.Sequent) }
 	put(t, openLibrary(Options{Proofs: dir}, now), of("this"))
 	l := openLibrary(Options{Proofs: dir}, now)
 	if lost(l, of("this")) {

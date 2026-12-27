@@ -185,6 +185,17 @@ fn sums(xs: List[int]) -> int:
         n += x
     return n
 `},
+		"what the types say": {"a.sa": lowNumbers + `
+lemma holds(xs: List[Small], i: int):
+    require 0 <= i < len(xs)
+    ensure xs[i].n < 10
+    pass
+
+lemma fails(xs: List[Small], i: int):
+    require 0 <= i < len(xs)
+    ensure xs[i].n < 9
+    pass
+`},
 		"too much": {"a.sa": "fn run(n: int) -> int:\n    require 0 <= n <= 1000\n    mut x = 0\n" + ofParts(300, "    if n > @:\n        x += 1\n") + "    return x\n"},
 	} {
 		t.Run(name, func(t *testing.T) {

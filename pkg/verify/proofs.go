@@ -79,6 +79,9 @@ func (l *library) want(claims []*claim) {
 	again := map[string]bool{}
 	for _, c := range claims {
 		of := map[print]bool{c.name: true, withHelp(c.name): true}
+		if c.known != nil {
+			of[c.known.name], of[withHelp(c.known.name)] = true, true
+		}
 		if !again[c.Fn] {
 			// Whoever reads a shelf may be at it with those that were there before.
 			maps.Copy(of, l.wanted[c.Fn])
@@ -441,7 +444,7 @@ func (p *printer) def(d *kernel.Def) *said {
 	return s
 }
 
-func (p *printer) of(o *Obligation) print {
+func (p *printer) of(o *Obligation, sq kernel.Sequent) print {
 	h := sha256.New()
 	// What another search found may have taken it more steps or fewer than this one takes,
 	// and what is kept must not decide if a function keeps to its limit.
@@ -456,7 +459,7 @@ func (p *printer) of(o *Obligation) print {
 			}
 		}
 	}
-	for _, f := range o.Sequent.Assumptions() {
+	for _, f := range sq.Assumptions() {
 		s := p.fact(f)
 		h.Write(s.print[:])
 		reach(s.names)
