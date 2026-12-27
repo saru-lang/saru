@@ -64,7 +64,7 @@ impl closing(s: bytes, i: int) -> Option[int]:
 fn plainly(s: bytes, i: int, end: int) -> Scan:
     require 0 <= i <= end <= len(s)
     ensure plain(s, i, end) is Found implies result == plain(s, i, end)
-    ensure result is Found and result.end == end or result is Malformed
+    ensure result is Found and result.end == end or result is Unexpected
     ensure result is Found implies result == plain(s, i, end)
     match move json.parse(s[i:end]):
         case Ok(v):
@@ -75,16 +75,14 @@ fn plainly(s: bytes, i: int, end: int) -> Scan:
                     return Found(Bool(value), end)
                 case Number(digits):
                     return Found(Number(digits), end)
-                case Text(value):
-                    return Found(Text(value), end)
+                case String(value):
+                    return Found(String(value), end)
                 case _:
-                    return Malformed(i)
+                    return Unexpected(i)
         case Err(why):
             at = why.at if 0 <= why.at <= end - i else 0
-            return Malformed(i + at)
+            return Unexpected(i + at)
 
-# tokenAt and scan of spec.sa as code runs them. Where a text goes wrong is kept
-# within it.
 fn lookAt(s: bytes, i: int, ended: bool) -> Scan:
     require 0 <= i < len(s)
     ensure tokenAt(s, i, ended) is Found implies result == tokenAt(s, i, ended)
@@ -105,20 +103,19 @@ fn lookAt(s: bytes, i: int, ended: bool) -> Scan:
                 return plainly(s, i, e + 1)
             case None:
                 if ended:
-                    return Malformed(len(s))
+                    return Unexpected(len(s))
                 return Incomplete
     e = wordEnd(s, i)
     if e == i:
-        return Malformed(i)
+        return Unexpected(i)
     if e == len(s) and not ended:
         return Incomplete
     assert tokenAt(s, i, ended) == plain(s, i, e)
     return plainly(s, i, e)
 
-# The bytes behind after count more. It stays at the largest int.
 fn later(passed: int, count: int) -> int:
     require 0 <= passed and 0 <= count
-    ensure result >= passed
+    ensure result == (passed + count if passed + count <= 0x7fffffffffffffff else 0x7fffffffffffffff)
     return passed + count if count <= 9223372036854775807 - passed else 9223372036854775807
 
 # Whether c is the separator that comes at a place.
@@ -151,7 +148,7 @@ fn fitsShape(place: Place, t: Token) -> bool:
         case Item(_):
             return not (t is ObjectEnd)
         case Name(_):
-            return t is Text or t is ObjectEnd
+            return t is String or t is ObjectEnd
         case Member:
             return not (t is ArrayEnd or t is ObjectEnd)
 
@@ -173,7 +170,8 @@ fn textOf(s: bytes, isAscii: bool) -> Option[string]:
 fn look(s: bytes, place: Place, ended: bool) -> Scan:
     ensure scan(s, place, ended) is Found implies result == scan(s, place, ended)
     ensure result is Found implies isAllowed(place, result.token) and 0 <= result.end <= len(s)
-    ensure result is End implies place == []
+    ensure result is Found implies result == scan(s, place, ended)
+    ensure result is End implies ended and place == [] and afterSpaces(s, 0) == len(s)
     ensure ended implies not (result is Incomplete)
     i = afterSpaces(s, 0)
     if i >= len(s):
@@ -181,7 +179,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             return Incomplete
         if len(place) == 0:
             return End
-        return Malformed(i)
+        return Unexpected(i)
     mut sp = 0
     if len(place) > 0:
         last = place[len(place) - 1]
@@ -212,7 +210,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
     j = afterSpaces(s, i + 1) if here else i
     if j >= len(s):
         if ended:
-            return Malformed(j)
+            return Unexpected(j)
         return Incomplete
     if s[j] == '"':
         n = len(s)
@@ -236,25 +234,25 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
         if q < len(s) and s[q] == '"':
             match move textOf(s[j + 1:q], isAscii):
                 case Some(content):
-                    token = Text(content)
+                    token = String(content)
                     proof:
                         c = s[j + 1:q]
                         t = string.fromValid(c)
-                        assert token == Text(t)
+                        assert token == String(t)
                         assert all(c[k] >= ' ' and c[k] < 256 and c[k] != '"' and c[k] != '\\'
                             for k in range(len(c)))
                         textPlain(c)
                         assert s[j] == '"' and s[q] == '"'
                         assert s[j:q + 1] == "\"" + c + "\""
-                        assert json.written(json.Text(t)) == json.quotes(c)
+                        assert json.written(json.String(t)) == json.quotes(c)
                         closingSkips(s, j + 1, q - j - 1)
                         assert closing(s, j + 1) == Some(q)
                         assert tokenAt(s, j, ended) == plain(s, j, q + 1)
-                        assert json.written(json.Text(t)) == s[j:q + 1]
-                        json.comesBack(json.Text(t))
-                        assert json.parse(s[j:q + 1]) == Ok(json.Text(t))
-                        assert plain(s, j, q + 1) == Found(Text(t), q + 1)
-                        assert tokenAt(s, j, ended) == Found(Text(t), q + 1)
+                        assert json.written(json.String(t)) == s[j:q + 1]
+                        json.comesBack(json.String(t))
+                        assert json.parse(s[j:q + 1]) == Ok(json.String(t))
+                        assert plain(s, j, q + 1) == Found(String(t), q + 1)
+                        assert tokenAt(s, j, ended) == Found(String(t), q + 1)
                         assert tokenAt(s, j, ended) == Found(token, q + 1)
                         assert token.isEnd() == false
                         sepByteIs(place)
@@ -274,7 +272,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                     proof:
                         assert not (isAllowed(place, token) and (separator(place) == "" or here != token.isEnd()))
                         assert not (scan(s, place, ended) is Found)
-                    return Malformed(j)
+                    return Unexpected(j)
                 case None: pass
     if s[j] == '[':
         proof:
@@ -287,7 +285,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             return Found(ArrayStart, j + 1)
         proof:
             assert not (scan(s, place, ended) is Found)
-        return Malformed(j)
+        return Unexpected(j)
     if s[j] == ']':
         proof:
             assert tokenAt(s, j, ended) == Found(ArrayEnd, j + 1)
@@ -299,7 +297,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             return Found(ArrayEnd, j + 1)
         proof:
             assert not (scan(s, place, ended) is Found)
-        return Malformed(j)
+        return Unexpected(j)
     if s[j] == '{':
         proof:
             assert tokenAt(s, j, ended) == Found(ObjectStart, j + 1)
@@ -311,7 +309,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             return Found(ObjectStart, j + 1)
         proof:
             assert not (scan(s, place, ended) is Found)
-        return Malformed(j)
+        return Unexpected(j)
     if s[j] == '}':
         proof:
             assert tokenAt(s, j, ended) == Found(ObjectEnd, j + 1)
@@ -323,7 +321,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             return Found(ObjectEnd, j + 1)
         proof:
             assert not (scan(s, place, ended) is Found)
-        return Malformed(j)
+        return Unexpected(j)
     if s[j] != '"':
         proof:
             assert s[j] != '[' and s[j] != ']' and s[j] != '{' and s[j] != '}'
@@ -331,8 +329,8 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
         if e == j:
             proof:
                 assert wordEnd(s, j) == j
-                assert tokenAt(s, j, ended) == Malformed(j)
-            return Malformed(j)
+                assert tokenAt(s, j, ended) == Unexpected(j)
+            return Unexpected(j)
         if e == len(s) and not ended:
             proof:
                 assert tokenAt(s, j, ended) == Incomplete
@@ -372,7 +370,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                                     assert not (isAllowed(place, token)
                                         and (separator(place) == "" or here != token.isEnd()))
                                     assert not (scan(s, place, ended) is Found)
-                                return Malformed(j)
+                                return Unexpected(j)
                         case _:
                             pass
                 case _:
@@ -395,7 +393,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                 return Found(Bool(true), e)
             proof:
                 assert not (scan(s, place, ended) is Found)
-            return Malformed(j)
+            return Unexpected(j)
         if e - j == 5 and s[j] == 'f' and s[j + 1] == 'a' and s[j + 2] == 'l'
             and s[j + 3] == 's' and s[j + 4] == 'e':
             proof:
@@ -415,7 +413,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                 return Found(Bool(false), e)
             proof:
                 assert not (scan(s, place, ended) is Found)
-            return Malformed(j)
+            return Unexpected(j)
         if e - j == 4 and s[j] == 'n' and s[j + 1] == 'u' and s[j + 2] == 'l' and s[j + 3] == 'l':
             proof:
                 assert e == j + 4
@@ -434,7 +432,7 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                 return Found(Null, e)
             proof:
                 assert not (scan(s, place, ended) is Found)
-            return Malformed(j)
+            return Unexpected(j)
     match move lookAt(s, j, ended):
         case Found(token, end):
             assert tokenAt(s, j, ended) == Found(token, end)
@@ -442,24 +440,26 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
             apart = separator(place)
             if isAllowed(place, token) and (apart == "" or here != token.isEnd()):
                 return Found(token, end)
-            return Malformed(j)
+            return Unexpected(j)
         case End:
             return Incomplete
         case Incomplete:
             return Incomplete
-        case Malformed(at):
-            return Malformed(at)
+        case Unexpected(at):
+            return Unexpected(at)
 
-# Where the token after the spaces and the separator starts.
-fn tokenStart(s: bytes, place: Place) -> int:
-    ensure 0 <= result <= len(s)
+impl tokenStart(s: bytes, place: Place) -> int:
     i = afterSpaces(s, 0)
     if i < len(s) and isApart(place, s[i]):
         return afterSpaces(s, i + 1)
     return i
 
-# Whether a quote that no backslash takes is at from or after it, in a string
-# that starts at start. It only says when to look again.
+fn isAt(s: bytes, place: Place, found: Scan) -> bool:
+    return found is Found
+        and tokenStart(s, place) < found.end <= len(s)
+        and isAllowed(place, found.token)
+        and scan(s[:found.end], place, true) == found
+
 fn quoteAfter(s: bytes, from: int, start: int) -> bool:
     require 0 <= start < from <= len(s)
     mut i = from
@@ -500,16 +500,36 @@ pub impl Decoder[R: io.Reader]:
         return Decoder(buffered.Reader.new(from), most, 0, [])
 
     pub impl read(mut self) -> Result[Option[Token], Problem]:
-        mut r = look(self.from.buffered(), self.place, false)
-        if r is Incomplete:
-            r = try self.further()
-        match move r:
+        proof:
+            start = self.from
+            start.gaveNone()
+        mut next = look(self.from.buffered(), self.place, false)
+        proof:
+            if next is Found:
+                scanCut(self.from.ahead, self.place, false)
+        if next is Incomplete:
+            next = try self.further()
+        proof:
+            assert self.from.hasGiven(start, effects, "")
+            assert next is Found implies isAt(self.from.ahead, self.place, next)
+        match move next:
             case Found(token, end):
-                self.from.skip(end)
-                if end <= 9223372036854775807 - self.passed:
-                    self.passed += end
-                else:
-                    self.passed = 9223372036854775807
+                if end > self.most and not isWithin(self.from.buffered(), self.place, end, self.most):
+                    return Err(Failed(errors.TooLong))
+                proof:
+                    if end <= self.most:
+                        withinAll(self.from.ahead, self.place, end, self.most)
+                    mid = self.from
+                    whole = start.ahead + mid.taken[len(start.taken):]
+                    assert "" + mid.ahead == mid.ahead
+                    assert whole == mid.ahead
+                self.take(token, end)
+                proof:
+                    assert self.from.taken == mid.taken
+                    assert mid.ahead[:end] + mid.ahead[end:] == mid.ahead
+                    assert len(whole) - len(self.from.ahead) == end
+                    assert givenSince(self.from, start) == mid.ahead[:end]
+                    assert self.from.hasGiven(start, effects, mid.ahead[:end])
                 proof:
                     beforePlace = self.place
                     assert beforePlace == old(self).place
@@ -531,91 +551,110 @@ pub impl Decoder[R: io.Reader]:
                                 self.place[n - 1] = Name(true)
                     proof:
                         assert self.place == past(beforePlace)
-                        assert after(beforePlace, token) == past(beforePlace)
+                        plainAfter(beforePlace, token)
                 return Ok(Some(token))
             case End:
                 return Ok(None)
-            case Malformed(at):
-                return Err(Syntax(later(self.passed, at if at > 0 else 0)))
+            case Unexpected(at):
+                return Err(Malformed(later(self.passed, at if at > 0 else 0)))
             case Incomplete:
-                return Err(Syntax(self.passed))
+                assert false
+                return Err(Malformed(self.passed))
 
-    # What the next token is, reading on as far as that takes.
-    fn next(mut self) -> Result[Scan, Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed >= old(self).passed
-        ensure result is Err or not (result.value is End) or self.place == []
-        ensure result is Err or not (result.value is Found)
-            or isAllowed(self.place, result.value.token) and 0 <= result.value.end <= len(self.from.ahead)
-        ensure scan(old(self).from.ahead, old(self).place, false) is Found
-            implies result == Ok(scan(old(self).from.ahead, old(self).place, false))
-        found = look(self.from.buffered(), self.place, false)
-        if found is Incomplete:
-            return self.further()
-        return Ok(found)
+    fn take(mut self, ghost token: Token, end: int):
+        require isAt(self.from.ahead, self.place, Found(token, end))
+        require isWithin(self.from.ahead, self.place, end, self.most)
+        ensure self.most == old(self).most and self.place == old(self).place and self.passed == later(old(self).passed, end)
+        ensure givenSince(self.from, old(self).from) == old(self).from.ahead[:end]
+        ensure isToken(old(self).from.ahead[:end], self.place, token, self.most)
+        ensure self.from == old(self).from.with(ahead = old(self).from.ahead[end:])
+        proof:
+            withinCut(self.from.ahead, self.place, end, self.most)
+        self.from.skip(end)
+        self.passed = later(self.passed, end)
 
-    # Reads on until what is ahead says something.
     fn further(mut self) -> Result[Scan, Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed >= old(self).passed
+        ensure result is Ok or result.why is Failed and result.why.isPossible()
+        ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
+        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
         ensure result is Err or not (result.value is Incomplete)
-        ensure result is Err or not (result.value is End) or self.place == []
-        ensure result is Err or not (result.value is Found)
-            or isAllowed(self.place, result.value.token) and 0 <= result.value.end <= len(self.from.ahead)
-        mut spaces = 0
+        ensure result is Err or not (result.value is End)
+            or self.place == []
+                and afterSpaces(self.from.ahead, 0) == len(self.from.ahead)
+                and self.from.from.isOver(effects)
+        ensure result is Err or not (result.value is Found) or isAt(self.from.ahead, self.place, result.value)
+        ensure result is Err or not (result.value is Unexpected)
+            or not (scan(self.from.ahead, self.place, false) is Found)
+        proof:
+            start = self.from
+            start.gaveNone()
         while true:
-            invariant self.most == old(self).most and self.place == old(self).place
-            invariant self.passed >= old(self).passed
-            invariant 0 <= spaces <= self.most
-            gone = afterSpaces(self.from.buffered(), 0)
-            if gone > self.most - spaces:
-                return Err(Failed(errors.TooLong))
-            spaces += gone
-            self.from.skip(gone)
-            self.passed = later(self.passed, gone)
-            start = tokenStart(self.from.buffered(), self.place)
-            if start - 1 > self.most:
-                return Err(Failed(errors.TooLong))
-            more = try self.wait(start)
+            invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
+            invariant self.from.hasGiven(old(self).from, effects, "")
+            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+            proof:
+                before = self.from
+                did = effects
+            more = try self.wait()
+            proof:
+                now = effects[len(did):]
+                assert effects == did + now
+                self.from.gaveMore(start, before, did, "", now, "")
+                self.from.from.overAfter(did, now)
             found = look(self.from.buffered(), self.place, not more)
-            if not (found is Incomplete):
+            proof:
+                scanEnded(self.from.ahead, self.place)
                 if found is Found:
-                    if found.token is Text or found.token is Number:
-                        if found.end - tokenStart(self.from.buffered(), self.place) > self.most:
-                            return Err(Failed(errors.TooLong))
+                    scanCut(self.from.ahead, self.place, not more)
+            if not (found is Incomplete):
                 return Ok(found)
 
-    # Reads until something has come that may end what starts at start, so that
-    # no byte is looked at again and again. The result is false at the end.
-    fn wait(mut self, start: int) -> Result[bool, Problem]:
-        require 0 <= start <= len(self.from.ahead)
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+    fn wait(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or result.why is Failed and result.why.isPossible()
         ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-        mut p = start
+        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+        ensure result is Err or result.value or self.from.from.isOver(effects)
+        proof:
+            start = self.from
+            start.gaveNone()
+        spaces = afterSpaces(self.from.buffered(), 0)
+        mut at = tokenStart(self.from.buffered(), self.place)
+        first = 0 if at == spaces else spaces + 1
         mut seen = self.from.len()
         while true:
             invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-            invariant 0 <= p <= seen
-            invariant seen == len(self.from.ahead)
-            if (seen - p if p < seen else seen - 1) > self.most:
+            invariant 0 <= at <= seen and seen == len(self.from.ahead) and 0 <= first <= seen
+            invariant self.from.hasGiven(old(self).from, effects, "")
+            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+            if seen - (at if at < seen else first) > self.most:
                 return Err(Failed(errors.TooLong))
+            proof:
+                before = self.from
+                did = effects
             match self.from.fill(seen + 1):
                 case Ok(came):
+                    proof:
+                        now = effects[len(did):]
+                        assert effects == did + now
+                        self.from.gaveMore(start, before, did, "", now, "")
+                        self.from.from.overAfter(did, now)
                     if not came:
                         return Ok(false)
                 case Err(why):
                     return Err(Failed(why))
-            now = self.from.len()
-            if p == seen:
-                if p == 0 or afterSpaces(self.from.buffered(), p) < now:
+            count = self.from.len()
+            if at == seen:
+                if afterSpaces(self.from.buffered(), at) < count:
                     return Ok(true)
-                p = now
-            elif self.from.at(p) == '"':
-                if quoteAfter(self.from.buffered(), seen, p):
+                at = count
+            elif self.from.at(at) == '"':
+                if quoteAfter(self.from.buffered(), seen, at):
                     return Ok(true)
             elif betweenAfter(self.from.buffered(), seen):
                 return Ok(true)
-            seen = now
+            seen = count
 
     pub impl hasMore(mut self) -> Result[bool, Problem]:
         proof:
@@ -634,11 +673,11 @@ pub impl Decoder[R: io.Reader]:
                 invariant afterSpaces(self.from.ahead, 0) == afterSpaces(self.from.ahead, i)
                 decreases n - i
                 i += 1
+            if i > self.most:
+                return Err(Failed(errors.TooLong))
             if i < n:
                 c = self.from.at(i)
                 return Ok(c != ']' and c != '}')
-            if n > self.most:
-                return Err(Failed(errors.TooLong))
             proof:
                 before = self.from
                 did = effects
@@ -653,12 +692,24 @@ pub impl Decoder[R: io.Reader]:
                     if not came:
                         if len(self.place) == 0:
                             return Ok(false)
-                        return Err(Syntax(later(self.passed, n)))
+                        return Err(Malformed(later(self.passed, n)))
                 case Err(why):
                     return Err(Failed(why))
 
+    fn readNext(mut self) -> Result[Option[Token], Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
+        ensure result is Err or result.value is None
+            or isAllowed(old(self).place, result.value.value)
+                and self.place == after(old(self).place, result.value.value)
+        ensure scan(old(self).from.ahead, old(self).place, false) is Found
+            implies result is Err
+                or result.value == Some(scan(old(self).from.ahead, old(self).place, false).token)
+        return self.read()
+
     pub impl readValue(mut self) -> Result[Option[json.Value], Problem]:
-        match try self.read():
+        match try self.readNext():
             case None:
                 return Ok(None)
             case Some(t):
@@ -669,8 +720,8 @@ pub impl Decoder[R: io.Reader]:
                         return Ok(Some(json.Bool(value)))
                     case Number(digits):
                         return Ok(Some(json.Number(digits)))
-                    case Text(value):
-                        return Ok(Some(json.Text(value)))
+                    case String(value):
+                        return Ok(Some(json.String(value)))
                     case ArrayStart:
                         items = try self.items()
                         return Ok(Some(items))
@@ -678,27 +729,28 @@ pub impl Decoder[R: io.Reader]:
                         members = try self.members()
                         return Ok(Some(members))
                     case ArrayEnd:
-                        return Err(Syntax(self.passed - 1 if self.passed > 0 else 0))
+                        return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
                     case ObjectEnd:
-                        return Err(Syntax(self.passed - 1 if self.passed > 0 else 0))
+                        return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
 
-    # The rest of an array whose "[" was read.
     fn items(mut self) -> Result[json.Value, Problem]:
         require 0 < len(self.place) <= deepest and self.place[len(self.place) - 1] is Item
         ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
         ensure self.most == old(self).most and self.passed >= old(self).passed
         ensure result is Err or self.place == past(old(self).place[:len(old(self).place) - 1])
         decreases deepest - len(self.place)
+        ensure result is Err or result.value.hasValidNumbers() and result.value is json.Array
         mut out: List[json.Value] = []
         while true:
+            invariant all(x.hasValidNumbers() for x in out)
             invariant self.most == old(self).most and self.passed >= old(self).passed
             invariant len(self.place) == len(old(self).place)
             invariant self.place[:len(self.place) - 1] == old(self).place[:len(old(self).place) - 1]
             invariant self.place[len(self.place) - 1] is Item
-            match try self.read():
+            match try self.readNext():
                 case None:
                     assert false
-                    return Err(Syntax(self.passed))
+                    return Err(Malformed(self.passed))
                 case Some(t):
                     match move t:
                         case Null:
@@ -707,8 +759,8 @@ pub impl Decoder[R: io.Reader]:
                             out.push(json.Bool(value))
                         case Number(digits):
                             out.push(json.Number(digits))
-                        case Text(value):
-                            out.push(json.Text(value))
+                        case String(value):
+                            out.push(json.String(value))
                         case ArrayStart:
                             inner = try self.items()
                             out.push(inner)
@@ -719,39 +771,40 @@ pub impl Decoder[R: io.Reader]:
                             return Ok(json.Array(out))
                         case ObjectEnd:
                             assert false
-                            return Err(Syntax(self.passed))
+                            return Err(Malformed(self.passed))
 
-    # The rest of an object whose "{" was read.
     fn members(mut self) -> Result[json.Value, Problem]:
         require 0 < len(self.place) <= deepest and self.place[len(self.place) - 1] is Name
         ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
         ensure self.most == old(self).most and self.passed >= old(self).passed
         ensure result is Err or self.place == past(old(self).place[:len(old(self).place) - 1])
         decreases deepest - len(self.place)
+        ensure result is Err or result.value.hasValidNumbers() and result.value is json.Object
         mut out: List[json.Member] = []
         while true:
+            invariant all(m.value.hasValidNumbers() for m in out)
             invariant self.most == old(self).most and self.passed >= old(self).passed
             invariant len(self.place) == len(old(self).place)
             invariant self.place[:len(self.place) - 1] == old(self).place[:len(old(self).place) - 1]
             invariant self.place[len(self.place) - 1] is Name
             mut name: string = ""
-            match try self.read():
+            match try self.readNext():
                 case None:
                     assert false
-                    return Err(Syntax(self.passed))
+                    return Err(Malformed(self.passed))
                 case Some(t):
                     match move t:
-                        case Text(value):
+                        case String(value):
                             name = value
                         case ObjectEnd:
                             return Ok(json.Object(out))
                         case _:
                             assert false
-                            return Err(Syntax(self.passed))
-            match try self.read():
+                            return Err(Malformed(self.passed))
+            match try self.readNext():
                 case None:
                     assert false
-                    return Err(Syntax(self.passed))
+                    return Err(Malformed(self.passed))
                 case Some(t):
                     match move t:
                         case Null:
@@ -760,8 +813,8 @@ pub impl Decoder[R: io.Reader]:
                             out.push(json.Member(name, json.Bool(value)))
                         case Number(digits):
                             out.push(json.Member(name, json.Number(digits)))
-                        case Text(value):
-                            out.push(json.Member(name, json.Text(value)))
+                        case String(value):
+                            out.push(json.Member(name, json.String(value)))
                         case ArrayStart:
                             inner = try self.items()
                             out.push(json.Member(name, inner))
@@ -770,26 +823,26 @@ pub impl Decoder[R: io.Reader]:
                             out.push(json.Member(name, inner))
                         case _:
                             assert false
-                            return Err(Syntax(self.passed))
+                            return Err(Malformed(self.passed))
 
     pub impl skip(mut self) -> Result[bool, Problem]:
         below = len(self.place)
-        match try self.read():
+        match try self.readNext():
             case None:
                 return Ok(false)
             case Some(t):
                 if t.isEnd():
-                    return Err(Syntax(self.passed - 1 if self.passed > 0 else 0))
+                    return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
                 if not (t is ArrayStart or t is ObjectStart):
                     return Ok(true)
         while true:
             invariant self.most == old(self).most and self.passed >= old(self).passed
             invariant below == len(old(self).place)
             invariant len(self.place) > below and self.place[:below] == old(self).place
-            match try self.read():
+            match try self.readNext():
                 case None:
                     assert false
-                    return Err(Syntax(self.passed))
+                    return Err(Malformed(self.passed))
                 case Some(_):
                     pass
             if len(self.place) == below:

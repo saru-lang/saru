@@ -172,7 +172,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		k := kinds[s.kind]
-		wanted := k.wanted
+		wanted := f.wanted(k.wanted)
 		if s.most > 0 {
 			wanted += fmt.Sprintf(" from 0 to %d", s.most)
 		}
@@ -364,7 +364,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 	list := func(part int, first string) {
 		w.put(&b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", first, n, w.params, F, T[part], enc)
 		w.put(&b, 1, "decreases size(v'), 2")
-		w.put(&b, 1, "items' = try v'.toList() else %s", w.fail("", w.unlike("a list")))
+		w.put(&b, 1, "items' = try v'.toList() else %s", w.fail("", w.unlike(w.a.form.wanted("a list"))))
 	}
 	if w.a.read != "" {
 		list(inSpec, "fn")
@@ -461,7 +461,7 @@ func (w *deriver) table(f form, s *shape, n string) {
 		for part, b := range []*strings.Builder{spec, code} {
 			w.put(b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], n, w.params, F, T[part], enc)
 			w.put(b, 1, "decreases size(v'), 2")
-			w.put(b, 1, "items' = try v'.toMembers() else %s", w.fail("", w.unlike("a record")))
+			w.put(b, 1, "items' = try v'.toMembers() else %s", w.fail("", w.unlike(w.a.form.wanted("a record"))))
 		}
 		step, twice := enc+".Field(n')", w.fail(enc+".Field(n')", enc+".Twice")
 		w.put(spec, 1, "return from%s%s(items', 0, [])", n, w.args)
@@ -825,7 +825,7 @@ func (w *deriver) whole() {
 				w.readCase(b, part, vs, sound)
 			} else {
 				w.put(b, 2, "if not %s.isRecord():", w.a.param)
-				w.put(b, 3, "return %s", w.fail("", w.unlike("a record")))
+				w.put(b, 3, "return %s", w.fail("", w.unlike(w.a.form.wanted("a record"))))
 				if part == inCode && sound != "" && w.narrowed(vs[0]) {
 					w.readFields(b, 2, 0, vs[0], w.a.param, "", "is"+sound)
 				} else {
@@ -1027,7 +1027,7 @@ func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string
 		step := w.field(v.said)
 		w.put(b, 3, "c'' = try %s.caseFields() else %s", w.a.param, w.fail(step, w.enc()+".Missing"))
 		w.put(b, 3, "if not c''.isRecord():")
-		w.put(b, 4, "return %s", w.fail(step, w.unlike("a record")))
+		w.put(b, 4, "return %s", w.fail(step, w.unlike(w.a.form.wanted("a record"))))
 		w.readFields(b, 3, i, v, "c''", step, sound)
 	}
 	name := "name''"

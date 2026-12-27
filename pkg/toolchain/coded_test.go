@@ -309,7 +309,7 @@ at 61: mode.Secure.strict is not true or false
 at 39: mode has no case "Other"
 at 43: max_size is there more than once
 at 13: this is no JSON
-at 0: it is not a record
+at 0: it is not an object
 no JSON`)
 }
 
@@ -510,8 +510,8 @@ impl run(n: int) -> bytes:
 `, `[{"host":"a","port":80},{"host":"b","port":81}]
 at 28: [1].port is missing
 []
-at 0: it is not a list
-at 18: [2][1] is not a text
+at 0: it is not an array
+at 18: [2][1] is not a string
 42
 at 0: it is not a whole number
 true
@@ -525,8 +525,8 @@ at 0: it is not a length of time such as 1m30s
 {"items":[1,2]}
 [{"items":["a"],"next":"b"}]
 [1,2]
-at 0: it is not a list
-at 0: it is not a text
+at 0: it is not an array
+at 0: it is not a string
 [[1],[]]
 [97,98]["ab"][{"host":"c","port":7}] no JSON`)
 }
