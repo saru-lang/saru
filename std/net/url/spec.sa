@@ -4,14 +4,15 @@
 #
 # has the scheme "https", the user "ann", the host "example.com", the port 8080,
 # the path "/a/b", the query "x=1" and the fragment "top". No part has its
-# percent signs decoded.
+# percent signs decoded, so each is a text of ASCII, while what the percent signs
+# stand for can be any bytes.
 
 use std::encoding::hex
 use std::path
 use std::strconv
 use std::strings
 
-pub type Url(scheme: bytes, user: bytes, host: bytes, port: Option[int], path: bytes, query: bytes, fragment: bytes)
+pub type Url(scheme: string, user: string, host: string, port: Option[int], path: string, query: string, fragment: string)
 
 fn isLetter(c: int) -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z'
@@ -63,8 +64,9 @@ fn withServer(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment:
     port = place[end:]
     if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and strconv.isNumber(port[1:]) and strconv.number(port[1:]) < 65536):
         return None
-    return Some(Url(strings.toLower(scheme), user, strings.toLower(place[:end]), Some(strconv.number(port[1:])) if len(port) > 1 else None,
-        "/" if path == "" else path, query, fragment))
+    return Some(Url(string.ofValid(strings.toLower(scheme)), string.ofValid(user), string.ofValid(strings.toLower(place[:end])),
+        Some(strconv.number(port[1:])) if len(port) > 1 else None,
+        string.ofValid("/" if path == "" else path), string.ofValid(query), string.ofValid(fragment)))
 
 # Only addresses with a host, as those of the web have.
 fn parse(s: bytes) -> Option[Url]:
@@ -81,10 +83,10 @@ fn parse(s: bytes) -> Option[Url]:
     server = before(place, '/')
     return withServer(scheme, server, place[len(server):], query, fragment)
 
-fn format(u: Url) -> bytes:
+fn format(u: Url) -> string:
     require u.port is None or 0 <= u.port.value < 65536
     return u.scheme + "://" + (u.user + "@" if u.user != "" else "") + u.host
-        + (":" + strconv.intText(u.port.value) if u.port is Some else "") + u.path
+        + (f":{u.port.value}" if u.port is Some else "") + u.path
         + ("?" + u.query if u.query != "" else "") + ("#" + u.fragment if u.fragment != "" else "")
 
 # Any bytes as a part of an address: all but plain characters become "%" and two
@@ -100,11 +102,12 @@ pub fn encodeFirst(s: bytes, n: int) -> bytes:
     c = s[n - 1]
     return encodeFirst(s, n - 1) + ([c] if isPlain(c) else ['%', capital(c // 16), capital(c % 16)])
 
-fn encode(s: bytes) -> bytes:
-    return encodeFirst(s, len(s))
+fn encode(s: bytes) -> string:
+    return string.ofValid(encodeFirst(s, len(s)))
 
 # What s stands for from i on. A percent sign without two digits stands for
-# itself, and '+' for a blank if the text is a part of a query.
+# itself, and '+' for a blank if the text is a part of a query. These are any
+# bytes, as "%FF" shows, and string.of says whether they are text.
 pub fn decodeFrom(s: bytes, plus: bool, i: int) -> bytes:
     decreases len(s) - i
     if i >= len(s):
@@ -142,7 +145,7 @@ fn isClean(s: bytes) -> bool:
 
 # Whether u can be asked for: it has a host and a path.
 fn isSound(u: Url) -> bool:
-    return len(u.host) > 0 and isClean(u.host) and len(u.path) > 0 and isClean(u.path) and isClean(u.query)
+    return u.host != "" and isClean(u.host) and u.path != "" and isClean(u.path) and isClean(u.query)
         and (u.port is None or 0 <= u.port.value < 65536)
 
 pub law partsAreClean(s: bytes, u: Url):
@@ -174,6 +177,9 @@ fn folder(path: bytes) -> bytes:
         return path
     return folder(path[:len(path) - 1])
 
+fn rooted(path: bytes) -> bytes:
+    return path if path[:1] == "/" else "/" + path
+
 # What an address means in a page or an answer that came from base. It may
 # leave out the parts that are those of base, as "../b?x=1" does.
 fn resolve(base: Url, s: bytes) -> Option[Url]:
@@ -182,14 +188,14 @@ fn resolve(base: Url, s: bytes) -> Option[Url]:
     if ':' in s and isScheme(before(s, ':')):
         return parse(s)
     if s[:2] == "//":
-        return parse(base.scheme + ":" + s)
+        return parse(base.scheme.bytes + ":" + s)
     main = before(s, '#')
     place = before(main, '?')
     if place == "":
-        query = after(main, '?') if '?' in main else base.query
-        return Some(Url(base.scheme, base.user, base.host, base.port, base.path, query, after(s, '#')))
-    path = place if place[0] == '/' else folder("/" + base.path[1:]) + place
-    return Some(Url(base.scheme, base.user, base.host, base.port, withoutDots(path), after(main, '?'), after(s, '#')))
+        query = after(main, '?') if '?' in main else base.query.bytes
+        return Some(base.with(query = string.ofValid(query), fragment = string.ofValid(after(s, '#'))))
+    path = place if place[0] == '/' else folder(rooted(base.path)) + place
+    return Some(base.with(path = string.ofValid(withoutDots(path)), query = string.ofValid(after(main, '?')), fragment = string.ofValid(after(s, '#'))))
 
 pub law resolvedIsSound(base: Url, s: bytes, u: Url):
     require isSound(base) and resolve(base, s) == Some(u)
@@ -200,8 +206,8 @@ pub law resolvedIsSound(base: Url, s: bytes, u: Url):
 # that.
 fn below(u: Url, way: bytes) -> Url:
     require isSound(u) and isClean(way) and not ('?' in way) and not ('#' in way)
-    whole = path.clean("/" + u.path + "/" + way)
-    return u.with(path = whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole)
+    whole = path.clean("/" + u.path.bytes + "/" + way)
+    return u.with(path = string.ofValid(whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole))
 
 pub law belowIsSound(u: Url, way: bytes):
     require isSound(u) and isClean(way) and not ('?' in way) and not ('#' in way)

@@ -47,3 +47,44 @@ impl run(n: int) -> bytes:
 	runsAlike(t, spec, code, "漢漢é é.. abc\néü%漢%x%s%\né  b\n漢字 d\né\\.漢 é&lt;漢 éé漢<\né1970漢Jan 😀1 May Sunday\n"+
 		"  -name VALUE  wér (\"\\xff\")\n  -\"\\xff\"      \nthere is no option -\"\\xff\"\n")
 }
+
+// So is what the modules of std::net write, also of parts that were never parsed.
+//
+// [spec: strings/in-the-library]
+func TestAddressesAreText(t *testing.T) {
+	t.Parallel()
+	const spec = `fn run(n: int) -> bytes:
+    require n == 7
+    ensure true
+`
+	const code = `use std::net::dns
+use std::net::mail
+use std::net::netip
+use std::net::url
+
+impl run(n: int) -> bytes:
+    mut out: string = ""
+    raw: bytes = "a b\xffé"
+    coded = url.encode(raw)
+    out.append(f"{coded} {url.decode(coded, false) == raw} {string.of(url.decode("%FF", false)) is None}\n")
+    base = url.Url("http", "", "h", Some(80), "é/ü", "", "")
+    for ref in ["x", "../x?q#f", "?q", "/a/./b/..", ""]:
+        match url.resolve(base, ref):
+            case Some(u) if u.port is None or 0 <= u.port.value < 65536:
+                out.append(f"{url.format(u)} ")
+            case _:
+                out.append("none ")
+    out.append("\n")
+    for a in [mail.Address("Zoë", "z@x.y"), mail.Address("a \"b\"\\", "é \"ü@ö@x.y"), mail.Address("", "")]:
+        out.append(f"{mail.format(a)}\n")
+    four: bytes = [192, 0, 2, 1]
+    six: bytes = [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 171]
+    mixed: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1]
+    out.append(f"{netip.format(four)} {netip.format(six)} {netip.format(mixed)} {dns.nameOf(four)}\n")
+    return out
+`
+	runsAlike(t, spec, code, "a%20b%FF%C3%A9 true true\n"+
+		"http://h:80/é/x http://h:80/x?q#f http://h:80é/ü?q http://h:80/a/ http://h:80é/ü \n"+
+		"=?utf-8?q?Zo=C3=AB?= <z@x.y>\n\"a \\\"b\\\"\\\\\" <\"é \\\"ü@ö\"@x.y>\n<>\n"+
+		"192.0.2.1 2001:db8::ab ::ffff:192.0.2.1 1.2.0.192.in-addr.arpa\n")
+}

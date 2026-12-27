@@ -80,7 +80,10 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
             case None:
                 out.append("-")
     elif kind == 'f':
-        out.append(mail.format(mail.Address(a.clone(), b.clone())))
+        name = string.of(a.clone())
+        at = string.of(b.clone())
+        if name is Some and at is Some:
+            out.append(mail.format(mail.Address(name.value.clone(), at.value.clone())))
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
@@ -184,6 +187,7 @@ func TestLettersAreThoseOfGo(t *testing.T) {
 	for _, a := range []string{
 		"ann@example.com", "<ann@example.com>", "Ann Lee <ann@example.com>", `"Lee, Ann" <ann@example.com>`, " Ann  Lee  <ann@example.com> ",
 		`"a \"b\" c" <a.b+c@x.y>`, "=?utf-8?q?J=C3=B6rg?= <j@x.de>", "=?iso-8859-1?B?SvZyZw==?= Doe <j@x.de>", "Jörg <j@x.de>", `"quoted local"@x.y`,
+		"J\xf6rg <j@x.de>", "\"J\xf6rg\" <j@x.de>", "j\xf6@x.de", "j@\xf6.de", "\"J\\ö\\\"rg\" <jö@x.de>",
 		"ann@[127.0.0.1]", "ann", "@x.y", "ann@", "Ann <ann@x.y", "Ann ann@x.y", "<>", "", "a..b@x.y", ".a@x.y", "a@x..y", "Ann (who?) <ann@x.y>",
 	} {
 		answer := "-"
