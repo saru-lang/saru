@@ -39,13 +39,13 @@ impl run(n: int) -> bytes:
     m = time.epoch.toMoment(time.zero)
     out.append(f"{m.format("é%Y漢%b 😀%-d")} {time.monthName(5)} {time.weekdayName(0)}\n")
     bad: bytes = "\xff"
-    flags = [cli.Flag("name", bad, false, "wér"), cli.Flag(bad, "", true, "")]
-    out.append(cli.usage(flags))
-    out.append(f"{cli.NoSuchOption(bad).text()}\n")
+    options = [cli.CommandOption(["name"], bad.clone(), false, "wér"), cli.CommandOption(["é"], "", true, "")]
+    out.append(cli.usage("ü", options, "漢"))
+    out.append(f"{cli.UnknownOption(bad).text()}\n")
     return out
 `
 	runsAlike(t, spec, code, "漢漢é é.. abc\néü%漢%x%s%\né  b\n漢字 d\né\\.漢 é&lt;漢 éé漢<\né1970漢Jan 😀1 May Sunday\n"+
-		"  -name VALUE  wér (\"\\xff\")\n  -\"\\xff\"      \nthere is no option -\"\\xff\"\n")
+		"Usage: ü [OPTIONS] 漢\n\nOptions:\n  --name VALUE  wér (default: \"\\xff\")\n  --é           \n  -h, --help    Show this help\nthere is no option \"\\xff\"\n")
 }
 
 // So is what the modules of std::net write, also of parts that were never parsed.

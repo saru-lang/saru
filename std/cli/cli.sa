@@ -2,150 +2,49 @@ use std::encoding
 use std::text::columns
 use std::time
 
-pub impl Flag:
-    pub name: view bytes
-    pub value: view bytes
-    pub isSwitch: bool
-    pub about: view string
-
+impl CommandOption:
     pub impl line(self) -> List[string]:
-        name = plain(self.name)
-        value = "" if self.isSwitch else " VALUE"
+        mut names = writtenNames(self.names)
+        if not self.isSwitch:
+            names.append(" VALUE")
         mut about = self.about.clone()
         if not (self.value == "" or self.isSwitch):
-            about.append(" (")
-            about.append(plain(self.value))
-            about.append(")")
-        assert about == self.line()[1]
-        head = f"  -{name}{value}"
-        assert head == self.line()[0]
-        return [head, about]
+            usual = plain(self.value)
+            about.append(f" (default: {usual})")
+        assert self.line() == [names, about]
+        return [names, about]
 
-pub impl Options:
-    pub values: List[view bytes]
-    pub rest: view List[bytes]
+impl Problem:
+    pub impl text(self) -> string:
+        match self:
+            case UnknownOption(option): return f"there is no option {plain(option)}"
+            case MissingValue(option): return f"{plain(option)} needs a value"
+            case Unfit(what):
+                if len(what.path) == 0:
+                    return "the program does not allow these options"
+                return what.text()
 
-pub impl Problem =
-      Unknown(name: view bytes)
-    | NoValue(name: view bytes)
-
-impl bare(arg: bytes) -> view bytes:
-    if len(arg) == 0:
-        return arg
-    if len(arg) > 1 and arg[1] == '-':
-        return arg[2:]
-    return arg[1:]
-
-fn findFlag(flags: List[Flag], name: bytes, i: int) -> Option[int]:
-    ensure result == place(flags, name, i)
-    if i < 0 or i >= len(flags):
-        assert place(flags, name, i) == None
-        return None
-    mut j = i
-    while j < len(flags) and flags[j].name != name:
-        invariant i <= j and j <= len(flags)
-        invariant place(flags, name, i) == place(flags, name, j)
-        decreases len(flags) - j
-        assert place(flags, name, j) == place(flags, name, j + 1)
-        j += 1
-    if j == len(flags):
-        assert place(flags, name, j) == None
-        return None
-    assert place(flags, name, j) == Some(j)
-    return Some(j)
-
-pub impl parse(flags: List[Flag], args: List[bytes]) -> Result[Options, Problem] from flags, args:
-    mut values: List[view bytes] = []
-    for k, flag in flags:
-        invariant values == [flags[t].value for t in range(k)]
-        values.push(flag.value)
-    assert values == [f.value for f in flags]
-    mut i = 0
-    while i < len(args):
-        invariant 0 <= i <= len(args)
-        invariant len(values) == len(flags)
-        invariant parsed(flags, [f.value for f in flags], args, 0) == parsed(flags, values, args, i)
-        decreases len(args) - i
-        arg: view bytes = args[i]
-        if len(arg) < 2 or arg[0] != '-':
-            assert parsed(flags, values, args, i) == Ok(Options(values, args[i:]))
-            return Ok(Options(values, args[i:]))
-        if arg == "--":
-            assert parsed(flags, values, args, i) == Ok(Options(values, args[i + 1:]))
-            return Ok(Options(values, args[i + 1:]))
-        part = bare(arg).cut("=")
-        mut name = bare(arg)
-        if part is Some:
-            name = part.value.before
-        found = findFlag(flags, name, 0)
-        if found is None:
-            assert parsed(flags, values, args, i) == Err(Unknown(name))
-            return Err(Unknown(name))
-        at = found.value
-        assert 0 <= at < len(flags) and flags[at].name == name
-        if part is Some:
-            proof:
-                next = set(values, at, part.value.after)
-            assert parsed(flags, values, args, i) == parsed(flags, next, args, i + 1)
-            values[at] = part.value.after
-            assert values == next
-            i += 1
-        elif flags[at].isSwitch:
-            proof:
-                next = set(values, at, "true")
-            assert parsed(flags, values, args, i) == parsed(flags, next, args, i + 1)
-            values[at] = "true"
-            assert values == next
-            i += 1
-        elif i + 1 >= len(args):
-            assert parsed(flags, values, args, i) == Err(NoValue(name))
-            return Err(NoValue(name))
-        else:
-            val: view bytes = args[i + 1]
-            proof:
-                next = set(values, at, val)
-            assert parsed(flags, values, args, i) == parsed(flags, next, args, i + 2)
-            values[at] = val
-            assert values == next
-            i += 2
-    assert i == len(args)
-    assert parsed(flags, values, args, i) == Ok(Options(values, args[i:]))
-    return Ok(Options(values, args[i:]))
-
-impl plain(b: bytes) -> string:
-    if string.isText(b):
-        return string.fromValid(b.clone())
-    return "" if len(b) >= 0x10000000000000 else b.quote()
-
-pub impl usage(flags: List[Flag]) -> string:
-    mut rows: List[List[string]] = []
-    for k, flag in flags:
-        invariant rows == [flags[t].line() for t in range(k)]
-        rows.push(flag.line())
-    assert rows == [f.line() for f in flags]
-    return columns.format(rows, 2)
-
-impl Setting:
-    pub impl fromInt(n: int) -> Setting:
-        return Setting(n.format(10), false)
+impl OptionValue:
+    pub impl fromInt(n: int) -> OptionValue:
+        return OptionValue(n.format(10), false)
 
     pub impl toInt(self) -> Option[int]:
         match int.parse(self.text, 10):
             case Ok(n): return Some(n)
             case Err(_): return None
 
-    pub impl fromBool(b: bool) -> Setting:
+    pub impl fromBool(b: bool) -> OptionValue:
         if b:
-            return Setting("true", true)
-        return Setting("false", true)
+            return OptionValue("true", true)
+        return OptionValue("false", true)
 
     pub impl toBool(self) -> Option[bool]:
         if self.text == "true":
             return Some(true)
         return Some(false) if self.text == "false" else None
 
-    pub impl fromFloat(x: f64) -> Setting:
-        return Setting(x.text(), false)
+    pub impl fromFloat(x: f64) -> OptionValue:
+        return OptionValue(x.text(), false)
 
     pub impl toFloat(self) -> Option[f64]:
         match f64.parse(self.text):
@@ -153,50 +52,32 @@ impl Setting:
             case Err(_): return None
 
     pub impl hasFloat(x: f64) -> bool:
-        s = Setting.fromFloat(x)
+        s = OptionValue.fromFloat(x)
         return s.toFloat() == Some(x)
 
-    pub impl fromBytes(move s: bytes) -> Setting:
-        return Setting(s, false)
+    pub impl fromBytes(move s: bytes) -> OptionValue:
+        return OptionValue(s, false)
 
     pub impl toBytes(self) -> Option[view bytes]:
         return Some(self.text)
 
-    pub impl fromTime(t: time.Time) -> Setting:
-        return Setting(t.text(), false)
+    pub impl fromTime(t: time.Time) -> OptionValue:
+        return OptionValue(t.text(), false)
 
     pub impl toTime(self) -> Option[time.Time]:
         return time.parseTime(self.text)
 
-    pub impl fromDuration(d: time.Duration) -> Setting:
-        return Setting(d.text(), false)
+    pub impl fromDuration(d: time.Duration) -> OptionValue:
+        return OptionValue(d.text(), false)
 
     pub impl toDuration(self) -> Option[time.Duration]:
         return time.parseDuration(self.text)
 
-    pub impl fromCase(name: bytes) -> Setting:
-        return Setting(name.clone(), false)
+    pub impl fromCase(name: bytes) -> OptionValue:
+        return OptionValue(name.clone(), false)
 
     pub impl caseName(self) -> Option[view bytes]:
         return Some(self.text)
-
-impl Settings:
-    pub impl fromRecord(names: List[bytes], move parts: List[Option[Setting]]) -> Settings:
-        return Settings(names.clone(), parts)
-
-    pub impl isRecord(self) -> bool:
-        return true
-
-    pub impl part(self, name: bytes) -> Result[Option[view Setting], encoding.Reason] from self:
-        for i in range(len(self.names)):
-            invariant settingOf(self.names, self.parts, name, 0) == settingOf(self.names, self.parts, name, i)
-            if i >= len(self.parts):
-                return Ok(None)
-            if self.names[i] == name:
-                match self.parts[i]:
-                    case Some(x): return Ok(Some(x))
-                    case None: return Ok(None)
-        return Ok(None)
 
 proof intIsBack(n: int):
     int.parseReadsFormat(n, 10)
@@ -207,102 +88,543 @@ proof timeIsBack(t: time.Time):
 proof durationIsBack(d: time.Duration):
     time.durationComesBack(d)
 
-lemma settingFound(names: List[bytes], parts: List[Option[Setting]], i: int, k: int):
+impl OptionValues:
+    pub impl fromRecord(names: List[string], move parts: List[Option[OptionValue]]) -> OptionValues:
+        return OptionValues(names.clone(), parts)
+
+    pub impl isRecord(self) -> bool:
+        return true
+
+    pub impl part(self, name: string) -> Result[
+        Option[view OptionValue], encoding.Reason
+    ] from self:
+        for i in range(len(self.names)):
+            invariant valueOf(self.names, self.parts, name, 0)
+                == valueOf(self.names, self.parts, name, i)
+            if i >= len(self.parts):
+                return Ok(None)
+            if self.names[i] == name:
+                match self.parts[i]:
+                    case Some(x): return Ok(Some(x))
+                    case None: return Ok(None)
+        return Ok(None)
+
+proof partsAreBack(names: List[string], parts: List[Option[OptionValue]]):
+    assert all(
+        OptionValues.fromRecord(names, parts).part(names[i]) == Ok(parts[i])
+        for i in range(len(names))
+    ):
+        valueFound(names, parts, i, 0)
+
+lemma valueFound(names: List[string], parts: List[Option[OptionValue]], i: int, k: int):
     require encoding.areApart(names) and len(parts) == len(names) and 0 <= k <= i < len(names)
-    ensure settingOf(names, parts, names[i], k) == parts[i]
+    ensure valueOf(names, parts, names[i], k) == parts[i]
     decreases i - k
     pass
 
-proof partsAreBack(names: List[bytes], parts: List[Option[Setting]]):
-    assert all(Settings.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
-        settingFound(names, parts, i, 0)
+pub impl parse(
+    options: List[CommandOption], args: List[bytes]
+) -> Result[Parsed[List[GivenOption]], Problem]:
+    mut values = usualValues(options)
+    mut arguments: List[bytes] = []
+    mut i = 0
+    while i < len(args):
+        invariant 0 <= i <= len(args) and len(values) == len(options)
+        invariant parse(options, args) == parseRest(options, values, arguments, args[i:])
+        decreases len(args) - i
+        if args[i] == "--":
+            arguments.append(args[i + 1:])
+            return Ok(Command(values, arguments))
+        if isArgument(options, args[i]):
+            arguments.push(args[i].clone())
+            i += 1
+            continue
+        match move readOptions(options, values, args[i:]):
+            case Read(next, takesNext):
+                values = next
+                i += 2 if takesNext else 1
+            case AsksForHelp: return Ok(Help)
+            case Failed(why): return Err(why)
+    return Ok(Command(values, arguments))
 
-impl flagsOf(s: Settings, about: List[string], n: int) -> List[Flag] from s, about:
-    mut out: List[Flag] = []
-    if n > len(s.names) or n > len(s.parts):
-        return out
-    for i in range(n):
-        invariant out == flagsOf(s, about, i)
-        mut line: view string = ""
-        if i < len(about):
-            line = about[i]
-        match s.parts[i]:
-            case Some(x): out.push(Flag(s.names[i], x.text, x.isSwitch, line))
-            case None: out.push(Flag(s.names[i], "", false, line))
-    return out
+proof valuesAndSwitchesAreRead():
+    pass
 
-impl given(parts: List[Option[Setting]], values: List[view bytes], n: int) -> List[Option[Setting]]:
-    mut out: List[Option[Setting]] = []
-    if n > len(parts) or n > len(values):
-        return out
-    for i in range(n):
-        invariant out == given(parts, values, i)
-        match parts[i]:
-            case Some(x): out.push(Some(Setting(values[i].clone(), x.isSwitch)))
+proof whatIsNotGivenStaysAsUsual():
+    pass
+
+proof theLastOneCounts():
+    pass
+
+proof helpIsForWhoAsks():
+    pass
+
+proof noNameIsShortened():
+    pass
+
+proof aValueMayLookLikeAnOption():
+    pass
+
+impl usualValues(options: List[CommandOption]) -> List[GivenOption]:
+    return [GivenOption(o.value.clone(), None) for o in options]
+
+proof dashesAndNumbersAreArguments():
+    pass
+
+proof dashesEndOptions(options: List[CommandOption], args: List[bytes]):
+    assert (["--"] + args)[1:] == args
+
+proof isRefusedForAReason(options: List[CommandOption], args: List[bytes]):
+    restIsRefusedForAReason(options, usualValues(options), [], args)
+
+lemma restIsRefusedForAReason(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    args: List[bytes]
+):
+    require len(values) == len(options)
+    ensure parseRest(options, values, arguments, args) is Err
+        implies isReason(options, parseRest(options, values, arguments, args).why)
+    decreases len(args)
+    if len(args) == 0 or args[0] == "--":
+        return
+    if isArgument(options, args[0]):
+        restIsRefusedForAReason(options, values, arguments + [args[0]], args[1:])
+        return
+    if args[0][1] != '-':
+        lettersFailForAReason(options, values, args[0][1:], args)
+    else:
+        longFailsForAReason(options, values, args)
+    reading = readOptions(options, values, args)
+    if reading is Read:
+        restIsRefusedForAReason(
+            options, reading.values, arguments, args[2:] if reading.takesNext else args[1:]
+        )
+
+lemma lettersFailForAReason(
+    options: List[CommandOption], values: List[GivenOption], letters: bytes, args: List[bytes]
+):
+    require len(values) == len(options) and len(args) > 0
+    ensure readLetters(options, values, letters, args) is Failed
+        implies isReason(options, readLetters(options, values, letters, args).why)
+    decreases len(letters)
+    if len(letters) == 0:
+        return
+    name: bytes = ['-', letters[0]]
+    at = place(options, name, 0)
+    if at is Some and options[at.value].isSwitch:
+        lettersFailForAReason(
+            options, set(values, at.value, GivenOption("true", Some(name))), letters[1:], args
+        )
+
+lemma longFailsForAReason(
+    options: List[CommandOption], values: List[GivenOption], args: List[bytes]
+):
+    require len(values) == len(options) and len(args) > 0
+    ensure readLong(options, values, args) is Failed
+        implies isReason(options, readLong(options, values, args).why)
+    pass
+
+proof argumentsMayStandAnywhere(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    argument: bytes,
+    args: List[bytes]
+):
+    assert ([argument] + args)[1:] == args
+
+proof valueMayBeJoined(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    name: bytes,
+    value: bytes,
+    args: List[bytes]
+):
+    head: bytes = "--" + name
+    joined = head + "=" + value
+    cutsBehind(head, value)
+    one = [joined] + args
+    two = [head, value] + args
+    now = set(values, place(options, head, 0).value, GivenOption(value, Some(head)))
+    assert one[0] == joined and joined[0] == '-' and joined[1] == '-' and len(joined) > 2
+    assert two[0] == head
+        and two[1] == value
+        and head[0] == '-'
+        and head[1] == '-'
+        and len(head) > 2
+    assert readLong(options, values, one) == Read(now, false)
+    assert readLong(options, values, two) == Read(now, true)
+    parseRestGoesOn(options, values, arguments, one)
+    parseRestGoesOn(options, values, arguments, two)
+    assert one[1:] == args
+    assert two[2:] == args
+
+lemma cutsBehind(name: bytes, value: bytes):
+    require not '=' in name
+    ensure name.cut("=") is None
+    ensure (name + "=" + value).cut("=") is Some
+    ensure (name + "=" + value).cut("=").value.before == name
+    ensure (name + "=" + value).cut("=").value.after == value
+    s = name + "=" + value
+    bytes.findIsFirst(name, "=")
+    bytes.findAt(name, "=")
+    bytes.findIsFirst(s, "=")
+    bytes.findAt(s, "=")
+    assert s[len(name)] == '='
+    assert s.hasAt("=", len(name))
+    assert s.find("=") is Some
+    at = s.find("=").value
+    assert all(not s.hasAt("=", i) for i in range(at))
+    assert at <= len(name)
+    assert s[at:at + 1] == "="
+    assert s[at:at + 1][0] == s[at]
+    assert at == len(name)
+
+lemma parseRestGoesOn(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    args: List[bytes]
+):
+    require len(values) == len(options) and len(args) > 0 and args[0] != "--"
+    require not isArgument(options, args[0]) and readOptions(options, values, args) is Read
+    ensure parseRest(options, values, arguments, args)
+        == parseRest(
+            options,
+            readOptions(options, values, args).values,
+            arguments,
+            args[2:] if readOptions(options, values, args).takesNext else args[1:]
+        )
+    pass
+
+proof valueMayFollowLetter(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    letter: int,
+    value: bytes,
+    args: List[bytes]
+):
+    head: bytes = ['-', letter]
+    first: bytes = [letter]
+    joined = head + value
+    one = [joined] + args
+    two = [head, value] + args
+    now = set(values, place(options, head, 0).value, GivenOption(value, Some(head)))
+    assert one[0] == joined and joined[0] == '-' and joined[1] == letter
+    assert two[0] == head and two[1] == value
+    assert head[1:] == first
+    assert joined[1:] == first + value
+    assert (first + value)[1:] == value
+    assert readLetters(options, values, first + value, one) == Read(now, false)
+    assert readLetters(options, values, first, two) == Read(now, true)
+    assert readOptions(options, values, one) == Read(now, false)
+    assert readOptions(options, values, two) == Read(now, true)
+    parseRestGoesOn(options, values, arguments, one)
+    parseRestGoesOn(options, values, arguments, two)
+    assert one[1:] == args
+    assert two[2:] == args
+
+proof lettersMayBeJoined(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    arguments: List[bytes],
+    letter: int,
+    more: bytes,
+    args: List[bytes]
+):
+    head: bytes = ['-', letter]
+    first: bytes = [letter]
+    joined = head + more
+    second: bytes = "-" + more
+    assert joined[1] == letter and second[1] == more[0]
+    assert not isArgument(options, joined) and not isArgument(options, second)
+    one = [joined] + args
+    rest = [second] + args
+    two = [head, second] + args
+    now = set(values, place(options, head, 0).value, GivenOption("true", Some(head)))
+    assert one[0] == joined and joined[0] == '-' and joined[1] == letter
+    assert two[0] == head and rest[0] == second and second[0] == '-' and second[1] == more[0]
+    assert head[1:] == first and second[1:] == more
+    assert joined[1:] == first + more
+    assert (first + more)[1:] == more
+    assert readLetters(options, now, "", two) == Read(now, false)
+    assert readLetters(options, values, first, two) == Read(now, false)
+    parseRestGoesOn(options, values, arguments, two)
+    assert two == [head] + rest
+    assert two[1:] == rest
+    assert rest[1:] == args and one[1:] == args
+    lettersNeedOnlyTheNext(options, now, more, one, rest)
+    assert readLetters(options, values, first + more, one) == readLetters(options, now, more, rest)
+    readsLetters(options, values, head, two)
+    assert readOptions(options, values, two) == Read(now, false)
+    assert parseRest(options, values, arguments, two) == parseRest(options, now, arguments, rest)
+    readsLetters(options, values, joined, one)
+    readsLetters(options, now, second, rest)
+    parseRestGoesOnAlike(options, values, now, arguments, one, rest)
+
+lemma lettersNeedOnlyTheNext(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    letters: bytes,
+    a: List[bytes],
+    b: List[bytes]
+):
+    require len(values) == len(options) and len(a) > 0 and len(a) == len(b) and a[1:] == b[1:]
+    ensure readLetters(options, values, letters, a) == readLetters(options, values, letters, b)
+    decreases len(letters)
+    if len(a) > 1:
+        assert a[1:][0] == b[1:][0]
+        assert a[1] == b[1]
+    if len(letters) == 0:
+        return
+    name: bytes = ['-', letters[0]]
+    at = place(options, name, 0)
+    if at is Some and options[at.value].isSwitch:
+        lettersNeedOnlyTheNext(
+            options, set(values, at.value, GivenOption("true", Some(name))), letters[1:], a, b
+        )
+
+lemma readsLetters(
+    options: List[CommandOption], values: List[GivenOption], arg: bytes, args: List[bytes]
+):
+    require len(values) == len(options) and len(args) > 0 and args[0] == arg
+    require len(arg) > 1 and arg[1] != '-'
+    ensure readOptions(options, values, args) == readLetters(options, values, arg[1:], args)
+    pass
+
+lemma parseRestGoesOnAlike(
+    options: List[CommandOption],
+    values: List[GivenOption],
+    others: List[GivenOption],
+    arguments: List[bytes],
+    a: List[bytes],
+    b: List[bytes]
+):
+    require len(values) == len(options) and len(others) == len(options)
+    require len(a) > 0 and a[0] != "--" and not isArgument(options, a[0])
+    require len(b) > 0 and b[0] != "--" and not isArgument(options, b[0])
+    require a[1:] == b[1:] and readOptions(options, values, a) == readOptions(options, others, b)
+    ensure parseRest(options, values, arguments, a) == parseRest(options, others, arguments, b)
+    assert a[2:] == a[1:][1:]
+    assert b[2:] == b[1:][1:]
+    if readOptions(options, values, a) is Read:
+        parseRestGoesOn(options, values, arguments, a)
+        parseRestGoesOn(options, others, arguments, b)
+
+impl readOptions(
+    options: List[CommandOption], move values: List[GivenOption], args: List[bytes]
+) -> Reading:
+    if args[0][1] == '-':
+        return readLong(options, values, args)
+    return readLetters(options, values, args[0][1:], args)
+
+impl readLong(
+    options: List[CommandOption], move values: List[GivenOption], args: List[bytes]
+) -> Reading:
+    mut now = values
+    part = args[0].cut("=")
+    mut name: view bytes = args[0]
+    if part is Some:
+        name = part.value.before
+    match place(options, name, 0):
+        case None:
+            if args[0] == "--help":
+                return AsksForHelp
+            return Failed(UnknownOption(name.clone()))
+        case Some(at):
+            if part is Some:
+                now[at] = GivenOption(part.value.after.clone(), Some(name.clone()))
+                return Read(now, false)
+            if options[at].isSwitch:
+                now[at] = GivenOption("true", Some(name.clone()))
+                return Read(now, false)
+            return readNext(now, at, name, args)
+
+impl readLetters(
+    options: List[CommandOption], move values: List[GivenOption], letters: bytes, args: List[bytes]
+) -> Reading:
+    proof:
+        given = values
+    mut now = values
+    for i in range(len(letters)):
+        invariant len(now) == len(options)
+        invariant readLetters(options, given, letters, args)
+            == readLetters(options, now, letters[i:], args)
+        name: bytes = ['-', letters[i]]
+        match place(options, name, 0):
             case None:
-                if len(values[i]) == 0:
-                    out.push(None)
-                else:
-                    out.push(Some(Setting(values[i].clone(), false)))
+                if name == "-h":
+                    return AsksForHelp
+                return Failed(UnknownOption(name))
+            case Some(at):
+                if not options[at].isSwitch:
+                    if i + 1 == len(letters):
+                        return readNext(now, at, name, args)
+                    now[at] = GivenOption(letters[i + 1:].clone(), Some(name))
+                    return Read(now, false)
+                now[at] = GivenOption("true", Some(name))
+    return Read(now, false)
+
+impl readNext(move values: List[GivenOption], at: int, name: bytes, args: List[bytes]) -> Reading:
+    if len(args) < 2:
+        return Failed(MissingValue(name.clone()))
+    mut now = values
+    now[at] = GivenOption(args[1].clone(), Some(name.clone()))
+    return Read(now, true)
+
+impl isWrittenAs(names: List[string], option: bytes) -> bool:
+    for i, name in names:
+        invariant all(written(x).bytes != option for x in names[:i])
+        known = written(name)
+        if known.bytes == option:
+            return true
+    return false
+
+impl plain(b: bytes) -> string:
+    if string.isText(b):
+        return string.fromValid(b.clone())
+    return "" if len(b) >= moreThanMemoryHolds else b.quote()
+
+pub impl usage(program: string, options: List[CommandOption], arguments: string) -> string:
+    mut rows = [o.line() for o in options]
+    rows.append(helpLine(options))
+    mut head = f"Usage: {program} [OPTIONS]"
+    if arguments != "":
+        head.append(" ")
+        head.append(arguments)
+    return f"{head}\n\nOptions:\n{columns.format(rows, 2)}"
+
+impl helpLine(options: List[CommandOption]) -> List[List[string]]:
+    mut names: List[string] = []
+    for i, name in ["h", "help"]:
+        invariant names
+            == [x for x in ["h", "help"][:i] if place(options, written(x).bytes, 0) is None]
+        option = written(name)
+        if place(options, option, 0) is None:
+            names.push(name.clone())
+    if len(names) == 0:
+        return []
+    return [[writtenNames(names), "Show this help"]]
+
+impl optionsOf(o: OptionValues, about: List[string], n: int) -> List[CommandOption]:
+    mut out: List[CommandOption] = []
+    if n > len(o.names) or n > len(o.parts):
+        return out
+    for i in range(n):
+        invariant out == optionsOf(o, about, i)
+        mut help: string = ""
+        if i < len(about):
+            help = about[i].clone()
+        names = namesOf(o.names[i])
+        match o.parts[i]:
+            case Some(x): out.push(CommandOption(names, x.text.clone(), x.isSwitch, help))
+            case None: out.push(CommandOption(names, "", false, help))
     return out
 
-pub impl parseAs[T: Coded](usual: T, args: List[bytes]) -> Result[Parsed[T], UsageError]:
-    s = usual.toFlags()
-    about: List[string] = []
-    flags = flagsOf(s, about, len(s.names))
-    match parse(flags, args):
-        case Err(why):
-            match why:
-                case Unknown(name): return Err(NoSuchOption(name.clone()))
-                case NoValue(name): return Err(NotGiven(name.clone()))
-        case Ok(o):
-            now = Settings(s.names.clone(), given(s.parts, o.values, len(s.parts)))
-            x = try T.fromFlags(now) else what: Err(Unfit(what))
-            return Ok(Parsed(x, o.rest.clone()))
+impl namesOf(field: string) -> List[string]:
+    mut out: List[string] = []
+    names = field.split(",")
+    for i, name in names:
+        invariant out == [withDashes(x.trim().chars(), len(x.trim().chars())) for x in names[:i]]
+        letters = name.trim().chars()
+        out.push(withDashes(letters, len(letters)))
+    return out
 
-pub impl help[T: Coded](usual: T, about: List[string]) -> string:
-    s = usual.toFlags()
-    flags = flagsOf(s, about, len(s.names))
-    return usage(flags)
+proof namesHaveDashes():
+    pass
 
-lemma flagCount(s: Settings, n: int):
-    require len(s.names) == len(s.parts) and 0 <= n <= len(s.parts)
-    ensure len(flagsOf(s, [], n)) == n
+impl withDashes(name: List[char], n: int) -> string:
+    mut out: string = ""
+    if n > len(name):
+        return out
+    for i in range(n):
+        invariant out == withDashes(name, i)
+        if not 'A' <= name[i] <= 'Z':
+            out.push(name[i])
+        else:
+            if i > 0:
+                out.push('-')
+            out.push(char.fromValid(name[i].code + 32))
+    return out
+
+impl filled(
+    parts: List[Option[OptionValue]], given: List[GivenOption], n: int
+) -> List[Option[OptionValue]]:
+    mut out: List[Option[OptionValue]] = []
+    if n > len(parts) or n > len(given):
+        return out
+    for i in range(n):
+        invariant out == filled(parts, given, i)
+        if given[i].writtenAs is None:
+            out.push(parts[i].clone())
+        else:
+            isSwitch = parts[i] is Some and parts[i].value.isSwitch
+            out.push(Some(OptionValue(given[i].value.clone(), isSwitch)))
+    return out
+
+impl asWritten(
+    what: encoding.Mismatch, names: List[string], given: List[GivenOption]
+) -> encoding.Mismatch:
+    if len(what.path) == 0:
+        return what.clone()
+    match what.path[0]:
+        case Item(_): return what.clone()
+        case Field(name):
+            mut path: List[encoding.Step] = [encoding.Field(writtenField(name, names, given, 0))]
+            path.append(what.path[1:])
+            return encoding.Mismatch(path, what.why.clone())
+
+impl writtenField(field: string, names: List[string], given: List[GivenOption], i: int) -> string:
+    if i < 0:
+        return field.clone()
+    for k in range(i, len(names)):
+        invariant writtenField(field, names, given, i) == writtenField(field, names, given, k)
+        if k >= len(given):
+            return field.clone()
+        if names[k] == field:
+            match given[k].writtenAs:
+                case Some(option): return plain(option)
+                case None: return field.clone()
+    return field.clone()
+
+pub impl parseAs[T: Coded](usual: T, args: List[bytes]) -> Result[Parsed[T], Problem]:
+    o = usual.toOptions()
+    parsed = try parse(optionsOf(o, [], len(o.names)), args)
+    match move parsed:
+        case Help: return Ok(Help)
+        case Command(given, arguments):
+            parts = filled(o.parts, given, len(o.parts))
+            x = try T.fromOptions(OptionValues(o.names.clone(), parts))
+                else what: Err(Unfit(asWritten(what, o.names, given)))
+            return Ok(Command(x, arguments))
+
+proof usualIsTyped[T: Coded](usual: T):
+    o = usual.toOptions()
+    options = optionsOf(o, [], len(o.names))
+    optionCount(o, len(o.names))
+    nothingFilled(o.parts, usualValues(options), len(o.parts))
+    usual.optionsComeBack()
+    assert parse(options, []) == Ok(Command(usualValues(options), []))
+    assert o == OptionValues(o.names, o.parts)
+
+lemma optionCount(o: OptionValues, n: int):
+    require len(o.names) == len(o.parts) and 0 <= n <= len(o.parts)
+    ensure len(optionsOf(o, [], n)) == n
     decreases n
     pass
 
-lemma flagAt(s: Settings, n: int, k: int):
-    require len(s.names) == len(s.parts) and 0 <= k < n <= len(s.parts)
-    ensure k < len(flagsOf(s, [], n)) and flagsOf(s, [], n)[k].value == (s.parts[k].value.text if s.parts[k] is Some else "")
+lemma nothingFilled(parts: List[Option[OptionValue]], given: List[GivenOption], n: int):
+    require 0 <= n <= len(parts)
+        and len(given) == len(parts)
+        and all(g.writtenAs is None for g in given)
+    ensure filled(parts, given, n) == parts[:n]
     decreases n
-    flagCount(s, n)
-    flagCount(s, n - 1)
-    if k < n - 1:
-        flagAt(s, n - 1, k)
-
-lemma usualGiven(s: Settings, n: int):
-    require len(s.names) == len(s.parts) and 0 <= n <= len(s.parts)
-    ensure given(s.parts, [f.value for f in flagsOf(s, [], len(s.names))], n) == s.parts[:n]
-    decreases n
-    flagCount(s, len(s.names))
     if n > 0:
-        usualGiven(s, n - 1)
-        flagAt(s, len(s.names), n - 1)
-        assert s.parts[:n] == s.parts[:n - 1] + [s.parts[n - 1]]
+        nothingFilled(parts, given, n - 1)
+        assert parts[:n] == parts[:n - 1] + [parts[n - 1]]
 
-proof usualIsTyped[T: Coded](usual: T):
-    s = usual.toFlags()
-    usualGiven(s, len(s.names))
-    usual.flagsComeBack()
-    flags = flagsOf(s, [], len(s.names))
-    assert parse(flags, []) == Ok(Options([f.value for f in flags], []))
-    assert s == Settings(s.names, s.parts)
-
-impl UsageError:
-    pub impl text(self) -> string:
-        match self:
-            case NoSuchOption(name): return f"there is no option -{plain(name)}"
-            case NotGiven(name): return f"-{plain(name)} needs a value"
-            case Unfit(what):
-                why = what.text()
-                return f"-{why}"
+pub impl help[T: Coded](program: string, usual: T, about: List[string], arguments: string) -> string

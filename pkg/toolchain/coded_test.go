@@ -162,7 +162,7 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
 		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
 		{"its field b is a B, which does not implement sql.Cell", "use std::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
-		{"its case Y has fields, and Setting can hold only cases without them", "use std::cli\n\ntype A = X | Y(n: int) implements cli.Word\n"},
+		{"its case Y has fields, and OptionValue can hold only cases without them", "use std::cli\n\ntype A = X | Y(n: int) implements cli.Word\n"},
 	})
 }
 
@@ -365,29 +365,34 @@ impl run(n: int) -> bytes:
     usual = Options(3, None, false, Low)
     lines: List[List[bytes]] = [
         [],
-        ["-count=5", "--for", "x", "-quiet", "rest", "-count=6"],
-        ["-count=x"],
-        ["-level=low"],
-        ["-foo"],
-        ["-count"],
+        ["--count=5", "--for", "x", "--quiet", "--", "rest", "--count=6"],
+        ["--count=x"],
+        ["--level=low"],
+        ["--foo"],
+        ["--count"],
     ]
     for line in lines:
         match cli.parseAs(usual, line):
-            case Ok(o): out.append(f"{format.show(o.value)} {len(o.rest)}\n")
+            case Ok(Help): out.append("help\n")
+            case Ok(Command(o, arguments)): out.append(f"{format.show(o)} {len(arguments)}\n")
             case Err(why): out.append(f"{why.text()}\n")
     about: List[string] = ["how often", "for whom", "say less", "how loud"]
-    out.append(cli.help(usual, about))
+    out.append(cli.help("tool", usual, about))
     return out
 `, `Options(count: 3, for: None, quiet: false, level: Low) 0
 Options(count: 5, for: "x", quiet: true, level: Low) 2
--count is not a whole number
--level has no case "low"
-there is no option -foo
--count needs a value
-  -count VALUE  how often (3)
-  -for VALUE    for whom
-  -quiet        say less
-  -level VALUE  how loud (Low)`)
+--count is not a whole number
+--level has no case "low"
+there is no option --foo
+--count needs a value
+Usage: tool [OPTIONS]
+
+Options:
+  --count VALUE  how often (default: 3)
+  --for VALUE    for whom
+  --quiet        say less
+  --level VALUE  how loud (default: Low)
+  -h, --help     Show this help`)
 }
 
 func TestRowsOfATypeRun(t *testing.T) {

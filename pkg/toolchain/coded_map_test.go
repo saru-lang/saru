@@ -122,7 +122,7 @@ fn g(xs: List[Map.Entry[string, int]]) -> string:
     return x
 `},
 		{"its field x has a Map, and Content cannot hold those", "use std::encoding::xml\n\ntype A(x: Map[string, int]) implements xml.Coded\n"},
-		{"its field x has a Map, and Setting cannot hold those", "use std::cli\n\ntype A(x: Map[string, int]) implements cli.Coded\n"},
+		{"its field x has a Map, and OptionValue cannot hold those", "use std::cli\n\ntype A(x: Map[string, int]) implements cli.Coded\n"},
 		{"its field x has a Map, and Value cannot hold those", "use std::sql\n\ntype A(x: Map[string, int]) implements sql.Coded\n"},
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
