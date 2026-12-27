@@ -74,6 +74,8 @@ type search struct {
 	around map[int]bool
 	// bare says that only what lists are put together from matters.
 	bare bool
+	// refutes and satisfies are for what refuted and satisfied are asked.
+	refutes, satisfies answers
 	// matched says that a search for joined lists has found some.
 	matched bool
 	// asked has the calls that the claim is about.
@@ -596,32 +598,70 @@ func (s *search) multiplied(b *kernel.Bound, gen int) []*kernel.Term {
 }
 
 func (s *search) collect(t *kernel.Term, gen int) *result {
+	_, r := s.collectNew(t, gen, &walk{})
+	return r
+}
+
+const (
+	// mostAgain is how much it counts at most to come by a term again. Few cost as much.
+	mostAgain = 1000
+	// shortWalk is how many parts are looked at before any are remembered. Most terms have
+	// fewer, and to remember these takes longer than to go through some of them again.
+	shortWalk = 200
+)
+
+// walk is a way through a term. been has what the parts that it has been through count.
+type walk struct {
+	looks int
+	been  map[*kernel.Term]int
+}
+
+// collectNew passes by what it has been through. Terms that are seen say so themselves, and
+// sums, conditions and what a quantifier speaks of do not. To come by one of these again counts
+// as if it were gone through again, so nothing but a deep term changes the course of a search.
+// It says how much that is.
+func (s *search) collectNew(t *kernel.Term, gen int, w *walk) (again int, end *result) {
 	s.looks++
+	w.looks++
 	atom := t.Sort != kernel.Bool || t.Op == kernel.OpApp || t.Op == kernel.OpAt || t.Op == kernel.OpField
 	if atom && s.termSeen[t.Key()] {
-		return nil // its parts have been seen too
+		return 1, nil // its parts have been seen too
+	}
+	if n := w.been[t]; n > 0 {
+		s.looks += n - 1
+		return n, nil
 	}
 	if atom && len(t.Free()) == 0 {
 		if done, r := s.compute(t, gen); done {
-			return r
+			return 1, r
 		}
 	}
 	if inFull(t) {
-		return s.see(t, gen) // all that anyone asks of it can be computed
+		return 1, s.see(t, gen) // all that anyone asks of it can be computed
 	}
 	parts := t.Args
 	if s.joins && t.Op == kernel.OpIte && t.Closed() {
 		parts = parts[:1]
 	}
+	again = 1
 	for _, a := range parts {
-		if r := s.collect(a, gen); r != nil {
-			return r
+		n, r := s.collectNew(a, gen, w)
+		if r != nil {
+			return 1, r
 		}
+		again += n
 	}
-	if !atom || !t.Closed() || t.Op == kernel.OpNum || t.Op == kernel.OpAdd || t.Op == kernel.OpMul {
-		return nil
+	if atom && t.Closed() && t.Op != kernel.OpNum && t.Op != kernel.OpAdd && t.Op != kernel.OpMul {
+		return 1, s.see(t, gen)
 	}
-	return s.see(t, gen)
+	again = min(again, mostAgain)
+	if len(parts) > 0 && w.looks > shortWalk {
+		if w.been == nil {
+			w.been = map[*kernel.Term]int{}
+		}
+		w.been[t] = again
+	}
+	return again, nil
 }
 
 // speaksOf has the calls that a truth is put together from unfolded, however deep they are.
@@ -744,7 +784,7 @@ func (s *search) refuted(f *kernel.Term) bool {
 	if s.out[key] {
 		return true
 	}
-	if !s.contradicts(f) {
+	if !s.refutes.ask(s, f, s.contradicts) {
 		return false
 	}
 	s.out[key] = true
@@ -818,6 +858,10 @@ func (s *search) contradicts(f *kernel.Term) bool {
 // satisfied says whether the current model of the arithmetic already makes f
 // true, so that nothing is learned by assuming it.
 func (s *search) satisfied(f *kernel.Term) bool {
+	return s.satisfies.ask(s, f, s.meets)
+}
+
+func (s *search) meets(f *kernel.Term) bool {
 	s.looks++
 	if _, ok := s.byKey[f.Key()]; ok || f.Op == kernel.OpTrue {
 		return true
@@ -843,6 +887,48 @@ func (s *search) satisfied(f *kernel.Term) bool {
 
 // spent says that the effort is used up, in the middle of a round.
 func (s *search) spent() bool { return s.looks/7 >= s.budget }
+
+// answers has what was said of the conditions within one that is asked for, as long as that takes.
+// They may share their parts, and then there are far fewer of them than places where they stand.
+type answers struct {
+	within, asked int
+	of            map[int]answer
+}
+
+type answer struct {
+	is          bool
+	looks, work int
+}
+
+// ask counts what is asked for again as if it were looked at again, so that nothing but a deep
+// condition changes the course of a search.
+func (a *answers) ask(s *search, f *kernel.Term, is func(*kernel.Term) bool) bool {
+	if of := f; of.Op != kernel.OpAnd && of.Op != kernel.OpOr {
+		if of.Op != kernel.OpNot || of.Args[0].Op != kernel.OpAnd && of.Args[0].Op != kernel.OpOr {
+			return is(f)
+		}
+	}
+	if a.within == 0 {
+		a.asked = 0
+		clear(a.of) // more may be known now
+	}
+	a.asked++
+	remembers := a.asked > shortWalk
+	if old, ok := a.of[f.Key()]; remembers && ok {
+		s.looks, s.arith.work = s.looks+old.looks, s.arith.work+old.work
+		return old.is
+	}
+	looks, work := s.looks, s.arith.work
+	a.within++
+	out := is(f)
+	if a.within--; remembers {
+		if a.of == nil {
+			a.of = map[int]answer{}
+		}
+		a.of[f.Key()] = answer{out, min(s.looks-looks, mostAgain), min(s.arith.work-work, mostAgain)}
+	}
+	return out
+}
 
 func (s *search) run() *result {
 	mark := len(s.steps)
