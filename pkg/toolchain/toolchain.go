@@ -47,7 +47,9 @@ type Result struct {
 	Costliest []verify.Cost `json:"costliest"`
 	// Over has the functions that needed what Options.Allowed gives them.
 	Over map[string]int `json:"-"`
-	Took Took           `json:"took"`
+	// Recalled has the functions of which some proof was kept, so Over may lack them.
+	Recalled map[string]bool `json:"-"`
+	Took     Took            `json:"took"`
 
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
@@ -309,7 +311,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Trying = time.Duration(trying.Load())
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
-	r.Steps, r.Costliest, r.Over = report.Steps, report.Costliest, report.Over
+	r.Steps, r.Costliest, r.Over, r.Recalled = report.Steps, report.Costliest, report.Over, report.Recalled
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {

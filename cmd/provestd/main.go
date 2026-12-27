@@ -56,7 +56,7 @@ func main() {
 					fmt.Printf("FAIL %s %.1fs\n", m, took)
 					failed = true
 				default:
-					for _, line := range over.compare(m, r.Over, *less) {
+					for _, line := range over.compare(m, r.Over, r.Recalled, *less) {
 						fmt.Printf("FAIL %s, so provestd -less has to change %s\n", line, overFile)
 						failed = true
 					}
