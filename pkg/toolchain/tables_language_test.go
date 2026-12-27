@@ -17,7 +17,7 @@ import (
 // 7, in the interpreter as well, and expects the same everywhere.
 func runsEverywhere(t *testing.T, spec, code, want string) {
 	t.Helper()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

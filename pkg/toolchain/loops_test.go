@@ -373,7 +373,7 @@ func TestWideLoops(t *testing.T) {
 		impl += "impl " + l.name + "(s: bytes) -> bytes:\n    mut out: bytes = []" + l.code + "\n    return out\n"
 		spec += "fn " + l.name + "(s: bytes) -> bytes:\n    return s\n"
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.sa": impl, "spec.sa": spec}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.sa": impl, "spec.sa": spec}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

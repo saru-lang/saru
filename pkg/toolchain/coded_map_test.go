@@ -188,7 +188,7 @@ func TestMapsInJSONRun(t *testing.T) {
 	})
 	t.Run("interpreted", func(t *testing.T) {
 		t.Parallel()
-		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": codedRun, "a.sa": mapsInJSON}}, std.Module)
+		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": codedRun, "a.sa": mapsInJSON}, Shown: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}

@@ -72,7 +72,7 @@ func TestHTTPSServer(t *testing.T) {
 		"a.sa":    strings.Replace(site, "use std::net\n", "use std::crypto::tls\nuse std::net\n", 1) + safeSite,
 		"spec.sa": siteSpec + "fn safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> int:\n    ensure true\n",
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

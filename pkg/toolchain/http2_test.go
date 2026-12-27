@@ -223,7 +223,7 @@ func answersHead(t *testing.T, address string, pool *x509.CertPool, method, path
 }
 
 func TestHTTP2ForGo(t *testing.T) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: bytes, key: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: bytes, key: bytes) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

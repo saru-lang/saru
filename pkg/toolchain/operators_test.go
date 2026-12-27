@@ -88,7 +88,7 @@ func sameInBoth(t *testing.T, code, spec, fn string, inputs ...[]int64) {
 	for _, d := range check(t, files).Diagnostics {
 		t.Error(d, d.Goal)
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

@@ -1596,18 +1596,19 @@ func TestMutants(t *testing.T) {
 			order = order[:min(sample, len(order))]
 			refused := 0
 			for _, i := range order {
-				if r, err := checkPackage(changed(mutants[i]), false, Options{First: true}); err != nil {
+				r, err := checkPackage(changed(mutants[i]), false, Options{First: true})
+				if err != nil {
 					t.Fatal(err)
-				} else if !r.OK {
+				}
+				if !r.OK {
 					refused++
 					continue
 				}
-				prog, _ := frontend.Load(changed(mutants[i]), std.Module)
-				for _, f := range prog.Fns {
+				for _, f := range r.program.Fns {
 					if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 						continue
 					}
-					if bad, _ := interp.Counterexample(prog, f); bad != "" {
+					if bad, _ := interp.Counterexample(r.program, f); bad != "" {
 						t.Errorf("proved a wrong program: %s (%s)", bad, where[i])
 					}
 				}
@@ -1828,7 +1829,7 @@ impl kept(n: int, step: int) -> List[int]:
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	for _, s := range sources {
-		prog, d := frontend.Load(&frontend.Package{Files: s}, std.Module)
+		prog, d := frontend.Load(&frontend.Package{Files: s, Shown: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}
@@ -1924,7 +1925,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
-			prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/"+dir)}, std.Module)
+			prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/"+dir), Shown: true}, std.Module)
 			if d != nil {
 				t.Fatal(d)
 			}

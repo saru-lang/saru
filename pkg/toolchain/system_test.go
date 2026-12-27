@@ -468,7 +468,7 @@ func TestSystem(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "calls")
 			files := map[string]string{"a.sa": source, "spec.sa": "fn calls(kind: int, port: int, closed: int) -> int:\n    ensure true\n"}
-			prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+			prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 			if d != nil {
 				t.Fatal(d)
 			}

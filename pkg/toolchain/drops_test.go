@@ -82,7 +82,7 @@ func TestDrops(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
 	files := map[string]string{"a.sa": closing, "spec.sa": "fn doors(n: int) -> int:\n    ensure true\n"}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

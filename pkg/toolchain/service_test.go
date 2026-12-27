@@ -188,7 +188,7 @@ func serveShop(t *testing.T) *server {
 func serveFiles(t *testing.T, files map[string]string) *server {
 	t.Helper()
 	target := tested(t)
-	prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

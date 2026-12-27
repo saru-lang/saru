@@ -28,7 +28,7 @@ func guarded(t *testing.T, code string, starves bool) string {
 func guardedProgram(t *testing.T, code string, starves bool) string {
 	t.Helper()
 	files := map[string]string{"a.sa": code, "spec.sa": "fn run(n: int) -> int:\n    ensure true\n"}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -453,7 +453,7 @@ func unlike(t *testing.T, exe, code string, xs []int64, tries bool, opts native.
 	if tries {
 		inner, files["a.sa"] = "inner", strings.Replace(code, "impl f(", "fn inner(", 1)+failing
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Shown: true}, std.Module)
 	if d != nil {
 		return d.Error(), false
 	}

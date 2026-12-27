@@ -319,9 +319,9 @@ const chatterSpec = "fn talks(kind: int, n: int) -> int:\n    ensure true\n"
 func program(t *testing.T, code, spec, fn string) string {
 	t.Helper()
 	target := tested(t)
-	exe := filepath.Join(t.TempDir(), fn)
+	exe, prog := filepath.Join(t.TempDir(), fn), loaded(t, code, spec)
 	for _, each := range targets(t) {
-		if made := compiled(t, code, spec, fn, each); each == target {
+		if made := compiled(t, prog, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {
 				t.Fatal(err)
 			}
@@ -508,8 +508,9 @@ func TestNoChannelNoCode(t *testing.T) {
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = spawn half(n)\n    return t.wait()\n"
 	const loud = quiet + "fn unused():\n    out, _ = channel[int](1)\n    _ = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
+	without, with := loaded(t, quiet, spec), loaded(t, loud, spec)
 	for _, each := range targets(t) {
-		if string(compiled(t, quiet, spec, "run", each)) != string(compiled(t, loud, spec, "run", each)) {
+		if string(compiled(t, without, "run", each)) != string(compiled(t, with, "run", each)) {
 			t.Errorf("a channel that nobody makes is in the program for %s", each)
 		}
 	}
@@ -518,7 +519,7 @@ func TestNoChannelNoCode(t *testing.T) {
 // Which worker finds a weak key first changes from run to run, and nothing else.
 func TestKeys(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/keys")}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/keys"), Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

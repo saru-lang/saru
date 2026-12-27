@@ -121,7 +121,7 @@ impl f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes
 // known without that.
 func TestAcquainted(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

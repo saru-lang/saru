@@ -42,6 +42,8 @@ type parser struct {
 	tries int
 	// col is where the lines of the block at hand start.
 	col int
+	// shown says that proofs were checked before, so that nobody needs their steps.
+	shown bool
 	// out takes note of how the text is built, for whoever writes it anew.
 	out *Outline
 }
@@ -195,6 +197,7 @@ type module struct {
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
 	form       bool                  // whether only its form is looked at
+	shown      bool                  // whether its proofs were checked before
 	language   bool                  // whether it declares what belongs to the language
 }
 
@@ -357,6 +360,13 @@ func (p *parser) ends() {
 			core.Fail(t.pos, "syntax", "several values stand in brackets, as in return (low, high)")
 		}
 		core.Fail(t.pos, "syntax", "expected the end of the line, found %q%s", t.text, p.hint())
+	}
+}
+
+// pass goes to the end of the block that a line at column of begins.
+func (p *parser) pass(of int) {
+	for t := p.peek(); t.kind != 'e' && !(t.newline && t.col <= of); t = p.peek() {
+		p.at++
 	}
 }
 
@@ -1430,6 +1440,8 @@ func (p *parser) function() *fnDecl {
 			f.Decreases = p.exprs()
 		case bare:
 			core.Fail(t.pos, "syntax", "this says what a function does, not how, so it has require and ensure lines only")
+		case p.shown && f.Proof && len(f.params) == 0:
+			p.pass(at.col)
 		default:
 			f.Body = append(f.Body, p.stmt()...)
 		}
