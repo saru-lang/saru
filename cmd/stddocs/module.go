@@ -50,17 +50,11 @@ const (
 	ofLibrary = "std::"
 )
 
-// public says that programs can use a module.
-func public(module string) bool {
-	parts := strings.Split(module, "::")
-	return !slices.Contains(parts, "internal") && module != "std::syscall"
-}
-
 // modules reads all that programs can use.
 func modules() ([]*Module, error) {
 	var out []*Module
 	for _, name := range std.Modules() {
-		if !public(name) {
+		if !std.Public(name) {
 			continue
 		}
 		m, err := module(name)
