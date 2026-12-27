@@ -1,15 +1,21 @@
-# Numbers and other values by which a program shows how it does, such as how many
-# requests it has answered. A server gives them out as Value.text(registry.values()).
-
+use std::encoding
 use std::encoding::json
 
-# Several coroutines can share it by lending it. Each call is done at once, so no
-# other one comes between.
+const largestCount = 0x7fffffffffffffff
+
+type Metric = Count(n: int) | Other(value: json.Value):
+    fn toValue(self) -> json.Value:
+        match self:
+            case Count(n): return json.Number(f"{n}")
+            case Other(value): return value
+
+# Saru cannot promise yet what a value holds that coroutines share. Each call of add does to
+# the values what countIn says, and put, get and remove do what those of a Map do, with no
+# other call in between.
 type Registry():
     fn new() -> Registry:
         ensure true
 
-    # Adds to a number, which is 0 at first and in place of any other value.
     fn add(self, name: string, by: int):
         ensure true
 
@@ -22,6 +28,29 @@ type Registry():
     fn remove(self, name: string):
         ensure true
 
-    # An object with all of them, in the order in which their names came.
     fn values(self) -> json.Value:
-        ensure result is json.Object
+        ensure result is json.Object and encoding.areApart([m.name for m in result.members])
+
+fn countIn(values: Map[string, Metric], name: string, by: int) -> Map[string, Metric]:
+    return values.put(name, Count(withinWord(countOf(values, name) + by)))
+
+fn countOf(values: Map[string, Metric], name: string) -> int:
+    match values.get(name, Count(0)):
+        case Count(n): return n
+        case Other(_): return 0
+
+law countsAddUp(values: Map[string, Metric], name: string, a: int, b: int):
+    require Map.isUnique(values)
+    require all(
+        -largestCount <= n <= largestCount
+        for n in [countOf(values, name) + a, countOf(values, name) + a + b]
+    )
+    ensure countIn(countIn(values, name, a), name, b) == countIn(values, name, a + b)
+
+fn withinWord(n: int) -> int:
+    if n > largestCount:
+        return largestCount
+    return -largestCount if n < -largestCount else n
+
+fn membersOf(values: Map[string, Metric]) -> List[json.Member]:
+    return [json.Member(e.key, e.value.toValue()) for e in values]

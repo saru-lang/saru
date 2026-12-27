@@ -5,6 +5,7 @@
 # Each line is written at once, so those of several coroutines do not mix. That a line cannot
 # be written stops nobody and is not told.
 
+use std::encoding::hex
 use std::encoding::json
 use std::errors
 use std::time
@@ -17,16 +18,7 @@ pub type Level = Debug | Info | Warn | Error:
             case Warn: return "WARN"
             case Error: return "ERROR"
 
-# How a line looks. Plain is for people. Its message stands as it is, and what follows a line
-# feed in it begins with two spaces, so that it cannot pass for a line of its own.
-# Pairs, which others call logfmt, and Json are for programs that take lines apart:
-#
-#   2026-12-24T07:30:05.123Z WARN slow answer ms=120
-#   time=2026-12-24T07:30:05.123Z level=WARN msg="slow answer" ms=120
-#   {"time":"2026-12-24T07:30:05.123Z","level":"WARN","msg":"slow answer","ms":120}
 pub type Form = Plain | Pairs | Json:
-    # What is written, with the fields in their order. In Plain, a line feed at the end of the
-    # message is left out. In Json, a number that JSON does not have, such as a NaN, is a text.
     fn formatLine(
         self, at: time.Moment, level: Level, message: string, fields: List[json.Member]
     ) -> string:
@@ -34,18 +26,16 @@ pub type Form = Plain | Pairs | Json:
         stamp = at.format(time.rfc3339)
         if self is Json:
             head = [field("time", stamp), field("level", level.name()), field("msg", message)]
-            return string.fromValid(json.written(json.Object(head + fitted(fields))) + "\n")
-        start = stamp.bytes + " " + level.name().bytes + " " + indented(message.trimSuffix("\n"))
-            if self is Plain
-            else "time="
-                + stamp.bytes
-                + " level="
-                + level.name().bytes
-                + " msg="
-                + quotedIfNeeded(message)
-        return string.fromValid(start + pairsFirst("", fields, len(fields)) + "\n")
+            return string.fromValid(
+                harmless(json.written(json.Object(head + fitted(fields)))) + "\n"
+            )
+        members = pairsFirst("", fields, len(fields))
+        if self is Plain:
+            text = indented(harmless(message.trimSuffix("\n").bytes + members))
+            return string.fromValid(stamp.bytes + " " + level.name().bytes + " " + text + "\n")
+        start = "time=" + stamp.bytes + " level=" + level.name().bytes + " msg="
+        return string.fromValid(harmless(start + quotedIfNeeded(message) + members) + "\n")
 
-# Whatever the message and the fields hold, a line of these two forms is exactly one.
 pub law isOneLine(
     form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
 ):
@@ -54,20 +44,16 @@ pub law isOneLine(
     ensure len(line) > 0 and line[len(line) - 1] == '\n'
     ensure all(c != '\n' for c in line[:len(line) - 1])
 
-fn indented(s: bytes) -> bytes:
-    return indentedFirst(s, len(s))
-
-fn indentedFirst(s: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(s):
+fn harmless(s: bytes) -> bytes:
+    decreases len(s)
+    if len(s) == 0:
         return ""
-    return indentedFirst(s, n - 1) + ("\n  " if s[n - 1] == '\n' else [s[n - 1]])
+    if not isControlAt(s, 0):
+        return s[:1] + harmless(s[1:])
+    return codeOf(s[1]) + harmless(s[2:]) if s[0] == 0xc2 else codeOf(s[0]) + harmless(s[1:])
 
-# A text that has nothing in it which could end it stands without quotes.
-fn quotedIfNeeded(s: bytes) -> bytes:
-    return s
-        if s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s)
-        else json.quotes(s)
+fn codeOf(c: int) -> bytes:
+    return ['\\', 'u', '0', '0', hex.digit(c // 16), hex.digit(c % 16)]
 
 fn pairsFirst(ahead: string, members: List[json.Member], n: int) -> bytes:
     decreases size(members), n
@@ -84,6 +70,20 @@ fn pairs(name: string, v: json.Value) -> bytes:
         case Text(value): return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
         case Object(members): return pairsFirst(name + ".", members, len(members))
         case _: return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(v.text())
+
+fn indented(s: bytes) -> bytes:
+    return indentedFirst(s, len(s))
+
+fn indentedFirst(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    return indentedFirst(s, n - 1) + ("\n  " if s[n - 1] == '\n' else [s[n - 1]])
+
+fn quotedIfNeeded(s: bytes) -> bytes:
+    return s
+        if s != "" and all(c > ' ' and c != '"' and c != '=' for c in s) and isHarmless(s)
+        else json.quotes(s)
 
 # Writes lines of a level and those above it, each with some fields ahead of its own. Several
 # coroutines can share one by lending it.
@@ -135,6 +135,24 @@ fn rank(level: Level) -> int:
         case Warn: return 2
         case Error: return 3
 
+pub fn isControlAt(s: bytes, i: int) -> bool:
+    return 0 <= i < len(s)
+        and (
+            0 <= s[i] < 32 and s[i] != '\n' and s[i] != '\t'
+                or s[i] == 127
+                or s[i] == 0xc2 and i + 1 < len(s) and 0x80 <= s[i + 1] < 0xa0
+        )
+
+pub fn isHarmless(s: bytes) -> bool:
+    return all(not isControlAt(s, i) for i in range(len(s)))
+
+pub law hasNoControls(
+    form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+):
+    require at.isValid()
+    line = form.formatLine(at, level, message, fields).bytes
+    ensure isHarmless(line)
+
 # Whether two spaces follow each line feed.
 pub fn isIndented(s: bytes) -> bool:
     return all(s[i] != '\n' or s[i + 1:i + 3] == "  " for i in range(len(s)))
@@ -165,6 +183,16 @@ fn print(message: string, fields: List[json.Member] = []):
 # A field with any value that JSON has: log.field("port", 8080), log.field("took", d).
 fn field[T: json.Coded](name: string, value: T) -> json.Member:
     return json.Member(name, value.toJson())
+
+law linesLookSo():
+    at = time.Moment(time.Date(2026, 12, 24), 7, 30, 5, 123000000, time.zero)
+    fields = [field("ms", 120)]
+    ensure Plain.formatLine(at, Warn, "slow\n\x1b[2Kanswer", fields)
+        == "2026-12-24T07:30:05.123Z WARN slow\n  \\u001b[2Kanswer ms=120\n"
+    ensure Pairs.formatLine(at, Warn, "slow answer", fields)
+        == "time=2026-12-24T07:30:05.123Z level=WARN msg=\"slow answer\" ms=120\n"
+    ensure Json.formatLine(at, Warn, "slow answer", fields)
+        == "{\"time\":\"2026-12-24T07:30:05.123Z\",\"level\":\"WARN\",\"msg\":\"slow answer\",\"ms\":120}\n"
 
 # Fields that belong together. Json writes an object with the name, and the others
 # request.method=GET request.path=/. A group can be within another one.
