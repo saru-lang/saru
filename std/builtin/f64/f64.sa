@@ -32,7 +32,8 @@ pub impl canParse(s: bytes) -> bool:
     mut plain: view bytes = s
     if len(s) > 0 and (s[0] == '+' or s[0] == '-'):
         plain = s[1:]
-    if plain == "Inf" or s == "NaN":
+    assert plain == withoutSign(s)
+    if namesInfinity(plain) or namesNan(plain):
         return true
     whole = digitsEnd(plain, 0)
     part = digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
@@ -140,10 +141,9 @@ pub impl parse(s: bytes) -> Result[f64, int.Problem]:
         neg = s[0] == '-'
         start = 1
     plain = s[start:]
-    if plain == "Inf":
-        bits: u64 = half if neg else 0
-        return Ok(f64.ofBits(bits | 0x7ff0000000000000))
-    if s == "NaN":
+    if namesInfinity(plain):
+        return Ok(f64.ofBits(0xfff0000000000000 if neg else 0x7ff0000000000000))
+    if namesNan(plain):
         return Ok(f64.ofBits(0x7ff8000000000001))
     info = readFast(s, start)
     sign: u64 = half if neg else 0
@@ -1777,22 +1777,29 @@ pub impl text(x: f64) -> string:
 lemma floatIsText(s: bytes):
     require canParse(s)
     ensure string.isText(s)
-    if s != "NaN":
-        signed = len(s) > 0 and s[0] in "+-"
-        plain = s[1:] if signed else s
+    plain = withoutSign(s)
+    if namesInfinity(plain):
+        nameIsAscii(plain, "infinity" if len(plain) == 8 else "inf")
+    elif namesNan(plain):
+        nameIsAscii(plain, "nan")
+    else:
         whole = digitsEnd(plain, 0)
         digitsAreAscii(plain, 0)
-        if plain == "Inf":
-            assert all(0 <= plain[k] < 0x80 for k in range(len(plain)))
-        elif whole < len(plain) and plain[whole] == '.':
+        if whole < len(plain) and plain[whole] == '.':
             digitsAreAscii(plain, whole + 1)
             exponentIsAscii(plain, digitsEnd(plain, whole + 1))
         else:
             exponentIsAscii(plain, whole)
-        assert all(0 <= plain[k] < 0x80 for k in range(len(plain)))
-        assert all(0 <= s[k] < 0x80 for k in range(len(s))):
-            assert k == 0 or s[k] == s[1:][k - 1]
+    assert all(0 <= plain[k] < 0x80 for k in range(len(plain)))
+    assert all(0 <= s[k] < 0x80 for k in range(len(s))):
+        assert plain == s or k == 0 or s[k] == s[1:][k - 1]
     string.asciiIsText(s)
+
+lemma nameIsAscii(s: bytes, name: bytes):
+    require s.isSameIgnoringAsciiCase(name) and all('a' <= c <= 'z' for c in name)
+    ensure all(0 <= s[k] < 0x80 for k in range(len(s)))
+    assert all(0 <= s[k] < 0x80 for k in range(len(s))):
+        assert bytes.lowerAscii(s[k]) == bytes.lowerAscii(name[k])
 
 lemma digitsAreAscii(s: bytes, i: int):
     require 0 <= i
