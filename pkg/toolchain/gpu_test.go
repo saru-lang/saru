@@ -162,7 +162,7 @@ func TestGraphics(t *testing.T) {
 	if strings.HasPrefix(out, "no gpu") {
 		t.Skip("this computer has no graphics processor")
 	}
-	begins := "255 0 0 255 ;0 0 255 255 ;0 0 255 255 ;0 255 0 255 ;255 255 255 255 ;51 0 204 255 ;bad there is no function nowhere\nbad "
+	begins := "255 0 0 255 ;0 0 255 255 ;0 0 255 255 ;0 255 0 255 ;255 255 255 255 ;51 0 204 255 ;bad there is no vertex function with this name\nbad "
 	if err != nil || !strings.HasPrefix(out, begins) || !strings.Contains(out, "error:") || !strings.HasSuffix(strings.TrimSpace(out), "ok\nnot main\nshown") {
 		t.Errorf("got %s, %v", out, err)
 	}

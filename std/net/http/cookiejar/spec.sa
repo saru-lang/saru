@@ -6,12 +6,13 @@ use std::net::netip
 use std::net::url
 use std::slices
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
 # domain and path say where it goes: to that host alone if alone is true, and
-# otherwise to all hosts whose names end with it as well.
-pub type Cookie(name: bytes, value: bytes, domain: bytes, path: bytes, alone: bool, secure: bool, until: Option[time.Time])
+# otherwise to all hosts whose names end with it as well. Servers give any bytes for value.
+pub type Cookie(name: string, value: bytes, domain: string, path: string, alone: bool, secure: bool, until: Option[time.Time])
 
 type Pair(name: bytes, value: bytes)
 
@@ -100,11 +101,12 @@ fn isPlain(s: bytes) -> bool:
 
 # What the header Set-Cookie of an answer from u means. None if it is no cookie
 # that this server may set: not one for other hosts, and not one for all hosts
-# under a name without a dot, such as "com".
+# under a name without a dot, such as "com". Its name has only visible signs of ASCII, and
+# its path is text, since no address has another one.
 fn parse(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
     parts = [pair(part) for part in strings.split(line, ';')]
     first = parts[0]
-    if first.name == "" or not isPlain(first.name) or not isPlain(first.value) or not strings.contains(line, "="):
+    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not strings.contains(line, "="):
         return None
     given = attribute(parts[1:], "domain")
     named = strings.toLower(strings.trimPrefix(given.value, ".")) if given is Some else ""
@@ -112,11 +114,12 @@ fn parse(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
     if not alone and not (strings.contains(named, ".") and isWithin(u.host, named)):
         return None
     wanted = attribute(parts[1:], "path")
-    path = wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(u.path)
+    path = try string.of(wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(u.path))
+    domain = try string.of(u.host.bytes if alone else named)
     secure = attribute(parts[1:], "secure") is Some
     if secure and u.scheme != "https":
         return None
-    return Some(Cookie(first.name, first.value, u.host.bytes if alone else named, path, alone, secure, end(parts[1:], at)))
+    return Some(Cookie(string.ofValid(first.name), first.value, domain, path, alone, secure, end(parts[1:], at)))
 
 # Whether a cookie goes with a call to u.
 fn isFor(c: Cookie, u: url.Url, at: time.Time) -> bool:
@@ -145,14 +148,14 @@ pub fn added(cs: List[Cookie], shared: Suffixes, u: url.Url, lines: List[bytes],
 # What decides the order in a header: longer paths come first, and then cookies
 # that came earlier.
 fn rank(c: Cookie) -> int:
-    return -len(c.path)
+    return -len(c.path.bytes)
 
 fn joined(cs: List[Cookie], n: int) -> bytes:
     decreases n
     require n <= len(cs)
     if n <= 0:
         return ""
-    return joined(cs, n - 1) + ("; " if n > 1 else "") + cs[n - 1].name + "=" + cs[n - 1].value
+    return joined(cs, n - 1) + ("; " if n > 1 else "") + cs[n - 1].name.bytes + "=" + cs[n - 1].value
 
 # Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
 # hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
@@ -182,7 +185,7 @@ fn isShared(s: Suffixes, domain: bytes) -> bool:
 
 # A cookie for such a name is for the host alone if that has the name, and otherwise
 # nobody may set it.
-fn permitted(c: Option[Cookie], host: bytes, shared: Suffixes) -> Option[Cookie]:
+fn permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
     one = try c
     if one.alone or not isShared(shared, one.domain):
         return Some(one)
@@ -206,17 +209,18 @@ fn find(header: bytes, name: bytes) -> Option[bytes]:
 
 # Whether write makes something of c that parse can read.
 fn isSound(c: Cookie) -> bool:
-    return c.name != "" and all(isPlain(s) and trimmed(s) == s for s in [c.name, c.value, c.domain, c.path])
-        and not ('=' in c.name) and c.path[:1] == "/"
+    return c.name != "" and url.isClean(c.name) and not ('=' in c.name.bytes) and not (';' in c.name.bytes)
+        and all(isPlain(s) and trimmed(s) == s for s in [c.value, c.domain.bytes, c.path.bytes]) and c.path.bytes[:1] == "/"
 
 # The value of the header Set-Cookie with which a server gives a cookie. Words
 # such as "; HttpOnly; SameSite=Lax" may follow it.
 fn write(c: Cookie, at: time.Time) -> bytes:
     require isSound(c)
-    return c.name + "=" + c.value + "; Path=" + c.path + ("" if c.alone else "; Domain=" + c.domain) + ("; Secure" if c.secure else "")
+    return c.name.bytes + "=" + c.value + "; Path=" + c.path.bytes + ("" if c.alone else "; Domain=" + c.domain.bytes) + ("; Secure" if c.secure else "")
         + ("; Max-Age=" + strconv.intText((c.until.value - at) // time.second if c.until.value > at else 0) if c.until is Some else "")
 
 pub law writtenComesBack(c: Cookie, u: url.Url, at: time.Time):
+    require texts.isText(c.path.bytes) and texts.isText(u.host.bytes)
     require isSound(c) and c.alone and c.domain == u.host
     require u.scheme == "https" or not c.secure
     require time.isTime(at) and (c.until is None or time.isTime(c.until.value) and at < c.until.value)
