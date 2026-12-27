@@ -2,6 +2,8 @@ use std::math::bits
 
 type Plain(end: int, quote: bool, isAscii: bool)
 
+type Quoted(end: int, isAscii: bool)
+
 fn breakAtOf(s: bytes, i: int) -> int:
     ensure result == breakAt(s, i)
     ensure 0 <= result <= 2
@@ -85,18 +87,21 @@ lemma undoubledAdd(x: bytes, y: bytes):
         assert (x + y)[0] != '"'
         undoubledAdd(x[1:], y)
 
-fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[int]:
+fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[Quoted]:
     require 0 <= start <= len(s)
     require field == ""
-    ensure result == closing(s, start)
-    ensure result is None or start <= result.value < len(s)
-    ensure result is None or field == undoubled(s[start:result.value])
+    ensure closing(s, start) == (Some(result.value.end) if result is Some else None)
+    ensure result is None or start <= result.value.end < len(s)
+    ensure result is None or field == undoubled(s[start:result.value.end])
+    ensure result is Some and result.value.isAscii implies all(0 <= c < 0x80 for c in field)
     mut j = start
+    mut isAscii = true
     while j < len(s):
         invariant start <= j <= len(s)
         invariant closing(s, j) == closing(s, start)
         invariant paired(s[start:j])
         invariant field == undoubled(s[start:j])
+        invariant isAscii implies all(0 <= c < 0x80 for c in field)
         decreases len(s) - j
         if s[j] == '"':
             if j + 1 < len(s) and s[j + 1] == '"':
@@ -107,13 +112,15 @@ fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[int]:
                 field.push('"')
                 j += 2
             else:
-                return Some(j)
+                return Some(Quoted(j, isAscii))
         else:
             assert s[start:j + 1] == s[start:j] + [s[j]]
             proof:
                 pairedAddPlain(s[start:j], s[j])
                 undoubledAdd(s[start:j], [s[j]])
             assert undoubled([s[j]]) == [s[j]]
+            if s[j] >= 0x80:
+                isAscii = false
             field.push(s[j])
             j += 1
     return None
@@ -213,8 +220,9 @@ pub impl parse(s: bytes, separator: char) -> Result[List[List[string]], SyntaxEr
             mut held: bytes = []
             if quoted:
                 match quotedScan(s, i + 1, mut held):
-                    case Some(end):
-                        e = end
+                    case Some(found):
+                        e = found.end
+                        isAscii = found.isAscii
                     case None:
                         return Err(SyntaxError(i))
             else:
