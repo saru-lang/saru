@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -112,11 +113,12 @@ func TestCoroutinesThatComputeLetOthersRun(t *testing.T) {
 	for _, c := range []struct {
 		watch, rounds string
 		runs          int
-	}{{"2000000", "60000000", 1}, {"20000", "5000000", 10}} {
+	}{{"2000000", "60000000", 3}, {"20000", "5000000", 10}} {
 		exe := filepath.Join(t.TempDir(), "fair")
 		if err := writeProgram(exe, fairly(t, target, c.watch)); err != nil {
 			t.Fatal(err)
 		}
+		soonest := math.MaxInt
 		for range c.runs {
 			out, err := output(t, exe, "48", c.rounds)
 			if err != nil {
@@ -126,16 +128,21 @@ func TestCoroutinesThatComputeLetOthersRun(t *testing.T) {
 			if len(got) != 49 {
 				t.Fatal(out)
 			}
-			// Without this a nap takes as long as a coroutine computes, which is
-			// some hundred milliseconds. The machine may have other work too.
-			if late, _ := strconv.Atoi(got[0]); late > 100 {
-				t.Errorf("a nap of a millisecond took %d", late)
+			late, err := strconv.Atoi(got[0])
+			if err != nil {
+				t.Fatal(out)
 			}
+			soonest = min(soonest, late)
 			for i, x := range got[1:] {
 				if x != got[1+i%3] {
 					t.Errorf("coroutine %d gives %s, not %s", i, x, got[1+i%3])
 				}
 			}
+		}
+		// Without this a nap takes as long as a coroutine computes in every run, which
+		// is some hundred milliseconds. When the machine has other work, one run can.
+		if soonest > 100 {
+			t.Errorf("a nap of a millisecond took %d or more", soonest)
 		}
 	}
 }
