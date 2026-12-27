@@ -14,8 +14,8 @@ const asks = `use std::net
 use std::outside
 
 fn ask(place: bytes, data: bytes) -> bool:
-    ensure outside.dials(acts) == 1
-    ensure result implies acts == [outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)]
+    ensure outside.connects(acts) == 1
+    ensure result implies acts == [outside.Connected(outside.plain(place)), outside.Sent(outside.plain(place), data)]
 `
 
 // What a function says that it does outside of the program is what its code
@@ -25,44 +25,44 @@ func TestActs(t *testing.T) {
 	const good = `use std::net
 
 impl ask(place: bytes, data: bytes) -> bool:
-    match net.dial(place):
+    match net.connect(place):
         case Ok(c):
             return c.write(data) is Ok
         case Err(_):
             return false
 `
 	quiet := "use std::outside\n\nfn ask(place: bytes) -> int:\n    ensure acts == []\n"
-	many := "use std::outside\n\nfn ask(place: bytes, n: int) -> int:\n    require 0 <= n\n    ensure outside.dials(acts) <= n\n"
+	many := "use std::outside\n\nfn ask(place: bytes, n: int) -> int:\n    require 0 <= n\n    ensure outside.connects(acts) <= n\n"
 	for _, c := range []struct{ name, spec, code, refused string }{
 		{"as it says", asks, good, ""},
 		{"it sends twice", asks, strings.Replace(good, "            return", "            _ = c.write(data)\n            return", 1), "unproved"},
 		{"it sends something else", asks, strings.Replace(good, "write(data)", "write(place)", 1), "unproved"},
-		{"it connects twice", asks, strings.Replace(good, "    match", "    _ = net.dial(place)\n    match", 1), "unproved"},
+		{"it connects twice", asks, strings.Replace(good, "    match", "    _ = net.connect(place)\n    match", 1), "unproved"},
 		{"it does nothing", asks, "impl ask(place: bytes, data: bytes) -> bool:\n    return false\n", "unproved"},
 		{"it does nothing, as it says", quiet, "impl ask(place: bytes) -> int:\n    return len(place)\n", ""},
 		{"it does something in a part of an expression", quiet,
-			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return 1 if len(place) > 3 and tried(place) == 1 else 0\n\nfn tried(place: bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return 1 if len(place) > 3 and tried(place) == 1 else 0\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
 		{"it does something in a loop", quiet,
-			"use std::net\n\nimpl ask(place: bytes) -> int:\n    for _ in range(len(place)):\n        _ = net.dial(place)\n    return 1\n", "unproved"},
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    for _ in range(len(place)):\n        _ = net.connect(place)\n    return 1\n", "unproved"},
 		{"a loop with an invariant", many,
-			"use std::net\nuse std::outside\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant outside.dials(acts) <= i\n        _ = net.dial(place)\n    return 1\n", ""},
+			"use std::net\nuse std::outside\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant outside.connects(acts) <= i\n        _ = net.connect(place)\n    return 1\n", ""},
 		{"a loop that does too much", many,
-			"use std::net\nuse std::outside\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant outside.dials(acts) <= i\n        _ = net.dial(place)\n        _ = net.dial(place)\n    return 1\n", "unproved"},
+			"use std::net\nuse std::outside\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant outside.connects(acts) <= i\n        _ = net.connect(place)\n        _ = net.connect(place)\n    return 1\n", "unproved"},
 		{"a function that does not say what it does", quiet,
-			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return tried(place)\n\nfn tried(place: bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return tried(place)\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
 		{"a coroutine", quiet,
-			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
 		{"a coroutine that says so", "use std::outside\n\nfn ask(place: bytes) -> int:\n    ensure acts == [outside.Began]\n",
-			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", ""},
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", ""},
 		{"an interface that does not tell", quiet,
-			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nfn led[A: Asker](a: A) -> int:\n    ensure 0 <= result\n    return a.go()\n\nimpl ask(place: bytes) -> int:\n    return led(Dialer(1))\n", "unproved"},
+			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.connect(\"a:1\") is Ok else 0\n\nfn led[A: Asker](a: A) -> int:\n    ensure 0 <= result\n    return a.go()\n\nimpl ask(place: bytes) -> int:\n    return led(Dialer(1))\n", "unproved"},
 		{"a value of any type", quiet,
-			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nimpl ask(place: bytes) -> int:\n    a: Asker = Dialer(1)\n    return a.go()\n", "unproved"},
+			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.connect(\"a:1\") is Ok else 0\n\nimpl ask(place: bytes) -> int:\n    a: Asker = Dialer(1)\n    return a.go()\n", "unproved"},
 		{"a program that adds an act", asks, strings.Replace(good, "            return false", "            proof:\n                acts += [outside.Began]\n            return false", 1), "extern"},
-		{"a program that sets the acts", quiet, "use std::net\nuse std::outside\n\nimpl ask(place: bytes) -> int:\n    _ = net.dial(place)\n    proof:\n        acts = [outside.Began]\n    return 1\n", "acts"},
-		{"a parameter that hides them", "use std::net\n\nfn ask(acts: bytes) -> int:\n    ensure acts == \"\" or acts != \"\"\n", "impl ask(acts: bytes) -> int:\n    return 1 if net.dial(acts) is Ok else 0\n", "acts"},
-		{"a parameter of proofs that hides them", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: bytes, ghost acts: int) -> int:\n    ensure result >= 0\n    return 1 if net.dial(place) is Ok else 0\n", "acts"},
-		{"a value that acts when it is given up", "use std::database::sql\nuse std::database::sql::driver\nuse std::outside\n\nfn ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    require s.open\n    ensure acts == []\n", "use std::database::sql\nuse std::database::sql::driver\n\nimpl ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    return 0\n", "acts"},
+		{"a program that sets the acts", quiet, "use std::net\nuse std::outside\n\nimpl ask(place: bytes) -> int:\n    _ = net.connect(place)\n    proof:\n        acts = [outside.Began]\n    return 1\n", "acts"},
+		{"a parameter that hides them", "use std::net\n\nfn ask(acts: bytes) -> int:\n    ensure acts == \"\" or acts != \"\"\n", "impl ask(acts: bytes) -> int:\n    return 1 if net.connect(acts) is Ok else 0\n", "acts"},
+		{"a parameter of proofs that hides them", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: bytes, ghost acts: int) -> int:\n    ensure result >= 0\n    return 1 if net.connect(place) is Ok else 0\n", "acts"},
+		{"a value that acts when it is given up", "use std::database::sql\nuse std::database::sql::driver\nuse std::outside\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure acts == []\n", "use std::database::sql\nuse std::database::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", "acts"},
 		{"a require", "use std::outside\n\nfn ask() -> int:\n    require acts == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"no use line", "fn ask() -> int:\n    ensure acts == []\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"code that reads them", quiet, "use std::outside\n\nimpl ask(place: bytes) -> int:\n    return len(acts)\n", "ghost"},

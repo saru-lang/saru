@@ -29,7 +29,7 @@ use std::time
 type Echo() implements websocket.Handler
 
 impl Echo:
-    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         for m in socket:
             _ = socket.send(m)
 
@@ -37,14 +37,14 @@ impl Echo:
 type Clock() implements websocket.Handler
 
 impl Clock:
-    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         mut from: bytes = "nobody"
-        match take http.header(r, "origin"):
+        match take r.header("origin"):
             case Some(origin):
                 from = origin
             case None:
                 pass
-        _ = socket.send(websocket.Text(f"{strconv.quote(http.part(r, "name"))} {strconv.quote(from)} {socket.protocol()}"))
+        _ = socket.send(websocket.Text(f"{strconv.quote(r.part("name"))} {strconv.quote(from)} {socket.protocol()}"))
         t = spawn tick(socket.speaker())
         for m in socket:
             match m:
@@ -65,7 +65,7 @@ fn tick(take to: websocket.Speaker) -> int:
 type Deaf() implements websocket.Handler
 
 impl Deaf:
-    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         _ = time.sleep(300 * time.millisecond)
         mut n = 0
         for _ in socket:
@@ -81,27 +81,27 @@ type Ask(told: Sender[bytes]) implements websocket.Handler
 impl Ask:
     told: Sender[bytes]
 
-    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         _ = socket.send(websocket.Text("hello"))
         _ = socket.send(websocket.Binary([0, 255]))
         for m in socket:
-            _ = self.told.send(websocket.contentOf(m).clone())
+            _ = self.told.send(m.toBytes().clone())
 
 type Asks() implements http.Handler
 
 impl Asks:
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
         told, heard = channel[bytes](100)
         mut all_: bytes = []
-        place = http.field(r, "to")
+        place = r.field("to")
         if place is Some:
             to = url.parse(place.value)
             if to is Some:
-                if url.isSound(to.value):
-                    done = websocket.visit(to.value, Ask(told), 5 * time.second)
+                if to.value.isValid():
+                    done = websocket.connect(to.value, Ask(told), 5 * time.second)
                     for text in heard:
                         all_.append(text)
                         all_.push(' ')
@@ -111,20 +111,20 @@ impl Asks:
         return http.Response(200, http.Plain, [], all_)
 
 fn site() -> routes.Table:
-    return routes.table([
-        routes.Route("GET", "/echo", websocket.on(Echo())),
+    return routes.newTable([
+        routes.Route("GET", "/echo", websocket.newUpgrade(Echo())),
         routes.Route("GET", "/small", websocket.Upgrade(Echo(), ["https://friend.example"], ["b", "a"], 1000, time.second)),
         routes.Route("GET", "/clock/{name}", websocket.Upgrade(Clock(), ["https://friend.example"], ["b", "a"], 1000, 5 * time.second)),
-        routes.Route("GET", "/deaf", websocket.on(Deaf())),
+        routes.Route("GET", "/deaf", websocket.newUpgrade(Deaf())),
         routes.get("/ask", Asks())
     ])
 
 impl f(address: bytes, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):
         case Some(id):
-            return 0 if stream.listenAndServeSecure(address, tls.newConfig([id], []), site()) is Ok else 1
+            return 0 if stream.serveSecureAt(address, tls.newConfig([id], []), site()) is Ok else 1
         case None:
-            return 0 if stream.listenAndServe(address, site()) is Ok else 1
+            return 0 if stream.serveAt(address, site()) is Ok else 1
 `
 
 // line is a WebSocket of the tests, which knows as little as it can: it writes what it is

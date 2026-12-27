@@ -36,7 +36,7 @@ fn runSafely(by: tls.Config) -> int:
     require by.isValid()
     match net.listen("127.0.0.1:0"):
         case Ok(l):
-            a = l.addr()
+            a = l.address()
             mut out: bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
@@ -44,7 +44,7 @@ fn runSafely(by: tls.Config) -> int:
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
-            http.serveSecure(l, Latest(Share(http.secure(by))), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
+            http.serveSecure(l, Latest(Share(http.newServerTls(by))), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
             return t.wait()
         case Err(_):
             return -1

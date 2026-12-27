@@ -16,7 +16,7 @@ use std::errors
 use std::strconv
 use std::time
 
-type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Conn:
+type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Connection:
     fn steps(self) -> List[driver.Step]:
         return self.said
 
@@ -236,7 +236,7 @@ use std::errors
 use std::os
 use std::time
 
-type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Conn:
+type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Connection:
     fn steps(self) -> List[driver.Step]:
         return self.said
 

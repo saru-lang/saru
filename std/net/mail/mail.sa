@@ -1,13 +1,13 @@
 use std::mime
-use std::net::textproto
+use std::net::header
 use std::strconv
 use std::string as texts
 use std::strings
 use std::time
 
 proof messageComesBack(m: Message):
-    textproto.comesBack(m.headers, m.body)
-    assert read(write(m)) == Ok(m)
+    header.comesBack(m.headers, m.body)
+    assert decodeMessage(m.encode()) == Ok(m)
 
 impl commentEnd(s: bytes, i: int, depth: int) -> Option[int]:
     if i < 0 or i > len(s):
@@ -423,7 +423,7 @@ impl addressAt(s: bytes, i: int) -> Option[Found]:
     called = try string.of(nameOf(s, i, name))
     return Some(Found(Address(called, try string.of(inner.text.clone())), finish))
 
-pub impl parse(s: bytes) -> Option[Address]:
+pub impl parseAddress(s: bytes) -> Option[Address]:
     start = try skipped(s, 0)
     f = try addressAt(s, start)
     return Some(f.address.clone()) if f.end == len(s) else None
@@ -505,20 +505,6 @@ impl nameText(name: bytes) -> bytes:
     coded.append(" ")
     return coded.intoBytes()
 
-pub impl format(a: Address) -> string:
-    mut out = nameText(a.name)
-    out.push('<')
-    out.append(bareText(a.at))
-    out.push('>')
-    proof:
-        bareIsText(a.at)
-        texts.asciiIsText("<")
-        texts.asciiIsText(">")
-        texts.joinedIsText(nameText(a.name), "<")
-        texts.joinedIsText(nameText(a.name) + "<", bareText(a.at))
-        texts.joinedIsText(nameText(a.name) + "<" + bareText(a.at), ">")
-    return string.ofValid(out)
-
 lemma quotedIsText(name: bytes):
     require all(' ' <= c <= '~' for c in name)
     ensure texts.isText("\"" + escaped(name) + "\" ")
@@ -581,7 +567,7 @@ lemma escapedIsText(s: bytes, rest: bytes, n: int):
         assert escaped(s[:n]) == done + [c]
     assert escaped(s[:n]) + behind == escaped(s[:n]) + s[n:] + rest
 
-pub impl isAddress(at: bytes) -> bool:
+pub impl isEmail(at: bytes) -> bool:
     p = bareAt(at, 0)
     if p is None:
         return false
@@ -599,7 +585,7 @@ pub impl isAddress(at: bytes) -> bool:
     assert not ('"' in at)
     return texts.isText(at)
 
-pub impl parseList(s: bytes) -> Option[List[Address]]:
+pub impl parseAddresses(s: bytes) -> Option[List[Address]]:
     mut i = 0
     mut grouped = false
     mut acc: List[Address] = []
@@ -668,23 +654,11 @@ pub impl parseList(s: bytes) -> Option[List[Address]]:
                                 i = nm.end + 1
                                 grouped = true
 
-pub impl read(s: bytes) -> Result[Message, textproto.Problem]:
-    mut head = try textproto.read(s, 0)
+pub impl decodeMessage(s: bytes) -> Result[Message, header.Problem]:
+    mut head = try header.decode(s, 0)
     next = head.next
     headers = head.headers.replace([])
     return Ok(Message(headers, s[next:].clone()))
-
-pub impl write(m: Message) -> bytes:
-    mut out = textproto.write(m.headers)
-    out.append(m.body)
-    return out
-
-pub impl text(m: Message, name: bytes) -> Option[bytes]:
-    match textproto.get(m.headers, name):
-        case None:
-            return None
-        case Some(value):
-            return Some(mime.decodeWords(value))
 
 # The number that two digits stand for.
 fn pair(s: bytes) -> int:
@@ -767,3 +741,31 @@ pub impl parseDate(s: bytes) -> Option[time.Moment]:
     return None
 
 pub impl formatDate(m: time.Moment) -> string
+
+impl Address:
+    pub impl text(self) -> string:
+        mut out = nameText(self.name)
+        out.push('<')
+        out.append(bareText(self.email))
+        out.push('>')
+        proof:
+            bareIsText(self.email)
+            texts.asciiIsText("<")
+            texts.asciiIsText(">")
+            texts.joinedIsText(nameText(self.name), "<")
+            texts.joinedIsText(nameText(self.name) + "<", bareText(self.email))
+            texts.joinedIsText(nameText(self.name) + "<" + bareText(self.email), ">")
+        return string.ofValid(out)
+
+impl Message:
+    pub impl encode(self) -> bytes:
+        mut out = header.encode(self.headers)
+        out.append(self.body)
+        return out
+
+    pub impl header(self, name: bytes) -> Option[bytes]:
+        match header.get(self.headers, name):
+            case None:
+                return None
+            case Some(value):
+                return Some(mime.decodeWords(value))

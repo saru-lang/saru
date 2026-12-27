@@ -4,10 +4,10 @@
 
 use std::encoding::hex
 use std::mime
-use std::net::textproto
+use std::net::header
 use std::strings
 
-pub type Part(headers: List[textproto.Header], data: bytes):
+pub type Part(headers: List[header.Header], data: bytes):
     # The name of the field that a part belongs to.
     fn name(self) -> Option[bytes]:
         return formValue(self, "name")
@@ -95,9 +95,9 @@ fn parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
         return Ok([])
     if e.next < 0 or e.next > len(s):
         return Err(Malformed)
-    match textproto.read(s, e.next):
+    match header.decode(s, e.next):
         case Err(why):
-            return Err(Truncated if why is textproto.Cut else Malformed)
+            return Err(Truncated if why is header.Truncated else Malformed)
         case Ok(head):
             f = find(s, boundary, head.next)
             if f is None:
@@ -120,40 +120,40 @@ fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
-    return written(ps, boundary, n - 1) + "--" + boundary + "\r\n" + textproto.write(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
+    return written(ps, boundary, n - 1) + "--" + boundary + "\r\n" + header.encode(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
 
 fn encode(ps: List[Part], boundary: bytes) -> bytes:
     return written(ps, boundary, len(ps)) + "--" + boundary + "--\r\n"
 
 pub law comesBack(ps: List[Part], boundary: bytes):
     require isBoundary(boundary)
-    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
+    require all(header.areValid(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
     ensure decode(encode(ps, boundary), boundary) == Ok(ps)
 
 # The parts of a form.
 
 fn field(name: bytes, value: bytes) -> Part:
-    require textproto.isText(name)
+    require header.isText(name)
     form = mime.Media("form-data", [mime.Parameter("name", name)])
-    return Part([textproto.Header("Content-Disposition", form.toBytes())], value)
+    return Part([header.Header("Content-Disposition", form.toBytes())], value)
 
 # kind is what mime.typeByEnding gives, for example.
 fn file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
-    require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
+    require header.isText(name) and header.isText(called) and header.isValue(kind)
     form = mime.Media("form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)])
-    return Part([textproto.Header("Content-Disposition", form.toBytes()), textproto.Header("Content-Type", kind)], data)
+    return Part([header.Header("Content-Disposition", form.toBytes()), header.Header("Content-Type", kind)], data)
 
 fn formValue(p: Part, name: bytes) -> Option[bytes]:
-    m = try mime.parse(try textproto.get(p.headers, "Content-Disposition"))
+    m = try mime.parse(try header.get(p.headers, "Content-Disposition"))
     return value(m.parameters, name) if m.kind == "form-data" else None
 
 pub law fieldComesBack(name: bytes, value: bytes):
-    require textproto.isText(name)
-    ensure textproto.isSound(field(name, value).headers)
+    require header.isText(name)
+    ensure header.areValid(field(name, value).headers)
     ensure field(name, value).name() == Some(name) and field(name, value).fileName() is None
 
 pub law fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
-    require textproto.isText(name) and textproto.isText(called) and textproto.isValue(kind)
-    ensure textproto.isSound(file(name, called, kind, data).headers)
+    require header.isText(name) and header.isText(called) and header.isValue(kind)
+    ensure header.areValid(file(name, called, kind, data).headers)
     ensure file(name, called, kind, data).name() == Some(name)
     ensure all(c != '/' and c != '\\' for c in called) == (file(name, called, kind, data).fileName() == Some(called))

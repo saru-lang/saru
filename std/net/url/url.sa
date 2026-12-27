@@ -185,26 +185,6 @@ pub impl parse(s: bytes) -> Option[Url]:
         cutIsClean(place, len(server))
     return buildServer(scheme, server, place[len(server):], query, fragment)
 
-pub impl format(u: Url) -> string:
-    mut out: string = ""
-    out.append(u.scheme)
-    out.append("://")
-    if u.user != "":
-        out.append(u.user)
-        out.push('@')
-    out.append(u.host)
-    if u.port is Some:
-        out.push(':')
-        out.appendInt(u.port.value)
-    out.append(u.path)
-    if u.query != "":
-        out.push('?')
-        out.append(u.query)
-    if u.fragment != "":
-        out.push('#')
-        out.append(u.fragment)
-    return out
-
 fn capitalVal(n: int) -> int:
     require 0 <= n < 16
     ensure result == capital(n)
@@ -275,7 +255,7 @@ fn oneField(s: bytes) -> Field:
         value = s[at + 1:]
     return Field(decode(name, true), decode(value, true))
 
-pub impl fields(query: bytes) -> List[Field]:
+pub impl parseQuery(query: bytes) -> List[Field]:
     parts = strings.split(query, '&')
     mut out: List[Field] = []
     out.reserve(len(parts))
@@ -285,38 +265,13 @@ pub impl fields(query: bytes) -> List[Field]:
             out.push(oneField(x))
     return out
 
-pub impl first(fs: List[Field], name: bytes) -> Option[bytes]:
+pub impl get(fs: List[Field], name: bytes) -> Option[bytes]:
     for i, f in fs:
-        invariant first(fs, name) == first(fs[i:], name)
+        invariant get(fs, name) == get(fs[i:], name)
         assert fs[i:][0] == fs[i] and fs[i:][1:] == fs[i + 1:]
         if f.name == name:
             return Some(f.value.clone())
     return None
-
-pub impl below(u: Url, way: bytes) -> Url:
-    mut both: bytes = []
-    both.reserve(u.path.countBytes() + len(way) + 2)
-    both.push('/')
-    both.append(u.path)
-    both.push('/')
-    both.append(way)
-    proof:
-        assert both == "/" + u.path.bytes + "/" + way
-        belowIsClean(u, way)
-    mut whole = path.clean(both)
-    if len(way) > 0 and way[len(way) - 1] == '/':
-        proof:
-            assert way != ""
-        if len(whole) != 1 or whole[0] != '/':
-            proof:
-                assert whole != "/"
-            whole.push('/')
-    proof:
-        cleanIsText(whole)
-    return Url(
-        u.scheme.clone(), u.user.clone(), u.host.clone(), u.port, string.ofValid(whole),
-        u.query.clone(), u.fragment.clone()
-    )
 
 lemma digitCapital(n: int):
     require 0 <= n < 16
@@ -424,7 +379,7 @@ lemma loweredIsClean(s: bytes):
 lemma serverIsClean(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes, u: Url):
     require isClean(server) and isClean(path) and isClean(query)
     require withServer(scheme, server, path, query, fragment) == Some(u)
-    ensure isSound(u)
+    ensure u.isValid()
     place = after(server, '@') if '@' in server else server
     partIsClean(server, '@')
     assert isClean(place)
@@ -591,9 +546,9 @@ lemma withoutDotsIsClean(path: bytes):
     assert isClean("/")
 
 proof resolvedIsSound(base: Url, s: bytes, u: Url):
-    ensure isSound(u)
+    ensure u.isValid()
     if not isWritten(s):
-        assert resolve(base, s) is None
+        assert base.resolve(s) is None
     if ':' in s and isScheme(before(s, ':')):
         assert parse(s) == Some(u)
         partsAreClean(s, u)
@@ -638,17 +593,6 @@ pub impl isClean(s: bytes) -> bool:
             return false
     assert s[:len(s)] == s
     return true
-
-pub impl isSound(u: Url) -> bool:
-    if u.host == "" or not isClean(u.host):
-        return false
-    if u.path == "" or not isClean(u.path) or not isClean(u.query):
-        return false
-    match u.port:
-        case None:
-            return true
-        case Some(p):
-            return 0 <= p and p < 65536
 
 # Each part with a '/' after it.
 fn slashed(parts: List[bytes]) -> bytes:
@@ -835,62 +779,6 @@ impl folder(path: bytes) -> bytes:
     assert path[:len(path)] == path
     return path[:n].clone()
 
-pub impl resolve(base: Url, s: bytes) -> Option[Url]:
-    if not writtenOk(s):
-        return None
-    if containsByte(s, ':') and schemeOk(beforeByte(s, ':')):
-        return parse(s)
-    if prefix2(s) == "//":
-        mut whole: bytes = []
-        whole.append(base.scheme)
-        whole.push(':')
-        whole.append(s)
-        assert whole == base.scheme.bytes + ":" + s
-        return parse(whole)
-    main = beforeByte(s, '#')
-    bq = beforeByte(main, '?')
-    fragment = afterByte(s, '#')
-    assert main == before(s, '#') and bq == before(before(s, '#'), '?')
-    proof:
-        writtenIsClean(s, len(s))
-        assert s[:len(s)] == s
-        partIsClean(s, '#')
-        partIsClean(main, '?')
-        cleanIsText(fragment)
-        cleanIsText(after(main, '?'))
-        cleanIsText(bq)
-    if len(bq) == 0:
-        mut query = base.query.clone()
-        if containsByte(main, '?'):
-            query = string.ofValid(afterByte(main, '?').clone())
-        assert query == string.ofValid(after(main, '?') if '?' in main else base.query.bytes)
-        return Some(
-            Url(
-                base.scheme.clone(), base.user.clone(), base.host.clone(), base.port,
-                base.path.clone(), query, string.ofValid(fragment.clone())
-            )
-        )
-    mut path: bytes = []
-    if bq[0] != '/':
-        path = folder(rooted(base.path))
-        proof:
-            rootedIsText(base.path)
-            folderIsText(rooted(base.path))
-            folderKeepsSlash(rooted(base.path))
-            texts.joinedIsText(folder(rooted(base.path)), bq)
-    path.append(bq)
-    assert path == (bq if bq[0] == '/' else folder(rooted(base.path)) + bq)
-    query = afterByte(main, '?')
-    proof:
-        withoutDotsIsText(path)
-    return Some(
-        Url(
-            base.scheme.clone(), base.user.clone(), base.host.clone(), base.port,
-            string.ofValid(withoutDots(path)), string.ofValid(query.clone()),
-            string.ofValid(fragment.clone())
-        )
-    )
-
 impl rooted(path: bytes) -> bytes:
     mut out: bytes = []
     if len(path) == 0 or path[0] != '/':
@@ -1004,10 +892,10 @@ lemma tailOf(whole: List[bytes], n: int, head: bytes, tail: List[bytes]):
 proof belowIsSound(u: Url, way: bytes):
     belowIsClean(u, way)
     whole = path.clean("/" + u.path.bytes + "/" + way)
-    assert below(u, way).path.bytes == whole or below(u, way).path.bytes == whole + "/"
+    assert u.join(way).path.bytes == whole or u.join(way).path.bytes == whole + "/"
 
 lemma belowIsClean(u: Url, way: bytes):
-    require isSound(u) and isClean(way)
+    require u.isValid() and isClean(way)
     ensure isClean(path.clean("/" + u.path.bytes + "/" + way))
     ensure isClean(path.clean("/" + u.path.bytes + "/" + way) + "/")
     ensure len(path.clean("/" + u.path.bytes + "/" + way)) > 0
@@ -1025,3 +913,116 @@ lemma belowIsClean(u: Url, way: bytes):
     assert path.isAbsolute(both)
     assert len(whole) > 0 and whole[0] == '/'
     concatIsClean(whole, "/")
+
+impl Url:
+    pub impl text(self) -> string:
+        mut out: string = ""
+        out.append(self.scheme)
+        out.append("://")
+        if self.user != "":
+            out.append(self.user)
+            out.push('@')
+        out.append(self.host)
+        if self.port is Some:
+            out.push(':')
+            out.appendInt(self.port.value)
+        out.append(self.path)
+        if self.query != "":
+            out.push('?')
+            out.append(self.query)
+        if self.fragment != "":
+            out.push('#')
+            out.append(self.fragment)
+        return out
+
+    pub impl join(self, way: bytes) -> Url:
+        mut both: bytes = []
+        both.reserve(self.path.countBytes() + len(way) + 2)
+        both.push('/')
+        both.append(self.path)
+        both.push('/')
+        both.append(way)
+        proof:
+            assert both == "/" + self.path.bytes + "/" + way
+            belowIsClean(self, way)
+        mut whole = path.clean(both)
+        if len(way) > 0 and way[len(way) - 1] == '/':
+            proof:
+                assert way != ""
+            if len(whole) != 1 or whole[0] != '/':
+                proof:
+                    assert whole != "/"
+                whole.push('/')
+        proof:
+            cleanIsText(whole)
+        return Url(
+            self.scheme.clone(), self.user.clone(), self.host.clone(), self.port, string.ofValid(whole),
+            self.query.clone(), self.fragment.clone()
+        )
+
+    pub impl isValid(self) -> bool:
+        if self.host == "" or not isClean(self.host):
+            return false
+        if self.path == "" or not isClean(self.path) or not isClean(self.query):
+            return false
+        match self.port:
+            case None:
+                return true
+            case Some(p):
+                return 0 <= p and p < 65536
+
+    pub impl resolve(self, s: bytes) -> Option[Url]:
+        if not writtenOk(s):
+            return None
+        if containsByte(s, ':') and schemeOk(beforeByte(s, ':')):
+            return parse(s)
+        if prefix2(s) == "//":
+            mut whole: bytes = []
+            whole.append(self.scheme)
+            whole.push(':')
+            whole.append(s)
+            assert whole == self.scheme.bytes + ":" + s
+            return parse(whole)
+        main = beforeByte(s, '#')
+        bq = beforeByte(main, '?')
+        fragment = afterByte(s, '#')
+        assert main == before(s, '#') and bq == before(before(s, '#'), '?')
+        proof:
+            writtenIsClean(s, len(s))
+            assert s[:len(s)] == s
+            partIsClean(s, '#')
+            partIsClean(main, '?')
+            cleanIsText(fragment)
+            cleanIsText(after(main, '?'))
+            cleanIsText(bq)
+        if len(bq) == 0:
+            mut query = self.query.clone()
+            if containsByte(main, '?'):
+                query = string.ofValid(afterByte(main, '?').clone())
+            assert query == string.ofValid(after(main, '?') if '?' in main else self.query.bytes)
+            return Some(
+                Url(
+                    self.scheme.clone(), self.user.clone(), self.host.clone(), self.port,
+                    self.path.clone(), query, string.ofValid(fragment.clone())
+                )
+            )
+        mut path: bytes = []
+        if bq[0] != '/':
+            path = folder(rooted(self.path))
+            proof:
+                rootedIsText(self.path)
+                folderIsText(rooted(self.path))
+                folderKeepsSlash(rooted(self.path))
+                texts.joinedIsText(folder(rooted(self.path)), bq)
+        path.append(bq)
+        assert path == (bq if bq[0] == '/' else folder(rooted(self.path)) + bq)
+        query = afterByte(main, '?')
+        proof:
+            withoutDotsIsText(path)
+        return Some(
+            Url(
+                self.scheme.clone(), self.user.clone(), self.host.clone(), self.port,
+                string.ofValid(withoutDots(path)), string.ofValid(query.clone()),
+                string.ofValid(fragment.clone())
+            )
+        )

@@ -1,9 +1,9 @@
 use std::errors
 use std::net
 use std::net::http
-use std::net::http::cookiejar
-use std::net::netip
-use std::net::textproto
+use std::net::http::cookie
+use std::net::ip
+use std::net::header
 use std::net::url
 use std::outside
 use std::string as texts
@@ -35,8 +35,8 @@ pub impl Proxy:
     represents Proxy(self.to, self.behind, self.secure, self.limit, self.most)
     invariant isTarget(self.to) and 0 <= self.most < 0x1000000000000
 
-    pub impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        match take asked(self, r, client):
+    pub impl serve(self, r: http.Request, client: net.Address) -> http.Response:
+        match take self.toClientRequest(r, client):
             case Some(e):
                 proof:
                     askedIsReady(self, r, client, e)
@@ -56,26 +56,26 @@ pub impl Proxy:
         ensure result == self.secure
         return self.secure
 
-    # What the server answers to an errand. A client that failed is not used
+    # What the server answers to a request. A client that failed is not used
     # again, and any other one forgets its cookies, because the next request may
     # be somebody else's.
-    fn passed(self, e: http.Errand) -> http.Response:
-        require http.isReady(e)
-        ensure http.isSafe(result) and http.isOneCall(e, acts)
+    fn passed(self, e: http.ClientRequest) -> http.Response:
+        require e.isValid()
+        ensure result.isSafe() and http.isOneCall(e, acts)
         ensure http.isHeardOverH2(acts)
-            or http.replyIn(e.method, acts) is http.Whole and result == answered(http.replyIn(e.method, acts).reply)
+            or http.replyIn(e.method, acts) is http.Whole and result == toResponse(http.replyIn(e.method, acts).reply)
             or (result == failure(502) or result == failure(504))
                 and (http.isGood(e, acts, self.most) implies not 100 <= http.replyIn(e.method, acts).reply.status < 1000)
         mut c = self.taken()
         match take fetched(mut c, e, self.most):
             case Ok(reply):
-                c.forget()
+                c.clearCookies()
                 _ = self.back.send(Idle(c), time.zero)
                 if not 100 <= reply.status < 1000:
                     return failed(502)
                 proof:
                     answeredIsSafe(reply)
-                return answered(reply)
+                return toResponse(reply)
             case Err(why):
                 return failed(504 if why is TimedOut else 502)
 
@@ -89,7 +89,7 @@ pub impl Proxy:
                     case Idle(client):
                         return client
             case Err(_):
-                return http.clientWith(0, self.limit, self.most, http.Direct, cookiejar.new())
+                return http.newClientWith(0, self.limit, self.most, http.Direct, cookie.newJar())
 
     fn of(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
         require isTarget(to) and 0 <= most < 0x1000000000000
@@ -97,15 +97,85 @@ pub impl Proxy:
         back, idle = channel[Idle](idleMost)
         return Proxy(to.clone(), behind, secure, limit, most, back, idle)
 
+    pub impl toClientRequest(self, r: http.Request, client: net.Address) -> Option[http.ClientRequest]:
+        target: view bytes = r.target
+        path = pathOf(target)
+        if r.target == ""
+                or target[:1] != "/"
+                or not url.isClean(target)
+                or hasByte(target, '#')
+                or leadsUp(path)
+                or not header.isName(r.method):
+            return None
+        hs = r.headers()
+        lists = header.getAll(hs, "connection")
+        mut out: List[header.Header] = []
+        for i, x in hs:
+            invariant out == [h for h in hs[:i] if isPassed(h, lists) and not isForwarded(h)]
+            if isPassed(x, lists) and not isForwarded(x):
+                out.push(x.clone())
+        added = origin(self, hs, client)
+        proof:
+            kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+            assert hs[:len(hs)] == hs
+            assert out == kept
+        for i, y in added:
+            invariant out == kept + [h for h in added[:i] if http.isAllowedHeader(h)]
+            if http.isAllowedHeader(y):
+                out.push(y.clone())
+        assert added[:len(added)] == added
+        mut query: bytes = []
+        if len(path) < len(target):
+            query.append(target[len(path) + 1:])
+        base = self.server()
+        proof:
+            assert url.isClean(query)
+            pathBegins(r.target)
+            joinedIsClean(base.path, path)
+            texts.asciiIsText(joined(base.path, path))
+            texts.asciiIsText(query)
+        to = url.Url(
+            base.scheme.clone(),
+            base.user.clone(),
+            base.host.clone(),
+            base.port,
+            string.ofValid(joined(base.path, path)),
+            string.ofValid(query),
+            ""
+        )
+        proof:
+            assert base == self.to and path == pathOf(r.target) and hs == r.headers()
+            if len(path) < len(r.target.bytes):
+                assert query == r.target.bytes[len(path) + 1:]
+            else:
+                assert r.target.bytes[len(path) + 1:] == ""
+                assert query == ""
+            assert query == r.target.bytes[len(path) + 1:]
+            assert out
+                == [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+                    + [h for h in origin(self, hs, client) if http.isAllowedHeader(h)]
+            assert r.target.bytes[:1] == "/" and url.isClean(r.target) and not '#' in r.target.bytes
+            assert not leadsUp(path) and header.isName(r.method)
+            assert self.toClientRequest(r, client)
+                == Some(
+                    http.ClientRequest(
+                        toward(self.to, path, query),
+                        r.method,
+                        out,
+                        r.body
+                    )
+                )
+        return Some(http.ClientRequest(to, r.method.clone(), out, r.body.clone()))
+
 pub impl isTarget(to: url.Url) -> bool
 
-pub impl proxy(to: url.Url) -> Proxy:
+pub impl new(to: url.Url) -> Proxy:
     return Proxy.of(to, false, false, 30 * time.second, 67108864)
 
-pub impl proxyWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
+pub impl newWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
     return Proxy.of(to, behind, secure, limit, most)
 
-impl isOfConnection(h: textproto.Header) -> bool:
+impl isOfConnection(h: header.Header) -> bool:
     return strings.equalFold(h.name, "connection")
         or strings.equalFold(h.name, "proxy-connection")
         or strings.equalFold(h.name, "keep-alive")
@@ -116,7 +186,7 @@ impl isOfConnection(h: textproto.Header) -> bool:
         or strings.equalFold(h.name, "transfer-encoding")
         or strings.equalFold(h.name, "upgrade")
 
-impl isNamed(h: textproto.Header, lists: List[bytes]) -> bool:
+impl isNamed(h: header.Header, lists: List[bytes]) -> bool:
     mut found = false
     for i, list in lists:
         invariant found
@@ -142,46 +212,46 @@ impl isNamed(h: textproto.Header, lists: List[bytes]) -> bool:
                 found = true
     return found
 
-impl isPassed(h: textproto.Header, lists: List[bytes]) -> bool:
-    return http.isFree(h) and not isOfConnection(h) and not isNamed(h, lists)
+impl isPassed(h: header.Header, lists: List[bytes]) -> bool:
+    return http.isAllowedHeader(h) and not isOfConnection(h) and not isNamed(h, lists)
 
 impl first(values: List[bytes], otherwise: bytes) -> bytes:
     if len(values) > 0:
         return values[0].clone()
     return otherwise.clone()
 
-impl isForwarded(h: textproto.Header) -> bool:
+impl isForwarded(h: header.Header) -> bool:
     return strings.equalFold(h.name, "forwarded")
         or strings.equalFold(h.name, "x-forwarded-for")
         or strings.equalFold(h.name, "x-forwarded-host")
         or strings.equalFold(h.name, "x-forwarded-proto")
 
-impl origin(p: Proxy, hs: List[textproto.Header], client: net.Addr) -> List[textproto.Header]:
-    mut ip: bytes = "unknown"
+impl origin(p: Proxy, hs: List[header.Header], client: net.Address) -> List[header.Header]:
+    mut source: bytes = "unknown"
     if len(client.ip) == 4 or len(client.ip) == 16:
-        ip = netip.format(client.ip)
+        source = ip.format(client.ip)
     mut before: List[bytes] = []
     if p.isBehind():
-        before = textproto.values(hs, "x-forwarded-for")
-    before.push(ip)
-    host = first(textproto.values(hs, "host"), "").clone()
+        before = header.getAll(hs, "x-forwarded-for")
+    before.push(source)
+    host = first(header.getAll(hs, "host"), "").clone()
     mut claimedHost = host.clone()
     mut own: bytes = "http"
     if p.isSecured():
         own = "https"
     mut way = own.clone()
     if p.isBehind():
-        claimedHost = first(textproto.values(hs, "x-forwarded-host"), host).clone()
-        way = first(textproto.values(hs, "x-forwarded-proto"), own).clone()
+        claimedHost = first(header.getAll(hs, "x-forwarded-host"), host).clone()
+        way = first(header.getAll(hs, "x-forwarded-proto"), own).clone()
     mut parts: List[view bytes] = []
     for i, y in before:
         invariant parts == before[:i]
         parts.push(y)
     assert parts == before
     return [
-        textproto.Header("X-Forwarded-For", strings.join(parts, ", ")),
-        textproto.Header("X-Forwarded-Host", claimedHost),
-        textproto.Header("X-Forwarded-Proto", way)
+        header.Header("X-Forwarded-For", strings.join(parts, ", ")),
+        header.Header("X-Forwarded-Host", claimedHost),
+        header.Header("X-Forwarded-Proto", way)
     ]
 
 impl leadsUp(path: bytes) -> bool:
@@ -216,89 +286,19 @@ fn hasByte(s: bytes, c: int) -> bool:
             return true
     return false
 
-pub impl asked(p: Proxy, r: http.Request, client: net.Addr) -> Option[http.Errand]:
-    target: view bytes = r.path
-    path = pathOf(target)
-    if r.path == ""
-            or target[:1] != "/"
-            or not url.isClean(target)
-            or hasByte(target, '#')
-            or leadsUp(path)
-            or not textproto.isName(r.method):
-        return None
-    hs = http.headers(r)
-    lists = textproto.values(hs, "connection")
-    mut out: List[textproto.Header] = []
-    for i, x in hs:
-        invariant out == [h for h in hs[:i] if isPassed(h, lists) and not isForwarded(h)]
-        if isPassed(x, lists) and not isForwarded(x):
-            out.push(x.clone())
-    added = origin(p, hs, client)
-    proof:
-        kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
-        assert hs[:len(hs)] == hs
-        assert out == kept
-    for i, y in added:
-        invariant out == kept + [h for h in added[:i] if http.isFree(h)]
-        if http.isFree(y):
-            out.push(y.clone())
-    assert added[:len(added)] == added
-    mut query: bytes = []
-    if len(path) < len(target):
-        query.append(target[len(path) + 1:])
-    base = p.server()
-    proof:
-        assert url.isClean(query)
-        pathBegins(r.path)
-        joinedIsClean(base.path, path)
-        texts.asciiIsText(joined(base.path, path))
-        texts.asciiIsText(query)
-    to = url.Url(
-        base.scheme.clone(),
-        base.user.clone(),
-        base.host.clone(),
-        base.port,
-        string.ofValid(joined(base.path, path)),
-        string.ofValid(query),
-        ""
-    )
-    proof:
-        assert base == p.to and path == pathOf(r.path) and hs == http.headers(r)
-        if len(path) < len(r.path.bytes):
-            assert query == r.path.bytes[len(path) + 1:]
-        else:
-            assert r.path.bytes[len(path) + 1:] == ""
-            assert query == ""
-        assert query == r.path.bytes[len(path) + 1:]
-        assert out
-            == [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
-                + [h for h in origin(p, hs, client) if http.isFree(h)]
-        assert r.path.bytes[:1] == "/" and url.isClean(r.path) and not '#' in r.path.bytes
-        assert not leadsUp(path) and textproto.isName(r.method)
-        assert asked(p, r, client)
-            == Some(
-                http.Errand(
-                    toward(p.to, path, query),
-                    r.method,
-                    out,
-                    r.body
-                )
-            )
-    return Some(http.Errand(to, r.method.clone(), out, r.body.clone()))
-
-pub impl answered(take r: http.Reply) -> http.Response:
+pub impl toResponse(take r: http.Reply) -> http.Response:
     match take r:
         case Reply(status, headers, body):
-            lists = textproto.values(headers, "connection")
-            kind = first(textproto.values(headers, "content-type"), "")
+            lists = header.getAll(headers, "connection")
+            kind = first(header.getAll(headers, "content-type"), "")
             mut name: string = "application/octet-stream"
             match take string.of(kind):
                 case Some(text):
-                    if text != "" and textproto.isText(text):
+                    if text != "" and header.isText(text):
                         name = text
                 case None:
                     pass
-            mut out: List[textproto.Header] = []
+            mut out: List[header.Header] = []
             for i, header in headers:
                 invariant out
                     == [
@@ -313,31 +313,31 @@ pub impl answered(take r: http.Reply) -> http.Response:
 
 # This law has no require that p.to is a target, and a law knows nothing of
 # invariants. For any other p it does not hold.
-proof askedIsReady(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
-    path = pathOf(r.path)
-    hs = http.headers(r)
-    lists = textproto.values(hs, "connection")
+proof askedIsReady(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
+    path = pathOf(r.target)
+    hs = r.headers()
+    lists = header.getAll(hs, "connection")
     kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
-    more = [h for h in origin(p, hs, client) if http.isFree(h)]
-    assert r.path.bytes[:1] == "/" and url.isClean(r.path) and textproto.isName(r.method)
+    more = [h for h in origin(p, hs, client) if http.isAllowedHeader(h)]
+    assert r.target.bytes[:1] == "/" and url.isClean(r.target) and header.isName(r.method)
     assert e
-        == http.Errand(
-            toward(p.to, path, r.path.bytes[len(path) + 1:]),
+        == http.ClientRequest(
+            toward(p.to, path, r.target.bytes[len(path) + 1:]),
             r.method,
             kept + more,
             r.body
         )
-    assert url.isSound(p.to)
-    pathBegins(r.path)
+    assert p.to.isValid()
+    pathBegins(r.target)
     joinedIsClean(p.to.path, path)
-    assert url.isClean(r.path.bytes[len(path) + 1:])
-    assert all(http.isFree(h) for h in kept)
-    assert all(http.isFree(h) for h in more)
-    assert all(http.isFree(h) for h in kept + more)
-    query = r.path.bytes[len(path) + 1:]
+    assert url.isClean(r.target.bytes[len(path) + 1:])
+    assert all(http.isAllowedHeader(h) for h in kept)
+    assert all(http.isAllowedHeader(h) for h in more)
+    assert all(http.isAllowedHeader(h) for h in kept + more)
+    query = r.target.bytes[len(path) + 1:]
     assert e.to == toward(p.to, path, query)
     assert e.to.path.bytes == joined(p.to.path, path) and e.to.query.bytes == query
-    assert url.isSound(e.to)
+    assert e.to.isValid()
 
 # The path of a target that begins with "/" does so as well, and is as clean.
 lemma pathBegins(target: bytes):
@@ -358,15 +358,15 @@ lemma joinedIsClean(base: bytes, path: bytes):
     else:
         assert joined(base, path) == base + path
 
-proof askedOfServer(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
+proof askedOfServer(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
     pass
 
 proof answeredIsSafe(r: http.Reply):
     pass
 
-# The reply to an errand with its body as it was sent.
-fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, errors.Problem]:
-    require http.isReady(e) and 0 <= most < 0x1000000000000 and isPlain(c)
+# The reply to a request with its body as it was sent.
+fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.Reply, errors.Problem]:
+    require e.isValid() and 0 <= most < 0x1000000000000 and isPlain(c)
     ensure http.isOneCall(e, acts) and c.hops == 0 and c.proxy is Direct
     ensure http.isHeardOverH2(acts) or result is Err or http.replyIn(e.method, acts) == http.Whole(result.value)
     ensure http.isHeardOverH2(acts) or result is Ok or not http.isGood(e, acts, most)
@@ -376,7 +376,7 @@ fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, 
         waits = old(c).open
         first = c.tour
         assert first.with(rest = []) == first
-        assert outside.dials(first.rest) == 0
+        assert outside.connects(first.rest) == 0
         assert http.asks(first.rest) == []
         assert old(c).proxy == http.Direct and c.proxy == http.Direct
         assert http.isTour(first, e, jar, waits, http.Direct, 0)
@@ -418,13 +418,13 @@ fn fetched(mut c: http.Client, e: http.Errand, most: int) -> Result[http.Reply, 
 
 fn failed(status: int) -> http.Response:
     require 100 <= status < 1000
-    ensure http.isSafe(result) and result == failure(status)
+    ensure result.isSafe() and result == failure(status)
     return http.Response(status, http.Plain, [], "")
 
 # The tour while its last reply is read.
-lemma goesOn(a: http.Tour, b: http.Tour, did: List[outside.Act], e: http.Errand, jar: cookiejar.Jar, open: List[http.Site]):
+lemma goesOn(a: http.Tour, b: http.Tour, did: List[outside.Act], e: http.ClientRequest, jar: cookie.Jar, open: List[http.Site]):
     require http.isOnce(a, e, jar, open) and b == a.with(rest = a.rest + did)
-    require outside.dials(did) == 0 and http.asks(did) == []
+    require outside.connects(did) == 0 and http.asks(did) == []
     ensure http.isOnce(b, e, jar, open) and http.actsOf(b) == http.actsOf(a) + did
     outside.joined(a.rest, did)
     http.asksJoin(a.rest, did)

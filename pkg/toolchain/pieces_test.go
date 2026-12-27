@@ -162,17 +162,17 @@ use std::time
 fn heard(address: bytes, group: bytes, to: bytes) -> Result[bytes, errors.Problem]:
     require len(group) == 4 or len(group) == 16
     ensure true
-    mut l = try net.listenPacket(address)
-    try l.join(group)
-    port = l.localAddr().port
-    from = try net.listenPacket(to)
-    try from.writeTo("to all", net.Addr(group.clone(), port))
+    mut l = try net.openDatagramSocket(address)
+    try l.joinGroup(group)
+    port = l.localAddress().port
+    from = try net.openDatagramSocket(to)
+    try from.sendTo("to all", net.Address(group.clone(), port))
     l.setReadDeadline(time.now() + 2 * time.second)
     mut into: bytes = []
     into.reserve(100)
-    _ = try l.readFrom(mut into)
-    try l.leave(group)
-    twice = l.leave(group)
+    _ = try l.receive(mut into)
+    try l.leaveGroup(group)
+    twice = l.leaveGroup(group)
     if twice is Ok:
         into.append(", and it left twice")
     return Ok(into)

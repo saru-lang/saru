@@ -26,7 +26,7 @@ impl f(address: bytes) -> int:
         case Err(_):
             return 1
 
-fn tell(take given: net.Conn):
+fn tell(take given: net.Connection):
     c = given
     for _ in range(5):
         match c.write("tick"):

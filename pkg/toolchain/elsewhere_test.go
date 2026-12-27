@@ -10,7 +10,7 @@ import (
 const (
 	fakeSpec = `use std::database::sql::driver
 
-type Fake(ghost said: List[driver.Step]) implements driver.Conn:
+type Fake(ghost said: List[driver.Step]) implements driver.Connection:
     pub fn steps(self) -> List[driver.Step]:
         return self.said
 `

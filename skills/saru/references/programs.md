@@ -96,9 +96,9 @@ use std::net
 use std::outside
 
 fn ask(place: bytes, data: bytes) -> bool:
-    ensure outside.dials(acts) == 1
+    ensure outside.connects(acts) == 1
     ensure not result or acts == [
-        outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)
+        outside.Connected(outside.plain(place)), outside.Sent(outside.plain(place), data)
     ]
 ```
 
@@ -171,7 +171,7 @@ fn listen(address: bytes) -> Result[Void, errors.Problem]:
         spawn talk(c)
     return Ok
 
-fn talk(take given: net.Conn):
+fn talk(take given: net.Connection):
     mut c = given
     c.setTimeout(time.minute)
     for data in c:
@@ -190,27 +190,27 @@ type Hello(greeting: string) implements http.Handler
 impl Hello:
     greeting: string
 
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
         return http.Response(200, http.Plain, [], f"{self.greeting}{r.path}")
 
 impl hello() -> bool:
-    return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
+    return http.serveAt("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+`isRight` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWith` also takes limits of time.
 
-An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
+An answer has a status, the kind of its body, more headers and the body. `isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `r.header(name)` and `r.cookie(name)` read what came with a request.
 
-`r.method`, `r.path` with the query, and `http.place(r)` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as in `http.field` and `http.part`, are `bytes`. `string.of` says whether they are text.
+`r.method`, `r.target` with the query, and `r.path()` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as `r.field` and `r.part` give them, are `bytes`. `string.of` says whether they are text.
 
 Several pages and more than whole answers are a [web application](#web-applications).
 
-To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookiejar`.
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.newClient()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.newClientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.ClientRequest`, which `http.newClientRequest(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookie`.
 
-For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
+For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.serveSecureAt(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.ServerTls]`, which `Latest(Share(http.newServerTls(config)))` makes. When certificates are renewed, `by.set(Share(http.newServerTls(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.ClientTls` to `net.connectSecureWith`, or to `secureBy` of an `http.Client`.
 
 When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which answers one request after the other.
 
@@ -220,33 +220,33 @@ When the state must survive a restart, or laws are to speak of it, the choice is
 
 ```python
 fn pages(asks: Sender[Ask]) -> routes.Table:
-    return routes.table([
+    return routes.newTable([
         routes.get("/", Board(asks.clone())),
         routes.get("/notes/{id}", OneNote(asks.clone())),
         routes.post("/notes", TakeForm(asks.clone())),
         routes.get("/about", routes.Page(about)),
         routes.below("/static", static),
-        routes.Route("GET", "/live", websocket.on(Live(asks.clone()))),
+        routes.Route("GET", "/live", websocket.newUpgrade(Live(asks.clone()))),
         routes.below("/api", api(asks)),
-        routes.below("/admin", routes.Guarded("notes", logins, admin(asks)))
+        routes.below("/admin", routes.LoginGuard("notes", logins, admin(asks)))
     ])
 
 fn about(r: http.Request) -> http.Response:
     return http.Response(200, http.Html, [], "<p>A board of notes")
 ```
 
-`stream.listenAndServe(address, pages(asks))` serves it. `examples/notes` is a whole application.
+`stream.serveAt(address, pages(asks))` serves it. `examples/notes` is a whole application.
 
-- `http.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
+- `r.part("id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
-- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(limit, handler)`, which answers 503 after so long.
-- `static` above is `try files.directory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
+- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`, which answers 503 after so long.
+- `static` above is `try files.openDirectory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.newTree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 
   ```python
   type Logged(to: stream.Handler) implements stream.Handler:
-      fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+      fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
           decreases size(self)
           served = self.to.serve(r, client, mut talk)
           status = talk.status()
@@ -254,9 +254,9 @@ fn about(r: http.Request) -> http.Response:
           return served
   ```
 
-- `http.field(r, "text")` is a field of a form or of the query, `http.form(r)` and `http.query(r)` give all, and `http.login(r)` the name and password of basic authentication. Compare that with `http.hasLogin(r, login)`, which tells nobody by its time how much was right.
+- `r.field("text")` is a field of a form or of the query, `r.form()` and `r.query()` give all, and `r.login()` the name and password of basic authentication. Compare that with `r.hasLogin(login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
-- Put `routes.OwnSite([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
+- Put `routes.ForgeryGuard([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
 - What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::html::template`.
 
 ### WebSocket
@@ -267,7 +267,7 @@ A type that `implements websocket.Handler` of `std::net::http::websocket` talks 
 impl Live:
     asks: Sender[Ask]
 
-    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         if self.asks.send(Watch(socket.speaker())) is Err:
             return
         for m in socket:
@@ -280,12 +280,12 @@ impl Live:
 
 - The loop over `socket` goes over the messages of the other side until it has gone. `socket.send(m)` answers.
 - `socket.speaker()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, time.zero)` and leaves out whoever is too slow, because otherwise one of them holds up all.
-- `websocket.on(h)` refuses pages of other sites, whose requests come with the cookies of the user. `websocket.Upgrade(h, origins, protocols, most, idle)` names sites that may, protocols, the size of a message and how long a side may be silent before it is asked whether it is there.
-- `websocket.visit(url, h, limit)` is a client with the same kind of handler.
+- `websocket.newUpgrade(h)` refuses pages of other sites, whose requests come with the cookies of the user. `websocket.Upgrade(h, origins, protocols, most, idle)` names sites that may, protocols, the size of a message and how long a side may be silent before it is asked whether it is there.
+- `websocket.connect(url, h, limit)` is a client with the same kind of handler.
 
 ## Servers that keep their state
 
-`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `http.text(why)` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
+`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
 
 The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 
@@ -297,7 +297,7 @@ fn after(log: List[http.Request]) -> Shop:
     return act(after(log[:len(log) - 1]), log[len(log) - 1]).state
 
 type Online(shop: Shop) implements http.Server:
-    fn after(self, saved: bytes, log: List[http.Request]) -> bool:
+    fn isAfter(self, saved: bytes, log: List[http.Request]) -> bool:
         return saved == "" and self.shop == after(log)
 
     fn shown(self, r: http.Request) -> http.Response:
@@ -306,7 +306,7 @@ type Online(shop: Shop) implements http.Server:
     fn answers(self, r: http.Request) -> http.Response:
         return act(self.shop, r).answer
 
-    fn follows(self, was: Online, r: http.Request) -> bool:
+    fn canFollow(self, was: Online, r: http.Request) -> bool:
         return self.shop == act(was.shop, r).state
 ```
 

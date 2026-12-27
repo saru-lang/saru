@@ -1,19 +1,19 @@
 use std::net::http
-use std::net::textproto
+use std::net::header
 use std::strconv
 use std::strings
 
 proof answerIsSafe(output: bytes, r: http.Response):
-    assert textproto.isText("text/plain; charset=utf-8")
-    head = textproto.read(output, 0).value
+    assert header.isText("text/plain; charset=utf-8")
+    head = header.decode(output, 0).value
     statusRange(head.headers)
     assert r.status == statusOf(head.headers).value
-    assert r.headers == [h for h in head.headers if http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
-    assert all(http.isFree(h) for h in r.headers)
+    assert r.headers == [h for h in head.headers if http.isAllowedHeader(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
+    assert all(http.isAllowedHeader(h) for h in r.headers)
 
-lemma statusRange(hs: List[textproto.Header]):
+lemma statusRange(hs: List[header.Header]):
     ensure statusOf(hs) is None or 200 <= statusOf(hs).value < 1000
-    match textproto.get(hs, "status"):
+    match header.get(hs, "status"):
         case Some(text):
             if len(text) >= 3 and strconv.isNumber(text[:3]):
                 t = text[:3]
@@ -26,39 +26,39 @@ lemma statusRange(hs: List[textproto.Header]):
             pass
 
 proof comesBack(r: http.Response):
-    status = strconv.intText(r.status) + " " + http.reason(r.status).bytes
-    kind = http.kindText(r.kind)
-    first = textproto.Header("Status", status)
-    second = textproto.Header("Content-Type", kind)
+    status = strconv.intText(r.status) + " " + http.statusText(r.status).bytes
+    kind = r.kind.text()
+    first = header.Header("Status", status)
+    second = header.Header("Content-Type", kind)
     hs = [first, second] + r.headers
     statusText(r.status)
-    assert textproto.isName("Status") and textproto.isName("Content-Type")
-    assert textproto.isValue(status)
-    assert textproto.isSound([first, second])
-    assert all(textproto.isName(h.name) and textproto.isValue(h.value) for h in r.headers)
-    assert all(textproto.isName(hs[k].name) and textproto.isValue(hs[k].value) for k in range(len(hs))):
+    assert header.isName("Status") and header.isName("Content-Type")
+    assert header.isValue(status)
+    assert header.areValid([first, second])
+    assert all(header.isName(h.name) and header.isValue(h.value) for h in r.headers)
+    assert all(header.isName(hs[k].name) and header.isValue(hs[k].value) for k in range(len(hs))):
         if k >= 2:
             assert hs[k] == r.headers[k - 2]
-    assert textproto.isSound(hs)
+    assert header.areValid(hs)
 
-    textproto.comesBack(hs, r.body)
-    next = len(textproto.write(hs))
-    assert (textproto.write(hs) + r.body)[next:] == r.body
+    header.comesBack(hs, r.body)
+    next = len(header.encode(hs))
+    assert (header.encode(hs) + r.body)[next:] == r.body
 
     assert r.headers[:len(r.headers)] == r.headers
     picked(hs, first, second, r.headers, len(r.headers))
-    assert textproto.get(hs, "status") == Some(status)
-    assert textproto.get(hs, "content-type") == Some(kind)
+    assert header.get(hs, "status") == Some(status)
+    assert header.get(hs, "content-type") == Some(kind)
     assert statusOf(hs) == Some(r.status)
-    assert string.of(kind) is Some and string.ofValid(kind) == http.kindText(r.kind)
-    assert textproto.isText(kind)
+    assert string.of(kind) is Some and string.ofValid(kind) == r.kind.text()
+    assert header.isText(kind)
 
 # What the line of the status says.
 lemma statusText(n: int):
     require 200 <= n < 1000
-    ensure textproto.isValue(strconv.intText(n) + " " + http.reason(n).bytes)
-    ensure len(strconv.intText(n) + " " + http.reason(n).bytes) >= 3
-    ensure (strconv.intText(n) + " " + http.reason(n).bytes)[:3] == strconv.intText(n)
+    ensure header.isValue(strconv.intText(n) + " " + http.statusText(n).bytes)
+    ensure len(strconv.intText(n) + " " + http.statusText(n).bytes) >= 3
+    ensure (strconv.intText(n) + " " + http.statusText(n).bytes)[:3] == strconv.intText(n)
     ensure strconv.isNumber(strconv.intText(n)) and strconv.number(strconv.intText(n)) == n
     digitsRead(n)
     reasonIsBare(n)
@@ -67,12 +67,12 @@ lemma statusText(n: int):
     assert len(strconv.digits(n // 100)) == 1
     assert len(strconv.digits(n // 10)) == 2
     assert len(d) == 3
-    words = http.reason(n).bytes
+    words = http.statusText(n).bytes
     s = d + " " + words
     assert s[:3] == d
     assert strconv.isDigit(d[0])
     assert s[0] == d[0] and s[len(s) - 1] == words[len(words) - 1]
-    assert textproto.isText(d)
+    assert header.isText(d)
     textJoins(d, " ")
     textJoins(d + " ", words)
     assert strings.isBare(s, " \t")
@@ -80,8 +80,8 @@ lemma statusText(n: int):
     assert "" + s + "" == s
 
 lemma textJoins(a: bytes, b: bytes):
-    require textproto.isText(a) and textproto.isText(b)
-    ensure textproto.isText(a + b)
+    require header.isText(a) and header.isText(b)
+    ensure header.isText(a + b)
     s = a + b
     assert all(s[k] >= ' ' and s[k] != 127 or s[k] == '\t' for k in range(len(s))):
         if k < len(a):
@@ -90,113 +90,113 @@ lemma textJoins(a: bytes, b: bytes):
             assert s[k] == b[k - len(a)]
 
 lemma reasonIsBare(n: int):
-    ensure http.reason(n) != "" and textproto.isText(http.reason(n))
-    ensure http.reason(n).bytes[len(http.reason(n).bytes) - 1] != ' ' and http.reason(n).bytes[len(http.reason(n).bytes) - 1] != '\t'
+    ensure http.statusText(n) != "" and header.isText(http.statusText(n))
+    ensure http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != ' ' and http.statusText(n).bytes[len(http.statusText(n).bytes) - 1] != '\t'
     if n == 200:
-        assert http.reason(n) == "OK"
-        assert textproto.isText("OK")
+        assert http.statusText(n) == "OK"
+        assert header.isText("OK")
     elif n == 201:
-        assert http.reason(n) == "Created"
-        assert textproto.isText("Created")
+        assert http.statusText(n) == "Created"
+        assert header.isText("Created")
     elif n == 202:
-        assert http.reason(n) == "Accepted"
-        assert textproto.isText("Accepted")
+        assert http.statusText(n) == "Accepted"
+        assert header.isText("Accepted")
     elif n == 204:
-        assert http.reason(n) == "No Content"
-        assert textproto.isText("No Content")
+        assert http.statusText(n) == "No Content"
+        assert header.isText("No Content")
     elif n == 206:
-        assert http.reason(n) == "Partial Content"
-        assert textproto.isText("Partial Content")
+        assert http.statusText(n) == "Partial Content"
+        assert header.isText("Partial Content")
     elif n == 301:
-        assert http.reason(n) == "Moved Permanently"
-        assert textproto.isText("Moved Permanently")
+        assert http.statusText(n) == "Moved Permanently"
+        assert header.isText("Moved Permanently")
     elif n == 302:
-        assert http.reason(n) == "Found"
-        assert textproto.isText("Found")
+        assert http.statusText(n) == "Found"
+        assert header.isText("Found")
     elif n == 303:
-        assert http.reason(n) == "See Other"
-        assert textproto.isText("See Other")
+        assert http.statusText(n) == "See Other"
+        assert header.isText("See Other")
     elif n == 304:
-        assert http.reason(n) == "Not Modified"
-        assert textproto.isText("Not Modified")
+        assert http.statusText(n) == "Not Modified"
+        assert header.isText("Not Modified")
     elif n == 307:
-        assert http.reason(n) == "Temporary Redirect"
-        assert textproto.isText("Temporary Redirect")
+        assert http.statusText(n) == "Temporary Redirect"
+        assert header.isText("Temporary Redirect")
     elif n == 308:
-        assert http.reason(n) == "Permanent Redirect"
-        assert textproto.isText("Permanent Redirect")
+        assert http.statusText(n) == "Permanent Redirect"
+        assert header.isText("Permanent Redirect")
     elif n == 400:
-        assert http.reason(n) == "Bad Request"
-        assert textproto.isText("Bad Request")
+        assert http.statusText(n) == "Bad Request"
+        assert header.isText("Bad Request")
     elif n == 401:
-        assert http.reason(n) == "Unauthorized"
-        assert textproto.isText("Unauthorized")
+        assert http.statusText(n) == "Unauthorized"
+        assert header.isText("Unauthorized")
     elif n == 403:
-        assert http.reason(n) == "Forbidden"
-        assert textproto.isText("Forbidden")
+        assert http.statusText(n) == "Forbidden"
+        assert header.isText("Forbidden")
     elif n == 404:
-        assert http.reason(n) == "Not Found"
-        assert textproto.isText("Not Found")
+        assert http.statusText(n) == "Not Found"
+        assert header.isText("Not Found")
     elif n == 405:
-        assert http.reason(n) == "Method Not Allowed"
-        assert textproto.isText("Method Not Allowed")
+        assert http.statusText(n) == "Method Not Allowed"
+        assert header.isText("Method Not Allowed")
     elif n == 406:
-        assert http.reason(n) == "Not Acceptable"
-        assert textproto.isText("Not Acceptable")
+        assert http.statusText(n) == "Not Acceptable"
+        assert header.isText("Not Acceptable")
     elif n == 408:
-        assert http.reason(n) == "Request Timeout"
-        assert textproto.isText("Request Timeout")
+        assert http.statusText(n) == "Request Timeout"
+        assert header.isText("Request Timeout")
     elif n == 409:
-        assert http.reason(n) == "Conflict"
-        assert textproto.isText("Conflict")
+        assert http.statusText(n) == "Conflict"
+        assert header.isText("Conflict")
     elif n == 410:
-        assert http.reason(n) == "Gone"
-        assert textproto.isText("Gone")
+        assert http.statusText(n) == "Gone"
+        assert header.isText("Gone")
     elif n == 411:
-        assert http.reason(n) == "Length Required"
-        assert textproto.isText("Length Required")
+        assert http.statusText(n) == "Length Required"
+        assert header.isText("Length Required")
     elif n == 412:
-        assert http.reason(n) == "Precondition Failed"
-        assert textproto.isText("Precondition Failed")
+        assert http.statusText(n) == "Precondition Failed"
+        assert header.isText("Precondition Failed")
     elif n == 413:
-        assert http.reason(n) == "Request Entity Too Large"
-        assert textproto.isText("Request Entity Too Large")
+        assert http.statusText(n) == "Request Entity Too Large"
+        assert header.isText("Request Entity Too Large")
     elif n == 415:
-        assert http.reason(n) == "Unsupported Media Type"
-        assert textproto.isText("Unsupported Media Type")
+        assert http.statusText(n) == "Unsupported Media Type"
+        assert header.isText("Unsupported Media Type")
     elif n == 416:
-        assert http.reason(n) == "Requested Range Not Satisfiable"
-        assert textproto.isText("Requested Range Not Satisfiable")
+        assert http.statusText(n) == "Requested Range Not Satisfiable"
+        assert header.isText("Requested Range Not Satisfiable")
     elif n == 422:
-        assert http.reason(n) == "Unprocessable Entity"
-        assert textproto.isText("Unprocessable Entity")
+        assert http.statusText(n) == "Unprocessable Entity"
+        assert header.isText("Unprocessable Entity")
     elif n == 429:
-        assert http.reason(n) == "Too Many Requests"
-        assert textproto.isText("Too Many Requests")
+        assert http.statusText(n) == "Too Many Requests"
+        assert header.isText("Too Many Requests")
     elif n == 431:
-        assert http.reason(n) == "Request Header Fields Too Large"
-        assert textproto.isText("Request Header Fields Too Large")
+        assert http.statusText(n) == "Request Header Fields Too Large"
+        assert header.isText("Request Header Fields Too Large")
     elif n == 500:
-        assert http.reason(n) == "Internal Server Error"
-        assert textproto.isText("Internal Server Error")
+        assert http.statusText(n) == "Internal Server Error"
+        assert header.isText("Internal Server Error")
     elif n == 501:
-        assert http.reason(n) == "Not Implemented"
-        assert textproto.isText("Not Implemented")
+        assert http.statusText(n) == "Not Implemented"
+        assert header.isText("Not Implemented")
     elif n == 502:
-        assert http.reason(n) == "Bad Gateway"
-        assert textproto.isText("Bad Gateway")
+        assert http.statusText(n) == "Bad Gateway"
+        assert header.isText("Bad Gateway")
     elif n == 503:
-        assert http.reason(n) == "Service Unavailable"
-        assert textproto.isText("Service Unavailable")
+        assert http.statusText(n) == "Service Unavailable"
+        assert header.isText("Service Unavailable")
     elif n == 504:
-        assert http.reason(n) == "Gateway Timeout"
-        assert textproto.isText("Gateway Timeout")
+        assert http.statusText(n) == "Gateway Timeout"
+        assert header.isText("Gateway Timeout")
     elif n == 505:
-        assert http.reason(n) == "HTTP Version Not Supported"
-        assert textproto.isText("HTTP Version Not Supported")
+        assert http.statusText(n) == "HTTP Version Not Supported"
+        assert header.isText("HTTP Version Not Supported")
     else:
-        assert http.reason(n) == "Other"
-        assert textproto.isText("Other")
+        assert http.statusText(n) == "Other"
+        assert header.isText("Other")
 
 lemma digitsRead(n: int):
     require 0 <= n
@@ -219,14 +219,14 @@ lemma frontSame(s: bytes, t: bytes, n: int):
 
 # Which of the headers of a written answer are which.
 lemma picked(
-    whole: List[textproto.Header], a: textproto.Header, b: textproto.Header, hs: List[textproto.Header], n: int
+    whole: List[header.Header], a: header.Header, b: header.Header, hs: List[header.Header], n: int
 ):
     require 0 <= n <= len(hs) and a.name == "Status" and b.name == "Content-Type" and whole == [a, b] + hs[:n]
-    require all(http.isFree(h) for h in hs)
+    require all(http.isAllowedHeader(h) for h in hs)
     require not any(strings.equalFold(h.name, "status") or strings.equalFold(h.name, "content-type") for h in hs)
-    ensure textproto.values(whole, "status") == [a.value]
-    ensure textproto.values(whole, "content-type") == [b.value]
-    ensure [h for h in whole if http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")] == hs[:n]
+    ensure header.getAll(whole, "status") == [a.value]
+    ensure header.getAll(whole, "content-type") == [b.value]
+    ensure [h for h in whole if http.isAllowedHeader(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")] == hs[:n]
     decreases n
     if n == 0:
         assert hs[:n] == []
@@ -242,11 +242,11 @@ lemma picked(
         assert whole == shorter + [h]
         assert whole[:len(whole) - 1] == shorter
         assert whole[len(whole) - 1] == h
-        assert http.isFree(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")
+        assert http.isAllowedHeader(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")
         oneMore(shorter, h, "status")
         oneMore(shorter, h, "content-type")
 
-lemma oneMore(hs: List[textproto.Header], h: textproto.Header, name: bytes):
-    ensure textproto.values(hs + [h], name) == textproto.values(hs, name) + ([h.value] if strings.equalFold(h.name, name) else [])
+lemma oneMore(hs: List[header.Header], h: header.Header, name: bytes):
+    ensure header.getAll(hs + [h], name) == header.getAll(hs, name) + ([h.value] if strings.equalFold(h.name, name) else [])
     all2 = hs + [h]
     assert all2[:len(hs)] == hs and all2[len(hs)] == h

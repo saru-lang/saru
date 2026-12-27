@@ -6,7 +6,7 @@ use std::internal::h2
 use std::internal::h2serve
 use std::net
 use std::net::http
-use std::net::textproto
+use std::net::header
 use std::outside
 use std::syscall
 use std::time
@@ -94,7 +94,7 @@ pub impl Talk:
                             self.keep = false
                         mut c = conn
                         c.setTimeout(self.limits.write)
-                        got = c.write(http.write(r, self.keep, self.bare))
+                        got = c.write(r.encode(self.keep, self.bare))
                         self.origin = Some(Wire(c))
                         return got
     pub impl begin(mut self, r: http.Response) -> Result[Void, errors.Problem]:
@@ -122,7 +122,7 @@ pub impl Talk:
                         if self.waits and r.status < 300:
                             self.waits = false
                             c.setTimeout(self.limits.write)
-                            sent = c.write(http.goOn)
+                            sent = c.write(http.continueReply)
                             match sent:
                                 case Err(why):
                                     self.origin = Some(Wire(c))
@@ -134,7 +134,7 @@ pub impl Talk:
                         c.setTimeout(self.limits.write)
                         proof:
                             before = acts
-                        got = c.write(http.writeStart(r, self.keep, self.chunks))
+                        got = c.write(r.encodeStart(self.keep, self.chunks))
                         proof:
                             outside.joined(before, acts[len(before):])
                             outside.joinedSent(before, acts[len(before):])
@@ -157,7 +157,7 @@ pub impl Talk:
                     case Remote(line):
                         proof:
                             assert 100 <= r.status and r.status < 1000 and h2.areSendable([])
-                        hs = http.fieldsOf(r, Some(length))
+                        hs = r.toHeaders(Some(length))
                         mut got: Result[Void, errors.Problem] = Ok
                         if h2.areSendable(hs):
                             got = line.answer(r.status, hs, [], false)
@@ -170,11 +170,11 @@ pub impl Talk:
                             self.keep = false
                         mut c = conn
                         c.setTimeout(self.limits.write)
-                        got = c.write(http.writeSized(r, length, self.keep))
+                        got = c.write(r.encodeSizedStart(length, self.keep))
                         self.origin = Some(Wire(c))
                         return got
 
-    pub impl switch(mut self, protocol: string, headers: List[textproto.Header]) -> Result[Switched, errors.Problem]:
+    pub impl switch(mut self, protocol: string, headers: List[header.Header]) -> Result[Switched, errors.Problem]:
         held = self.origin.replace(None)
         match take held:
             case None:
@@ -189,7 +189,7 @@ pub impl Talk:
                         self.state = Answered(101)
                         mut c = conn
                         c.setTimeout(self.limits.write)
-                        try c.write(http.writeSwitch(protocol, headers))
+                        try c.write(http.encodeSwitch(protocol, headers))
                         return Ok(Switched(c, self.input[self.used:].clone()))
 
     # Whether less was written than beginSized has said.
@@ -254,14 +254,14 @@ pub impl Talk:
         bodies.pieces(bodies.chunked(), outside.delivered(a), outside.delivered(b))
 
     fn answerH2(mut self, mut l: h2serve.Line, take r: http.Response) -> Result[Void, errors.Problem]:
-        require http.isSafe(r)
+        require r.isSafe()
         ensure self.state == Answered(r.status) and self.chunks == old(self).chunks and self.bare == old(self).bare and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
         ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or result.why.isPossible()) and outside.areNoFiles(acts)
         self.state = Answered(r.status)
         proof:
             assert 100 <= r.status and r.status < 1000
         bareNow = self.bare or http.hasNoBody(r.status)
-        hs = http.fieldsOf(r, Some(len(r.body)))
+        hs = r.toHeaders(Some(len(r.body)))
         match take r:
             case http.Response(status, _, _, body):
                 mut outBody = body
@@ -274,7 +274,7 @@ pub impl Talk:
                 return l.answer(500, [], [], true)
 
     fn beginH2(mut self, mut l: h2serve.Line, r: http.Response) -> Result[Void, errors.Problem]:
-        require http.isSafe(r)
+        require r.isSafe()
         ensure self.state == Answering(r.status) and self.chunks == old(self).chunks and self.bare == (old(self).bare or http.hasNoBody(r.status)) and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
         ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or result.why.isPossible()) and outside.areNoFiles(acts)
         self.state = Answering(r.status)
@@ -282,7 +282,7 @@ pub impl Talk:
             assert 100 <= r.status and r.status < 1000
         if http.hasNoBody(r.status):
             self.bare = true
-        hs = http.fieldsOf(r, None)
+        hs = r.toHeaders(None)
         if h2.areSendable(hs):
             return l.answer(r.status, hs, [], false)
         proof:
@@ -370,7 +370,7 @@ pub impl Talk:
         ensure self.overH2 == old(self).overH2
         if len(self.input) == 0:
             c.setTimeout(self.limits.idle)
-            some = c.readOpen(mut self.input, large, l)
+            some = c.readUnlessStopped(mut self.input, large, l)
             proof:
                 self.came = self.taken + self.input[self.used:]
             return came(some) > 0
@@ -424,9 +424,9 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
     fn refuseOn(mut self, mut c: net.Stream, status: int):
         ensure self.overH2 == old(self).overH2
-        why = http.Response(status, http.Plain, [], http.reason(status).clone())
+        why = http.Response(status, http.Plain, [], http.statusText(status).clone())
         c.setTimeout(self.limits.write)
-        _ = c.write(http.write(why, false, false))
+        _ = c.write(why.encode(false, false))
         self.partOn(mut c)
 
     # Sets up what a request has said. rest is what came after its head.
@@ -479,12 +479,12 @@ pub impl Talk:
         if served is Err:
             self.keep = false
         if self.state is Asked:
-            why = http.Response(500, http.Plain, [], http.reason(500).clone())
+            why = http.Response(500, http.Plain, [], http.statusText(500).clone())
             self.state = Answered(500)
             if self.waits:
                 self.keep = false
             c.setTimeout(self.limits.write)
-            match c.write(http.write(why, self.keep, self.bare)):
+            match c.write(why.encode(self.keep, self.bare)):
                 case Ok:
                     pass
                 case Err(_):
@@ -562,7 +562,7 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
     fn partOn(mut self, mut c: net.Stream):
         ensure self.overH2 == old(self).overH2
-        _ = c.closeWrite()
+        _ = c.closeWriting()
         c.setTimeout(500 * time.millisecond)
         mut rest: bytes = []
         for _ in range(256):
@@ -600,7 +600,7 @@ pub impl Talk:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure outside.dials(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.goOn]) and outside.areNoFiles(acts)
+        ensure outside.connects(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.continueReply]) and outside.areNoFiles(acts)
         before = len(into)
         while true:
             invariant 0 <= self.used <= len(self.input) and self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare
@@ -610,7 +610,7 @@ pub impl Talk:
             invariant self.overH2 or self.came == old(self).came + outside.received(acts)
             invariant into == old(into)
             invariant outside.areNoFiles(acts)
-            invariant outside.dials(acts) == 0 and outside.sent(acts) == ([http.goOn] if old(self).waits and not self.waits else [])
+            invariant outside.connects(acts) == 0 and outside.sent(acts) == ([http.continueReply] if old(self).waits and not self.waits else [])
             invariant old(self).waits or not self.waits
             proof:
                 did = acts
@@ -647,7 +647,7 @@ pub impl Talk:
                 if self.waits and self.state is Asked:
                     self.waits = false
                     c.setTimeout(self.limits.write)
-                    told = c.write(http.goOn)
+                    told = c.write(http.continueReply)
                     proof:
                         outside.joined(did, acts[len(did):])
                         outside.joinedSent(did, acts[len(did):])
@@ -678,10 +678,10 @@ pub impl Talk:
                     assert outside.received(late) == self.input
                     assert outside.received(acts) == outside.received(asked) + self.input
                     said = outside.sent(asked)
-                    assert said == [] or said == [http.goOn]
+                    assert said == [] or said == [http.continueReply]
                     assert said + [] == said
                     assert outside.sent(acts) == said
-                    assert outside.sent(acts) == [] or outside.sent(acts) == [http.goOn]
+                    assert outside.sent(acts) == [] or outside.sent(acts) == [http.continueReply]
                     earlier = self.came
                     assert self.overH2 or earlier == old(self).came + outside.received(asked)
                     self.came = earlier + self.input
@@ -754,20 +754,20 @@ lemma givenShort(at: bodies.Stage, s: bytes):
     pass
 
 pub impl serve[H: Handler](l: net.Listener, h: H):
-    serveWithin(l, h, http.Limits(time.minute, 30 * time.second, 30 * time.second))
+    serveWith(l, h, http.Limits(time.minute, 30 * time.second, 30 * time.second))
 
-pub impl serveWithin[H: Handler](l: net.Listener, h: H, limits: http.Limits):
+pub impl serveWith[H: Handler](l: net.Listener, h: H, limits: http.Limits):
     for c in l:
         invariant outside.areLeft(acts)
         spawn meet(c, l, h, limits)
 
-fn meet[H: Handler](take c: net.Conn, l: net.Listener, h: H, limits: http.Limits):
-    client = c.remoteAddr()
+fn meet[H: Handler](take c: net.Connection, l: net.Listener, h: H, limits: http.Limits):
+    client = c.remoteAddress()
     converse(c, client, l, h, limits)
 
 # Answers the requests of one connection, one after the other.
 fn converse[H: Handler](
-    take given: net.Stream, client: net.Addr, l: net.Listener, h: H, limits: http.Limits
+    take given: net.Stream, client: net.Address, l: net.Listener, h: H, limits: http.Limits
 ):
     mut talk = Talk.open(given, limits)
     mut short = true  # whether more has to come before the input is a whole head
@@ -779,7 +779,7 @@ fn converse[H: Handler](
                 return
             short = false
         head = talk.takeInput()
-        match http.parseOpening(head, time.now()):
+        match http.decodeRequestStart(head, time.now()):
             case Incomplete:
                 talk.putBack(head)
                 short = true
@@ -798,24 +798,24 @@ fn converse[H: Handler](
                     talk.end()
                     return
 
-pub impl listenAndServe[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
+pub impl serveAt[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     serve(l, h)
     return Ok
 
-pub impl serveSecure[H: Handler](l: net.Listener, by: Latest[http.Secure], h: H, limits: http.Limits):
+pub impl serveSecure[H: Handler](l: net.Listener, by: Latest[http.ServerTls], h: H, limits: http.Limits):
     for c in l:
         invariant outside.areLeft(acts)
         spawn greet(c, l, by, h, limits)
 
 # Agrees on keys with a client and then answers it.
 fn greet[H: Handler](
-    take given: net.Conn, l: net.Listener, by: Latest[http.Secure], h: H, limits: http.Limits
+    take given: net.Connection, l: net.Listener, by: Latest[http.ServerTls], h: H, limits: http.Limits
 ):
     mut c = given
-    client = c.remoteAddr()
+    client = c.remoteAddress()
     c.setTimeout(limits.read)
-    match take http.greeted(c, by):
+    match take http.acceptTls(c, by):
         case Ok(safe):
             if safe.protocol() == "h2":
                 serveH2(safe, client, h, limits)
@@ -824,9 +824,9 @@ fn greet[H: Handler](
         case Err(_):
             pass
 
-pub impl listenAndServeSecure[H: Handler](
+pub impl serveSecureAt[H: Handler](
     address: bytes, by: tls.Config, h: H
 ) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
-    serveSecure(l, Latest(Share(http.secure(by))), h, http.Limits(time.minute, 30 * time.second, 30 * time.second))
+    serveSecure(l, Latest(Share(http.newServerTls(by))), h, http.Limits(time.minute, 30 * time.second, 30 * time.second))
     return Ok

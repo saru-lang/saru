@@ -2,7 +2,7 @@ use std::encoding::base64
 use std::errors
 use std::net
 use std::net::mail
-use std::net::textproto
+use std::net::header
 use std::outside
 use std::strconv
 use std::strings
@@ -12,7 +12,7 @@ const most = 65536  # how long a reply may be
 const piece = 4096  # how much is read at once
 
 # The connection, if there still is one.
-type Link = Plain(conn: net.Conn) | Safe(safe: net.SecureConn) | Shut
+type Link = Plain(conn: net.Connection) | Safe(safe: net.SecureConnection) | Shut
 
 # Whether the link is as secret as the client says.
 fn isKept(secret: bool, link: Link) -> bool:
@@ -31,14 +31,14 @@ pub impl Client:
     invariant isKept(self.secret, self.link)
 
     # One that has only just connected.
-    fn over(take conn: net.Conn, host: bytes, name: bytes, limit: time.Duration) -> Client:
+    fn over(take conn: net.Connection, host: bytes, name: bytes, limit: time.Duration) -> Client:
         ensure result == Client(host, [], false, limit, true)
         return Client(host.clone(), [], false, limit, Plain(conn), [], name.clone())
 
-    pub impl offers(self, word: bytes, kind: bytes) -> bool:
+    pub impl hasExtension(self, word: bytes, kind: bytes) -> bool:
         return offered(self.can, word, kind)
 
-    pub impl isSecret(self) -> bool:
+    pub impl isEncrypted(self) -> bool:
         return self.secret
 
     pub impl startTls(mut self) -> Result[Void, Problem]:
@@ -70,7 +70,7 @@ pub impl Client:
     pub impl send(mut self, from: string, to: List[string], message: bytes) -> Result[Void, Problem]:
         mut wide = isWide(from)
         for i, x in to:
-            invariant self == old(self) and isKept(self.secret, self.link) and wide == needsWide(from, to[:i])
+            invariant self == old(self) and isKept(self.secret, self.link) and wide == isUnicodeNeeded(from, to[:i])
             proof:
                 assert to[:i + 1] == to[:i] + [to[i]]
             if isWide(x):
@@ -88,7 +88,7 @@ pub impl Client:
             case Err(why):
                 match why:
                     case Refused(_, _):
-                        _ = self.ask(giveUp, 2)
+                        _ = self.ask(resetCommand, 2)
                         proof:
                             outside.joined(before, acts[len(before):])
                             outside.joinedSent(before, acts[len(before):])
@@ -96,11 +96,11 @@ pub impl Client:
                         pass
                 return Err(why.clone())
 
-    pub impl quit(mut self) -> Result[Void, Problem]:
+    pub impl close(mut self) -> Result[Void, Problem]:
         answer = self.ask("QUIT\r\n", 2)
         proof:
             before = acts
-        self.close()
+        self.disconnect()
         proof:
             outside.joined(before, acts[len(before):])
             outside.joinedSent(before, acts[len(before):])
@@ -112,8 +112,8 @@ pub impl Client:
 
     # One mail from its start to its end.
     fn transfer(mut self, from: string, to: List[string], wide: bool, message: bytes) -> Result[Void, Problem]:
-        require wide == needsWide(from, to)
-        ensure self == old(self) and outside.dials(acts) == 0
+        require wide == isUnicodeNeeded(from, to)
+        ensure self == old(self) and outside.connects(acts) == 0
         ensure self.secret implies outside.isSecret(acts)
         ensure result is Err or outside.sent(acts) == mailOf(from, to, message)
         ensure outside.sent(acts) == mailOf(from, to, message)[:len(outside.sent(acts))]
@@ -122,7 +122,7 @@ pub impl Client:
             whole = mailOf(from, to, message)
         _ = try self.ask(sender(from, wide), 2)
         for i, x in to:
-            invariant self == old(self) and self.name == old(self).name and outside.dials(acts) == 0
+            invariant self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
             invariant isKept(self.secret, self.link)
             invariant (self.secret implies outside.isSecret(acts)) and self.open
             invariant outside.sent(acts) == whole[:i + 1]
@@ -145,20 +145,20 @@ pub impl Client:
             assert whole[:len(to) + 2] == whole[:len(to) + 1] + [whole[len(to) + 1]]
             begunNow = acts
         _ = try go
-        sent = self.ask(wire(message), 2)
+        sent = self.ask(encodeMessage(message), 2)
         proof:
             outside.joined(begunNow, acts[len(begunNow):])
             outside.joinedSent(begunNow, acts[len(begunNow):])
             assert outside.sent(begunNow) == whole[:len(to) + 2]
             endsWithDot(message)
-            assert len(whole) == len(to) + 3 and whole[len(to) + 2] == wire(message)
+            assert len(whole) == len(to) + 3 and whole[len(to) + 2] == encodeMessage(message)
             assert whole == whole[:len(to) + 2] + [whole[len(to) + 2]]
         _ = try sent
         return Ok
 
     # Says hello and learns what the server offers.
     fn greet(mut self) -> Result[Void, Problem]:
-        ensure self == old(self).with(can = self.can) and outside.dials(acts) == 0
+        ensure self == old(self).with(can = self.can) and outside.connects(acts) == 0
         ensure self.secret implies outside.isSecret(acts)
         self.can = []
         heard = self.ask(hello(self.name), 2)
@@ -188,12 +188,12 @@ pub impl Client:
     # Goes on with TLS over the plain connection.
     fn encrypt(mut self) -> Result[Void, Problem]:
         ensure self.limit == old(self).limit and self.host == old(self).host and (result is Err or self.secret and self.open)
-        ensure outside.dials(acts) == 0 and outside.sent(acts) == [] and outside.isSecret(acts)
+        ensure outside.connects(acts) == 0 and outside.sent(acts) == [] and outside.isSecret(acts)
         ensure result is Err or any(a is outside.Greeted and a.host == self.host for a in acts)
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
-                made = net.securedTo(conn, self.host, [])
+                made = conn.startTls(self.host, [])
                 proof:
                     assert acts[0] is outside.Greeted and acts[0].host == self.host
                 match take made:
@@ -211,9 +211,9 @@ pub impl Client:
 
     # Writes a command, if there is one, and reads the reply. want is the first
     # digit of the code that says yes.
-    fn ask(mut self, command: bytes, want: int) -> Result[textproto.Reply, Problem]:
+    fn ask(mut self, command: bytes, want: int) -> Result[header.Reply, Problem]:
         require 2 <= want <= 3
-        ensure self == old(self) and self.name == old(self).name and outside.dials(acts) == 0
+        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
         ensure outside.sent(acts) == ([command] if command != "" and self.open else [])
         ensure result is Err or self.open or command == ""
         ensure self.secret implies outside.isSecret(acts)
@@ -225,19 +225,19 @@ pub impl Client:
                 case Err(why):
                     return Err(Lost(why))
         while true:
-            invariant self == old(self) and self.name == old(self).name and outside.dials(acts) == 0
+            invariant self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
             invariant isKept(self.secret, self.link)
             invariant outside.sent(acts) == ([command] if command != "" and self.open else [])
             invariant self.open or command == ""
             invariant self.secret implies outside.isSecret(acts)
-            match textproto.readReply(self.rest, 0):
+            match header.decodeReply(self.rest, 0):
                 case Ok(reply):
                     self.rest = self.rest[reply.next:].clone()
                     if not want * 100 <= reply.code < want * 100 + 100:
                         return Err(Refused(reply.code, joined(reply.lines)))
                     return Ok(reply.clone())
                 case Err(why):
-                    if why is Bad:
+                    if why is Malformed:
                         return Err(Lost(errors.Malformed))
             if len(self.rest) >= most:
                 return Err(Lost(errors.TooLong))
@@ -271,7 +271,7 @@ pub impl Client:
                 pass
 
     fn put(mut self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and outside.dials(acts) == 0
+        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
         ensure outside.sent(acts) == ([data] if self.open else []) and (result is Err or self.open)
         ensure self.secret implies outside.isSecret(acts)
         link = self.link.replace(Shut)
@@ -295,7 +295,7 @@ pub impl Client:
 
     # Adds what comes next to rest.
     fn more(mut self) -> Result[int, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and outside.dials(acts) == 0
+        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
         ensure outside.sent(acts) == [] and outside.isSecret(acts)
         link = self.link.replace(Shut)
         match take link:
@@ -320,8 +320,8 @@ pub impl Client:
             case Shut:
                 return Err(errors.Closed)
 
-    fn close(mut self):
-        ensure self == old(self).with(open = false) and outside.dials(acts) == 0
+    fn disconnect(mut self):
+        ensure self == old(self).with(open = false) and outside.connects(acts) == 0
         ensure outside.sent(acts) == [] and outside.isSecret(acts)
         link = self.link.replace(Shut)
         match take link:
@@ -352,13 +352,13 @@ fn hostOf(address: bytes) -> Result[bytes, Problem]:
         case None:
             return Err(Lost(errors.Invalid))
 
-pub impl dial(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
-    match net.dial(address):
+    match net.connect(address):
         case Ok(conn):
             proof:
                 dialed = acts
-                outside.dialsOne(acts[0])
+                outside.connectsOne(acts[0])
             mut c = Client.over(conn, host, name, limit)
             ready = c.ask("", 2)
             proof:
@@ -373,13 +373,13 @@ pub impl dial(address: bytes, name: bytes, limit: time.Duration) -> Result[Clien
         case Err(why):
             return Err(Lost(why))
 
-pub impl dialSecure(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+pub impl connectSecure(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
-    match net.dial(address):
+    match net.connect(address):
         case Ok(conn):
             proof:
                 dialed = acts
-                outside.dialsOne(acts[0])
+                outside.connectsOne(acts[0])
             mut c = Client.over(conn, host, name, limit)
             c.wait()
             safe = c.encrypt()
@@ -461,8 +461,8 @@ impl login(name: bytes, password: bytes) -> bytes:
 impl withoutEnd(line: bytes) -> bytes:
     return strings.trimSuffix(strings.trimSuffix(line, "\n"), "\r").clone()
 
-# textproto.dotted takes no views, so each line is copied once on the way.
-pub impl wire(message: bytes) -> bytes:
+# header.encodeText takes no views, so each line is copied once on the way.
+pub impl encodeMessage(message: bytes) -> bytes:
     lines = strings.lines(message)
     mut bare: List[bytes] = []
     for i, x in lines:
@@ -470,9 +470,9 @@ pub impl wire(message: bytes) -> bytes:
         bare.push(withoutEnd(x))
         assert [withoutEnd(line) for line in lines[:i + 1]] == bare
     assert lines[:len(lines)] == lines
-    return textproto.dotted(bare)
+    return header.encodeText(bare)
 
-pub impl needsWide(from: string, to: List[string]) -> bool
+pub impl isUnicodeNeeded(from: string, to: List[string]) -> bool
 
 impl offered(can: List[bytes], word: bytes, kind: bytes) -> bool:
     for i, x in can:
@@ -493,11 +493,9 @@ impl says(line: bytes, word: bytes, kind: bytes) -> bool:
             return true
     return false
 
-pub impl text(p: Problem) -> string
-
 lemma lineJoins(a: bytes, b: bytes):
-    require textproto.isText(a) and textproto.isText(b)
-    ensure textproto.isText(a + b)
+    require header.isText(a) and header.isText(b)
+    ensure header.isText(a + b)
     pass
 
 proof eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: bytes):
@@ -514,24 +512,27 @@ proof eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: b
     a = sender(from, wide)
     b = receiver(to)
     c = login(name, password)
-    assert textproto.isText(from)
+    assert header.isText(from)
     if wide:
         lineJoins("MAIL FROM:<", from)
         lineJoins("MAIL FROM:<" + from, "> BODY=8BITMIME SMTPUTF8")
         assert a[:len(a) - 2] == "MAIL FROM:<" + from + "> BODY=8BITMIME SMTPUTF8"
-        assert textproto.isText(a[:len(a) - 2])
+        assert header.isText(a[:len(a) - 2])
     else:
         assert a[:len(a) - 2] == "MAIL FROM:<" + from + ">"
-        assert textproto.isText(a[:len(a) - 2])
+        assert header.isText(a[:len(a) - 2])
     assert b[:len(b) - 2] == "RCPT TO:<" + to + ">"
     assert c[:len(c) - 2] == "AUTH PLAIN " + code
-    assert textproto.isText(a[:len(a) - 2]) and textproto.isText(b[:len(b) - 2]) and textproto.isText(c[:len(c) - 2])
+    assert header.isText(a[:len(a) - 2]) and header.isText(b[:len(b) - 2]) and header.isText(c[:len(c) - 2])
 
 lemma hasGreeted(host: bytes, a: List[outside.Act], b: List[outside.Act]):
     ensure any(c is outside.Greeted and c.host == host for c in a + b)
         == (any(c is outside.Greeted and c.host == host for c in a) or any(c is outside.Greeted and c.host == host for c in b))
 
 lemma endsWithDot(message: bytes):
-    ensure wire(message) != ""
-    w = wire(message)
+    ensure encodeMessage(message) != ""
+    w = encodeMessage(message)
     assert w[len(w) - 3:] == ".\r\n"
+
+impl Problem:
+    pub impl text(self) -> string

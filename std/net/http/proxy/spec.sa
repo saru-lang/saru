@@ -3,8 +3,8 @@
 use std::errors
 use std::net
 use std::net::http
-use std::net::netip
-use std::net::textproto
+use std::net::ip
+use std::net::header
 use std::net::url
 use std::outside
 use std::strings
@@ -16,30 +16,42 @@ use std::time
 # than limit, and no answer may have more than most bytes.
 #
 # Connections to the server stay open for the next requests. Each request is
-# asked, and its answer given, as asked and answered say. The status is 400 for a
-# request that asked gives nothing for, 504 when the server takes too long, and
+# asked, and its answer given, as toClientRequest and toResponse say. The status is 400 for a
+# request that toClientRequest gives nothing for, 504 when the server takes too long, and
 # 502 when it fails in another way.
 type Proxy(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) implements http.Handler:
     invariant isTarget(self.to) and 0 <= self.most < 0x1000000000000
 
-    pub fn right(self, r: http.Request, a: http.Response) -> bool:
+    pub fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
     # Never fails: what goes wrong becomes an answer that says so.
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        ensure http.isSafe(result)
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        ensure result.isSafe()
         ensure isPassedOn(self, r, client, acts, result)
 
-# Whether a request was dealt with as it should: nobody is asked for one that asked gives
+    # What to ask the server for a request. None if its path does not begin with "/",
+    # or leads out of that of the server.
+    fn toClientRequest(self, r: http.Request, client: net.Address) -> Option[http.ClientRequest]:
+        path = pathOf(r.target)
+        if r.target.bytes[:1] != "/" or not url.isClean(r.target) or '#' in r.target.bytes or leadsUp(path) or not header.isName(r.method):
+            return None
+        hs = r.headers()
+        lists = header.getAll(hs, "connection")
+        kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
+        more = [h for h in origin(self, hs, client) if http.isAllowedHeader(h)]
+        return Some(http.ClientRequest(toward(self.to, path, r.target.bytes[len(path) + 1:]), r.method, kept + more, r.body))
+
+# Whether a request was dealt with as it should: nobody is asked for one that toClientRequest gives
 # nothing for. Otherwise the server is, once if that changes something, and its reply is the
 # answer. The proxy says that this failed only if no whole reply came, or one that is too
 # long or of no use. What came over HTTP/2 is not looked at.
-fn isPassedOn(p: Proxy, r: http.Request, client: net.Addr, acts: List[outside.Act], a: http.Response) -> bool:
-    match asked(p, r, client):
+fn isPassedOn(p: Proxy, r: http.Request, client: net.Address, acts: List[outside.Act], a: http.Response) -> bool:
+    match p.toClientRequest(r, client):
         case Some(e):
             reply = http.replyIn(e.method, acts)
             return http.isOneCall(e, acts)
-                and (http.isHeardOverH2(acts) or reply is http.Whole and a == answered(reply.reply)
+                and (http.isHeardOverH2(acts) or reply is http.Whole and a == toResponse(reply.reply)
                     or (a == failure(502) or a == failure(504)) and (http.isGood(e, acts, p.most) implies not 100 <= reply.reply.status < 1000))
         case None:
             return acts == [] and a == failure(400)
@@ -48,32 +60,32 @@ fn failure(status: int) -> http.Response:
     return http.Response(status, http.Plain, [], "")
 
 fn isTarget(to: url.Url) -> bool:
-    return url.isSound(to) and (to.scheme == "http" or to.scheme == "https")
+    return to.isValid() and (to.scheme == "http" or to.scheme == "https")
 
 # With 30 seconds and 64 MiB.
-fn proxy(to: url.Url) -> Proxy:
+fn new(to: url.Url) -> Proxy:
     require isTarget(to)
     return Proxy(to, false, false, 30 * time.second, 67108864)
 
-fn proxyWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
+fn newWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
     require isTarget(to) and 0 <= most < 0x1000000000000
     return Proxy(to, behind, secure, limit, most)
 
 # Headers
 
 # These are about one connection, and not for whoever is behind it.
-fn isOfConnection(h: textproto.Header) -> bool:
+fn isOfConnection(h: header.Header) -> bool:
     return any(strings.equalFold(h.name, name)
         for name in ["connection", "proxy-connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"])
 
 # And so are those that the header Connection names.
-fn isNamed(h: textproto.Header, lists: List[bytes]) -> bool:
+fn isNamed(h: header.Header, lists: List[bytes]) -> bool:
     return any(any(strings.equalFold(h.name, strings.trim(part, " \t")) for part in strings.split(names, ',')) for names in lists)
 
-fn isPassed(h: textproto.Header, lists: List[bytes]) -> bool:
-    return http.isFree(h) and not isOfConnection(h) and not isNamed(h, lists)
+fn isPassed(h: header.Header, lists: List[bytes]) -> bool:
+    return http.isAllowedHeader(h) and not isOfConnection(h) and not isNamed(h, lists)
 
-fn isForwarded(h: textproto.Header) -> bool:
+fn isForwarded(h: header.Header) -> bool:
     return any(strings.equalFold(h.name, name) for name in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"])
 
 fn first(values: List[bytes], otherwise: bytes) -> bytes:
@@ -81,17 +93,17 @@ fn first(values: List[bytes], otherwise: bytes) -> bytes:
 
 # Where a request came from: the client, and with a proxy ahead also what that
 # says.
-fn origin(p: Proxy, hs: List[textproto.Header], client: net.Addr) -> List[textproto.Header]:
-    ip = netip.format(client.ip) if len(client.ip) == 4 or len(client.ip) == 16 else "unknown"
-    before = textproto.values(hs, "x-forwarded-for") if p.behind else []
-    host = first(textproto.values(hs, "host"), "")
-    claimedHost = first(textproto.values(hs, "x-forwarded-host"), host) if p.behind else host
+fn origin(p: Proxy, hs: List[header.Header], client: net.Address) -> List[header.Header]:
+    source = ip.format(client.ip) if len(client.ip) == 4 or len(client.ip) == 16 else "unknown"
+    before = header.getAll(hs, "x-forwarded-for") if p.behind else []
+    host = first(header.getAll(hs, "host"), "")
+    claimedHost = first(header.getAll(hs, "x-forwarded-host"), host) if p.behind else host
     own: bytes = "https" if p.secure else "http"
-    way = first(textproto.values(hs, "x-forwarded-proto"), own) if p.behind else own
+    way = first(header.getAll(hs, "x-forwarded-proto"), own) if p.behind else own
     return [
-        textproto.Header("X-Forwarded-For", strings.join(before + [ip], ", ")),
-        textproto.Header("X-Forwarded-Host", claimedHost),
-        textproto.Header("X-Forwarded-Proto", way)]
+        header.Header("X-Forwarded-For", strings.join(before + [source], ", ")),
+        header.Header("X-Forwarded-Host", claimedHost),
+        header.Header("X-Forwarded-Proto", way)]
 
 # Requests
 
@@ -110,36 +122,24 @@ fn pathOf(target: bytes) -> bytes:
     at = strings.index(target, "?")
     return target[:at.value] if at is Some else target
 
-# What to ask the server for a request. None if its path does not begin with "/",
-# or leads out of that of the server.
-fn asked(p: Proxy, r: http.Request, client: net.Addr) -> Option[http.Errand]:
-    path = pathOf(r.path)
-    if r.path.bytes[:1] != "/" or not url.isClean(r.path) or '#' in r.path.bytes or leadsUp(path) or not textproto.isName(r.method):
-        return None
-    hs = http.headers(r)
-    lists = textproto.values(hs, "connection")
-    kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
-    more = [h for h in origin(p, hs, client) if http.isFree(h)]
-    return Some(http.Errand(toward(p.to, path, r.path.bytes[len(path) + 1:]), r.method, kept + more, r.body))
-
-pub law askedIsReady(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
-    require isTarget(p.to) and asked(p, r, client) == Some(e)
-    ensure http.isReady(e)
+pub law askedIsReady(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
+    require isTarget(p.to) and p.toClientRequest(r, client) == Some(e)
+    ensure e.isValid()
 
 # The server and nobody else is asked.
-pub law askedOfServer(p: Proxy, r: http.Request, client: net.Addr, e: http.Errand):
-    require asked(p, r, client) == Some(e)
+pub law askedOfServer(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
+    require p.toClientRequest(r, client) == Some(e)
     ensure e.to.scheme == p.to.scheme and e.to.host == p.to.host and e.to.port == p.to.port
 
 # Answers
 
 # The answer that a reply of the server becomes.
-fn answered(r: http.Reply) -> http.Response:
-    lists = textproto.values(r.headers, "connection")
-    kind = string.of(first(textproto.values(r.headers, "content-type"), ""))
-    return http.Response(r.status, http.Other(kind.value if kind is Some and kind.value != "" and textproto.isText(kind.value) else "application/octet-stream"),
+fn toResponse(r: http.Reply) -> http.Response:
+    lists = header.getAll(r.headers, "connection")
+    kind = string.of(first(header.getAll(r.headers, "content-type"), ""))
+    return http.Response(r.status, http.Other(kind.value if kind is Some and kind.value != "" and header.isText(kind.value) else "application/octet-stream"),
         [h for h in r.headers if isPassed(h, lists) and not strings.equalFold(h.name, "content-type")], r.body)
 
 pub law answeredIsSafe(r: http.Reply):
     require 100 <= r.status < 1000
-    ensure http.isSafe(answered(r))
+    ensure toResponse(r).isSafe()

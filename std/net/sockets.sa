@@ -1,6 +1,6 @@
 use std::cmp
 use std::errors
-use std::net::netip
+use std::net::ip
 use std::outside
 use std::strconv
 use std::strings
@@ -13,14 +13,16 @@ const dialTime = 30 * time.second
 const timedOut = -60
 const closed = -57
 
-impl Addr:
+impl Address:
     pub impl text(self) -> string
+
+    pub impl isValid(self) -> bool
 
 pub impl Listener:
     id: int
     path: bytes
 
-    pub impl accept(self) -> Result[Conn, errors.Problem]:
+    pub impl accept(self) -> Result[Connection, errors.Problem]:
         proof:
             acts += [outside.Other]
         while true:
@@ -31,13 +33,13 @@ pub impl Listener:
             if socket != syscall.later:
                 syscall.leftOver(self.id, 0)
                 if socket >= 0:
-                    return Ok(Conn.of(socket, outside.plain("")))
+                    return Ok(Connection.of(socket, outside.plain("")))
                 if socket != syscall.disturbed:
                     if syscall.await(self.id, 0, 1, self.id) == 2:
                         return Err(errors.Closed)  # it was shut down just now
                     return Err(errors.fromNumber(-socket))
 
-    pub impl receive(self) -> Option[Conn]:
+    pub impl receive(self) -> Option[Connection]:
         mut pause = 5 * time.millisecond
         while true:
             invariant all(a is outside.Other for a in acts)
@@ -50,12 +52,12 @@ pub impl Listener:
             _ = time.sleep(pause)
             pause = cmp.min(2 * pause, time.second)
 
-    pub impl shutdown(self):
+    pub impl stop(self):
         proof:
             acts += [outside.Other]
         syscall.stop(self.id)
 
-    pub impl addr(self) -> Addr:
+    pub impl address(self) -> Address:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
@@ -74,11 +76,11 @@ pub impl Listener:
                 case None:
                     pass
 
-fn addrOf(place: bytes) -> Addr:
-    ensure isPlace(result)
-    return Addr(syscall.addressIn(place), syscall.portIn(place))
+fn addrOf(place: bytes) -> Address:
+    ensure result.isValid()
+    return Address(syscall.addressIn(place), syscall.portIn(place))
 
-pub impl Conn:
+pub impl Connection:
     id: int
     readBy: int
     writeBy: int
@@ -93,7 +95,7 @@ pub impl Conn:
             outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
-    pub impl readOpen(self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+    pub impl readUnlessStopped(self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, l.number())
         proof:
             acts += outside.heard(self.to, into[len(old(into)):], n is Err)
@@ -109,7 +111,7 @@ pub impl Conn:
         n = pull(self.id, mut into, most, self.readBy, listener)
         return errors.toResult(n)
 
-    pub impl arrived(self, mut into: bytes) -> bool:
+    pub impl readAvailable(self, mut into: bytes) -> bool:
         more = self.gathered(mut into)
         open = more is Ok and more.value
         proof:
@@ -192,18 +194,18 @@ pub impl Conn:
         self.readBy = ticksAfter(limit)
         self.writeBy = self.readBy
 
-    pub impl tryClone(self) -> Result[Conn, errors.Problem]:
+    pub impl tryClone(self) -> Result[Connection, errors.Problem]:
         id = try errors.toResult(syscall.duplicate(self.id))
-        return Ok(Conn(id, self.readBy, self.writeBy, self.to))
+        return Ok(Connection(id, self.readBy, self.writeBy, self.to))
 
-    pub impl below(self) -> Result[Conn, errors.Problem]:
+    pub impl underlying(self) -> Result[Connection, errors.Problem]:
         return self.tryClone()
 
     pub impl feed(self, came: bytes, mut into: bytes) -> Result[bool, errors.Problem]:
         into.append(came)
         return Ok(true)
 
-    pub impl closeWrite(self) -> Result[Void, errors.Problem]:
+    pub impl closeWriting(self) -> Result[Void, errors.Problem]:
         proof:
             acts += [outside.Quit(self.to)]
         return self.quit()
@@ -215,18 +217,18 @@ pub impl Conn:
     pub impl sayEnd(self):
         pass
 
-    pub impl localAddr(self) -> Addr:
+    pub impl localAddress(self) -> Address:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
-    pub impl remoteAddr(self) -> Addr:
+    pub impl remoteAddress(self) -> Address:
         place = syscall.placeAt(self.id, true)
         return addrOf(place)
 
     proof gaveNone(self):
         pass
 
-    proof gaveMore(self, was: Conn, now: Conn, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+    proof gaveMore(self, was: Connection, now: Connection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
         outside.joinedOn(self.to, a, b)
         outside.joinedBytes(a, b)
 
@@ -236,16 +238,35 @@ pub impl Conn:
     proof tookNone(self):
         pass
 
-    proof tookMore(self, was: Conn, now: Conn, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+    proof tookMore(self, was: Connection, now: Connection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
         outside.joinedOn(self.to, a, b)
         outside.joinedBytes(a, b)
 
-    fn of(id: int, ghost to: outside.Line) -> Conn:
+    fn of(id: int, ghost to: outside.Line) -> Connection:
         ensure result.to == to
-        return Conn(id, 0, 0, to)
+        return Connection(id, 0, 0, to)
 
     fn drop(self):
         _ = syscall.hangUp(self.id)
+
+    pub impl acceptTls(take self, by: tls.Config) -> Result[SecureConnection, errors.Problem]:
+        proof:
+            address = self.to.address
+        made = greeted(self, by)
+        proof:
+            acts += outside.greeted(address, "", made is Err)
+        return made
+
+    pub impl startTls(take self, host: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
+        return self.startTlsWith(host, ClientTls(protocols.clone(), None, None, None))
+
+    pub impl startTlsWith(take self, host: bytes, by: ClientTls) -> Result[SecureConnection, errors.Problem]:
+        proof:
+            address = self.to.address
+        made = greeting(self, host, by)
+        proof:
+            acts += outside.greeted(address, host, made is Err)
+        return made
 
 # Waits for input and adds it to into. Only then it makes room, so that a
 # connection where nothing happens takes no memory for that.
@@ -278,13 +299,13 @@ fn ticksAfter(limit: time.Duration) -> int:
     now = syscall.ticks()
     return now + limit.nanos if now < 0x4000000000000000 and limit.nanos < 0x4000000000000000 else 0
 
-pub impl PacketConn:
+pub impl DatagramSocket:
     id: int
     readBy: int
 
     invariant 0 <= self.readBy
 
-    pub impl readFrom(self, mut into: bytes) -> Result[Addr, errors.Problem]:
+    pub impl receive(self, mut into: bytes) -> Result[Address, errors.Problem]:
         proof:
             acts += [outside.Other]
         mut place: bytes = []
@@ -302,7 +323,7 @@ pub impl PacketConn:
                 if n != syscall.disturbed:
                     return Err(errors.fromNumber(-n))
 
-    pub impl writeTo(self, data: view bytes, to: Addr) -> Result[Void, errors.Problem]:
+    pub impl sendTo(self, data: view bytes, to: Address) -> Result[Void, errors.Problem]:
         if len(to.ip) != 4 and len(to.ip) != 16 or not 0 <= to.port < 65536:
             return Err(errors.Invalid)
         mut ip = to.ip.clone()
@@ -314,15 +335,15 @@ pub impl PacketConn:
         place = syscall.place(ip, to.port)
         return self.post(data, place)
 
-    pub impl write(self, data: view bytes) -> Result[Void, errors.Problem]:
+    pub impl send(self, data: view bytes) -> Result[Void, errors.Problem]:
         return self.post(data, [])
 
-    pub impl join(self, group: bytes) -> Result[Void, errors.Problem]:
+    pub impl joinGroup(self, group: bytes) -> Result[Void, errors.Problem]:
         proof:
             acts += [outside.Other]
         return errors.toVoid(syscall.joinGroup(self.id, group, true))
 
-    pub impl leave(self, group: bytes) -> Result[Void, errors.Problem]:
+    pub impl leaveGroup(self, group: bytes) -> Result[Void, errors.Problem]:
         proof:
             acts += [outside.Other]
         return errors.toVoid(syscall.joinGroup(self.id, group, false))
@@ -350,17 +371,15 @@ pub impl PacketConn:
     pub impl setReadDeadline(mut self, at: time.Time):
         self.readBy = ticksAfter(at - time.now())
 
-    pub impl localAddr(self) -> Addr:
+    pub impl localAddress(self) -> Address:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
-    fn of(id: int) -> PacketConn:
-        return PacketConn(id, 0)
+    fn of(id: int) -> DatagramSocket:
+        return DatagramSocket(id, 0)
 
     fn drop(self):
         _ = syscall.hangUp(self.id)
-
-pub impl isPlace(a: Addr) -> bool
 
 pub impl listen(address: bytes) -> Result[Listener, errors.Problem]:
     syscall.manyFiles()
@@ -395,7 +414,7 @@ fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
             return Err(errors.Invalid)
 
 # A host and a port, or None if the text is something else.
-fn parted(address: bytes) -> Option[Addr]:
+fn parted(address: bytes) -> Option[Address]:
     ensure result is None or 0 <= result.value.port < 65536
     match strings.cutLast(address, ":"):
         case Some(c):
@@ -404,7 +423,7 @@ fn parted(address: bytes) -> Option[Addr]:
             port = strconv.number(c.after)
             if port >= 65536:
                 return None
-            return Some(Addr(c.before.clone(), port))
+            return Some(Address(c.before.clone(), port))
         case None:
             return None
 
@@ -414,36 +433,36 @@ fn placesOf(host: bytes, none: bytes) -> List[bytes]:
     if len(host) == 0:
         return [none.clone()]
     if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']':
-        match netip.parse(host[1:len(host) - 1]):
+        match ip.parse(host[1:len(host) - 1]):
             case Some(a):
                 return [a.clone()]
             case None:
                 return []
-    match netip.parse(host):
+    match ip.parse(host):
         case Some(a):
             return [a.clone()]
         case None:
             return lookup(host)
 
-pub impl dial(address: bytes) -> Result[Conn, errors.Problem]:
+pub impl connect(address: bytes) -> Result[Connection, errors.Problem]:
     made = firstOf("", address, None)
     proof:
-        acts += outside.dialed(outside.plain(address), made is Err)
+        acts += outside.connected(outside.plain(address), made is Err)
     return made
 
-pub impl dialWithin(address: bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
+pub impl connectWithin(address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     made = firstOf("", address, Some(limit))
     proof:
-        acts += outside.dialed(outside.plain(address), made is Err)
+        acts += outside.connected(outside.plain(address), made is Err)
     return made
 
-pub impl dialFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
+pub impl connectFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     made = reachFrom(local, address, limit)
     proof:
-        acts += outside.dialed(outside.plain(address), made is Err)
+        acts += outside.connected(outside.plain(address), made is Err)
     return made
 
-fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
+fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else result.why.isPossible()
     match parted(local):
         case Some(a):
@@ -459,7 +478,7 @@ fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Conn,
 # Connects to the first address of a host that takes the connection, for which
 # they share the limit. Without one, each has the usual time. from is the
 # place on this side, or "" for any.
-fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[Conn, errors.Problem]:
+fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[Connection, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else result.why.isPossible()
     match parted(address):
         case Some(a):
@@ -489,14 +508,14 @@ fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[
 # Connects to a place within so much time. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: outside.Line) -> Result[Conn, errors.Problem]:
+fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: outside.Line) -> Result[Connection, errors.Problem]:
     require len(place) > 0
     ensure result.value.to == to if result is Ok else result.why.isPossible()
     until = ticksAfter(limit)
     for _ in range(3):
         id = syscall.dialAt(from, place, false)
         if id >= 0:
-            c = Conn.of(id, to)
+            c = Connection.of(id, to)
             syscall.attend(id, 1)
             if syscall.await(id, 1, until, -1) == 0:
                 return Err(errors.TimedOut)
@@ -511,11 +530,11 @@ fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: outside
             return Err(errors.fromNumber(-id))
     return Err(errors.fromNumber(-noPlace))
 
-pub impl listenPacket(address: bytes) -> Result[PacketConn, errors.Problem]:
+pub impl openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     id = try serve(address, true)
-    return Ok(PacketConn.of(id))
+    return Ok(DatagramSocket.of(id))
 
-pub impl dialPacket(address: bytes) -> Result[PacketConn, errors.Problem]:
+pub impl connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     proof:
         acts += [outside.Other]
     match parted(address):
@@ -528,20 +547,20 @@ pub impl dialPacket(address: bytes) -> Result[PacketConn, errors.Problem]:
                 if len(x) == 4 or len(x) == 16:
                     match errors.toResult(syscall.dialAt("", syscall.place(x, a.port), true)):
                         case Ok(id):
-                            return Ok(PacketConn.of(id))
+                            return Ok(DatagramSocket.of(id))
                         case Err(why):
                             last = why
             return Err(last)
         case None:
             return Err(errors.Invalid)
 
-pub impl dialUnixPacket(path: bytes) -> Result[PacketConn, errors.Problem]:
+pub impl connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors.Problem]:
     proof:
         acts += [outside.Other]
     if not isPath(path):
         return Err(errors.Invalid)
     id = try errors.toResult(syscall.dialAt("", syscall.placeOfFile(path), true))
-    return Ok(PacketConn.of(id))
+    return Ok(DatagramSocket.of(id))
 
 pub impl listenUnix(path: bytes) -> Result[Listener, errors.Problem]:
     proof:
@@ -561,13 +580,13 @@ fn isPath(path: bytes) -> bool:
             return false
     return 0 < len(path) <= 100
 
-pub impl dialUnix(path: bytes) -> Result[Conn, errors.Problem]:
+pub impl connectUnix(path: bytes) -> Result[Connection, errors.Problem]:
     made = reachFile(path)
     proof:
-        acts += outside.dialed(outside.plain(path), made is Err)
+        acts += outside.connected(outside.plain(path), made is Err)
     return made
 
-fn reachFile(path: bytes) -> Result[Conn, errors.Problem]:
+fn reachFile(path: bytes) -> Result[Connection, errors.Problem]:
     ensure result.value.to == outside.plain(path) if result is Ok else result.why.isPossible()
     if not isPath(path):
         return Err(errors.Invalid)

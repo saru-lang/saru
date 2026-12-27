@@ -40,28 +40,28 @@ impl f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:
 
 # A guard stands ahead of a part of what the rest of the table gives to all.
 fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
-    open = try files.directory(root)
-    held = try files.directory(f"{root}/private")
+    open = try files.openDirectory(root)
+    held = try files.openDirectory(f"{root}/private")
     fresh = try os.openRoot(root)
-    return Ok(routes.table([
+    return Ok(routes.newTable([
         routes.below("/d", open),
-        routes.below("/d/private", routes.Guarded("private", [http.Login("ann", "b")], held)),
-        routes.below("/t", files.tree(os.Directory(root.clone()))),
-        routes.below("/t/private", routes.Guarded("private", [http.Login("ann", "b")], files.tree(os.Directory(f"{root}/private")))),
+        routes.below("/d/private", routes.LoginGuard("private", [http.Login("ann", "b")], held)),
+        routes.below("/t", files.newTree(os.Directory(root.clone()))),
+        routes.below("/t/private", routes.LoginGuard("private", [http.Login("ann", "b")], files.newTree(os.Directory(f"{root}/private")))),
         routes.get("/rest/{path...}", routes.Page(rest)),
-        routes.below("/rest/private", routes.Guarded("private", [], routes.whole(routes.Page(rest)))),
+        routes.below("/rest/private", routes.LoginGuard("private", [], routes.newWhole(routes.Page(rest)))),
         routes.below("/fresh", files.Directory(fresh, time.hour))
     ]))
 
 fn rest(r: http.Request) -> http.Response:
-    return http.Response(200, http.Plain, [], http.part(r, "path"))
+    return http.Response(200, http.Plain, [], r.part("path"))
 
 fn served(address: bytes, take site: routes.Table, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):
         case Some(id):
-            return 0 if stream.listenAndServeSecure(address, tls.newConfig([id], []), site) is Ok else 1
+            return 0 if stream.serveSecureAt(address, tls.newConfig([id], []), site) is Ok else 1
         case None:
-            return 0 if stream.listenAndServe(address, site) is Ok else 1
+            return 0 if stream.serveAt(address, site) is Ok else 1
 `
 
 const filerSpec = "fn f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:\n    ensure true\n"

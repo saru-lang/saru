@@ -1,5 +1,5 @@
 use std::errors
-use std::net::netip
+use std::net::ip
 use std::outside
 use std::strconv
 use std::strings
@@ -10,21 +10,21 @@ use std::time
 type Turn(length: int, keep: bool)
 
 fn answer[S: Server](app: S, r: Request) -> Response:
-    return app.shown(r) if onlyLooks(r) else app.answers(r)
+    return app.shown(r) if r.isReadOnly() else app.answers(r)
 
 # Answers the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
 fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
-    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log))
-    ensure intact(disk + log) and app.after(saved, logged(disk + log))
+    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
-    ensure parse(s, at) is Got implies out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
-    ensure parse(s, at) is Got or app == old(app) and log == old(log)
-    match parse(s, at):
+    ensure decodeRequest(s, at) is Got implies out == old(out) + answer(old(app), decodeRequest(s, at).request).encode(result.keep, decodeRequest(s, at).request.method == "HEAD")
+    ensure decodeRequest(s, at) is Got or app == old(app) and log == old(log)
+    match decodeRequest(s, at):
         case More:
             return Turn(0, true)
         case Bad(status):
-            why = Response(status, Plain, [], reason(status).bytes.clone())
+            why = Response(status, Plain, [], statusText(status).bytes.clone())
             appendResponse(mut out, why, false, false)
             return Turn(0, false)
         case Got(r, length, keep):
@@ -32,7 +32,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
                 messageBounds(s, at)
             if r.method == "GET" or r.method == "HEAD":
                 shown = app.look(r)
-                assert onlyLooks(r) and shown == answer(app, r)
+                assert r.isReadOnly() and shown == answer(app, r)
                 appendResponse(mut out, shown, keep, r.method == "HEAD")
                 return Turn(length, keep)
             proof:
@@ -40,7 +40,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
                 before = app
                 oldLog = disk + log
             told = app.act(r)
-            assert not onlyLooks(r) and told == answer(before, r)
+            assert not r.isReadOnly() and told == answer(before, r)
             proof:
                 wholeRecordIsKept(oldLog, s[:length], at)
                 app.goesOn(before, saved, logged(oldLog), r)
@@ -49,7 +49,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
             appendResponse(mut out, told, keep, false)
             return Turn(length, keep)
 
-# What parse finds is what openingOf and withBody make of the lines of the head.
+# What decodeRequest finds is what openingOf and withBody make of the lines of the head.
 fn headSize(s: bytes) -> Option[int]:
     return headEnd(s, len(s) if len(s) < headLimit else headLimit)
 
@@ -57,8 +57,8 @@ fn headLines(s: bytes) -> List[bytes]:
     return strings.split(s[:headSize(s).value - 3], '\n')
 
 lemma parsed(s: bytes, at: time.Time):
-    ensure parse(s, at) is Got implies headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
-    ensure parse(s, at) is Got implies parse(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
+    ensure decodeRequest(s, at) is Got implies headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
+    ensure decodeRequest(s, at) is Got implies decodeRequest(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
     pass
 
 # The head says the same whatever follows it.
@@ -108,8 +108,8 @@ lemma requestAlone(s: bytes, end: int, lines: List[bytes], first: List[bytes], a
     assert withBody(o, s[:n]) == m
 
 lemma messageBounds(s: bytes, at: time.Time):
-    require parse(s, at) is Got
-    ensure 0 < parse(s, at).length <= len(s) and parse(s, at).length <= headLimit + bodyLimit
+    require decodeRequest(s, at) is Got
+    ensure 0 < decodeRequest(s, at).length <= len(s) and decodeRequest(s, at).length <= headLimit + bodyLimit
     parsed(s, at)
     requestAlone(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
 
@@ -127,9 +127,9 @@ lemma headOfStart(s: bytes, m: int, n: int):
 
 # A request reads the same without what follows it.
 lemma messageAlone(s: bytes, at: time.Time):
-    require parse(s, at) is Got
-    ensure parse(s[:parse(s, at).length], at) == parse(s, at)
-    n = parse(s, at).length
+    require decodeRequest(s, at) is Got
+    ensure decodeRequest(s[:decodeRequest(s, at).length], at) == decodeRequest(s, at)
+    n = decodeRequest(s, at).length
     most = len(s) if len(s) < headLimit else headLimit
     least = n if n < headLimit else headLimit
     parsed(s, at)
@@ -148,13 +148,13 @@ lemma messageAlone(s: bytes, at: time.Time):
 
 # Answers all whole requests in s and returns how much of s they were.
 fn takeTurns[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
-    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log))
-    ensure intact(disk + log) and app.after(saved, logged(disk + log)) and 0 <= result.length <= len(s)
+    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and 0 <= result.length <= len(s)
     mut used = 0
     mut keep = true
     mut more = true
     while more:
-        invariant 0 <= used <= len(s) and intact(disk + log) and app.after(saved, logged(disk + log))
+        invariant 0 <= used <= len(s) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
         decreases len(s) - used + (1 if more else 0)
         now = turn(mut app, mut log, mut out, s[used:], at, saved, disk)
         used += now.length
@@ -164,8 +164,8 @@ fn takeTurns[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at
 
 # Records one after the other are the requests one after the other.
 lemma logsJoin(a: bytes, b: bytes):
-    require intact(a)
-    ensure logged(a + b) == logged(a) + logged(b) and (intact(b) implies intact(a + b))
+    require isIntact(a)
+    ensure logged(a + b) == logged(a) + logged(b) and (isIntact(b) implies isIntact(a + b))
     decreases len(a)
     if a == "":
         assert a + b == b
@@ -174,20 +174,20 @@ lemma logsJoin(a: bytes, b: bytes):
         logsJoin(a[wholeRecord(a).value:], b)
 
 # How much of a log could be done again, and whether what follows is no whole record. If it
-# is one, its request is none that parse takes.
+# is one, its request is none that decodeRequest takes.
 type Replayed(length: int, ended: bool)
 
 # Does again what the log says, from the state in saved.
 fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replayed:
-    require app.after(saved, [])
-    ensure 0 <= result.length <= len(log) and intact(log[:result.length])
-    ensure app.after(saved, logged(log[:result.length])) and logged(log) == logged(log[:result.length])
+    require app.isAfter(saved, [])
+    ensure 0 <= result.length <= len(log) and isIntact(log[:result.length])
+    ensure app.isAfter(saved, logged(log[:result.length])) and logged(log) == logged(log[:result.length])
     ensure result.ended == (wholeRecord(log[result.length:]) is None)
     mut used = 0
     mut ended = false
     mut more = true
     while more:
-        invariant 0 <= used <= len(log) and intact(log[:used]) and app.after(saved, logged(log[:used]))
+        invariant 0 <= used <= len(log) and isIntact(log[:used]) and app.isAfter(saved, logged(log[:used]))
         invariant logged(log) == logged(log[:used]) + (logged(log[used:]) if more else [])
         invariant (not more or not ended) and (more or ended == (wholeRecord(log[used:]) is None))
         decreases len(log) - used + (1 if more else 0)
@@ -199,7 +199,7 @@ fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replaye
         else:
             n = record.value
             at = stamp(firstSeven(rest[7:]))
-            match parse(rest[21:n], at):
+            match decodeRequest(rest[21:n], at):
                 case Got(r, _, _):
                     proof:
                         before = app
@@ -219,15 +219,15 @@ fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replaye
     return Replayed(used, ended)
 
 lemma oneRecord(log: bytes, n: int):
-    require wholeRecord(log) == Some(n) and parse(log[21:n], stamp(fromBytes(log[7:], 7))) is Got
-    ensure intact(log[:n]) and logged(log[:n]) == [parse(log[21:n], stamp(fromBytes(log[7:], 7))).request]
+    require wholeRecord(log) == Some(n) and decodeRequest(log[21:n], stamp(fromBytes(log[7:], 7))) is Got
+    ensure isIntact(log[:n]) and logged(log[:n]) == [decodeRequest(log[21:n], stamp(fromBytes(log[7:], 7))).request]
     ensure logged(log) == logged(log[:n]) + logged(log[n:])
     startOfRecord(log, n)
     head = log[:n]
     assert head[n:] == "" and head != ""
-    assert logged(head[n:]) == [] and intact(head[n:])
-    assert intact(head)
-    assert logged(head) == [parse(head[21:n], stamp(fromBytes(head[7:], 7))).request] + logged(head[n:])
+    assert logged(head[n:]) == [] and isIntact(head[n:])
+    assert isIntact(head)
+    assert logged(head) == [decodeRequest(head[21:n], stamp(fromBytes(head[7:], 7))).request] + logged(head[n:])
 
 lemma startOfRecord(log: bytes, n: int):
     require wholeRecord(log) == Some(n)
@@ -397,8 +397,8 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, ends: b
 
 # Reads what a socket has, answers it into out and remembers what to send.
 fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut c: Connection, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
-    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
-    ensure intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
+    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)
     inbox.clear()
     inbox.append(c.input)
     inbox.reserve(65536)
@@ -467,7 +467,7 @@ fn placeOf(s: bytes) -> Option[Place]:
     mut host = s[:end]
     if six:
         host = s[1:end - 1]
-    address = try netip.parse(host)
+    address = try ip.parse(host)
     if len(address) != (16 if six else 4):
         return None
     return Some(Place(address, number))
@@ -481,7 +481,7 @@ pub impl serveLogged[S: Server](place: bytes, file: bytes, take first: S) -> Res
 
 # path ends with a zero.
 fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Stop]:
-    require len(path) > 0 and path[len(path) - 1] == 0 and first.after("", [])
+    require len(path) > 0 and path[len(path) - 1] == 0 and first.isAfter("", [])
     where = placeOf(place)
     if where is None:
         return Err(Lost(errors.Invalid))
@@ -534,7 +534,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
     mut swept = time.ticks()
     while true:
         invariant 0 <= left
-        invariant log == "" and intact(disk) and app.after(saved, logged(disk)) and all(fine(c) for c in allOf)
+        invariant log == "" and isIntact(disk) and app.isAfter(saved, logged(disk)) and all(fine(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
             try errors.toVoid(n) else why: Err(Lost(why))
@@ -547,7 +547,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
         parts.clear()
         assert disk + log == disk
         for i in range(n):
-            invariant intact(disk + log) and app.after(saved, logged(disk + log)) and all(fine(c) for c in allOf)
+            invariant isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and all(fine(c) for c in allOf)
             socket = events[2 * i]
             if socket == listener:
                 acceptAll(queue, listener, mut allOf, at)
@@ -581,11 +581,12 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
             hangUpIdle(mut allOf, at)
             swept = time.ticks()
 
-pub impl text(s: Stop) -> string
-
 lemma wholeIsStamp(t: time.Time):
     require t.isValid() and time.epoch <= t
     ensure isStamp(t.floor(time.millisecond))
     assert t.nanos - t.nanos % 1000000 == t.nanos // 1000000 * 1000000
     assert t.nanos // 1000000 * 1000000 % 1000000 == 0
     assert 0 <= t.seconds
+
+impl Stop:
+    pub impl text(self) -> string

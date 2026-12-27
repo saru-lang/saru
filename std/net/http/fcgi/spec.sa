@@ -12,7 +12,14 @@ use std::outside
 
 # What one record says of the request with a number. The number 0 is for what is
 # about the connection.
-pub type Record(kind: int, id: int, data: bytes)
+pub type Record(kind: int, id: int, data: bytes):
+    fn isValid(self) -> bool:
+        return 0 <= self.kind < 256 and 0 <= self.id < 65536 and len(self.data) < 65536
+
+    fn encode(self) -> bytes:
+        require self.isValid()
+        n = len(self.data)
+        return [1, self.kind, self.id // 256, self.id % 256, n // 256, n % 256, padding(n), 0] + self.data + [0 for i in range(padding(n))]
 
 const begin = 1  # a request begins
 const abort = 2  # the server does not want the answer any more
@@ -24,30 +31,22 @@ const asks = 9  # which of some settings the program has
 const tells = 10  # the answer to that
 const unknown = 11  # the answer to a kind that nobody knows
 
-fn isRecord(r: Record) -> bool:
-    return 0 <= r.kind < 256 and 0 <= r.id < 65536 and len(r.data) < 65536
-
 # How many bytes follow data so that the next record starts at a multiple of 8.
 fn padding(n: int) -> p: int:
     ensure 0 <= p < 8
     return (8 - n % 8) % 8
 
-fn write(r: Record) -> bytes:
-    require isRecord(r)
-    n = len(r.data)
-    return [1, r.kind, r.id // 256, r.id % 256, n // 256, n % 256, padding(n), 0] + r.data + [0 for i in range(padding(n))]
-
 # What a text goes on with at a place: a record that ends before next, a part of
 # one, or something else.
-pub type Read = Whole(record: Record, next: int) | Partial | Wrong
+pub type Read = Whole(record: Record, next: int) | Partial | Malformed
 
-fn read(s: bytes, at: int) -> r: Read:
+fn decodeRecord(s: bytes, at: int) -> r: Read:
     require 0 <= at <= len(s)
     ensure r is Whole implies at + 8 <= r.next <= len(s) and len(r.record.data) < 65536
     if at >= len(s):
         return Partial
     if s[at] != 1:
-        return Wrong
+        return Malformed
     if at + 8 > len(s):
         return Partial
     n = binary.readBig(s, at + 4, 2) % 65536
@@ -57,8 +56,8 @@ fn read(s: bytes, at: int) -> r: Read:
     return Whole(Record(s[at + 1], binary.readBig(s, at + 2, 2), s[at + 8:at + 8 + n]), next)
 
 pub law comesBack(r: Record, rest: bytes):
-    require isRecord(r) and all(0 <= c < 256 for c in rest)
-    ensure read(write(r) + rest, 0) == Whole(r, len(write(r)))
+    require r.isValid() and all(0 <= c < 256 for c in rest)
+    ensure decodeRecord(r.encode() + rest, 0) == Whole(r, len(r.encode()))
 
 # Variables
 
@@ -82,13 +81,13 @@ fn lengthAt(s: bytes, at: int) -> l: Option[Length]:
 fn pairWritten(p: Pair) -> bytes:
     return lengthWritten(len(p.name)) + lengthWritten(len(p.value)) + p.name + p.value
 
-fn writePairs(ps: List[Pair], n: int) -> bytes:
+fn encodePairs(ps: List[Pair], n: int) -> bytes:
     decreases n
     require n <= len(ps) and all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
-    return writePairs(ps, n - 1) + pairWritten(ps[n - 1]) if n > 0 else ""
+    return encodePairs(ps, n - 1) + pairWritten(ps[n - 1]) if n > 0 else ""
 
 # The pairs from a place on. None if the text ends within one.
-fn readPairs(s: bytes, at: int) -> Option[List[Pair]]:
+fn decodePairs(s: bytes, at: int) -> Option[List[Pair]]:
     decreases len(s) - at
     if at < 0 or at >= len(s):
         return Some([])
@@ -97,26 +96,33 @@ fn readPairs(s: bytes, at: int) -> Option[List[Pair]]:
     middle = value.next + name.n
     if middle + value.n > len(s):
         return None
-    rest = try readPairs(s, middle + value.n)
+    rest = try decodePairs(s, middle + value.n)
     return Some([Pair(s[value.next:middle], s[middle:middle + value.n])] + rest)
 
 pub law pairsComeBack(ps: List[Pair]):
     require all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
-    ensure readPairs(writePairs(ps, len(ps)), 0) == Some(ps)
+    ensure decodePairs(encodePairs(ps, len(ps)), 0) == Some(ps)
 
 # Requests
 
-# A request that is still coming. stays says that the connection goes on after its
-# answer, and told that all variables have come.
-pub type Coming(id: int, stays: bool, told: bool, variables: bytes, body: bytes)
+# A request that is still coming. isPersistent says that the connection goes on after its
+# answer, and hasVariables that all variables have come.
+pub type PendingRequest(id: int, isPersistent: bool, hasVariables: bool, variables: bytes, body: bytes):
+    # The variables of a request, such as "SERVER_PORT=80".
+    fn toVariables(self) -> List[bytes]:
+        match decodePairs(self.variables, 0):
+            case Some(ps):
+                return [p.name + "=" + p.value for p in ps]
+            case None:
+                return []
 
 # What a record leads to: the requests that are still coming, what the program
 # says right away, and a request that is whole now.
-pub type Step(coming: List[Coming], said: bytes, whole: Option[Coming])
+pub type Step(pending: List[PendingRequest], output: bytes, complete: Option[PendingRequest])
 
 const most = 1048576  # how many bytes the variables and the body of a request may have
 
-fn place(cs: List[Coming], id: int, n: int) -> i: Option[int]:
+fn place(cs: List[PendingRequest], id: int, n: int) -> i: Option[int]:
     decreases n
     require n <= len(cs)
     ensure i is None or 0 <= i.value < len(cs) and cs[i.value].id == id
@@ -124,7 +130,7 @@ fn place(cs: List[Coming], id: int, n: int) -> i: Option[int]:
         return None
     return Some(n - 1) if cs[n - 1].id == id else place(cs, id, n - 1)
 
-fn without(cs: List[Coming], i: int) -> List[Coming]:
+fn without(cs: List[PendingRequest], i: int) -> List[PendingRequest]:
     require 0 <= i < len(cs)
     return cs[:i] + cs[i + 1:]
 
@@ -132,16 +138,16 @@ fn without(cs: List[Coming], i: int) -> List[Coming]:
 # much, and 3 when the program is asked to be something else than one that answers.
 fn ending(id: int, status: int) -> bytes:
     require 0 <= id < 65536 and 0 <= status < 256
-    return write(Record(end, id, [0, 0, 0, 0, status, 0, 0, 0]))
+    return Record(end, id, [0, 0, 0, 0, status, 0, 0, 0]).encode()
 
 const settings = "\x0f\x01FCGI_MPXS_CONNS1"
 
-fn step(cs: List[Coming], r: Record) -> Step:
-    require isRecord(r)
+fn step(cs: List[PendingRequest], r: Record) -> Step:
+    require r.isValid()
     if r.id == 0:
         if r.kind == asks:
-            return Step(cs, write(Record(tells, 0, settings)), None)
-        return Step(cs, write(Record(unknown, 0, [r.kind, 0, 0, 0, 0, 0, 0, 0])), None)
+            return Step(cs, Record(tells, 0, settings).encode(), None)
+        return Step(cs, Record(unknown, 0, [r.kind, 0, 0, 0, 0, 0, 0, 0]).encode(), None)
     if r.kind == begin:
         if len(r.data) < 3 or place(cs, r.id, len(cs)) is Some:
             return Step(cs, "", None)
@@ -149,7 +155,7 @@ fn step(cs: List[Coming], r: Record) -> Step:
             return Step(cs, ending(r.id, 3), None)
         if len(cs) >= 100:
             return Step(cs, ending(r.id, 2), None)
-        return Step(cs + [Coming(r.id, r.data[2] % 2 == 1, false, "", "")], "", None)
+        return Step(cs + [PendingRequest(r.id, r.data[2] % 2 == 1, false, "", "")], "", None)
     match place(cs, r.id, len(cs)):
         case Some(i):
             c = cs[i]
@@ -157,23 +163,15 @@ fn step(cs: List[Coming], r: Record) -> Step:
                 return Step(without(cs, i), ending(r.id, 0), None)
             if len(c.variables) + len(c.body) + len(r.data) > most:
                 return Step(without(cs, i), ending(r.id, 2), None)
-            if r.kind == params and not c.told:
-                return Step(set(cs, i, c.with(told = r.data == "", variables = c.variables + r.data)), "", None)
-            if r.kind == input and c.told:
+            if r.kind == params and not c.hasVariables:
+                return Step(set(cs, i, c.with(hasVariables = r.data == "", variables = c.variables + r.data)), "", None)
+            if r.kind == input and c.hasVariables:
                 if r.data == "":
                     return Step(without(cs, i), "", Some(c))
                 return Step(set(cs, i, c.with(body = c.body + r.data)), "", None)
             return Step(cs, "", None)
         case None:
             return Step(cs, "", None)
-
-# The variables of a request, such as "SERVER_PORT=80".
-fn variablesOf(c: Coming) -> List[bytes]:
-    match readPairs(c.variables, 0):
-        case Some(ps):
-            return [p.name + "=" + p.value for p in ps]
-        case None:
-            return []
 
 # Answers
 
@@ -185,13 +183,13 @@ fn pieces(id: int, data: bytes) -> bytes:
     if len(data) == 0:
         return ""
     if len(data) <= piece:
-        return write(Record(output, id, data))
-    return write(Record(output, id, data[:piece])) + pieces(id, data[piece:])
+        return Record(output, id, data).encode()
+    return Record(output, id, data[:piece]).encode() + pieces(id, data[piece:])
 
 # An answer in records, up to the end of the request.
-fn answer(id: int, r: http.Response) -> bytes:
+fn encodeResponse(id: int, r: http.Response) -> bytes:
     require 0 <= id < 65536
-    return pieces(id, cgi.write(r)) + write(Record(output, id, "")) + ending(id, 0)
+    return pieces(id, cgi.encodeResponse(r)) + Record(output, id, "").encode() + ending(id, 0)
 
 # Answers the requests that come over all connections until the listener is shut
 # down. A connection has its requests answered one after the other, and is closed

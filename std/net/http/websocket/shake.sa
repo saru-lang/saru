@@ -3,9 +3,9 @@ use std::crypto::sha1
 use std::encoding::base64
 use std::errors
 use std::net
+use std::net::header
 use std::net::http
 use std::net::http::stream
-use std::net::textproto
 use std::net::url
 use std::strings
 use std::time
@@ -18,24 +18,24 @@ pub impl Upgrade:
     pub idle: time.Duration
 
     fn serve(
-        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+        self, r: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         why = refusal(r, self.origins)
         if why is Some:
             return talk.answer(refused(why.value))
-        key = http.header(r, "sec-websocket-key")
+        key = r.header("sec-websocket-key")
         if key is None:
             return talk.answer(refused(400))
-        protocol = chosen(self.protocols, http.header(r, "sec-websocket-protocol"))
-        mut headers = [textproto.Header("Sec-WebSocket-Accept", acceptOf(key.value))]
+        protocol = chosen(self.protocols, r.header("sec-websocket-protocol"))
+        mut headers = [header.Header("Sec-WebSocket-Accept", acceptOf(key.value))]
         if protocol != "":
-            headers.push(textproto.Header("Sec-WebSocket-Protocol", protocol.bytes.clone()))
+            headers.push(header.Header("Sec-WebSocket-Protocol", protocol.bytes.clone()))
         proof:
             acceptIsText(key.value)
-            chosenIsName(self.protocols, http.header(r, "sec-websocket-protocol"))
+            chosenIsName(self.protocols, r.header("sec-websocket-protocol"))
             isFreeWith("Sec-WebSocket-Accept", acceptOf(key.value))
             if protocol != "":
-                assert textproto.isText(protocol)
+                assert header.isText(protocol)
                 isFreeWith("Sec-WebSocket-Protocol", protocol)
         match take talk.switch("websocket", headers):
             case Err(why_):
@@ -52,15 +52,12 @@ pub impl Upgrade:
 
 fn refused(status: int) -> http.Response:
     require status in [400, 403, 426]
-    ensure http.isSafe(result)
+    ensure result.isSafe()
     if status == 426:
         return http.Response(
             426,
             http.Plain,
-            [
-                textproto.Header("Upgrade", "websocket"),
-                textproto.Header("Sec-WebSocket-Version", "13")
-            ],
+            [header.Header("Upgrade", "websocket"), header.Header("Sec-WebSocket-Version", "13")],
             "This address speaks WebSocket.\n"
         )
     if status == 400:
@@ -68,43 +65,43 @@ fn refused(status: int) -> http.Response:
     return http.Response(403, http.Plain, [], "Forbidden\n")
 
 lemma acceptIsText(key: bytes):
-    ensure textproto.isText(acceptOf(key))
+    ensure header.isText(acceptOf(key))
     base64.encodesPlainly(
         sha1.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), base64.Standard, true
     )
 
 lemma chosenIsName(own: List[string], offered: Option[bytes]):
-    require all(textproto.isName(p) for p in own)
-    ensure chosen(own, offered) == "" or textproto.isName(chosen(own, offered))
+    require all(header.isName(p) for p in own)
+    ensure chosen(own, offered) == "" or header.isName(chosen(own, offered))
     decreases len(own)
     pass
 
 lemma isFreeWith(name: string, value: bytes):
-    require http.isFree(textproto.Header(name, "")) and textproto.isText(value)
-    ensure http.isFree(textproto.Header(name, value))
+    require http.isAllowedHeader(header.Header(name, "")) and header.isText(value)
+    ensure http.isAllowedHeader(header.Header(name, value))
     pass
 
-pub impl on(take to: Handler) -> Upgrade:
+pub impl newUpgrade(take to: Handler) -> Upgrade:
     return Upgrade(to, [], [], 1048576, 30 * time.second)
 
 impl refusal(r: http.Request, origins: List[string]) -> Option[int]:
     if r.method != "GET":
         return Some(426)
-    connection = http.header(r, "connection")
-    upgrade = http.header(r, "upgrade")
-    version = http.header(r, "sec-websocket-version")
+    connection = r.header("connection")
+    upgrade = r.header("upgrade")
+    version = r.header("sec-websocket-version")
     if not hasWord(connection, "upgrade") or not hasWord(upgrade, "websocket"):
         return Some(426)
     if version is None:
         return Some(426)
     if version.value != "13":
         return Some(426)
-    key = http.header(r, "sec-websocket-key")
+    key = r.header("sec-websocket-key")
     if key is None:
         return Some(400)
     if not isKey(key.value):
         return Some(400)
-    if http.isFromElsewhere(r, origins):
+    if r.isCrossSite(origins):
         return Some(403)
     return None
 
@@ -135,7 +132,9 @@ impl chosen(own: List[string], offered: Option[bytes]) -> string:
             return name.clone()
     return ""
 
-pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
+pub impl connect(
+    to: url.Url, take h: Handler, limit: time.Duration
+) -> Result[Void, errors.Problem]:
     key = base64.encode(rand.read(16), base64.Standard, true)
     mut target = to.path.clone()
     if to.query != "":
@@ -153,7 +152,7 @@ pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Voi
     mut came: bytes = []
     while true:
         invariant len(came) <= 0x100000000
-        match take http.readStart("GET", came):
+        match take http.decodeReplyStart("GET", came):
             case Unfinished:
                 if len(came) > 1000000:
                     return Err(errors.TooLong)
@@ -163,7 +162,7 @@ pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Voi
             case NoReply:
                 return Err(errors.Malformed)
             case Begun(status, headers, next, _, _):
-                accept = textproto.get(headers, "sec-websocket-accept")
+                accept = header.get(headers, "sec-websocket-accept")
                 if status != 101 or accept is None:
                     return Err(errors.Refused)
                 if accept.value != acceptOf(key):
@@ -177,7 +176,7 @@ pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Voi
                     30 * time.second,
                     h,
                     asked,
-                    net.Addr([], 0),
+                    net.Address([], 0),
                     ""
                 )
                 return Ok
@@ -185,9 +184,9 @@ pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Voi
 fn dialed(address: bytes, safe: bool, limit: time.Duration) -> Result[net.Stream, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     if safe:
-        c = try net.dialSecureWith(address, net.terms(["http/1.1"]), limit)
+        c = try net.connectSecureWith(address, net.newClientTls(["http/1.1"]), limit)
         line: net.Stream = c
         return Ok(line)
-    c = try net.dialWithin(address, limit)
+    c = try net.connectWithin(address, limit)
     line: net.Stream = c
     return Ok(line)

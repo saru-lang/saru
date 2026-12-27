@@ -27,22 +27,22 @@ use std::net::http
 use std::strconv
 use std::syscall
 use std::time
-type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements http.Handler:
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+type Site(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        if r.path == "/renew":
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        if r.target == "/renew":
             self.by.value.set(self.next.clone())
         return http.Response(200, http.Plain, [], r.body.clone())
-fn identity(certificates: bytes, key: bytes) -> Option[http.Secure]:
+fn identity(certificates: bytes, key: bytes) -> Option[http.ServerTls]:
     id = try tls.parseIdentity(certificates, key)
-    return Some(http.secure(tls.newConfig([id], [])))
-fn begin(first: http.Secure, next: http.Secure) -> int:
+    return Some(http.newServerTls(tls.newConfig([id], [])))
+fn begin(first: http.ServerTls, next: http.ServerTls) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             mut out: bytes = []
-            strconv.appendInt(mut out, l.addr().port)
+            strconv.appendInt(mut out, l.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
             by = Share(Latest(Share(first.clone())))

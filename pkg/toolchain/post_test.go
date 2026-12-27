@@ -32,7 +32,7 @@ fn note(mut out: bytes, what: bytes, r: Result[Void, smtp.Problem]):
         case Ok:
             out.append("ok")
         case Err(why):
-            out.append(smtp.text(why))
+            out.append(why.text())
     out.push('\n')
 
 fn talk(mut out: bytes, take met: Result[smtp.Client, smtp.Problem]):
@@ -40,20 +40,20 @@ fn talk(mut out: bytes, take met: Result[smtp.Client, smtp.Problem]):
     match take met:
         case Ok(client):
             mut c = client
-            if not c.isSecret():
+            if not c.isEncrypted():
                 tls = c.startTls()
                 note(mut out, "tls", tls)
-            if c.isSecret() and c.offers("AUTH", "PLAIN"):
+            if c.isEncrypted() and c.hasExtension("AUTH", "PLAIN"):
                 login = c.login("ann", "secret")
                 note(mut out, "login", login)
             first = c.send("ann@example.com", ["bob@example.com", "nobody@example.com"], "one\r\n")
             note(mut out, "first", first)
             second = c.send("ann@example.com", ["bob@example.com"], "Subject: x\n\n.dot\n..\r\nlast")
             note(mut out, "second", second)
-            quit = c.quit()
+            quit = c.close()
             note(mut out, "quit", quit)
         case Err(why):
-            out.append(smtp.text(why))
+            out.append(why.text())
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -62,9 +62,9 @@ impl f(s: bytes) -> bytes:
     mut at: bytes = "localhost:"
     at.append(s[1:])
     if s[0] == 's':
-        talk(mut out, smtp.dialSecure(at, "me.example", 3 * time.second))
+        talk(mut out, smtp.connectSecure(at, "me.example", 3 * time.second))
     else:
-        talk(mut out, smtp.dial(at, "me.example", 3 * time.second))
+        talk(mut out, smtp.connect(at, "me.example", 3 * time.second))
     return out
 `
 

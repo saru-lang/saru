@@ -3,8 +3,8 @@ use std::errors
 use std::internal::bodies
 use std::internal::h2
 use std::net
-use std::net::http::cookiejar
-use std::net::textproto
+use std::net::http::cookie
+use std::net::header
 use std::net::url
 use std::os
 use std::outside
@@ -20,12 +20,12 @@ const spareMost = 8  # how many connections stay open for another call
 # scheme, host and port name. over says that a body without an end has ended. kind is
 # the body as it began, and came is all that came after the head.
 pub impl Client:
-    jar: cookiejar.Jar
+    jar: cookie.Jar
     hops: int
     limit: time.Duration
     most: int
     proxy: Proxy
-    terms: net.Terms
+    terms: net.ClientTls
     spare: List[Spare]
     body: bodies.Body
     over: bool
@@ -59,7 +59,7 @@ pub impl Client:
         self.tour,
         self.given
     )
-    invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
+    invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and self.terms.isValid()
     invariant 0 <= self.at <= len(self.got)
     invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
     invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
@@ -67,7 +67,7 @@ pub impl Client:
     invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
     invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
 
-    pub impl send(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+    pub impl send(mut self, e: ClientRequest) -> Result[Reply, errors.Problem]:
         coded = isCoded(e)
         asked = asking(e, coded)
         most = self.most
@@ -90,15 +90,15 @@ pub impl Client:
             invariant 0 <= self.at <= len(self.got)
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
-            invariant acts == start + rest and outside.dials(rest) == 0 and asks(rest) == []
-            invariant self.proxy is Direct implies areAt(siteOf(t.e.to), rest)
+            invariant acts == start + rest and outside.connects(rest) == 0 and asks(rest) == []
+            invariant self.proxy is Direct implies areAt(siteOf(t.request.to), rest)
             invariant isJarAfter(self.jar, tour.trips)
             invariant self.tour == tour.with(rest = rest) and self.given == body
             invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             invariant self.flow > 0 or isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
             invariant self.flow > 0 or isHeld(self.keep, self.link, self.kind, self.came)
-            invariant Site(self.scheme, self.host, self.port) == siteOf(t.e.to)
-            invariant isHeardOverH2(t.acts) or self.flow <= 0 and self.kind == kind and isBegun(t.e.method, answerIn(t.acts), kind, head, self.keep)
+            invariant Site(self.scheme, self.host, self.port) == siteOf(t.request.to)
+            invariant isHeardOverH2(t.acts) or self.flow <= 0 and self.kind == kind and isBegun(t.request.method, answerIn(t.acts), kind, head, self.keep)
             invariant self.flow > 0 or self.came == head + answerIn(rest) and not self.over and not isEnded(rest)
             invariant self.flow > 0 or bodies.given(self.kind, eaten(self.came, self.got, self.at)) == body
             decreases most - len(body)
@@ -113,7 +113,7 @@ pub impl Client:
             proof:
                 extra = acts[len(did):]
                 readsOn(start, rest, extra)
-                areAtBoth(siteOf(t.e.to), rest, extra)
+                areAtBoth(siteOf(t.request.to), rest, extra)
                 if self.flow <= 0:
                     answersJoin(rest, extra)
                     staysAlong(self.kind, self.came, self.body.stage, self.got, self.at)
@@ -156,7 +156,7 @@ pub impl Client:
             if extra == []:
                 assert rest + extra == rest
             readsOn(start, rest, extra)
-            areAtBoth(siteOf(t.e.to), rest, extra)
+            areAtBoth(siteOf(t.request.to), rest, extra)
             rest = rest + extra
             self.tour = tour.with(rest = rest)
             assert acts == start + rest and acts == actsOf(self.tour)
@@ -175,16 +175,16 @@ pub impl Client:
         whole = Reply(reply.status, kept, body)
         proof:
             assert whole == Reply(t.reply.value.status, t.reply.value.headers, body)
-            assert isAnswer(t, rest, coded, most, Ok(whole) if coded else unpacked(whole, most))
+            assert isAnswer(t, rest, coded, most, Ok(whole) if coded else whole.decompress(most))
         if coded:
             return Ok(whole)
-        return unpacked(whole, most)
+        return whole.decompress(most)
 
-    pub impl forget(mut self):
-        self.jar = cookiejar.Jar([], self.jar.shared.clone())
+    pub impl clearCookies(mut self):
+        self.jar = cookie.Jar([], self.jar.suffixes.clone())
 
-    # The connections that wait were made on other terms.
-    pub impl secureBy(mut self, take terms: net.Terms):
+    # The connections that wait were made in another way.
+    pub impl setTls(mut self, take terms: net.ClientTls):
         self.link = None
         self.keep = false
         # What was left of an answer over HTTP/2 went with the connection.
@@ -199,7 +199,7 @@ pub impl Client:
         self.spare.clear()
         self.terms = terms
 
-    pub impl open(mut self, e: Errand) -> Result[Reply, errors.Problem]:
+    pub impl open(mut self, e: ClientRequest) -> Result[Reply, errors.Problem]:
         return self.follow(e)
 
     pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
@@ -239,16 +239,16 @@ pub impl Client:
     proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
         pass
 
-    fn start(take jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, take proxy: Proxy) -> Client:
+    fn start(take jar: cookie.Jar, hops: int, limit: time.Duration, most: int, take proxy: Proxy) -> Client:
         require 0 <= hops and 0 <= most < 0x1000000000000
-        ensure result == Client(jar, hops, limit, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
+        ensure result == Client(jar, hops, limit, most, proxy, net.newClientTls(["h2", "http/1.1"]), [], Tour([], [], []), "")
         return Client(
             jar,
             hops,
             limit,
             most,
             proxy,
-            net.terms(["h2", "http/1.1"]),
+            net.newClientTls(["h2", "http/1.1"]),
             [],
             bodies.body(bodies.Over),
             false,
@@ -272,8 +272,8 @@ pub impl Client:
             time.epoch
         )
 
-    fn follow(mut self, e: Errand) -> Result[Reply, errors.Problem]:
-        require isReady(e)
+    fn follow(mut self, e: ClientRequest) -> Result[Reply, errors.Problem]:
+        require e.isValid()
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
@@ -285,11 +285,11 @@ pub impl Client:
         ensure isTour(self.tour, e, old(self).jar, sitesOf(old(self).spare) if old(self).link is None else [], self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure result == lastOf(self.tour.trips).reply
-        ensure result is Err or self.link is Some and Site(self.scheme, self.host, self.port) == siteOf(lastOf(self.tour.trips).e.to)
+        ensure result is Err or self.link is Some and Site(self.scheme, self.host, self.port) == siteOf(lastOf(self.tour.trips).request.to)
         ensure result is Err or self.flow > 0 and isHeardOverH2(lastOf(self.tour.trips).acts)
             or self.flow == 0 and eaten(self.came, self.got, self.at) == ""
         ensure result is Err or isHeardOverH2(lastOf(self.tour.trips).acts)
-            or self.flow == 0 and isBegun(lastOf(self.tour.trips).e.method, answerIn(lastOf(self.tour.trips).acts), self.kind, self.came, self.keep)
+            or self.flow == 0 and isBegun(lastOf(self.tour.trips).request.method, answerIn(lastOf(self.tour.trips).acts), self.kind, self.came, self.keep)
         self.finish()
         proof:
             before = acts
@@ -299,7 +299,7 @@ pub impl Client:
         mut cur = e.clone()
         mut left = self.hops
         while true:
-            invariant left >= 0 and isReady(cur) and left == self.hops - len(trips)
+            invariant left >= 0 and cur.isValid() and left == self.hops - len(trips)
             invariant self.hops == old(self).hops
                 and self.limit == old(self).limit
                 and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
@@ -337,7 +337,7 @@ pub impl Client:
                     endsTour(before, trips + [t], e, old(self).jar, waited, self.proxy, self.hops)
                 keepsJar(self.jar, trips, t)
             reply = try told
-            then = next(cur, reply)
+            then = cur.followReply(reply)
             match take then:
                 case Some(to):
                     if left == 0:
@@ -392,7 +392,7 @@ pub impl Client:
         ensure self.jar == old(self).jar and self.kind == old(self).kind and self.flow == old(self).flow and self.keep == old(self).keep
         ensure self.tour == old(self).tour.with(rest = old(self).tour.rest + acts) and self.given == old(self).given + into[len(old(into)):]
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
-        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure outside.connects(acts) == 0 and asks(acts) == []
         ensure self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         ensure self.flow > 0 or not outside.hasSent(acts)
         ensure self.flow > 0 or result is Err or result.value > 0 or old(self).over or bodies.given(self.kind, self.came) == bodies.given(self.kind, eaten(self.came, self.got, self.at))
@@ -423,7 +423,7 @@ pub impl Client:
             invariant isReading(self.tour, self.kind, self.came, self.got, self.at, self.over, self.flow, self.given)
             invariant self.jar == old(self).jar and self.kind == old(self).kind and self.flow == old(self).flow and self.flow <= 0 and self.keep == old(self).keep and self.over == old(self).over
             invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
-            invariant outside.dials(acts) == 0 and asks(acts) == [] and not isEnded(acts) and not outside.hasSent(acts)
+            invariant outside.connects(acts) == 0 and asks(acts) == [] and not isEnded(acts) and not outside.hasSent(acts)
             invariant self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
             invariant self.came == old(self).came + answerIn(acts)
             invariant isAlong(self.kind, self.came, self.body.stage, self.got, self.at)
@@ -510,7 +510,7 @@ pub impl Client:
         ensure 0 <= self.at <= len(self.got)
         ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
-        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure outside.connects(acts) == 0 and asks(acts) == []
         ensure self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         hops0 = self.hops
         ms0 = self.limit
@@ -535,7 +535,7 @@ pub impl Client:
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
             invariant self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
             invariant Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
-            invariant outside.dials(acts) == 0 and asks(acts) == []
+            invariant outside.connects(acts) == 0 and asks(acts) == []
             invariant self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
             invariant 0 <= self.flowAt and self.flowAt <= len(self.flowGot)
             if self.flowGone:
@@ -595,7 +595,7 @@ pub impl Client:
         ensure 0 <= self.at <= len(self.got)
         ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.kind == old(self).kind and self.came == old(self).came and self.flow == old(self).flow and self.keep == old(self).keep
         ensure Site(self.scheme, self.host, self.port) == Site(old(self).scheme, old(self).host, old(self).port)
-        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure outside.connects(acts) == 0 and asks(acts) == []
         ensure self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         proof:
             waits = self.link
@@ -614,7 +614,7 @@ pub impl Client:
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
         ensure self.jar == old(self).jar and self.tour == old(self).tour and self.given == old(self).given and self.asked == old(self).asked and self.kept == old(self).kept
-        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure outside.connects(acts) == 0 and asks(acts) == []
         ensure self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         ensure old(self).link is Some or acts == [] and self.spare == old(self).spare
         ensure self.flow == old(self).flow
@@ -647,7 +647,7 @@ pub impl Client:
         ensure 0 <= self.at <= len(self.got)
         ensure self.jar == old(self).jar and self.link is None and self.flow == 0 and not self.keep
         ensure self.kind is Over and self.tour == Tour([], [], []) and self.given == ""
-        ensure outside.dials(acts) == 0 and asks(acts) == []
+        ensure outside.connects(acts) == 0 and asks(acts) == []
         ensure self.proxy is Direct implies areAt(Site(old(self).scheme, old(self).host, old(self).port), acts)
         ensure old(self).flow > 0 or acts == []
         ensure old(self).link is Some or acts == [] and self.spare == old(self).spare
@@ -696,8 +696,8 @@ pub impl Client:
         self.flowGot.clear()
         self.flowAt = 0
 
-    fn callOnce(mut self, e: Errand) -> Result[Reply, errors.Problem]:
-        require isReady(e) and self.link is None and self.flow == 0 and self.given == ""
+    fn callOnce(mut self, e: ClientRequest) -> Result[Reply, errors.Problem]:
+        require e.isValid() and self.link is None and self.flow == 0 and self.given == ""
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
         ensure self.hops == old(self).hops
@@ -712,7 +712,7 @@ pub impl Client:
         ensure result is Err or isHeardOverH2(acts) or self.flow == 0 and isBegun(e.method, answerIn(acts), self.kind, self.came, self.keep)
         ensure result is Err or self.flow > 0 or eaten(self.came, self.got, self.at) == ""
         proof:
-            assert isReady(e)
+            assert e.isValid()
             assert e.to.port is None or 0 <= e.to.port.value < 65536
         port = portFor(e.to)
         now = time.now()
@@ -720,31 +720,31 @@ pub impl Client:
         proof:
             self.asked = now
             self.kept = now
-        if not textproto.isText(cookies):
+        if not header.isText(cookies):
             proof:
                 t = Trip(e, old(self).jar, self.asked, self.kept, sitesOf(old(self).spare), acts, Err(errors.Invalid))
                 assert cookiesOf(t) == cookies
                 assert isUnfit(self.proxy, t, errors.Invalid)
                 assert isExcused(self.proxy, t, errors.Invalid)
-                assert outside.dials(t.acts) <= 1
-                assert not isHasty(t.acts) if siteOf(t.e.to) in t.open else t.acts == [] or t.acts[0] is outside.Dialed
-                assert changesNothing(t.e.method) or not isRepeated(t.acts)
-                assert self.proxy is Direct implies isExact(t) and areAt(siteOf(t.e.to), t.acts)
+                assert outside.connects(t.acts) <= 1
+                assert not isHasty(t.acts) if siteOf(t.request.to) in t.open else t.acts == [] or t.acts[0] is outside.Connected
+                assert isSafeMethod(t.request.method) or not isRepeated(t.acts)
+                assert self.proxy is Direct implies isExact(t) and areAt(siteOf(t.request.to), t.acts)
                 assert isFair(self.proxy, t)
             return Err(errors.Invalid)
         proof:
             callsAreSound(e, cookies)
-        call = callFor(e, cookies)
+        call = e.toCall(cookies)
         proof:
             callsAreSound(e, cookies)
-            assert isSound(call)
+            assert call.isValid()
         first = self.attempt(e, port, call, true)
         proof:
             assert isHasty(acts)
                 implies not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
-            assert first is Retry implies changesNothing(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
+            assert first is Retry implies isSafeMethod(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
             asksFew(acts)
-            assert port == portOf(e.to)
+            assert port == effectivePort(e.to)
             site = siteOf(e.to)
             sitesHave(old(self).spare, site)
             waits = sitesOf(old(self).spare)
@@ -782,13 +782,13 @@ pub impl Client:
                         replaces(did, more)
                     else:
                         assert acts[0] == did[0]
-                    if not changesNothing(e.method):
+                    if not isSafeMethod(e.method):
                         opensAgain(did, more)
                     if asks(more) != []:
                         answersAnew(did, more)
                     assert site in waits implies not isHasty(acts)
-                    assert changesNothing(e.method) or not isRepeated(acts)
-                    assert self.proxy is Direct implies areAsks(asks(acts), call, changesNothing(e.method))
+                    assert isSafeMethod(e.method) or not isRepeated(acts)
+                    assert self.proxy is Direct implies areAsks(asks(acts), call, isSafeMethod(e.method))
                 match take second:
                     case Answered(reply):
                         proof:
@@ -814,14 +814,14 @@ pub impl Client:
                 h = envVar("HTTP_PROXY", "http_proxy")
                 s = envVar("HTTPS_PROXY", "https_proxy")
                 n = envVar("NO_PROXY", "no_proxy")
-                return proxyFor(h, s, n, to)
+                return findProxy(h, s, n, to)
             case Through(p):
                 return Some(p.clone())
 
     # Sends a call over one connection and reads the head of the reply. Retry says
     # that the connection had waited, and that the server has closed it since.
-    fn attempt(mut self, e: Errand, port: int, c: Call, reuse: bool) -> Attempt:
-        require isReady(e) and isSound(c) and 0 <= port < 65536
+    fn attempt(mut self, e: ClientRequest, port: int, c: Call, reuse: bool) -> Attempt:
+        require e.isValid() and c.isValid() and 0 <= port < 65536
         ensure result is Failed implies result.why.isPossible()
         ensure result is Answered implies result.reply.body == ""
         ensure self.hops == old(self).hops
@@ -829,8 +829,8 @@ pub impl Client:
             and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
         ensure 0 <= self.at <= len(self.got)
         ensure result is Answered or result is Failed or result is Retry
-        ensure outside.dials(acts) <= 1 and (hasSite(old(self).spare, e.to.scheme, e.to.host, port) or isDialing(acts))
-        ensure result is Retry implies outside.dials(acts) == 0 or isHeardOverH2(acts)
+        ensure outside.connects(acts) <= 1 and (hasSite(old(self).spare, e.to.scheme, e.to.host, port) or isDialing(acts))
+        ensure result is Retry implies outside.connects(acts) == 0 or isHeardOverH2(acts)
         ensure result is Retry implies asks(acts) == [] or isHeardOverH2(acts) or answerIn(acts) == ""
         ensure old(self).proxy is Direct implies reuse or asks(acts) != [] or isHeardOverH2(acts) or answerIn(acts) == ""
         ensure isHasty(acts) implies not reuse
@@ -838,15 +838,15 @@ pub impl Client:
         ensure result is Retry implies isUseless(acts) or not reuse
             or not hasSite(old(self).spare, e.to.scheme, e.to.host, port)
         ensure not isRepeated(acts)
-        ensure result is Retry implies changesNothing(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
+        ensure result is Retry implies isSafeMethod(e.method) or outside.hasHeard(acts) or not outside.hasSent(acts)
         ensure result is Retry implies reuse or isHeardOverH2(acts)
         ensure old(self).proxy is Direct implies areAt(Site(e.to.scheme, e.to.host, port), acts)
         ensure reuse or isDialing(acts)
         ensure result is Failed implies isCaused(old(self).proxy, e.method, c, acts, result.why)
         ensure result is Answered implies outside.hasHeard(acts) and (isHeardOverH2(acts) or outside.hasSent(acts))
-        ensure old(self).proxy is Direct implies asks(acts) == [] or asks(acts) == [writeCall(c, true)]
+        ensure old(self).proxy is Direct implies asks(acts) == [] or asks(acts) == [c.encode(true)]
         ensure result is Answered implies isHeardOverH2(acts) or asks(acts) != []
-        ensure old(self).proxy is Direct implies result is not Retry or changesNothing(e.method) or asks(acts) == []
+        ensure old(self).proxy is Direct implies result is not Retry or isSafeMethod(e.method) or asks(acts) == []
         ensure result is Answered implies isHeardOverH2(acts) or isHeadOf(e.method, answerIn(acts), result.reply)
         ensure self.given == "" and self.asked == old(self).asked
         ensure self.jar == (withCookies(old(self).jar, e.to, result.reply.headers, self.kept) if result is Answered else old(self).jar)
@@ -878,7 +878,7 @@ pub impl Client:
         if reuse:
             self.link = takeSpare(mut self.spare, e.to.scheme, e.to.host, port, self.limit)
         kept = self.link is Some
-        waited = kept and changesNothing(e.method)
+        waited = kept and isSafeMethod(e.method)
         proof:
             probe = acts
             assert kept implies isUsable(self.link.value) or isUseless(probe)
@@ -922,7 +922,7 @@ pub impl Client:
             case Some(open):
                 match take open:
                     case H2(conn, caller):
-                        headers = callFields(c, "https")
+                        headers = c.toHeaders("https")
                         proof:
                             fieldsAreRequest(c)
                         if not h2.areShort(headers):
@@ -1018,9 +1018,9 @@ pub impl Client:
             invariant all(isLink(s.link) for s in self.spare) and isLinkIn(self.link)
             invariant isAtHome(self.proxy, self.spare, self.link, Site(self.scheme, self.host, self.port))
             invariant outside.hasSent(acts) and self.got == answerIn(acts) and (len(self.got) == 0 or outside.hasHeard(acts))
-            invariant asks(acts) != [] and (old(self).proxy is Direct implies asks(acts) == [writeCall(c, true)])
+            invariant asks(acts) != [] and (old(self).proxy is Direct implies asks(acts) == [c.encode(true)])
             invariant not isRepeated(acts) and (reuse or isDialing(acts))
-            invariant outside.dials(acts) <= 1 and (outside.dials(acts) == 0 or not kept)
+            invariant outside.connects(acts) <= 1 and (outside.connects(acts) == 0 or not kept)
             invariant hasSite(old(self).spare, e.to.scheme, e.to.host, port) or isDialing(acts)
             invariant (not isHasty(acts) or not reuse
                 or not hasSite(old(self).spare, e.to.scheme, e.to.host, port))
@@ -1029,7 +1029,7 @@ pub impl Client:
             invariant self.hops == old(self).hops
                 and self.limit == old(self).limit
                 and self.most == old(self).most and self.terms == old(self).terms and self.proxy == old(self).proxy
-            found = readStart(e.method, self.got)
+            found = decodeReplyStart(e.method, self.got)
             match take found:
                 case Begun(status, headers, next, body, keep):
                     self.at = next
@@ -1068,7 +1068,7 @@ pub impl Client:
                 before = acts
                 waits = self.link
                 seen = self.got
-                assert not readStart(e.method, seen) is Begun
+                assert not decodeReplyStart(e.method, seen) is Begun
             more = linkRead(mut self.link, self.limit, mut self.got, piece)
             proof:
                 came = acts[len(before):]
@@ -1102,10 +1102,10 @@ pub impl Client:
                         isWhy(old(self).proxy, e.method, c, acts, why)
                     return Failed(why)
 
-lemma gzipIsFree(h: textproto.Header):
-    require h == textproto.Header("Accept-Encoding", "gzip")
-    ensure isFree(h)
-    assert textproto.isName("Accept-Encoding") and textproto.isText("gzip")
+lemma gzipIsFree(h: header.Header):
+    require h == header.Header("Accept-Encoding", "gzip")
+    ensure isAllowedHeader(h)
+    assert header.isName("Accept-Encoding") and header.isText("gzip")
     assert not strings.equalFold("Accept-Encoding", "host")
     assert not strings.equalFold("Accept-Encoding", "connection")
     assert not strings.equalFold("Accept-Encoding", "content-length")
@@ -1123,7 +1123,7 @@ fn linkRead(
 ) -> Result[int, errors.Problem]:
     require 0 < most
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
+    ensure isLinkIn(link) and outside.connects(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     ensure isPlain(old(link)) implies isPlain(link)
     ensure result is Ok and result.value > 0 or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or result.value == 0
@@ -1171,7 +1171,7 @@ fn linkRead(
             return Err(errors.Closed)
 
 # Puts the cookies of a reply into the jar and gives the time at which it did.
-fn keepCookies(mut jar: cookiejar.Jar, to: url.Url, headers: List[textproto.Header]) -> time.Time:
+fn keepCookies(mut jar: cookie.Jar, to: url.Url, headers: List[header.Header]) -> time.Time:
     ensure jar == withCookies(old(jar), to, headers, result)
     now = time.now()
     mut lines: List[bytes] = []
@@ -1198,7 +1198,7 @@ fn isPlain(link: Option[Link]) -> bool:
 fn portFor(to: url.Url) -> int:
     require to.port is None or 0 <= to.port.value < 65536
     require to.scheme in ["http", "https"]
-    ensure result == portOf(to) and 0 <= result < 65536
+    ensure result == effectivePort(to) and 0 <= result < 65536
     if to.port is Some:
         return to.port.value
     return 443 if to.scheme == "https" else 80
@@ -1229,7 +1229,7 @@ fn hasSite(spare: List[Spare], scheme: string, host: string, port: int) -> bool:
 fn takeSpare(mut spare: List[Spare], scheme: string, host: string, port: int, limit: time.Duration) -> Option[Link]:
     require all(isLink(s.link) for s in spare)
     ensure all(isLink(s.link) for s in spare) and isLinkIn(result)
-    ensure outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
+    ensure outside.connects(acts) == 0 and (acts == [] or isUseless(acts))
     ensure (outside.hasSent(acts) implies outside.hasHeard(acts)) and asks(acts) == []
     ensure isUseless(acts) or not hasSite(old(spare), scheme, host, port) or result is Some
     ensure hasSite(old(spare), scheme, host, port) or acts == [] and result is None
@@ -1239,7 +1239,7 @@ fn takeSpare(mut spare: List[Spare], scheme: string, host: string, port: int, li
     mut i = len(spare)
     while i > 0:
         invariant 0 <= i <= len(spare) and all(isLink(s.link) for s in spare)
-        invariant outside.dials(acts) == 0 and (acts == [] or isUseless(acts))
+        invariant outside.connects(acts) == 0 and (acts == [] or isUseless(acts))
         invariant (outside.hasSent(acts) implies outside.hasHeard(acts)) and asks(acts) == []
         invariant hasSite(old(spare), scheme, host, port) or acts == []
         invariant areHome(old(spare)) implies areHome(spare) and areAt(Site(scheme, host, port), acts)
@@ -1293,13 +1293,13 @@ fn takesCall(link: Link) -> bool:
 # nobody asked for.
 fn stillOpen(take link: Link, limit: time.Duration) -> Option[Link]:
     require isLink(link) and isUsable(link)
-    ensure isLinkIn(result) and outside.dials(acts) == 0 and isSame(Some(link), result, acts)
+    ensure isLinkIn(result) and outside.connects(acts) == 0 and isSame(Some(link), result, acts)
     ensure acts == [] and result is Some and isUsable(result.value) or isUseless(acts)
     ensure (outside.hasSent(acts) implies outside.hasHeard(acts)) and asks(acts) == []
     mut came: bytes = []
     match take link:
         case Clear(conn):
-            open = conn.arrived(mut came)
+            open = conn.readAvailable(mut came)
             proof:
                 asksNone(acts)
                 if not open or len(came) > 0:
@@ -1309,7 +1309,7 @@ fn stillOpen(take link: Link, limit: time.Duration) -> Option[Link]:
             return Some(Clear(conn))
         case Sealed(safe):
             mut c = safe
-            open = c.arrived(mut came)
+            open = c.readAvailable(mut came)
             proof:
                 asksNone(acts)
                 if not open or len(came) > 0:
@@ -1320,7 +1320,7 @@ fn stillOpen(take link: Link, limit: time.Duration) -> Option[Link]:
         case H2(conn, caller):
             mut c = conn
             mut call = caller
-            open = c.arrived(mut came)
+            open = c.readAvailable(mut came)
             proof:
                 asksNone(acts)
                 if not open or len(came) > 0:
@@ -1349,7 +1349,7 @@ fn stillOpen(take link: Link, limit: time.Duration) -> Option[Link]:
 fn linkWrite(mut link: Option[Link], limit: time.Duration, data: bytes) -> Result[Void, errors.Problem]:
     require isLinkIn(link)
     ensure isSame(old(link), link, acts)
-    ensure isLinkIn(link) and outside.dials(acts) == 0 and (isPlain(old(link)) implies asks(acts) == [data])
+    ensure isLinkIn(link) and outside.connects(acts) == 0 and (isPlain(old(link)) implies asks(acts) == [data])
     ensure isPlain(old(link)) implies isPlain(link)
     ensure result is Ok or not isPlain(old(link)) or outside.hasLost(acts)
     ensure result is Err or len(acts) == 1 and acts[0] is outside.Sent and acts[0].data == data
@@ -1388,7 +1388,7 @@ fn linkWrite(mut link: Option[Link], limit: time.Duration, data: bytes) -> Resul
 # One that changes something never uses a second connection when the first, which has
 # waited, fails: if the server closes that one, nobody can tell whether it has done what
 # the call asked for.
-pub impl changesNothing(method: bytes) -> bool:
+pub impl isSafeMethod(method: bytes) -> bool:
     return method == "GET" or method == "HEAD" or method == "OPTIONS" or method == "TRACE"
 
 # A connection that waits for another call to the same place.
@@ -1396,21 +1396,21 @@ type Spare(scheme: string, host: string, port: int, link: Link)
 
 type Attempt = Answered(reply: Reply) | Retry | Failed(why: errors.Problem)
 
-pub impl client() -> Client:
-    return Client.start(cookiejar.new(), 10, 30 * time.second, 67108864, Environment)
+pub impl newClient() -> Client:
+    return Client.start(cookie.newJar(), 10, 30 * time.second, 67108864, Environment)
 
-pub impl clientWith(hops: int, limit: time.Duration, most: int, take proxy: Proxy, take jar: cookiejar.Jar) -> Client:
+pub impl newClientWith(hops: int, limit: time.Duration, most: int, take proxy: Proxy, take jar: cookie.Jar) -> Client:
     return Client.start(jar, hops, limit, most, proxy)
 
 pub impl get(address: bytes) -> Result[Reply, errors.Problem]:
     proof:
-        assert textproto.isName("GET") and textproto.isText("")
-    wanted = errand("GET", address, "", "")
+        assert header.isName("GET") and header.isText("")
+    wanted = newClientRequest("GET", address, "", "")
     match take wanted:
         case Some(e):
             proof:
                 errandIsReady("GET", address, "", "", e)
-            mut c = client()
+            mut c = newClient()
             reply = c.send(e)
             proof:
                 if reply is Ok:
@@ -1440,7 +1440,7 @@ lemma sitesHave(spare: List[Spare], site: Site):
 # Why a call does not go out at all.
 fn cannot(proxy: Proxy, c: Call, why: errors.Problem) -> bool:
     return why is errors.Invalid and proxy is not Direct
-        or why is errors.TooLong and not h2.areShort(callFields(c, "https"))
+        or why is errors.TooLong and not h2.areShort(c.toHeaders("https"))
 
 # Why a call that was tried has no answer.
 fn isCaused(proxy: Proxy, method: bytes, c: Call, acts: List[outside.Act], why: errors.Problem) -> bool:
@@ -1449,16 +1449,16 @@ fn isCaused(proxy: Proxy, method: bytes, c: Call, acts: List[outside.Act], why: 
     if proxy is Direct and not isHeardOverH2(acts):
         if asks(acts) == []:
             return outside.hasLost(acts)
-        if readStart(method, answerIn(acts)) is Begun:
+        if decodeReplyStart(method, answerIn(acts)) is Begun:
             return false
     return outside.hasLost(acts) or outside.hasHeard(acts)
 
 lemma noReplyYet(method: bytes):
-    ensure readStart(method, "") is Unfinished
+    ensure decodeReplyStart(method, "") is Unfinished
 
 lemma isWhy(proxy: Proxy, method: bytes, c: Call, acts: List[outside.Act], why: errors.Problem):
     require outside.hasLost(acts) or outside.hasHeard(acts) and (proxy is Direct implies asks(acts) != [])
-    require proxy is Direct implies asks(acts) == [] or not readStart(method, answerIn(acts)) is Begun
+    require proxy is Direct implies asks(acts) == [] or not decodeReplyStart(method, answerIn(acts)) is Begun
     ensure isCaused(proxy, method, c, acts, why)
 
 # What the first try did is no cause, and takes none away.
@@ -1483,7 +1483,7 @@ lemma causedAnew(proxy: Proxy, method: bytes, c: Call, a: List[outside.Act], b: 
             assert outside.hasSent(b):
                 if not outside.hasSent(b):
                     asksNone(b)
-            assert answerIn(whole) == answerIn(b) and not readStart(method, answerIn(b)) is Begun
+            assert answerIn(whole) == answerIn(b) and not decodeReplyStart(method, answerIn(b)) is Begun
         else:
             assert answerIn(b) == "" and answerIn(a) == ""
             assert answerIn(whole) == ""
@@ -1512,12 +1512,12 @@ lemma onIsThere(home: bool, line: outside.Line, site: Site, a: List[outside.Act]
         areAtBoth(site, a, b)
 
 fn isHeadOf(method: bytes, s: bytes, r: Reply) -> bool:
-    start = readStart(method, s)
+    start = decodeReplyStart(method, s)
     return start is Begun and start.status == r.status and start.headers == r.headers
 
 # Whether the head of s has a body of this kind after it, of which came is what came so far.
 fn isBegun(method: bytes, s: bytes, kind: bodies.Stage, came: bytes, keep: bool) -> bool:
-    start = readStart(method, s)
+    start = decodeReplyStart(method, s)
     return start is Begun and start.body == kind and start.keep == keep and came == s[start.next:]
 
 # How much of the body was used so far.
@@ -1543,7 +1543,7 @@ fn isReading(t: Tour, kind: bodies.Stage, came: bytes, got: bytes, at: int, over
     return flow <= 0 and (kind is Over and isAllOf(t, given) or isHalf(t, last, kind, came, got, at, over, given))
 
 fn isHalf(t: Tour, last: Trip, kind: bodies.Stage, came: bytes, got: bytes, at: int, over: bool, given: bytes) -> bool:
-    start = readStart(last.e.method, answerIn(last.acts))
+    start = decodeReplyStart(last.request.method, answerIn(last.acts))
     return start is Begun and start.body == kind and came == answerIn(last.acts)[start.next:] + answerIn(t.rest)
         and bodies.given(kind, eaten(came, got, at)) == given
         and (over implies bodies.after(kind, came) is Endless and at >= len(got) and isEnded(t.rest))
@@ -1551,7 +1551,7 @@ fn isHalf(t: Tour, last: Trip, kind: bodies.Stage, came: bytes, got: bytes, at: 
 
 lemma beginsReading(t: Tour, last: Trip, kind: bodies.Stage, came: bytes, got: bytes, at: int, keep: bool):
     require len(t.trips) > 0 and t.trips[len(t.trips) - 1] == last and t.rest == []
-    require isBegun(last.e.method, answerIn(last.acts), kind, came, keep) and eaten(came, got, at) == ""
+    require isBegun(last.request.method, answerIn(last.acts), kind, came, keep) and eaten(came, got, at) == ""
     ensure isReading(t, kind, came, got, at, false, 0, "")
     assert came + "" == came
     assert isHalf(t, last, kind, came, got, at, false, "")
@@ -1572,7 +1572,7 @@ lemma hearsOn(t: Tour, kind: bodies.Stage, came: bytes, got: bytes, flow: int, g
         last = t.trips[len(t.trips) - 1]
         assert now.trips[len(now.trips) - 1] == last
         if last.reply is not Err and not isHeardOverH2(last.acts):
-            start = readStart(last.e.method, answerIn(last.acts))
+            start = decodeReplyStart(last.request.method, answerIn(last.acts))
             assert isHalf(t, last, kind, came, "", 0, false, given)
             head = answerIn(last.acts)[start.next:]
             assert came + got == head + answerIn(now.rest):
@@ -1730,51 +1730,51 @@ fn lastOf(trips: List[Trip]) -> Trip:
     require len(trips) > 0
     return trips[len(trips) - 1]
 
-# What holds of the trips so far for an errand, after which cur is next and connections wait to
+# What holds of the trips so far for a request, after which cur is next and connections wait to
 # the sites in open. jar has the cookies now and had first at first, when connections waited to
 # those in opened.
-fn isWay(proxy: Proxy, trips: List[Trip], e: Errand, first: cookiejar.Jar, opened: List[Site], cur: Errand, jar: cookiejar.Jar, open: List[Site]) -> bool:
+fn isWay(proxy: Proxy, trips: List[Trip], e: ClientRequest, first: cookie.Jar, opened: List[Site], cur: ClientRequest, jar: cookie.Jar, open: List[Site]) -> bool:
     if len(trips) == 0:
         return cur == e and open == opened and jar == first
     a = lastOf(trips)
-    return trips[0].e == e and trips[0].jar == first and trips[0].open == opened and all(isFair(proxy, t) for t in trips)
-        and all(leadsTo(trips[i], trips[i + 1]) for i in range(len(trips) - 1))
-        and a.reply is Ok and next(a.e, a.reply.value) == Some(cur) and isJarAfter(jar, trips)
-        and (isKept(a, "") implies siteOf(a.e.to) in open)
+    return trips[0].request == e and trips[0].jar == first and trips[0].open == opened and all(isFair(proxy, t) for t in trips)
+        and all(isFollowedBy(trips[i], trips[i + 1]) for i in range(len(trips) - 1))
+        and a.reply is Ok and a.request.followReply(a.reply.value) == Some(cur) and isJarAfter(jar, trips)
+        and (isKept(a, "") implies siteOf(a.request.to) in open)
 
-lemma goesFurther(proxy: Proxy, trips: List[Trip], e: Errand, first: cookiejar.Jar, opened: List[Site], t: Trip):
-    require isWay(proxy, trips, e, first, opened, t.e, t.jar, t.open) and isFair(proxy, t)
+lemma goesFurther(proxy: Proxy, trips: List[Trip], e: ClientRequest, first: cookie.Jar, opened: List[Site], t: Trip):
+    require isWay(proxy, trips, e, first, opened, t.request, t.jar, t.open) and isFair(proxy, t)
     ensure isRoute(proxy, trips + [t], len(trips))
-    ensure (trips + [t])[0].e == e and (trips + [t])[0].jar == first and (trips + [t])[0].open == opened
+    ensure (trips + [t])[0].request == e and (trips + [t])[0].jar == first and (trips + [t])[0].open == opened
     ensure doneIn(trips + [t]) == doneIn(trips) + t.acts and lastOf(trips + [t]) == t
     whole = trips + [t]
     assert whole[:len(whole) - 1] == trips and whole[len(whole) - 1] == t
     if len(trips) > 0:
         assert t.jar == jarAfter(lastOf(trips))
-        assert leadsTo(lastOf(trips), t)
+        assert isFollowedBy(lastOf(trips), t)
 
-lemma keepsJar(jar: cookiejar.Jar, trips: List[Trip], t: Trip):
+lemma keepsJar(jar: cookie.Jar, trips: List[Trip], t: Trip):
     require jar == jarAfter(t)
     ensure isJarAfter(jar, trips + [t])
     whole = trips + [t]
     assert whole[len(whole) - 1] == t
 
-lemma endsTour(before: List[outside.Act], trips: List[Trip], e: Errand, jar: cookiejar.Jar, open: List[Site], proxy: Proxy, hops: int):
-    require isRoute(proxy, trips, hops) and isSettled(trips, hops) and trips[0].e == e and trips[0].jar == jar
+lemma endsTour(before: List[outside.Act], trips: List[Trip], e: ClientRequest, jar: cookie.Jar, open: List[Site], proxy: Proxy, hops: int):
+    require isRoute(proxy, trips, hops) and isSettled(trips, hops) and trips[0].request == e and trips[0].jar == jar
     require open == [] or before == [] and trips[0].open == open
-    require outside.dials(before) == 0 and asks(before) == []
+    require outside.connects(before) == 0 and asks(before) == []
     ensure isTour(Tour(before, trips, []), e, jar, open, proxy, hops)
     none: List[outside.Act] = []
-    assert areAt(siteOf(trips[len(trips) - 1].e.to), none) and asks(none) == [] and outside.dials(none) == 0
+    assert areAt(siteOf(trips[len(trips) - 1].request.to), none) and asks(none) == [] and outside.connects(none) == 0
 
-lemma readsStill(t: Tour, e: Errand, jar: cookiejar.Jar, open: List[Site], proxy: Proxy, hops: int, rest: List[outside.Act]):
-    require isTour(t, e, jar, open, proxy, hops) and outside.dials(rest) == 0 and asks(rest) == []
-    require proxy is Direct implies areAt(siteOf(lastOf(t.trips).e.to), rest)
+lemma readsStill(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site], proxy: Proxy, hops: int, rest: List[outside.Act]):
+    require isTour(t, e, jar, open, proxy, hops) and outside.connects(rest) == 0 and asks(rest) == []
+    require proxy is Direct implies areAt(siteOf(lastOf(t.trips).request.to), rest)
     ensure isTour(t.with(rest = rest), e, jar, open, proxy, hops)
 
 lemma staysFair(proxy: Proxy, t: Trip, extra: List[outside.Act]):
-    require isFair(proxy, t) and t.reply is Ok and isHeardOverH2(t.acts) and outside.dials(extra) == 0 and asks(extra) == []
-    require proxy is Direct implies areAt(siteOf(t.e.to), extra)
+    require isFair(proxy, t) and t.reply is Ok and isHeardOverH2(t.acts) and outside.connects(extra) == 0 and asks(extra) == []
+    require proxy is Direct implies areAt(siteOf(t.request.to), extra)
     ensure isFair(proxy, t.with(acts = t.acts + extra)) and isHeardOverH2(t.acts + extra)
     outside.joined(t.acts, extra)
     staysHeard(t.acts, extra)
@@ -1783,7 +1783,7 @@ lemma staysFair(proxy: Proxy, t: Trip, extra: List[outside.Act]):
     waitsOn(t.acts, extra)
     asksNoMore(t.acts, extra)
     assert len(t.acts) > 0 and (t.acts + extra)[0] == t.acts[0]
-    areAtBoth(siteOf(t.e.to), t.acts, extra)
+    areAtBoth(siteOf(t.request.to), t.acts, extra)
     asksOn(t.acts, extra)
     now = t.with(acts = t.acts + extra)
     assert asks(now.acts) == asks(t.acts)
@@ -1791,14 +1791,14 @@ lemma staysFair(proxy: Proxy, t: Trip, extra: List[outside.Act]):
     assert outside.hasHeard(t.acts):
         assert any(a is outside.Came for a in t.acts)
     assert isHead(now, now.reply.value)
-    assert outside.dials(now.acts) == outside.dials(t.acts)
-    assert proxy is Direct implies areAt(siteOf(t.e.to), now.acts) and isExact(now)
-    assert changesNothing(t.e.method) or not isRepeated(now.acts)
-    assert not isHasty(now.acts) if siteOf(t.e.to) in t.open else now.acts[0] is outside.Dialed
+    assert outside.connects(now.acts) == outside.connects(t.acts)
+    assert proxy is Direct implies areAt(siteOf(t.request.to), now.acts) and isExact(now)
+    assert isSafeMethod(t.request.method) or not isRepeated(now.acts)
+    assert not isHasty(now.acts) if siteOf(t.request.to) in t.open else now.acts[0] is outside.Connected
 
 lemma readsOn(start: List[outside.Act], rest: List[outside.Act], extra: List[outside.Act]):
-    require outside.dials(rest) == 0 and asks(rest) == [] and outside.dials(extra) == 0 and asks(extra) == []
-    ensure outside.dials(rest + extra) == 0 and asks(rest + extra) == []
+    require outside.connects(rest) == 0 and asks(rest) == [] and outside.connects(extra) == 0 and asks(extra) == []
+    ensure outside.connects(rest + extra) == 0 and asks(rest + extra) == []
     ensure start + rest + extra == start + (rest + extra)
     ensure isEnded(rest + extra) == (isEnded(rest) if extra == [] else isEnded(extra))
     outside.joined(rest, extra)
@@ -1862,21 +1862,21 @@ lemma answersAnew(a: List[outside.Act], b: List[outside.Act]):
         answersAnew(a, before)
 
 fn areAsks(sent: List[bytes], c: Call, twice: bool) -> bool:
-    return sent == [] or sent == [writeCall(c, true)] or twice and sent == [writeCall(c, true), writeCall(c, true)]
+    return sent == [] or sent == [c.encode(true)] or twice and sent == [c.encode(true), c.encode(true)]
 
 lemma isJust(proxy: Proxy, t: Trip, c: Call):
-    require c == callFor(t.e, cookiesOf(t)) and isSound(c)
-    require outside.dials(t.acts) <= (2 if isHeardOverH2(t.acts) else 1)
-    require not isHasty(t.acts) if siteOf(t.e.to) in t.open else t.acts == [] or t.acts[0] is outside.Dialed
+    require c == t.request.toCall(cookiesOf(t)) and c.isValid()
+    require outside.connects(t.acts) <= (2 if isHeardOverH2(t.acts) else 1)
+    require not isHasty(t.acts) if siteOf(t.request.to) in t.open else t.acts == [] or t.acts[0] is outside.Connected
     require proxy is Direct implies not isAskedTwice(t.acts) and (t.reply is Err or isHeardOverH2(t.acts) or asks(t.acts) != [])
-    require proxy is Direct implies areAt(siteOf(t.e.to), t.acts)
-    require changesNothing(t.e.method) or not isRepeated(t.acts)
-    require proxy is Direct implies areAsks(asks(t.acts), c, changesNothing(t.e.method))
+    require proxy is Direct implies areAt(siteOf(t.request.to), t.acts)
+    require isSafeMethod(t.request.method) or not isRepeated(t.acts)
+    require proxy is Direct implies areAsks(asks(t.acts), c, isSafeMethod(t.request.method))
     require t.reply is Err or outside.hasHeard(t.acts)
-        and (isHeardOverH2(t.acts) or isHeadOf(t.e.method, answerIn(t.acts), t.reply.value))
-    require t.reply is Ok or isCaused(proxy, t.e.method, c, t.acts, t.reply.why)
+        and (isHeardOverH2(t.acts) or isHeadOf(t.request.method, answerIn(t.acts), t.reply.value))
+    require t.reply is Ok or isCaused(proxy, t.request.method, c, t.acts, t.reply.why)
     ensure isFair(proxy, t)
-    w = writeCall(c, true)
+    w = c.encode(true)
     assert isAsked(w, c)
     if asks(t.acts) == [w]:
         assert proxy is Direct implies isExact(t)
@@ -1887,23 +1887,23 @@ lemma isJust(proxy: Proxy, t: Trip, c: Call):
     assert t.reply is Ok or isExcused(proxy, t, t.reply.why)
 
 lemma isKeptThen(t: Trip, kind: bodies.Stage, came: bytes, keep: bool, more: bytes):
-    require isBegun(t.e.method, answerIn(t.acts), kind, came, keep) and not isHeardOverH2(t.acts)
+    require isBegun(t.request.method, answerIn(t.acts), kind, came, keep) and not isHeardOverH2(t.acts)
     ensure isKept(t, more) == (keep and isAllUsed(kind, came + more))
 
 lemma failsWell(t: Trip, rest: List[outside.Act], coded: bool, most: int, kind: bodies.Stage, head: bytes, keep: bool, why: errors.Problem):
-    require isBegun(t.e.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000 and t.reply is Ok
+    require isBegun(t.request.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000 and t.reply is Ok
     require isComplete(kind, head + answerIn(rest), isEnded(rest)) implies len(bodies.given(kind, head + answerIn(rest))) > most
     ensure isAnswer(t, rest, coded, most, Err(why))
 
 lemma answersWell(t: Trip, rest: List[outside.Act], coded: bool, most: int, kind: bodies.Stage, head: bytes, keep: bool, body: bytes):
-    require isBegun(t.e.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000
+    require isBegun(t.request.method, answerIn(t.acts), kind, head, keep) and 0 <= most < 0x1000000000000
     require t.reply is Ok and isHead(t, t.reply.value) and len(body) <= most
     require isComplete(kind, head + answerIn(rest), isEnded(rest)) and bodies.given(kind, head + answerIn(rest)) == body
-    ensure isAnswer(t, rest, coded, most, Ok(Reply(t.reply.value.status, t.reply.value.headers, body)) if coded else unpacked(Reply(t.reply.value.status, t.reply.value.headers, body), most))
+    ensure isAnswer(t, rest, coded, most, Ok(Reply(t.reply.value.status, t.reply.value.headers, body)) if coded else Reply(t.reply.value.status, t.reply.value.headers, body).decompress(most))
 
 lemma unpacksOr(r: Reply, most: int):
     require 0 <= most < 0x1000000000000 and len(r.body) < 0x1000000000000
-    ensure unpacked(r, most) is Ok or unpacked(r, most).why.isPossible()
+    ensure r.decompress(most) is Ok or r.decompress(most).why.isPossible()
 
 lemma endsNow(a: List[outside.Act], b: List[outside.Act]):
     require not isEnded(a)
@@ -1912,7 +1912,7 @@ lemma endsNow(a: List[outside.Act], b: List[outside.Act]):
         assert a + b == a
     endsAs(a, b)
 
-impl isCoded(e: Errand) -> bool:
+impl isCoded(e: ClientRequest) -> bool:
     names: List[bytes] = ["accept-encoding", "range"]
     for i, header in e.headers:
         invariant not any(isOneOf(e.headers[j], ["accept-encoding", "range"]) for j in range(i))
@@ -1920,12 +1920,12 @@ impl isCoded(e: Errand) -> bool:
             return true
     return false
 
-fn asking(e: Errand, coded: bool) -> Errand:
-    require isReady(e) and coded == isCoded(e)
-    ensure result == askedFor(e) and isReady(result)
+fn asking(e: ClientRequest, coded: bool) -> ClientRequest:
+    require e.isValid() and coded == isCoded(e)
+    ensure result == askedFor(e) and result.isValid()
     mut asked = e.clone()
     if not coded:
-        added = textproto.Header("Accept-Encoding", "gzip")
+        added = header.Header("Accept-Encoding", "gzip")
         proof:
             gzipIsFree(added)
             freeAppended(e.headers, added)
@@ -1934,15 +1934,15 @@ fn asking(e: Errand, coded: bool) -> Errand:
 
 # What goes to the server, or to a proxy that passes calls on.
 fn toSend(c: Call, scheme: string, proxy: Option[url.Url]) -> bytes:
-    require isSound(c)
-    ensure proxy is Some or result == writeCall(c, true)
+    require c.isValid()
+    ensure proxy is Some or result == c.encode(true)
     if scheme == "http":
         match proxy:
             case Some(p):
                 if p.scheme != "socks5":
                     proof:
                         throughIsSound(c, p)
-                    return writeCall(callThrough(c, p), true)
+                    return c.through(p).encode(true)
             case None:
                 pass
-    return writeCall(c, true)
+    return c.encode(true)

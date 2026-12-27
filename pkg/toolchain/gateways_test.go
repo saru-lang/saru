@@ -52,9 +52,9 @@ const gateways = `use std::net
 use std::net::http
 use std::net::http::cgi
 use std::net::http::fcgi
-use std::net::http::httputil
-use std::net::netip
-use std::net::textproto
+use std::net::http::proxy
+use std::net::ip
+use std::net::header
 use std::net::url
 use std::strings
 use std::time
@@ -64,34 +64,34 @@ type Tells(own: bytes) implements http.Handler
 impl Tells:
     own: bytes
 
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        mut hs: List[textproto.Header] = []
-        hs.push(textproto.Header("X-Own", "a"))
-        hs.push(textproto.Header("X-Own", "b"))
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        mut hs: List[header.Header] = []
+        hs.push(header.Header("X-Own", "a"))
+        hs.push(header.Header("X-Own", "b"))
         mut body: bytes = []
         body.append(r.method)
         body.push(' ')
-        body.append(r.path)
+        body.append(r.target)
         body.push(' ')
-        match http.header(r, "Host"):
+        match r.header("Host"):
             case Some(host):
                 body.append(host)
             case None:
                 pass
         body.push(' ')
         if len(client.ip) == 4 or len(client.ip) == 16:
-            body.append(netip.format(client.ip))
+            body.append(ip.format(client.ip))
         body.push(' ')
-        match http.header(r, "X-Two"):
+        match r.header("X-Two"):
             case Some(two):
                 body.append(two)
             case None:
                 pass
         body.push(' ')
-        match http.header(r, "Cookie"):
+        match r.header("Cookie"):
             case Some(cookies):
                 body.append(cookies)
             case None:
@@ -114,7 +114,7 @@ impl f(s: bytes):
         mut args: List[bytes] = []
         if len(parts) > 3:
             args.push(parts[3].clone())
-        _ = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].clone(), args, "/base", "", variables, false))
+        _ = http.serveAt[cgi.Script](parts[1], cgi.Script(parts[2].clone(), args, "/base", "", variables, false))
         return
     if parts[0] == "fcgi":
         match net.listen(parts[1]):
@@ -125,8 +125,8 @@ impl f(s: bytes):
         return
     match url.parse(parts[2]):
         case Some(to):
-            if httputil.isTarget(to):
-                _ = http.listenAndServe[httputil.Proxy](parts[1], httputil.proxyWith(to, parts[0] == "behind", false, 700 * time.millisecond, 3000000))
+            if proxy.isTarget(to):
+                _ = http.serveAt[proxy.Proxy](parts[1], proxy.newWith(to, parts[0] == "behind", false, 700 * time.millisecond, 3000000))
         case None:
             pass
 `

@@ -21,13 +21,13 @@ pub impl serve[H: http.Handler](l: net.Listener, h: H):
 fn converse[C: net.Stream, H: http.Handler](take given: C, l: net.Listener, h: H):
     mut c = given
     mut input: bytes = []
-    mut cs: List[Coming] = []  # the requests that are still coming
+    mut cs: List[PendingRequest] = []  # the requests that are still coming
     while true:
         invariant numbered(cs)
         mut n = 0
         if len(input) == 0 and len(cs) == 0:
             c.setTimeout(idle)
-            some = c.readOpen(mut input, large, l)
+            some = c.readUnlessStopped(mut input, large, l)
             n = came(some)
         else:
             c.setTimeout(slow)
@@ -43,11 +43,11 @@ fn converse[C: net.Stream, H: http.Handler](take given: C, l: net.Listener, h: H
         while more:
             invariant 0 <= used <= len(input) and numbered(cs)
             decreases len(input) - used + (1 if more else 0)
-            next = read(input, used)
+            next = decodeRecord(input, used)
             match next:
                 case Partial:
                     more = false
-                case Wrong:
+                case Malformed:
                     c.sayEnd()
                     return
                 case Whole(record, end):
@@ -63,7 +63,7 @@ fn converse[C: net.Stream, H: http.Handler](take given: C, l: net.Listener, h: H
                                 return
                     match take a.whole.replace(None):
                         case Some(q):
-                            stays = q.stays
+                            stays = q.isPersistent
                             out = respond(h, q)
                             match c.write(out):
                                 case Ok:
@@ -89,24 +89,24 @@ fn came(r: Result[int, errors.Problem]) -> int:
             return 0
 
 # The records that answer a request that is whole.
-fn respond[H: http.Handler](h: H, take q: Coming) -> bytes:
+fn respond[H: http.Handler](h: H, take q: PendingRequest) -> bytes:
     require 0 <= q.id < 65536
-    variables = variablesOf(q)
+    variables = q.toVariables()
     id = q.id
     mut whole = q
     body = whole.body.replace("")
-    match cgi.asked(variables):
+    match cgi.decodeRequest(variables):
         case Some(a):
-            told = h.serve(http.Request(a.method.clone(), a.target.clone(), a.head, body, time.now(), []), cgi.client(variables))
-            return answer(id, told)
+            told = h.serve(http.Request(a.method.clone(), a.target.clone(), a.head, body, time.now(), []), cgi.clientAddress(variables))
+            return encodeResponse(id, told)
         case None:
-            return answer(id, http.Response(400, http.Plain, [], http.reason(400).bytes.clone()))
+            return encodeResponse(id, http.Response(400, http.Plain, [], http.statusText(400).bytes.clone()))
 
 # Closing a connection while there is input to read would take back what was
 # written last. So this reads on for a moment.
 fn part[C: net.Stream](take given: C):
     mut c = given
-    _ = c.closeWrite()
+    _ = c.closeWriting()
     c.setTimeout(500 * time.millisecond)
     mut rest: bytes = []
     for _ in range(256):

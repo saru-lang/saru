@@ -14,7 +14,7 @@ import (
 const asksServers = `use std::errors
 use std::net
 use std::net::dns
-use std::net::netip
+use std::net::ip
 use std::strconv
 use std::strings
 use std::time
@@ -23,7 +23,7 @@ fn show(mut out: bytes, r: dns.Record):
     ensure true
     match r:
         case dns.Address(ip):
-            out.append(net.Addr(ip.clone(), 1).text())
+            out.append(net.Address(ip.clone(), 1).text())
         case dns.Name(name):
             out.append(name)
         case dns.MailServer(preference, name):
@@ -38,7 +38,7 @@ impl f(s: bytes) -> bytes:
     port = strconv.parseInt(s, 10)
     if port is Err or not 0 < port.value < 65536:
         return out
-    server = net.Addr([127, 0, 0, 1], port.value)
+    server = net.Address([127, 0, 0, 1], port.value)
     kinds = [dns.V4, dns.V6, dns.Alias, dns.Host, dns.Mail, dns.Servers, dns.Services, dns.Texts]
     for name in ["example.org", "long.example.org", "none.example.org", "no.example.org", "bad.example.org", "loop.example.org", "silent.example.org", "a..b"]:
         for kind in kinds:
@@ -54,12 +54,12 @@ impl f(s: bytes) -> bytes:
             out.push('\n')
             if name != "example.org":
                 break
-    out.append(dns.nameOf([1, 2, 30, 255]))
+    out.append(dns.reverseName([1, 2, 30, 255]))
     out.push('\n')
-    match netip.parse("2001:db8::567:89ab"):
+    match ip.parse("2001:db8::567:89ab"):
         case Some(ip):
             if len(ip) == 16:
-                out.append(dns.nameOf(ip))
+                out.append(dns.reverseName(ip))
         case None:
             pass
     return out

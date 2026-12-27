@@ -3,12 +3,12 @@ use std::internal::h2
 use std::internal::h2serve
 use std::net
 use std::net::http
-use std::net::textproto
+use std::net::header
 use std::syscall
 use std::time
 
 # One request of an HTTP/2 connection, for the coroutine that answers it.
-type Job(headers: List[textproto.Header], line: h2serve.Line):
+type Job(headers: List[header.Header], line: h2serve.Line):
     invariant h2.isRequest(self.headers)
 
 type H2Answerer(jobs: Sender[Job]) implements h2serve.Answerer
@@ -16,33 +16,33 @@ type H2Answerer(jobs: Sender[Job]) implements h2serve.Answerer
 impl H2Answerer:
     jobs: Sender[Job]
 
-    impl begin(self, headers: List[textproto.Header], body: bytes, line: h2serve.Line):
+    impl begin(self, headers: List[header.Header], body: bytes, line: h2serve.Line):
         proof:
             assert h2.isRequest(headers)
         job = Job(headers.clone(), line.share())
         _ = self.jobs.send(job)
 
 # Handles one request of an HTTP/2 connection.
-fn handleJob[H: Handler](h: H, client: net.Addr, limits: http.Limits, take job: Job):
+fn handleJob[H: Handler](h: H, client: net.Address, limits: http.Limits, take job: Job):
     match take job:
         case Job(headers, line):
             proof:
                 assert h2.isRequest(headers)
             mut duty = h2serve.Duty.of(line)
-            head = http.headOf(headers)
+            head = http.encodeHead(headers)
             mut none: bytes = []
-            r = http.requestOf(headers, head, none, time.now())
+            r = http.requestFromHeaders(headers, head, none, time.now())
             mut talk = Talk.openH2(line, limits, r.method == "HEAD")
             served = h.serve(r, client, mut talk)
             talk.h2Finish(served)
             duty.done()
 
-fn dispatch[H: Handler](h: H, client: net.Addr, limits: http.Limits, jobs: Receiver[Job]):
+fn dispatch[H: Handler](h: H, client: net.Address, limits: http.Limits, jobs: Receiver[Job]):
     for job in jobs:
         spawn handleJob(h, client, limits, job)
 
 # Answers the requests of one HTTP/2 connection, with bodies in pieces.
-fn serveH2[H: Handler](take given: net.SecureConn, client: net.Addr, h: H, limits: http.Limits):
+fn serveH2[H: Handler](take given: net.SecureConnection, client: net.Address, h: H, limits: http.Limits):
     jobsOut, jobsIn = channel[Job](256)
     _ = spawn dispatch(h, client, limits, jobsIn)
     h2serve.run[H2Answerer](given, false, h2.Limits(250, 65536, 1048576), limits.idle, limits.write, H2Answerer(jobsOut))
