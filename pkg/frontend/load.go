@@ -94,7 +94,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 		prog:   &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, required: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -385,7 +385,7 @@ func (c *checker) declareAll(m *module) {
 		if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
 			// What is checked of the answer needs to hold only where the spec does.
 			checks := where(s.Requires, s.promised)
-			define(&defDecl{decl: s.decl, Def: &core.Def{
+			define(&defDecl{decl: s.decl, requires: s.Requires, Def: &core.Def{
 				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
 				Decreases: s.Decreases, Checks: checks, Body: s.Returns, Opaque: s.opaque,
 			}})
@@ -578,7 +578,14 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 				d.Body = c.ghost(duplicate(t.Body), d.Result)
 				c.making = ""
 			}
-			c.calls[d.Name] = c.called
+			c.calls[d.Name], c.called = c.called, nil
+			c.making = d.Name
+			for _, e := range t.requires {
+				d.Requires = append(d.Requires, c.ghost(duplicate(e), boolean))
+			}
+			c.making = ""
+			d.Partial = len(t.requires) > 0 && len(t.Checks) > 0
+			c.required[d.Name] = c.called
 			c.adoptDef(d, t, args)
 			c.lawsFor(t, args)
 			if c.unmade[d.Name] == nil {
@@ -1004,7 +1011,55 @@ func (c *checker) layouts() {
 	}
 }
 
+// requirements says for which defs their require may count, and lets these come after
+// what it speaks of. Those are the ones that call what promises something only
+// within a require, as they stand or for any type. What a require says of other values
+// than those of the measure has no part in it.
+func (c *checker) requirements() {
+	leans := func(name string) bool {
+		return slices.ContainsFunc(c.calls[name], func(n string) bool { d := c.prog.Def(n); return d != nil && d.Partial })
+	}
+	for _, d := range c.prog.Defs {
+		if d.Instance {
+			d.Generic = c.generic[c.source[d.Name]]
+		}
+		if d.Requires == nil {
+			continue
+		}
+		if !leans(d.Name) && !(d.Instance && leans(d.Generic)) {
+			d.Requires = nil
+			continue
+		}
+		if d.Requires = ofMeasure(d); d.Requires == nil {
+			continue
+		}
+		c.calls[d.Name] = append(c.calls[d.Name], c.required[d.Name]...)
+	}
+}
+
+// ofMeasure gives the parts of a require that speak of a parameter which the measure
+// speaks of too.
+func ofMeasure(d *core.Def) (out []*core.Expr) {
+	of := slices.DeleteFunc(slices.Clone(d.Params), func(p core.Param) bool {
+		return !slices.ContainsFunc(d.Decreases, func(e *core.Expr) bool { return mentions(e, p.Name) })
+	})
+	var add func(e *core.Expr)
+	add = func(e *core.Expr) {
+		if e.Kind == core.And {
+			add(e.Args[0])
+			add(e.Args[1])
+		} else if slices.ContainsFunc(of, func(p core.Param) bool { return mentions(e, p.Name) }) {
+			out = append(out, e)
+		}
+	}
+	for _, e := range d.Requires {
+		add(e)
+	}
+	return out
+}
+
 func (c *checker) sortDefs() {
+	c.requirements()
 	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	if c.together(group) {
 		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
@@ -1023,10 +1078,16 @@ func (c *checker) sortDefs() {
 				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
 			}
 		}
+		for _, n := range c.required[d.Name] {
+			if d.Requires != nil && group[n] == group[d.Name] {
+				core.Fail(d.Requires[0].Pos, "termination", "the require of %s cannot use %s, which depends on it", d.Name, n)
+			}
+		}
 		if c.around(d.Pos, d.Name, d.Instance, group, c.calls); d.Constant {
 			fromItself(d.Pos, d.Name, group, c.calls)
 		}
-		recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases })
+		recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases },
+			func() string { return c.shrinks(d.Name, d.Params, group, d.Body, nil) })
 	}
 	c.prog.Defs = sorted
 }
@@ -1043,7 +1104,8 @@ func (c *checker) sortFns() {
 		if c.around(f.Pos, f.Name, f.Instance, group, calls); f.Constant {
 			fromItself(f.Pos, f.Name, group, calls)
 		}
-		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
+		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases },
+			func() string { return c.shrinks(f.Name, f.Params, group, nil, f.Body) })
 	}
 	for _, w := range c.waiting {
 		if !slices.ContainsFunc(w.calls, func(n string) bool { f := c.prog.Fn(n); return f != nil && !f.Proof && !c.prog.Sure(f) }) {
@@ -1052,15 +1114,18 @@ func (c *checker) sortFns() {
 	}
 }
 
-func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int, calls map[string][]string, of func(string) []*core.Expr) {
+func recursion(pos core.Pos, name string, own []*core.Expr, group map[string]int, calls map[string][]string, of func(string) []*core.Expr, shrinks func() string) {
 	for _, n := range calls[name] {
 		if g, ok := group[n]; !ok || g != group[name] {
 			continue
 		}
 		if own == nil {
+			if p := shrinks(); p != "" {
+				core.Fail(pos, "termination", "%s can call itself, so it needs a decreases line; each call gets a part of %s, so write decreases size(%s)", name, p, p)
+			}
 			core.Fail(pos, "termination", "%s can call itself, so it needs a decreases line", name)
 		}
-		if len(of(n)) != len(own) {
+		if of(n) != nil && len(of(n)) != len(own) {
 			core.Fail(pos, "termination", "%s and %s call each other, so their decreases clauses need one length", name, n)
 		}
 	}

@@ -253,7 +253,7 @@ func (g *gen) defs(ds []*core.Def) {
 		}
 		promise := func(to *core.Def, at env, out *kernel.Term) *kernel.Term {
 			claim := kernel.And(g.meanings(to.Checks, at.with(to.ResultName, out))...)
-			if sound := g.sound(to, at, full); len(sound) > 0 {
+			if sound := g.sound(to, at, g.env); len(sound) > 0 {
 				return kernel.Implies(kernel.And(sound...), claim)
 			}
 			return claim
@@ -273,7 +273,9 @@ func (g *gen) defs(ds []*core.Def) {
 			continue
 		}
 		rank := g.meanings(d.Decreases, params)
-		def.Body = g.term(d.Body, params, nil, func(e *core.Expr, guard, args []*kernel.Term) {
+		within := g.within(d, params)
+		outside := kernel.App(d.Name+" outside of its require", def.Sort, def.Params...)
+		def.Body = g.term(d.Body, params, within, func(e *core.Expr, guard, args []*kernel.Term) {
 			to := g.prog.Def(e.Name)
 			if to.Group != d.Group {
 				return
@@ -305,16 +307,23 @@ func (g *gen) defs(ds []*core.Def) {
 				learned = append(learned, lesson{guard, promise(to, at, call)})
 			}
 		})
+		if len(within) > 0 {
+			def.Body = choose(kernel.And(within...), def.Body, outside)
+		}
 		if len(d.Checks) > 0 {
-			g.results(d.Body, params, nil, func(guard []*kernel.Term, out *kernel.Term) {
+			shows := func(guard []*kernel.Term, out *kernel.Term) {
 				st := &state{}
-				st.assume(g.sound(d, params, full)...)
+				st.assume(g.sound(d, params, g.env)...)
 				st.assume(usable(learned, guard)...)
 				st.assume(guard...)
 				for _, e := range d.Checks {
 					g.prove(st, e.Pos, "a check of def "+d.Name, g.meaning(e, params.with(d.ResultName, out)))
 				}
-			})
+			}
+			g.results(d.Body, params, within, shows)
+			if len(within) > 0 {
+				shows([]*kernel.Term{kernel.Not(kernel.And(within...))}, outside)
+			}
 			def.Out = kernel.Var(d.ResultName, def.Sort)
 			def.Promise = promise(d, params, def.Out)
 		}
@@ -328,9 +337,57 @@ func (g *gen) defs(ds []*core.Def) {
 	}
 }
 
+// within gives the require of d if d is defined only where that holds. A function
+// in a promise has a value for every input, so what it calls of its group has to
+// be smaller for every input. Where its measure has a value of a function that
+// promises something only within its require, only the require of d can tell that
+// this promise holds. Outside of it d then has some value of which nothing is
+// known, and calls nothing.
+func (g *gen) within(d *core.Def, params env) []*kernel.Term {
+	if len(d.Requires) == 0 || !g.leans(d) && !(d.Instance && g.leans(g.prog.Def(d.Generic))) {
+		return nil
+	}
+	return g.meanings(d.Requires, params)
+}
+
+// leans says whether a def calls its group with a measure that has such a value.
+// An instance does what the generic one does, for which the claims were proved, and
+// if there is none it is taken to do so.
+func (g *gen) leans(d *core.Def) (does bool) {
+	if d == nil {
+		return true
+	}
+	params := env{}
+	for _, p := range d.Params {
+		params[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+	}
+	if d.Body == nil {
+		return false
+	}
+	g.term(d.Body, params, nil, func(e *core.Expr, _, args []*kernel.Term) {
+		to := g.prog.Def(e.Name)
+		if to.Group != d.Group {
+			return
+		}
+		at := env{}
+		for i, p := range to.Params {
+			at[p.Name] = args[i]
+		}
+		for _, f := range g.meanings(to.Decreases, at) {
+			f.Calls(func(name string) {
+				of := g.prog.Def(name)
+				does = does || of != nil && of.Partial
+			})
+		}
+	})
+	return does
+}
+
 // sound says that what always holds of the types of the parameters does. A check
-// may count on that, except on what is said with defs that come later. For a
-// parameter of any type it does not, because it was proved without knowing the type.
+// may count on that, except on what is said with defs that known does not have. Those
+// of its own group never count, or what a call is taken to promise could
+// be more than what is shown. For a parameter of any type it does not count on it,
+// because it was proved without knowing the type.
 func (g *gen) sound(d *core.Def, at env, known *kernel.Env) (out []*kernel.Term) {
 	for _, p := range d.Params {
 		if p.Free || p.Type.Kind != core.Named || len(g.prog.Type(p.Type.Name).Always) == 0 {

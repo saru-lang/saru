@@ -24,7 +24,7 @@ func (c *checker) unsaid(e *core.Expr, s *specDecl, want *core.Type) *core.Def {
 		core.Fail(e.Pos, "unknown-name", "%s is a law, which gives no value", e.Name)
 	}
 	if s.def == nil {
-		s.def = &defDecl{decl: s.decl, lazy: true, Def: &core.Def{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type,
+		s.def = &defDecl{decl: s.decl, requires: s.Requires, lazy: true, Def: &core.Def{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type,
 			ResultName: s.Result.Name, Steady: true, Checks: where(s.Requires, s.Checks)}}
 	}
 	ordered(e, s.Params)
