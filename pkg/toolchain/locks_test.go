@@ -9,7 +9,7 @@ import (
 // Locks of parts of files, between two Files of one program and against SQLite.
 const locks = `use std::errors
 use std::os
-use std::os::exec
+use std::os::process
 use std::time
 
 fn code(r: Result[int, errors.Problem]) -> int:
@@ -129,14 +129,14 @@ fn lifetime() -> Result[int, errors.Problem]:
         return Ok(6)
     return Ok(0)
 
-fn failed(out: exec.Output) -> bool:
+fn failed(out: process.Output) -> bool:
     match out.end:
         case Code(n):
             return n != 0
         case Signal(_):
             return true
 
-fn says(out: exec.Output, text: bytes) -> bool:
+fn says(out: process.Output, text: bytes) -> bool:
     return out.data.contains(text) or out.errorOutput.contains(text)
 
 fn writerBlocks() -> Result[int, errors.Problem]:
@@ -147,7 +147,7 @@ fn writerBlocks() -> Result[int, errors.Problem]:
         return Ok(2)
     if f.lock(0x40000002, 510, os.Exclusive, time.zero) is Err:
         return Ok(3)
-    read = try exec.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
+    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
     if not failed(read) or not says(read, "database is locked"):
         return Ok(4)
     return Ok(0)
@@ -156,16 +156,16 @@ fn sharedAllowsRead() -> Result[int, errors.Problem]:
     f = try os.openToEdit("db")
     if f.lock(0x40000002, 510, os.Shared, time.zero) is Err:
         return Ok(1)
-    read = try exec.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
+    read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run("")
     if failed(read) or not says(read, "1"):
         return Ok(2)
-    write = try exec.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]).run("")
+    write = try process.command("sqlite3", ["db", "INSERT INTO t VALUES (2)"]).run("")
     if not failed(write) or not says(write, "locked"):
         return Ok(3)
     return Ok(0)
 
 fn sqliteBlocks() -> Result[int, errors.Problem]:
-    mut p = try exec.command("sqlite3", ["db"]).start(exec.Pipe, exec.Pipe, exec.Nowhere)
+    mut p = try process.command("sqlite3", ["db"]).start(process.Pipe, process.Pipe, process.Nowhere)
     if p.input is None or p.output is None:
         return Ok(1)
     try p.input.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
@@ -179,7 +179,7 @@ fn sqliteBlocks() -> Result[int, errors.Problem]:
     try p.input.value.write("COMMIT;\n")
     p.closeInput()
     end = try p.wait()
-    if end != exec.Code(0):
+    if end != process.Code(0):
         return Ok(4)
     if f.lock(0x40000002, 510, os.Shared, time.zero) is Err:
         return Ok(5)

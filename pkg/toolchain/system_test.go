@@ -21,10 +21,10 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// calls uses each function of std::syscall and gives 0, or the number of the
+// calls uses each function of std::internal::syscall and gives 0, or the number of the
 // first check that fails.
 const calls = `
-use std::syscall
+use std::internal::syscall
 type Checks(n: int, failed: int)
 fn same(mut c: Checks, got: int, want: int):
     n = c.n + 1 if c.n < 1000 else 1000

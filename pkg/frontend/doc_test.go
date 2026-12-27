@@ -46,7 +46,7 @@ func TestExportsOfLibrary(t *testing.T) {
 
 func TestPublicModules(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]bool{"std::unicode": true, "std::net::http": true, "std::internal::h2": false, "std::syscall": false} {
+	for name, want := range map[string]bool{"std::uuid": true, "std::net::http": true, "std::internal::h2": false, "std::internal::syscall": false} {
 		if std.Public(name) != want {
 			t.Errorf("Public(%q) is %v", name, !want)
 		}

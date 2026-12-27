@@ -24,8 +24,8 @@ import (
 // changes its keys after the fourth client, and forgets the old ones after the sixth.
 const welcoming = `use std::crypto::tls
 use std::crypto::x509
+use std::internal::syscall
 use std::net
-use std::syscall
 impl welcoming(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     mut ids: List[tls.Identity] = []
     match tls.parseIdentity(certificates, key):

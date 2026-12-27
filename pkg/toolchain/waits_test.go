@@ -18,7 +18,7 @@ import (
 // waits has coroutines that wait for the system. The library calls it as these
 // do.
 const waits = `
-use std::syscall
+use std::internal::syscall
 fn nap(i: int, ms: int) -> int:
     _ = syscall.sleep(ms * 1000000)
     return i % 7

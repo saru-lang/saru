@@ -30,8 +30,8 @@ import (
 // how many connections it had, or -1000 if it left a file open.
 const sockets = `
 use std::errors
+use std::internal::syscall
 use std::net
-use std::syscall
 use std::time
 fn say(text: bytes):
     _ = syscall.put(1, text)

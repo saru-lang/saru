@@ -14,7 +14,7 @@ import (
 	"text/template"
 )
 
-const templates = `use std::text::template
+const templates = `use std::template
 use std::encoding::binary
 use std::encoding::json
 

@@ -522,10 +522,10 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 // itself too, which are no data types: the kernel then refused every proof.
 func TestInterfaceOfALibraryAsAField(t *testing.T) {
 	t.Parallel()
-	r := check(t, map[string]string{"spec.sa": `use std::io::fs
+	r := check(t, map[string]string{"spec.sa": `use std::fs::tree
 use std::os
 
-type Site(files: fs.Tree)
+type Site(files: tree.Files)
 
 type Kind = One | Two(n: int) | Three
 

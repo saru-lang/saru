@@ -45,7 +45,7 @@ func TestWordsOfTexts(t *testing.T) {
 			want.WriteByte('\n')
 		}
 	}
-	alike(t, `use std::index::suffixarray
+	alike(t, `use std::text::index
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -55,12 +55,12 @@ impl f(s: bytes) -> bytes:
         invariant 0 <= i and i <= len(lines)
         decreases len(lines) - i
         if len(lines[i]) < 0x80000000 and len(lines[i + 1]) > 0:
-            index = suffixarray.Index.new(lines[i].clone())
-            out.append(index.count(lines[i + 1]).format(10))
+            text = index.Text.new(lines[i].clone())
+            out.append(text.count(lines[i + 1]).format(10))
             out.push(' ')
-            few = index.findAll(lines[i + 1], 3)
+            few = text.findAll(lines[i + 1], 3)
             out.append(len(few).format(10))
-            mut found = index.findAll(lines[i + 1], 1000000)
+            mut found = text.findAll(lines[i + 1], 1000000)
             found.sort()
             for k in range(len(found)):
                 out.push(' ')

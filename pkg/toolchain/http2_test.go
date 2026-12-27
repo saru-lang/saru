@@ -27,10 +27,10 @@ import (
 // both is a server that gives back what it gets: whole, or piece by piece.
 const both = `use std::crypto::tls
 use std::errors
+use std::internal::syscall
 use std::net
 use std::net::http
 use std::net::http::stream
-use std::syscall
 use std::time
 fn sink(n: int) -> int:
     decreases n

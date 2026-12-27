@@ -51,7 +51,7 @@ func guardedProgram(t *testing.T, code string, starves bool) string {
 // letter when it is made, and the small one when it is given up.
 const guardedStart = `
 use std::errors
-use std::syscall
+use std::internal::syscall
 type Door(name: int, note: bytes)
 impl Door:
     name: int

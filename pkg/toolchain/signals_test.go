@@ -11,14 +11,14 @@ import (
 // signals sends signals to itself with the help of a shell. It gives 0, or the
 // number of the first check that fails, unless a signal ends it.
 const signals = `use std::errors
-use std::os::exec
+use std::os::process
 use std::os::signal
 use std::time
 
 fn tell(line: bytes) -> bool:
-    c = exec.command("sh", ["-c", line.clone()])
+    c = process.command("sh", ["-c", line.clone()])
     out = c.run("")
-    return out is Ok and out.value.end == exec.Code(0)
+    return out is Ok and out.value.end == process.Code(0)
 
 fn busy(n: int) -> int:
     require 0 <= n < 1000
@@ -57,9 +57,9 @@ fn watched() -> int:
         if held.value.receive() != Some(signal.interrupt):
             return 6
     # Other programs do not get what is asked for here.
-    c = exec.command("sh", ["-c", "kill -TERM $$"])
+    c = process.command("sh", ["-c", "kill -TERM $$"])
     other = c.run("")
-    if other is Err or other.value.end != exec.Signal(15):
+    if other is Err or other.value.end != process.Signal(15):
         return 7
     # Many signals come while coroutines work on small stacks.
     mut work: List[Coroutine[int]] = []

@@ -11,8 +11,8 @@ import (
 )
 
 const places = `use std::errors
+use std::fs::tree
 use std::io
-use std::io::fs
 use std::os
 use std::time
 
@@ -21,7 +21,7 @@ fn told(mut out: bytes, why: errors.Problem):
     out.append(why.text())
     out.push('\n')
 
-fn show(mut out: bytes, path: bytes, kind: fs.Kind):
+fn show(mut out: bytes, path: bytes, kind: tree.Kind):
     ensure true
     out.append(path)
     match kind:
@@ -34,15 +34,15 @@ fn show(mut out: bytes, path: bytes, kind: fs.Kind):
         case Special:
             out.append(" special")
 
-fn tell(mut out: bytes, tree: os.Directory) -> Result[Void, errors.Problem]:
+fn tell(mut out: bytes, site: os.Directory) -> Result[Void, errors.Problem]:
     ensure true
-    mut all_ = fs.walk(os.Directory(tree.path.clone()), ".")
+    mut all_ = tree.walk(os.Directory(site.path.clone()), ".")
     for step in all_:
         match step:
             case Found(path, kind):
                 show(mut out, path, kind)
                 if kind is File:
-                    about = try tree.info(path)
+                    about = try site.info(path)
                     out.push(' ')
                     out.append(about.size.decimal())
                     out.push(' ')
@@ -50,7 +50,7 @@ fn tell(mut out: bytes, tree: os.Directory) -> Result[Void, errors.Problem]:
                     out.push(' ')
                     out.append(about.modified.toUnix(time.microsecond).decimal())
                     out.push(' ')
-                    out.append(try tree.read(path))
+                    out.append(try site.read(path))
                 out.push('\n')
                 if path == "a/skipped":
                     all_.skip()
@@ -58,7 +58,7 @@ fn tell(mut out: bytes, tree: os.Directory) -> Result[Void, errors.Problem]:
                 out.append(path)
                 out.push(' ')
                 told(mut out, why)
-    found = fs.glob(tree, "*/*.txt")
+    found = tree.glob(site, "*/*.txt")
     for i in range(len(found)):
         out.append(found[i])
         out.push('\n')

@@ -15,7 +15,7 @@ import (
 )
 
 const markup = `use std::encoding::hex
-use std::html
+use std::encoding::html
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []

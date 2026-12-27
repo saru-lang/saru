@@ -164,7 +164,7 @@ func libraryNames(t *testing.T) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
 	for _, m := range std.Modules() {
-		if strings.HasPrefix(m, "std::internal::") || m == "std::syscall" {
+		if strings.HasPrefix(m, "std::internal::") {
 			continue
 		}
 		dir := filepath.Join("../../std", filepath.FromSlash(strings.ReplaceAll(strings.TrimPrefix(m, "std::"), "::", "/")))

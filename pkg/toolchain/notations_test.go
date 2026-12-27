@@ -17,9 +17,9 @@ import (
 
 const notations = `use std::encoding::ascii85
 use std::encoding::hex
-use std::mime::quotedprintable
+use std::encoding::quotedprintable
+use std::encoding::utf16
 use std::path
-use std::unicode::utf16
 use std::uuid
 
 fn put(mut out: bytes, data: Option[bytes]):

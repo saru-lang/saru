@@ -10,9 +10,9 @@ import (
 // A driver whose database is nothing but the number of commands that a
 // connection has had, so that the answers tell which connection was used.
 const fakeDriver = `
-use std::database::sql
-use std::database::sql::driver
 use std::errors
+use std::sql
+use std::sql::driver
 use std::time
 
 type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Connection:
@@ -229,10 +229,10 @@ func TestDatabases(t *testing.T) {
 // say: it refuses a command after so many rows, closes the connection, or does not
 // commit.
 const wordyDriver = `
-use std::database::sql
-use std::database::sql::driver
 use std::errors
 use std::os
+use std::sql
+use std::sql::driver
 use std::time
 
 type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Connection:

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/std"
 )
 
 type parser struct {
@@ -714,7 +715,11 @@ func (p *parser) use() {
 		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
 	}
 	if dotted {
-		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
+		path := usePath(t.text)
+		if now, ok := std.Now("", path); ok {
+			path = now.New
+		}
+		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", path, as)
 	}
 	if short == core.EffectsName {
 		core.Fail(t.pos, "effects", "effects is what a function does outside of the program; give the module another name, as in use %s as other", usePath(t.text))

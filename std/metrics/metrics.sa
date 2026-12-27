@@ -1,0 +1,83 @@
+use std::encoding::json
+
+type Held = Count(n: int) | Other(value: json.Value)
+
+# The table is in a channel that has room for it alone. Whoever takes it out is the
+# only one that has it, until it is back.
+pub impl Registry:
+    back: Sender[Map[string, Held]]
+    table: Receiver[Map[string, Held]]
+
+    represents Registry()
+
+    pub impl new() -> Registry:
+        back, table = channel[Map[string, Held]](1)
+        _ = back.send(Map[string, Held].new())
+        return Registry(back, table)
+
+    fn taken(self) -> Map[string, Held]:
+        match take self.table.receive():
+            case Some(t):
+                return t
+            case None:
+                return Map[string, Held].new()
+
+    pub impl add(self, name: string, by: int):
+        mut t = self.taken()
+        mut n = by
+        match t.find(name):
+            case Some(at):
+                match t.entries()[at].value:
+                    case Count(had):
+                        n = total(had, by)
+                    case Other(_):
+                        pass
+                t.setValue(at, Count(n))
+            case None:
+                t.put(name.clone(), Count(n))
+        _ = self.back.send(t)
+
+    pub impl put(self, name: string, value: json.Value):
+        held = Other(value.clone())
+        mut t = self.taken()
+        t.put(name.clone(), held)
+        _ = self.back.send(t)
+
+    pub impl get(self, name: string) -> Option[json.Value]:
+        t = self.taken()
+        mut out: Option[json.Value] = None
+        match t.find(name):
+            case Some(at):
+                out = Some(shown(t.entries()[at].value))
+            case None:
+                pass
+        _ = self.back.send(t)
+        return out
+
+    pub impl remove(self, name: string):
+        mut t = self.taken()
+        _ = t.remove(name)
+        _ = self.back.send(t)
+
+    pub impl values(self) -> json.Value:
+        t = self.taken()
+        mut members: List[json.Member] = []
+        for i in range(t.len()):
+            members.push(json.Member(t.entries()[i].key.clone(), shown(t.entries()[i].value)))
+        _ = self.back.send(t)
+        return json.Object(members)
+
+fn shown(h: Held) -> json.Value:
+    match h:
+        case Count(n):
+            return json.Number(f"{n}")
+        case Other(value):
+            return value.clone()
+
+# A number that has no room for more stays at its end.
+fn total(a: int, b: int) -> int:
+    if b > 0 and a > 0x7fffffffffffffff - b:
+        return 0x7fffffffffffffff
+    if b < 0 and a < -0x7fffffffffffffff - b:
+        return -0x7fffffffffffffff
+    return a + b

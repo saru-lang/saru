@@ -1,7 +1,7 @@
-// Command unicodenames writes the tables of std::unicode.spansOf from Go's
+// Command unicodenames writes the tables of std::internal::unicode.spansOf from Go's
 // package unicode: every name that regexp/syntax knows, and its characters.
 //
-//	go run ./cmd/unicodenames > std/unicode/names.sa
+//	go run ./cmd/unicodenames > std/internal/unicode/names.sa
 package main
 
 import (
@@ -127,7 +127,7 @@ func main() {
 
 	fmt.Printf("# The characters of the %d names of scripts and categories, made by\n", len(keys))
 	fmt.Printf("# cmd/unicodenames from Go's package unicode (Unicode %s). Make again with:\n", unicode.Version)
-	fmt.Println("#   go run ./cmd/unicodenames > std/unicode/names.sa")
+	fmt.Println("#   go run ./cmd/unicodenames > std/internal/unicode/names.sa")
 	fmt.Println("#")
 	fmt.Println("# A word of rangeWords is one span: how far its first character is from the last")
 	fmt.Println("# one before it, from 0 at the start of a name (bits 32 and up), and how far its")

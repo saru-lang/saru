@@ -1,0 +1,149 @@
+# Texts put together from others, and values shown to people. n.format(16) and x.text() make
+# texts of numbers.
+
+use std::internal::keys
+use std::time
+
+# What a value looks like in a program, such as Server(host: "a", port: 80).
+pub type Look(text: string):
+    fn fromInt(n: int) -> Look:
+        return Look(n.format(10))
+
+    fn fromBool(b: bool) -> Look:
+        return Look("true" if b else "false")
+
+    fn fromFloat(x: f64) -> Look:
+        return Look(x.text())
+
+    fn fromBytes(s: bytes) -> Look:
+        if len(s) >= 0x10000000000000:
+            return Look("")  # no memory holds such a text
+        return Look(s.quote())
+
+    fn fromTime(t: time.Time) -> Look:
+        return Look(t.text())
+
+    fn fromDuration(d: time.Duration) -> Look:
+        return Look(d.text())
+
+    fn none() -> Look:
+        return Look("None")
+
+    fn fromList(items: List[Look]) -> Look:
+        return Look("[" + listed(items, len(items)) + "]")
+
+    # What a program writes for a Map, as in {"ann": 30}.
+    fn fromMembers(members: List[Member]) -> Look:
+        return Look("{" + membersOf(members, len(members)) + "}")
+
+    fn fromRecord(names: List[bytes], parts: List[Option[Look]]) -> Look:
+        require len(parts) == len(names) and all(string.isText(n) for n in names)
+        return Look("(" + fields(names, parts, len(names)) + ")")
+
+    fn fromCase(name: string, record: Option[Look]) -> Look:
+        return Look(name if record is None else name + record.value.text)
+
+    fn fromType(name: string, record: Look) -> Look:
+        return Look(name + record.text)
+
+fn listed(items: List[Look], n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(items):
+        return ""
+    return listed(items, n - 1) + (", " if n > 1 else "") + items[n - 1].text
+
+pub type Member(name: string, value: Look)
+
+fn membersOf(members: List[Member], n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(members):
+        return ""
+    m = members[n - 1]
+    return membersOf(members, n - 1) + (", " if n > 1 else "") + Look.fromBytes(m.name).text + ": " + m.value.text
+
+fn fields(names: List[bytes], parts: List[Option[Look]], n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(names) or n > len(parts):
+        return ""
+    part = parts[n - 1]
+    return fields(names, parts, n - 1) + (", " if n > 1 else "") + string.fromValid(names[n - 1]) + ": " + ("None" if part is None else part.value.text)
+
+# For a type with "implements fmt.Shown" the compiler writes this. All that a value
+# holds is shown, also what is private to its module.
+pub interface Shown by Look:
+    fn toLook(self) -> Look
+
+# The types of the language and those of std::time are Shown too, for what is no field.
+
+pub fn int.toLook(self) -> Look:
+    return Look.fromInt(self)
+
+pub fn bool.toLook(self) -> Look:
+    return Look.fromBool(self)
+
+pub fn f64.toLook(self) -> Look:
+    return Look.fromFloat(self)
+
+pub fn bytes.toLook(self) -> Look:
+    return Look.fromBytes(self)
+
+pub fn string.toLook(self) -> Look:
+    return Look.fromBytes(self)
+
+pub fn time.Time.toLook(self) -> Look:
+    return Look.fromTime(self)
+
+pub fn time.Duration.toLook(self) -> Look:
+    return Look.fromDuration(self)
+
+pub fn Option.toLook[T: Shown](self) -> Look:
+    return Look.none() if self is None else self.value.toLook()
+
+pub fn List.toLook[T: Shown](self) -> Look:
+    return Look.fromList([x.toLook() for x in self])
+
+pub fn Map.toLook[K: keys.StringKey, V: Shown](self) -> Look:
+    return Look.fromMembers([Member(e.key.toName(), e.value.toLook()) for e in self])
+
+fn show[T: Shown](x: T) -> string:
+    return x.toLook().text
+
+# s with fill ahead of it, until it has width characters.
+fn padLeft(s: string, width: int, fill: char) -> string:
+    require width <= 0x1000000000000
+    return repeated(fill, width - len(s.chars())) + s
+
+fn padRight(s: string, width: int, fill: char) -> string:
+    require width <= 0x1000000000000
+    return s + repeated(fill, width - len(s.chars()))
+
+fn repeated(c: char, n: int) -> string:
+    decreases n
+    return "" if n <= 0 else repeated(c, n - 1) + c.text()
+
+# How many places form has for texts, from i on.
+pub fn places(form: bytes, i: int) -> n: int:
+    decreases len(form) - i
+    ensure n >= 0
+    if i < 0 or i + 1 >= len(form):
+        return 0
+    if form[i] != '%':
+        return places(form, i + 1)
+    return places(form, i + 2) + (1 if form[i + 1] == 's' else 0)
+
+fn filled(form: bytes, parts: List[string], i: int, k: int) -> bytes:
+    decreases len(form) - i
+    if i < 0 or i >= len(form):
+        return ""
+    if form[i] != '%' or i + 1 >= len(form):
+        return [form[i]] + filled(form, parts, i + 1, k)
+    if form[i + 1] == 's' and 0 <= k < len(parts):
+        return parts[k].bytes + filled(form, parts, i + 2, k + 1)
+    if form[i + 1] == '%':
+        return "%" + filled(form, parts, i + 2, k)
+    return [form[i]] + filled(form, parts, i + 1, k)
+
+# form with the parts in place of each "%s", and "%" for "%%".
+fn fill(form: string, parts: List[string]) -> string:
+    require places(form, 0) == len(parts)
+    return string.fromValid(filled(form, parts, 0, 0))

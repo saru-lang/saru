@@ -29,9 +29,7 @@ import (
 // something open, such as a table that others publish.
 
 // Each thousand of characters gives one number, and each hundred texts.
-const characters = `use std::unicode
-
-fn bit(yes: bool) -> u64:
+const characters = `fn bit(yes: bool) -> u64:
     ensure result <= 1
     return 1 if yes else 0
 

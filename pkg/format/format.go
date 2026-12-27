@@ -3,6 +3,7 @@ package format
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -40,7 +41,13 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 	var names []string
 	renewed := map[string]string{}
 	for n, src := range files {
-		names, renewed[n] = append(names, n), frontend.Renewed(n, src)
+		var beside []string
+		for _, other := range slices.Sorted(maps.Keys(files)) {
+			if other != n {
+				beside = append(beside, files[other])
+			}
+		}
+		names, renewed[n] = append(names, n), frontend.Renewed(n, src, beside...)
 	}
 	isSpec := func(n string) bool { return path.Base(n) == "spec.sa" }
 	slices.SortFunc(names, func(a, b string) int {

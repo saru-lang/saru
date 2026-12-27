@@ -16,9 +16,9 @@ import (
 // renewed is a server whose handler puts another certificate in place when a
 // client asks for that.
 const renewed = `use std::crypto::tls
+use std::internal::syscall
 use std::net
 use std::net::http
-use std::syscall
 use std::time
 type Renewed(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
     fn isRight(self, r: http.Request, a: http.Response) -> bool:

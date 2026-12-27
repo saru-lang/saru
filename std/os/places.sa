@@ -1,18 +1,18 @@
-use std::builtin::effects::disk
 use std::errors
-use std::io::fs
+use std::fs::disk
+use std::fs::tree
+use std::internal::syscall
 use std::path
-use std::syscall
 use std::time
 
 impl Directory:
-    pub impl info(self, path: bytes) -> Result[fs.Info, errors.Problem]:
+    pub impl info(self, path: bytes) -> Result[tree.Info, errors.Problem]:
         return info(try placed(self.path, path))
 
     pub impl read(self, path: bytes) -> Result[bytes, errors.Problem]:
         return read(try placed(self.path, path))
 
-    pub impl list(self, path: bytes) -> Result[List[fs.Entry], errors.Problem]:
+    pub impl list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
         place = try placed(self.path, path)
         listed = entriesOf(place)
         if listed is Err:
@@ -24,7 +24,7 @@ impl Directory:
             before = entries
         entries.sortBy(fn(e) = e.name)
         proof:
-            assert all(fs.isName(e.name) for e in entries):
+            assert all(tree.isName(e.name) for e in entries):
                 List.sortByHas(before, fn(x) = x.name, e)
             effects += [effects.Filed(disk.Listed(place, [e.name for e in entries]))]
         return Ok(entries)
@@ -34,22 +34,22 @@ fn placed(directory: bytes, path: bytes) -> Result[bytes, errors.Problem]:
     ensure isPlace(directory, path) and result.value == placeIn(directory, path)
         if result is Ok
         else result.why.isPossible() and not isPlace(directory, path)
-    if not fs.isPath(path):
+    if not tree.isPath(path):
         return Err(errors.Invalid)
     if len(directory) == 0:
         return Err(errors.NotFound)
     if path == ".":
         return Ok(directory.clone())
-    return Ok(fs.join(directory, path))
+    return Ok(tree.join(directory, path))
 
 # What is known of one thing that is yet to be removed.
-type Doomed(path: bytes, kind: fs.Kind, emptied: bool)
+type Doomed(path: bytes, kind: tree.Kind, emptied: bool)
 
-pub impl info(path: bytes) -> Result[fs.Info, errors.Problem]:
+pub impl info(path: bytes) -> Result[tree.Info, errors.Problem]:
     return Ok(infoOf(try looked(path, true)))
 
-fn infoOf(found: syscall.About) -> fs.Info:
-    return fs.Info(kindOf(found.mode // 4096), found.length, time.fromUnix(found.changed, time.second) + found.nanos * time.nanosecond, found.mode % 4096)
+fn infoOf(found: syscall.About) -> tree.Info:
+    return tree.Info(kindOf(found.mode // 4096), found.length, time.fromUnix(found.changed, time.second) + found.nanos * time.nanosecond, found.mode % 4096)
 
 # Asks what a path leads to, or what a link itself is.
 fn looked(path: bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
@@ -89,7 +89,7 @@ fn known(found: syscall.About) -> Result[syscall.About, errors.Problem]:
     try errors.toVoid(found.error)
     return Ok(found)
 
-pub impl linkInfo(path: bytes) -> Result[fs.Info, errors.Problem]:
+pub impl linkInfo(path: bytes) -> Result[tree.Info, errors.Problem]:
     return Ok(infoOf(try looked(path, false)))
 
 pub impl isSameFile(a: bytes, b: bytes) -> Result[bool, errors.Problem]:
@@ -219,7 +219,7 @@ pub impl removeAll(path: bytes) -> Result[Void, errors.Problem]:
             for i, x in inside:
                 invariant all(isWithin(path, d.path) for d in doomed)
                 invariant len(doomed) > 0 and doomed[0].path == path
-                below = fs.join(next.path, x.name)
+                below = tree.join(next.path, x.name)
                 proof:
                     belowWithin(path, next.path, inside[i].name)
                 doomed.push(Doomed(below, x.kind, false))
@@ -231,8 +231,8 @@ pub impl removeAll(path: bytes) -> Result[Void, errors.Problem]:
                     return done
 
 # What a directory has, as entriesOf tells it.
-fn entriesIn(path: bytes) -> Result[List[fs.Entry], errors.Problem]:
-    ensure all(fs.isName(e.name) for e in result.value)
+fn entriesIn(path: bytes) -> Result[List[tree.Entry], errors.Problem]:
+    ensure all(tree.isName(e.name) for e in result.value)
         if result is Ok
         else result.why.isPossible()
     ensure effects
@@ -249,7 +249,7 @@ fn entriesIn(path: bytes) -> Result[List[fs.Entry], errors.Problem]:
 
 lemma belowWithin(path: bytes, directory: bytes, name: bytes):
     require isWithin(path, directory)
-    ensure isWithin(path, fs.join(directory, name))
+    ensure isWithin(path, tree.join(directory, name))
     pass
 
 # Removes a file, or a directory that is empty.

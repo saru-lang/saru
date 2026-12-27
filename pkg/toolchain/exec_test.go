@@ -14,14 +14,14 @@ import (
 const others = `use std::errors
 use std::io
 use std::os
-use std::os::exec
+use std::os::process
 use std::time
 
-fn shell(line: bytes, input: bytes) -> Result[exec.Output, errors.Problem]:
-    c = exec.command("sh", ["-c", line.clone(), "sh", "two words", ""])
+fn shell(line: bytes, input: bytes) -> Result[process.Output, errors.Problem]:
+    c = process.command("sh", ["-c", line.clone(), "sh", "two words", ""])
     return c.run(input)
 
-fn code(out: Result[exec.Output, errors.Problem]) -> int:
+fn code(out: Result[process.Output, errors.Problem]) -> int:
     match out:
         case Err(_):
             return -1
@@ -32,7 +32,7 @@ fn code(out: Result[exec.Output, errors.Problem]) -> int:
                 case Signal(n):
                     return 1000 + n
 
-fn says(out: Result[exec.Output, errors.Problem], end: int, data: bytes, problems: bytes) -> bool:
+fn says(out: Result[process.Output, errors.Problem], end: int, data: bytes, problems: bytes) -> bool:
     if out is Err:
         return false
     return code(out) == end and out.value.data == data and out.value.errorOutput == problems
@@ -42,8 +42,8 @@ fn many() -> int:
     return code(out)
 
 fn talks() -> Result[int, errors.Problem]:
-    pCommand = exec.command("cat", [])
-    mut p = try pCommand.start(exec.Pipe, exec.Pipe, exec.Same)
+    pCommand = process.command("cat", [])
+    mut p = try pCommand.start(process.Pipe, process.Pipe, process.Same)
     first = try p.poll()
     if first is Some or p.input is None or p.output is None:
         return Ok(1)
@@ -60,18 +60,18 @@ fn talks() -> Result[int, errors.Problem]:
                 return Ok(2)
     end = try p.wait()
     again = try p.wait()
-    if end != exec.Code(0) or again != end:
+    if end != process.Code(0) or again != end:
         return Ok(3)
     try p.signal(9)
-    sleeperCommand = exec.command("sleep", ["60"])
-    mut sleeper = try sleeperCommand.start(exec.Nowhere, exec.Nowhere, exec.Nowhere)
+    sleeperCommand = process.command("sleep", ["60"])
+    mut sleeper = try sleeperCommand.start(process.Nowhere, process.Nowhere, process.Nowhere)
     try sleeper.signal(15)
     killed = try sleeper.wait()
-    if killed != exec.Signal(15):
+    if killed != process.Signal(15):
         return Ok(4)
     file = try os.create("out")
-    writerCommand = exec.command("echo", ["hello"])
-    mut writer = try writerCommand.start(exec.Nowhere, exec.To(file.id), exec.Same)
+    writerCommand = process.command("echo", ["hello"])
+    mut writer = try writerCommand.start(process.Nowhere, process.To(file.id), process.Same)
     _ = try writer.wait()
     mut back = try os.open("out")
     told = try io.readAll(mut back, 100)
@@ -83,20 +83,20 @@ fn talks() -> Result[int, errors.Problem]:
 # goes on, and one that takes no input.
 fn limits() -> bool:
     ensure true
-    quick = exec.command("cat", []).runWithin("some text", 10 * time.second)
+    quick = process.command("cat", []).runWithin("some text", 10 * time.second)
     if not says(quick, 0, "some text", ""):
         return false
     for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
         begun = time.ticks()
-        late = exec.command("sh", ["-c", line.clone()]).runWithin("text", 100 * time.millisecond)
+        late = process.command("sh", ["-c", line.clone()]).runWithin("text", 100 * time.millisecond)
         took = time.ticks() - begun
         if late is Ok or late.why is not TimedOut or not 90 * time.millisecond <= took < 5 * time.second:
             return false
-    none = exec.command("sleep", ["60"]).runWithin("", time.zero)
+    none = process.command("sleep", ["60"]).runWithin("", time.zero)
     return none is Err and none.why is TimedOut
 
 impl f(s: bytes) -> int:
-    cat = exec.command("cat", [])
+    cat = process.command("cat", [])
     whole = cat.run(s)
     if not says(whole, 0, s, ""):
         return 1
@@ -110,24 +110,24 @@ impl f(s: bytes) -> int:
     quick = shell("exit 0", s)
     if not says(quick, 0, "", ""):
         return 4
-    unknown = exec.command("no such program", [])
+    unknown = process.command("no such program", [])
     none = unknown.run("")
     if none is Ok or none.why != errors.NotFound:
         return 5
-    halves = exec.command("echo", ["a\0b"])
+    halves = process.command("echo", ["a\0b"])
     odd = halves.run("")
     if odd is Ok or odd.why != errors.Invalid:
         return 6
-    place = exec.Command("sh", ["-c", "pwd; echo $WORD; echo $HOME"], "/", Some(["WORD=a b"]))
+    place = process.Command("sh", ["-c", "pwd; echo $WORD; echo $HOME"], "/", Some(["WORD=a b"]))
     there = place.run("")
     if not says(there, 0, "/\na b\n\n", ""):
         return 7
     given = shell("echo $SARU_WORD", "")
     if not says(given, 0, "given\n", ""):
         return 8
-    known = exec.find("sh")
-    directory = exec.find("/")
-    nameless = exec.find("")
+    known = process.find("sh")
+    directory = process.find("/")
+    nameless = process.find("")
     if known is None or directory is Some or nameless is Some:
         return 9
     match talks():

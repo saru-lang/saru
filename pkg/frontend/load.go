@@ -13,6 +13,10 @@ import (
 // Library returns the files of a module of the standard library, or nil.
 type Library func(module string) map[string]string
 
+// syscallPath is the module with the calls of the system. Only the library can use it, so
+// a program reaches files and the network by what the library promises about them.
+const syscallPath = "std/internal/syscall"
+
 // Package is a tree of source files and the packages that they may use. The
 // file spec.sa of a directory holds its promises, and main.sa makes it a program.
 type Package struct {
@@ -118,7 +122,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		order[i].needsHomes(lib)
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
-			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
+			outside := order[i].pkg != nil && !order[i].pkg.Std
+			if outside && (u.text == syscallPath || u.text == "std/syscall") { // as it was before 0.4.0
 				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::os and connections in std::net")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
@@ -138,7 +143,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			m.shown = root.Shown && m.std()
 			if path == bitsPath {
 				m.prefix = "bits"
-			} else if path == "std/syscall" {
+			} else if path == syscallPath {
 				m.prefix = "syscall"
 			} else if path == stringPath {
 				m.prefix = stringType

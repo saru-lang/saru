@@ -213,7 +213,8 @@ lemma lie(p: Pack):
 fn weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
-		{"clock", `use std::syscall`, "effect", ""},
+		{"clock", `use std::internal::syscall`, "effect", ""},
+		{"clock by its old name", `use std::syscall`, "effect", ""},
 		{"rest that is wrong", `type Shade = Red | Green | Blue(depth: int)
 fn depth(s: Shade) -> int:
     ensure result == 0 or s is Blue

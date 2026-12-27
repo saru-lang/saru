@@ -28,7 +28,7 @@ const (
 // scheduling lists the functions of the scheduler that the compiler calls.
 var scheduling = []string{"start", "wait", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks", "mourn"}
 
-// gentle lists the functions of std/syscall that have another one in their place
+// gentle lists the functions of std/internal/syscall that have another one in their place
 // in a program with coroutines, which lets other coroutines run while it waits.
 var gentle = map[string]bool{
 	"read": true, "write": true, "connect": true, "sleep": true,
@@ -40,7 +40,7 @@ var gentle = map[string]bool{
 func (l *lowering) instead(f *core.Fn) *core.Fn {
 	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
 	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, inner)
-	if !l.graph.coroutines || f.Module != "std/syscall" || !gentle[name] || inside {
+	if !l.graph.coroutines || f.Module != "std/internal/syscall" || !gentle[name] || inside {
 		return nil
 	}
 	return l.prog.Fn(l.prog.Coroutines + name)

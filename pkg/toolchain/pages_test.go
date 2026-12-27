@@ -14,13 +14,13 @@ import (
 	"testing"
 )
 
-const pagePrograms = `use std::html::template
+const pagePrograms = `use std::template::pages
 use std::encoding::binary
 use std::encoding::json
 
 fn asked(s: bytes, data: json.Value) -> bytes:
     ensure true
-    match template.parse("main", s):
+    match pages.parse("main", s):
         case Err(_):
             return "bad"
         case Ok(pages):

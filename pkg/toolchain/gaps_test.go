@@ -73,7 +73,7 @@ func TestLinesOfJSONAreThoseOfGo(t *testing.T) {
 	alike(t, lined, []byte(strings.Join(in, "\n")), []byte(strings.TrimSuffix(strings.Join(want, ""), "\n")))
 }
 
-const changes = `use std::regexp
+const changes = `use std::regex
 
 fn swapped(groups: List[string]) -> string:
     if len(groups) < 3:
@@ -82,7 +82,7 @@ fn swapped(groups: List[string]) -> string:
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    match regexp.compile("(a+)|(b)c*|x*"):
+    match regex.compile("(a+)|(b)c*|x*"):
         case None:
             pass
         case Some(e):
@@ -184,7 +184,7 @@ func TestNanosecondsAreThoseOfGo(t *testing.T) {
 }
 
 const inside = `use std::errors
-use std::io::fs
+use std::fs::tree
 use std::os
 
 fn said[T](mut out: bytes, name: bytes, r: Result[T, errors.Problem]):

@@ -230,28 +230,28 @@ proof same(m: Map[int, int]):
     pass
 `, "type"},
 		{"chance", `
-use std::math::rand
+use std::random::seeded
 fn odd(c: int) -> int:
     ensure result >= 0
 law same(c: int):
     ensure odd(c) == odd(c)
 `, `
-use std::math::rand
+use std::random::seeded
 impl odd(c: int) -> int:
-    mut r = rand.Rand.random()
+    mut r = seeded.Generator.random()
     x = r.below(5)
     return x
 proof same(c: int):
     pass
 `, "effect"},
 		{"chance that no promise speaks of", `
-use std::math::rand
+use std::random::seeded
 fn odd(c: int) -> int:
     ensure result >= 0
 `, `
-use std::math::rand
+use std::random::seeded
 impl odd(c: int) -> int:
-    mut r = rand.Rand.random()
+    mut r = seeded.Generator.random()
     x = r.below(5)
     return x
 `, ""},

@@ -8,13 +8,13 @@ import (
 // A driver for a database and a number, which are stored in another way than
 // their types say.
 const (
-	fakeSpec = `use std::database::sql::driver
+	fakeSpec = `use std::sql::driver
 
 type Fake(ghost said: List[driver.Step]) implements driver.Connection:
     pub fn steps(self) -> List[driver.Step]:
         return self.said
 `
-	fakeImpl = `use std::database::sql::driver
+	fakeImpl = `use std::sql::driver
 use std::time
 
 pub impl Fake:
@@ -121,7 +121,7 @@ type Rank(n: int) implements Ordered:
 )
 
 const usesFake = `use fake
-use std::database::sql
+use std::sql
 
 fn main(args: List[bytes]) -> int:
     db = sql.Pool[fake.Fake].new("x", sql.defaultLimits())
@@ -133,15 +133,15 @@ fn main(args: List[bytes]) -> int:
 // stored in another way than its type says can stand in all of them.
 const usesRanks = `use std::archive::tar
 use std::archive::zip
-use std::bufio
+use std::collections::deque
+use std::collections::heap
+use std::collections::sorted
 use std::compress::gzip
-use std::container::heap
-use std::container::deque
-use std::container::tree
 use std::encoding::json::jsontext
 use std::errors
+use std::fs::tree as files
 use std::io
-use std::io::fs
+use std::io::buffered
 use things
 
 type Box[T](one: T, more: Option[List[T]])
@@ -150,12 +150,12 @@ fn main(args: List[bytes]) -> int:
     return len(args)
 
 fn readers():
-    mut a = bufio.Reader.new(io.Buffer.from("x"))
+    mut a = buffered.Reader.new(io.Buffer.from("x"))
     mut line: bytes = []
     _ = a.readLine(mut line, 10)
     mut b = gzip.Reader.new(io.Buffer.from("x"))
     _ = b.read(mut line, 10)
-    mut c = io.Joined.new(io.Buffer.from("x"), bufio.Reader.new(io.Buffer.from("x")))
+    mut c = io.Joined.new(io.Buffer.from("x"), buffered.Reader.new(io.Buffer.from("x")))
     _ = c.read(mut line, 10)
     mut d = io.Tee.new(io.Buffer.from("x"), io.Buffer.new())
     _ = d.read(mut line, 10)
@@ -166,9 +166,9 @@ fn readers():
     _ = io.readAll(mut d, 10)
 
 fn writers():
-    mut a = bufio.Writer.new(io.Buffer.new())
+    mut a = buffered.Writer.new(io.Buffer.new())
     _ = a.flush()
-    mut b = gzip.Writer.new(bufio.Writer.new(io.Buffer.new()))
+    mut b = gzip.Writer.new(buffered.Writer.new(io.Buffer.new()))
     _ = b.close()
     mut c = io.Both.new(io.Buffer.new(), io.Buffer.new())
     _ = c.write("x")
@@ -183,7 +183,7 @@ fn trees():
     match take tar.open(io.Buffer.from("x")):
         case Ok(t):
             _ = t.list("")
-            mut w = fs.walk(t, ".")
+            mut w = files.walk(t, ".")
             _ = w.receive()
         case Err(_):
             pass
@@ -200,7 +200,7 @@ fn heaps():
     assert r.n == 3
 
 fn inOrder():
-    mut t: tree.Tree[things.Rank, things.Rank] = tree.Tree[things.Rank, things.Rank].new()
+    mut t: sorted.Table[things.Rank, things.Rank] = sorted.Table[things.Rank, things.Rank].new()
     t.put(things.Rank.of(3), things.Rank.of(4))
     assert len(t) == 1
 

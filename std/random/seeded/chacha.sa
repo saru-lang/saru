@@ -1,0 +1,159 @@
+# The numbers come from the block function of ChaCha8, 32 at a time.
+
+use std::internal::chacha20
+use std::math::bits
+use std::random
+
+pub impl ChaCha8:
+    seed: bytes
+    used: int
+    held: List[u64]
+
+    represents ChaCha8(self.seed, self.used)
+    invariant len(self.seed) == 32 and all(0 <= b < 256 for b in self.seed) and 0 <= self.used <= 124
+    invariant len(self.held) == 32
+    invariant self.used % 32 == 0 or all(self.held[k] == chacha20.drawn(self.seed, self.used // 32 * 4, k) for k in range(32))
+
+    pub impl new(seed: bytes) -> ChaCha8:
+        mut own: bytes = []
+        own.append(seed)
+        proof:
+            assert own == seed
+        return ChaCha8(own, 0, zeros())
+
+    pub impl random() -> ChaCha8:
+        seed = random.generate(32)
+        assert all(0 <= seed[i] and seed[i] < 256 for i in range(len(seed)))
+        return ChaCha8(seed, 0, zeros())
+
+    fn isSound(self) -> bool:
+        return len(self.seed) == 32 and all(0 <= b < 256 for b in self.seed) and 0 <= self.used <= 124 and len(self.held) == 32
+            and (self.used % 32 == 0 or all(self.held[k] == chacha20.drawn(self.seed, self.used // 32 * 4, k) for k in range(32)))
+
+    pub impl next(mut self) -> u64:
+        if self.used == 124:
+            proof:
+                assert 124 % 32 == 28
+                assert 124 // 32 * 4 == 12
+            mut fresh: bytes = []
+            for i in range(32):
+                invariant len(fresh) == i
+                invariant all(fresh[j] == chacha20.drawn(self.seed, 12, 28 + j // 8) >> 8 * (j % 8) & 255 for j in range(i))
+                invariant all(0 <= b < 256 for b in fresh)
+                k = 28 + i // 8
+                assert 28 <= k < 32
+                w = self.held[k]
+                shift = 8 * (i % 8)
+                x = (w >> shift) & 0xff
+                proof:
+                    lowByte(w >> shift)
+                    assert w == chacha20.drawn(self.seed, 12, k)
+                b: u8 = x
+                fresh.push(b)
+            proof:
+                want: bytes = [chacha20.drawn(self.seed, 12, 28 + i // 8) >> 8 * (i % 8) & 255 for i in range(32)]
+                assert fresh == want
+            self.seed = fresh
+            self.used = 0
+        proof:
+            r = ready(old(self))
+            assert self.seed == r.seed and self.used == r.used
+        at = self.used % 32
+        if at == 0:
+            chacha20.draw(self.seed, self.used // 32 * 4, mut self.held)
+        v = self.held[at]
+        proof:
+            assert v == chacha20.drawn(self.seed, self.used // 32 * 4, at)
+            if at < 31:
+                assert (self.used + 1) // 32 == self.used // 32
+            else:
+                assert (self.used + 1) % 32 == 0
+        self.used += 1
+        return v
+
+    pub impl below(mut self, n: u64) -> u64:
+        proof:
+            start = old(self)
+            assert after(start, 1) == ready(start).with(used = ready(start).used + 1):
+                assert after(start, 0) == start
+        mut x = self.next()
+        mut productLow = lowPart(x, n)
+        mut productHigh = highPart(x, n)
+        if productLow < n:
+            threshold = ((0 - n) % word) % n
+            proof:
+                sameRest(n)
+            if productLow < threshold:
+                proof:
+                    assert not isFair(x, n)
+                    assert belowBy(start, n, tries) == belowBy(self, n, tries - 1)
+                for round in range(rounds):
+                    invariant self.isSound()
+                    invariant belowBy(start, n, tries) == belowBy(self, n, rounds - round)
+                    proof:
+                        earlier = self
+                        assert after(earlier, 0) == earlier
+                    x = self.next()
+                    assert self == after(earlier, 1) and x == numberOf(ready(earlier))
+                    productLow = lowPart(x, n)
+                    productHigh = highPart(x, n)
+                    if productLow >= threshold:
+                        proof:
+                            assert productHigh == x * n // word
+                            assert productHigh < n
+                        return productHigh
+                return 0
+        proof:
+            assert productHigh == x * n // word
+            assert productHigh < n
+        return productHigh
+
+    pub impl read(mut self, n: int) -> bytes:
+        mut out: bytes = []
+        mut w: u64 = 0
+        for i in range(n):
+            invariant len(out) == i and self.isSound() and self == after(old(self), (i + 7) // 8)
+            invariant i % 8 == 0 or w == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8)
+            invariant all(out[j] == numberOf(ready(after(old(self), j // 8))) >> 8 * (j % 8) & 255 for j in range(i))
+            if i % 8 == 0:
+                proof:
+                    assert (i + 7) // 8 == i // 8 and (i + 1 + 7) // 8 == i // 8 + 1
+                w = self.next()
+            else:
+                assert (i + 7) // 8 == i // 8 + 1 and (i + 1 + 7) // 8 == i // 8 + 1
+            assert w == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8)
+            x = w & 0xff
+            proof:
+                lowByte(w)
+                whole = numberOf(ready(after(old(self), i // 8)))
+                shiftsJoin(whole, 8 * (i % 8), 8)
+                if i % 8 == 7:
+                    bits.divided(i + 1, 8, i // 8 + 1, 0)
+                else:
+                    bits.divided(i + 1, 8, i // 8, i % 8 + 1)
+                    assert 8 * ((i + 1) % 8) == 8 * (i % 8) + 8
+                    assert w >> 8 == whole >> 8 * ((i + 1) % 8)
+            b: u8 = x
+            out.push(b)
+            w = w >> 8
+        return out
+
+lemma lowByte(x: int):
+    ensure (x & 0xff) == x % 0x100
+    ensure 0 <= (x & 0xff) < 256
+    assert bits.two(8) == 0x100
+    bits.bothLow(x, 8)
+    bits.bothFits(x, 0xff)
+
+fn zeros() -> List[u64]:
+    ensure len(result) == 32
+    mut out: List[u64] = []
+    for i in range(32):
+        invariant len(out) == i
+        out.push(0)
+    return out
+
+lemma shiftsJoin(x: int, a: int, b: int):
+    require 0 <= x and 0 <= a and 0 <= b
+    ensure x >> a >> b == x >> a + b
+    bits.twoAdds(a, b)
