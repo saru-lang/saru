@@ -5,7 +5,7 @@ proof comesBack(r: Record, rest: bytes):
     p = padding(n)
     head: bytes = [1, r.kind, r.id // 256, r.id % 256, n // 256, n % 256, p, 0]
     zeros: bytes = [0 for i in range(p)]
-    w = write(r)
+    w = r.encode()
     assert w == head + r.data + zeros
     assert len(w) == 8 + n + p
     s = w + rest
@@ -39,22 +39,22 @@ lemma below(x: int, m: int):
 
 proof pairsComeBack(ps: List[Pair]):
     readsBack("", ps)
-    assert "" + writePairs(ps, len(ps)) == writePairs(ps, len(ps))
+    assert "" + encodePairs(ps, len(ps)) == encodePairs(ps, len(ps))
 
 lemma readsBack(before: bytes, ps: List[Pair]):
     decreases len(ps)
     require all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
-    ensure readPairs(before + writePairs(ps, len(ps)), len(before)) == Some(ps)
-    s = before + writePairs(ps, len(ps))
+    ensure decodePairs(before + encodePairs(ps, len(ps)), len(before)) == Some(ps)
+    s = before + encodePairs(ps, len(ps))
     if len(ps) == 0:
-        assert writePairs(ps, 0) == ""
+        assert encodePairs(ps, 0) == ""
         assert len(s) == len(before)
     else:
         p = ps[0]
         a = lengthWritten(len(p.name))
         b = lengthWritten(len(p.value))
         one = pairWritten(p)
-        rest = writePairs(ps[1:], len(ps) - 1)
+        rest = encodePairs(ps[1:], len(ps) - 1)
         firstWritten(ps, len(ps))
         assert one == a + b + p.name + p.value
         assert s == before + one + rest
@@ -75,13 +75,13 @@ lemma readsBack(before: bytes, ps: List[Pair]):
             assert tail[k] == ps[k + 1]
         readsBack(before + one, ps[1:])
         assert len(before + one) == middle + len(p.value)
-        assert readPairs(s, middle + len(p.value)) == Some(ps[1:])
+        assert decodePairs(s, middle + len(p.value)) == Some(ps[1:])
         assert Pair(p.name, p.value) == p
         assert at < len(s) and next + len(p.name) + len(p.value) <= len(s)
         first = Pair(s[next:middle], s[middle:middle + len(p.value)])
         assert first == p
         readsOne(s, at, Length(len(p.name), at + len(a)), Length(len(p.value), next), ps[1:])
-        assert readPairs(s, at) == Some([first] + ps[1:])
+        assert decodePairs(s, at) == Some([first] + ps[1:])
         whole = [p] + ps[1:]
         assert len(whole) == len(ps)
         assert all(whole[k] == ps[k] for k in range(len(ps)))
@@ -90,7 +90,7 @@ lemma readsBack(before: bytes, ps: List[Pair]):
 lemma firstWritten(ps: List[Pair], n: int):
     decreases n
     require 0 < n <= len(ps)
-    ensure writePairs(ps, n) == pairWritten(ps[0]) + writePairs(ps[1:], n - 1)
+    ensure encodePairs(ps, n) == pairWritten(ps[0]) + encodePairs(ps[1:], n - 1)
     pass
 
 lemma between(s: bytes, x: bytes, y: bytes, z: bytes, from: int, to: int):
@@ -112,13 +112,13 @@ lemma lengthReads(s: bytes, at: int, n: int):
         assert binary.readBig(s, at, 4) == 256 * binary.readBig(s, at, 3) + s[at + 3]
         assert binary.readBig(s, at, 4) == n + 0x80000000
 
-# One step of readPairs.
+# One step of decodePairs.
 lemma readsOne(s: bytes, at: int, name: Length, value: Length, rest: List[Pair]):
     require 0 <= at < len(s)
     require lengthAt(s, at) == Some(name) and lengthAt(s, name.next) == Some(value)
     require 0 <= name.n and 0 <= value.n and value.next + name.n + value.n <= len(s)
-    require readPairs(s, value.next + name.n + value.n) == Some(rest)
-    ensure readPairs(s, at)
+    require decodePairs(s, value.next + name.n + value.n) == Some(rest)
+    ensure decodePairs(s, at)
         == Some(
             [
                 Pair(
@@ -131,15 +131,15 @@ lemma readsOne(s: bytes, at: int, name: Length, value: Length, rest: List[Pair])
     pass
 
 lemma readIsRecord(s: bytes, at: int):
-    require 0 <= at <= len(s) and read(s, at) is Whole and all(0 <= c < 256 for c in s)
-    ensure isRecord(read(s, at).record)
+    require 0 <= at <= len(s) and decodeRecord(s, at) is Whole and all(0 <= c < 256 for c in s)
+    ensure decodeRecord(s, at).record.isValid()
     twoBytes(s, at + 2)
-    r = read(s, at).record
+    r = decodeRecord(s, at).record
     assert 0 <= s[at + 1] < 256 and 0 <= s[at + 2] < 256 and 0 <= s[at + 3] < 256
     assert r.kind == s[at + 1] and r.id == binary.readBig(s, at + 2, 2)
     assert 0 <= r.id < 65536 and len(r.data) < 65536
 
-lemma keepsNumbers(cs: List[Coming], i: int, c: Coming):
+lemma keepsNumbers(cs: List[PendingRequest], i: int, c: PendingRequest):
     require 0 <= i < len(cs) and c.id == cs[i].id
     ensure numbered(cs) implies numbered(set(cs, i, c))
     if numbered(cs):

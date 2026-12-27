@@ -25,20 +25,20 @@ use std::time
 
 # Says who it is and what it was asked for.
 type Echo(name: bytes) implements http.Handler:
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
 impl Echo:
     name: bytes
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        mut said: bytes = f"{self.name} {r.method} {r.path}"
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        mut said: bytes = f"{self.name} {r.method} {r.target}"
         for p in r.parts:
             said = f"{said} {p.name}={p.value}"
-        x = http.field(r, "x")
+        x = r.field("x")
         if x is Some:
             said = f"{said} x:{x.value}"
-        form = http.form(r)
+        form = r.form()
         if len(r.body) > 0 and len(form) == 0:
             said = f"{said} {len(r.body)} {mime.guessType(r.body)}"
         return http.Response(200, http.Plain, [], said)
@@ -46,13 +46,13 @@ impl Echo:
 type Slow(ms: int) implements http.Handler:
     invariant 0 < self.ms < 100000
 
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
 impl Slow:
     ms: int
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
         _ = time.sleep(self.ms * time.millisecond)
         return http.Response(200, http.Plain, [], "slow")
 
@@ -62,9 +62,9 @@ type Told(to: stream.Handler) implements stream.Handler
 impl Told:
     to: stream.Handler
 
-    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         decreases size(self)
-        if r.path == "/told/early":
+        if r.target == "/told/early":
             return talk.answer(http.redirect("/a?b=c", 303))
         try self.to.serve(r, client, mut talk)
         if talk.status() == Some(200):
@@ -72,7 +72,7 @@ impl Told:
         return Err(errors.Invalid)
 
 fn page(r: http.Request) -> http.Response:
-    return http.Response(200, http.Html, [], f"<p>{http.part(r, "id")}")
+    return http.Response(200, http.Html, [], f"<p>{r.part("id")}")
 
 fn broken(r: http.Request) -> http.Response:
     return http.Response(99, http.Html, [], "")
@@ -81,30 +81,30 @@ fn echo(name: bytes) -> Echo:
     return Echo(name.clone())
 
 fn admin() -> routes.Table:
-    return routes.table([routes.get("/", echo("panel")), routes.get("/{id}", echo("one")), routes.post("/", echo("change"))])
+    return routes.newTable([routes.get("/", echo("panel")), routes.get("/{id}", echo("one")), routes.post("/", echo("change"))])
 
 fn site() -> routes.Table:
-    return routes.table([
+    return routes.newTable([
         routes.get("/notes/{rest...}", echo("rest")),
         routes.get("/notes/{id}", echo("id")),
         routes.get("/notes/new", echo("new")),
         routes.post("/notes/{id}", echo("save")),
-        routes.Route("", "/any", routes.whole(echo("any"))),
+        routes.Route("", "/any", routes.newWhole(echo("any"))),
         routes.delete("/any", echo("delete")),
         routes.get("/{a}/x/{b}", echo("two")),
         routes.get("/", echo("home")),
         routes.get("/page/{id}", routes.Page(page)),
         routes.get("/broken", routes.Page(broken)),
-        routes.Route("GET", "/slow", routes.Within(200 * time.millisecond, Slow(1000))),
-        routes.Route("GET", "/quick", routes.Within(5 * time.second, Slow(1))),
+        routes.Route("GET", "/slow", routes.TimeLimit(200 * time.millisecond, Slow(1000))),
+        routes.Route("GET", "/quick", routes.TimeLimit(5 * time.second, Slow(1))),
         routes.Route("POST", "/small", routes.Whole(echo("small"), 10)),
-        routes.below("/told", Told(routes.whole(echo("told")))),
-        routes.below("/admin", routes.Guarded("the panel", [http.Login("ann", "s3:cret"), http.Login("bob", "b")], admin())),
-        routes.below("/own", routes.OwnSite(["https://friend.example"], routes.whole(echo("own"))))
+        routes.below("/told", Told(routes.newWhole(echo("told")))),
+        routes.below("/admin", routes.LoginGuard("the panel", [http.Login("ann", "s3:cret"), http.Login("bob", "b")], admin())),
+        routes.below("/own", routes.ForgeryGuard(["https://friend.example"], routes.newWhole(echo("own"))))
     ])
 
 impl f(address: bytes) -> int:
-    return 0 if stream.listenAndServe(address, site()) is Ok else 1
+    return 0 if stream.serveAt(address, site()) is Ok else 1
 `
 
 // started runs a program that serves at an address, which it reads from a file, and

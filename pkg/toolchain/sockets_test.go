@@ -37,7 +37,7 @@ use std::time
 fn say(text: bytes):
     _ = syscall.put(1, text)
 fn sayPort(l: net.Listener):
-    a = l.addr()
+    a = l.address()
     mut out: bytes = []
     strconv.appendInt(mut out, a.port)
     out.push('\n')
@@ -69,8 +69,8 @@ fn serve(l: net.Listener, limit: int) -> int:
     return n
 fn closer(l: net.Listener, asked: Receiver[int]):
     for _ in asked:
-        l.shutdown()
-fn talk(take given: net.Conn, limit: int, quit: Sender[int]):
+        l.stop()
+fn talk(take given: net.Connection, limit: int, quit: Sender[int]):
     mut c = given
     if limit > 0:
         c.setTimeout(limit * time.millisecond)
@@ -94,14 +94,14 @@ fn plain(n: int) -> int:
                             _ = c.write(data)
                     case Err(_):
                         return -2
-            l.shutdown()
+            l.stop()
             again = l.accept()
             return n if again is Err else -3
         case Err(_):
             return -1
 # Sends and receives at once over one connection.
 fn both(address: bytes, size: int) -> int:
-    match net.dial(address):
+    match net.connect(address):
         case Ok(c):
             t = spawn pour(c, size)
             mut n = 0
@@ -114,7 +114,7 @@ fn both(address: bytes, size: int) -> int:
         case Err(why):
             say(why.text())
             return -4
-fn pour(c: net.Conn, size: int) -> int:
+fn pour(c: net.Connection, size: int) -> int:
     mut data: bytes = []
     for i in range(size):
         data.push(i % 251)
@@ -123,12 +123,12 @@ fn pour(c: net.Conn, size: int) -> int:
             pass
         case Err(_):
             return -1
-    match c.closeWrite():
+    match c.closeWriting():
         case Ok:
             return 0
         case Err(_):
             return -2
-fn textOf(a: net.Addr) -> bytes:
+fn textOf(a: net.Address) -> bytes:
     return a.text()
 # All kinds of address, with a server and a client in one program.
 fn kinds(path: bytes) -> int:
@@ -139,14 +139,14 @@ fn kinds(path: bytes) -> int:
         match net.listen(hosts[i]):
             case Ok(l):
                 t = spawn serveOne(l)
-                to = textOf(l.addr())
+                to = textOf(l.address())
                 n += both(to, 100000)
                 n += t.wait()
             case Err(_):
                 return -10
     match net.listen(":0"):
         case Ok(l):
-            port = l.addr().port
+            port = l.address().port
             t = spawn serveOne(l)
             mut to: bytes = "127.0.0.1:"
             strconv.appendInt(mut to, port)
@@ -162,7 +162,7 @@ fn kinds(path: bytes) -> int:
     match net.listenUnix(path):
         case Ok(l):
             t = spawn serveOne(l)
-            match net.dialUnix(path):
+            match net.connectUnix(path):
                 case Ok(c):
                     _ = c.write("abc")
                     match c.receive():
@@ -175,7 +175,7 @@ fn kinds(path: bytes) -> int:
             n += t.wait()
         case Err(_):
             return -14
-    match net.dialUnix(path):
+    match net.connectUnix(path):
         case Ok(_):
             return -15
         case Err(why):
@@ -188,7 +188,7 @@ fn kinds(path: bytes) -> int:
 fn serveOne(l: net.Listener) -> int:
     match l.accept():
         case Ok(c):
-            if len(c.remoteAddr().ip) != len(c.localAddr().ip):
+            if len(c.remoteAddress().ip) != len(c.localAddress().ip):
                 return -100000
             for data in c:
                 match c.write(data):
@@ -201,24 +201,24 @@ fn serveOne(l: net.Listener) -> int:
         case Err(_):
             return -200000
 fn datagrams(address: bytes) -> int:
-    match net.listenPacket(address):
+    match net.openDatagramSocket(address):
         case Ok(given):
             mut a = given
-            match net.listenPacket(address):
+            match net.openDatagramSocket(address):
                 case Ok(b):
                     t = spawn back(b)
-                    mut to = b.localAddr()
+                    mut to = b.localAddress()
                     if address == "0.0.0.0:0":
-                        to = net.Addr([127, 0, 0, 1], to.port)
+                        to = net.Address([127, 0, 0, 1], to.port)
                     mut got: bytes = []
                     a.setReadDeadline(time.now() + 5 * time.second)
-                    match a.writeTo("hello", to):
+                    match a.sendTo("hello", to):
                         case Ok:
                             pass
                         case Err(why):
                             say(why.text())
                             return -300001
-                    match a.readFrom(mut got):
+                    match a.receive(mut got):
                         case Ok(who):
                             if got != "hello" or who.port != to.port:
                                 return -300000
@@ -226,7 +226,7 @@ fn datagrams(address: bytes) -> int:
                             say(why.text())
                             return -300002
                     a.setReadDeadline(time.now() + 20 * time.millisecond)
-                    late = a.readFrom(mut got)
+                    late = a.receive(mut got)
                     return t.wait() if late is Err else -300003
                 case Err(_):
                     return -300004
@@ -234,28 +234,28 @@ fn datagrams(address: bytes) -> int:
             return -300005
 # Datagrams to one address, which answers.
 fn posts(address: bytes) -> int:
-    match net.listenPacket(address):
+    match net.openDatagramSocket(address):
         case Ok(b):
-            to = textOf(b.localAddr())
+            to = textOf(b.localAddress())
             t = spawn back(b)
-            match net.dialPacket(to):
+            match net.connectDatagramSocket(to):
                 case Ok(given):
                     mut a = given
                     a.setReadDeadline(time.now() + 5 * time.second)
-                    sent = a.write("hello")
+                    sent = a.send("hello")
                     mut got: bytes = []
-                    who = a.readFrom(mut got)
+                    who = a.receive(mut got)
                     return t.wait() if sent is Ok and who is Ok and got == "hello" else -600000
                 case Err(why):
                     say(why.text())
                     return -600001
         case Err(_):
             return -600002
-fn back(b: net.PacketConn) -> int:
+fn back(b: net.DatagramSocket) -> int:
     mut data: bytes = []
-    match b.readFrom(mut data):
+    match b.receive(mut data):
         case Ok(who):
-            _ = b.writeTo(data, who)
+            _ = b.sendTo(data, who)
             return 1
         case Err(_):
             return -400000
@@ -263,11 +263,11 @@ fn back(b: net.PacketConn) -> int:
 fn shutBetween(ms: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
-            address = textOf(l.addr())
+            address = textOf(l.address())
             t = spawn asks(address, 1, 1)
             mut n = 0
             for given in l:
-                l.shutdown()
+                l.stop()
                 mut c = given
                 c.setTimeout(ms * time.millisecond)
                 for data in c:
@@ -287,7 +287,7 @@ fn crowd(n: int, rounds: int) -> int:
     _ = nextFile()
     match net.listen("127.0.0.1:0"):
         case Ok(l):
-            address = textOf(l.addr())
+            address = textOf(l.address())
             t = spawn serve(l, 0)
             mut ts: List[Coroutine[int]] = []
             for i in range(n):
@@ -296,13 +296,13 @@ fn crowd(n: int, rounds: int) -> int:
             for _ in range(n):
                 x = ts.pop().wait()
                 sum += x
-            l.shutdown()
+            l.stop()
             served = t.wait()
             return sum + served
         case Err(_):
             return -1
 fn asks(address: bytes, i: int, rounds: int) -> int:
-    match net.dial(address):
+    match net.connect(address):
         case Ok(c):
             mut sum = 0
             for r in range(rounds):

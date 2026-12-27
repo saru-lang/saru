@@ -22,9 +22,9 @@ import (
 // what to do with the fields after it, which have a one between them.
 const letters = `use std::mime
 use std::mime::multipart
-use std::net::http::cookiejar
+use std::net::http::cookie
 use std::net::mail
-use std::net::textproto
+use std::net::header
 use std::net::url
 use std::strconv
 use std::strings
@@ -34,7 +34,7 @@ fn address(mut out: bytes, a: mail.Address):
     ensure true
     out.append(a.name)
     out.push(1)
-    out.append(a.at)
+    out.append(a.email)
 
 fn part(mut out: bytes, p: multipart.Part):
     ensure true
@@ -58,21 +58,21 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
     if kind == 'r':
         match url.parse(a):
             case Some(base):
-                match url.resolve(base, b):
+                match base.resolve(b):
                     case Some(u):
-                        out.append(url.format(u))
+                        out.append(u.text())
                     case None:
                         out.append("-")
             case None:
                 out.append("?")
     elif kind == 'a':
-        match mail.parse(a):
+        match mail.parseAddress(a):
             case Some(x):
                 address(mut out, x)
             case None:
                 out.append("-")
     elif kind == 'l':
-        match mail.parseList(a):
+        match mail.parseAddresses(a):
             case Some(xs):
                 for i in range(len(xs)):
                     address(mut out, xs[i])
@@ -83,7 +83,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
         name = string.of(a.clone())
         at = string.of(b.clone())
         if name is Some and at is Some:
-            out.append(mail.format(mail.Address(name.value.clone(), at.value.clone())))
+            out.append(mail.Address(name.value.clone(), at.value.clone()).text())
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
@@ -97,7 +97,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
     elif kind == 'w':
         out.append(mime.decodeWords(a))
     elif kind == 'h':
-        match textproto.read(a, 0):
+        match header.decode(a, 0):
             case Ok(head):
                 for i in range(len(head.headers)):
                     out.append(head.headers[i].name)
@@ -118,7 +118,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
                     else:
                         out.append("bad")
     elif kind == 'q':
-        if textproto.isText(a):
+        if header.isText(a):
             ps = [multipart.field(a, b), multipart.file("photo", a, "text/plain", b)]
             out.append(multipart.encode(ps, "marked"))
     elif kind == 'k':
@@ -316,14 +316,14 @@ func TestLettersAreThoseOfGo(t *testing.T) {
 
 // jar takes lines "address <tab> value of Set-Cookie", all at one time, and for
 // one without a value it says which cookies go there.
-const jar = `use std::net::http::cookiejar
+const jar = `use std::net::http::cookie
 use std::net::url
 use std::strings
 use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    mut jar = cookiejar.new()
+    mut jar = cookie.newJar()
     now = time.fromUnix(1766577600, time.second)
     lines = strings.split(s, '\n')
     for i in range(len(lines)):

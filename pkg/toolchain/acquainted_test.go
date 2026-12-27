@@ -49,7 +49,7 @@ impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     match l:
         case Ok(open):
             mut out: bytes = []
-            strconv.appendInt(mut out, open.addr().port)
+            strconv.appendInt(mut out, open.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
             mut n = 0
@@ -64,13 +64,13 @@ impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
                     _ = by.keys.pop()
                 if not by.isValid():
                     return -3
-                match net.secured(c, by):
+                match c.acceptTls(by):
                     case Ok(safe):
                         mut line = safe
                         mut got: bytes = []
                         _ = line.read(mut got, 100)
                         mut said: bytes = "from ".clone()
-                        said.append(line.peer())
+                        said.append(line.peerCertificate())
                         _ = line.write(said)
                         line.sayEnd()
                     case Err(_):

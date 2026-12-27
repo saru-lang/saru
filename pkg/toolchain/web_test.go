@@ -26,8 +26,8 @@ import (
 // pages serves at the port in s.
 const pages = `use std::net
 use std::net::http
-use std::net::http::cookiejar
-use std::net::textproto
+use std::net::http::cookie
+use std::net::header
 use std::time
 
 type Pages(name: bytes) implements http.Handler
@@ -35,21 +35,21 @@ type Pages(name: bytes) implements http.Handler
 impl Pages:
     name: bytes
 
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        mut hs: List[textproto.Header] = []
-        if r.path == "/empty":
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        mut hs: List[header.Header] = []
+        if r.target == "/empty":
             return http.Response(204, http.Plain, [], [])
-        if r.path == "/new":
+        if r.target == "/new":
             now = time.fromUnix(1766577600, time.second)
-            crumb = cookiejar.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
-            hs.push(textproto.Header("Set-Cookie", cookiejar.write(crumb, now)))
-            hs.push(textproto.Header("X-Own", "one, two"))
+            crumb = cookie.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
+            hs.push(header.Header("Set-Cookie", crumb.encode(now)))
+            hs.push(header.Header("X-Own", "one, two"))
             return http.Response(201, http.Other("image/x-own"), hs, "made")
         mut body: bytes = []
-        match http.cookie(r, "crumb"):
+        match r.cookie("crumb"):
             case Some(value):
                 body.append(value)
             case None:
@@ -61,7 +61,7 @@ impl Pages:
 impl f(s: bytes) -> bytes:
     mut at: bytes = "127.0.0.1:"
     at.append(s)
-    _ = http.listenAndServe(at, Pages("baked"))
+    _ = http.serveAt(at, Pages("baked"))
     return []
 `
 
@@ -129,7 +129,7 @@ func TestAnswersOfAServer(t *testing.T) {
 // client, and shows the replies.
 const walker = `use std::errors
 use std::net::http
-use std::net::textproto
+use std::net::header
 use std::strconv
 use std::strings
 use std::time
@@ -140,7 +140,7 @@ fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
         case Ok(reply):
             strconv.appendInt(mut out, reply.status)
             out.push(' ')
-            match textproto.get(reply.headers, "x-own"):
+            match header.get(reply.headers, "x-own"):
                 case Some(value):
                     out.append(value)
                     out.push(' ')
@@ -156,14 +156,14 @@ fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    mut c = http.client()
+    mut c = http.newClient()
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.splitN(lines[i], " ", 3)
         if len(words) == 3:
             method = string.of(words[0].clone())
-            if method is Some and textproto.isName(method.value):
-                match http.errand(method.value, words[1], "text/plain", words[2]):
+            if method is Some and header.isName(method.value):
+                match http.newClientRequest(method.value, words[1], "text/plain", words[2]):
                     case Some(e):
                         r = c.send(e)
                         note(mut out, r)

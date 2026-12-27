@@ -6,7 +6,7 @@ use std::strconv
 use std::time
 
 # How lines go. Lost says that there is no connection now.
-type Line = Lost | Datagrams(to: net.PacketConn) | Stream(to: net.Conn)
+type Line = Lost | Datagrams(to: net.DatagramSocket) | Stream(to: net.Connection)
 
 # Where they go. Here is the log of this computer.
 type Goal = Here | Packets(address: bytes) | Connection(address: bytes)
@@ -71,34 +71,34 @@ pub impl Writer:
 fn isReach(goal: Goal, acts: List[outside.Act], failed: bool) -> bool:
     match goal:
         case Connection(address):
-            return acts == outside.dialed(outside.plain(address), failed)
+            return acts == outside.connected(outside.plain(address), failed)
         case _:
             return all(a is outside.Other for a in acts)
 
 lemma reachesOnce(goal: Goal, acts: List[outside.Act], failed: bool):
     require isReach(goal, acts, failed)
-    ensure outside.dials(acts) <= 1 and outside.sent(acts) == []
+    ensure outside.connects(acts) <= 1 and outside.sent(acts) == []
     sendsNone(acts)
     match goal:
         case Connection(address):
             place = outside.plain(address)
-            outside.dialsOne(outside.Dialed(place))
-            outside.dialsOne(outside.Failed(place))
-            outside.joined([outside.Dialed(place)], [outside.Failed(place)])
-            assert acts == [outside.Dialed(place)] + ([outside.Failed(place)] if failed else [])
+            outside.connectsOne(outside.Connected(place))
+            outside.connectsOne(outside.Failed(place))
+            outside.joined([outside.Connected(place)], [outside.Failed(place)])
+            assert acts == [outside.Connected(place)] + ([outside.Failed(place)] if failed else [])
         case _:
             othersDial(acts)
 
 lemma othersDial(acts: List[outside.Act]):
     require all(a is outside.Other for a in acts)
-    ensure outside.dials(acts) == 0
+    ensure outside.connects(acts) == 0
     decreases len(acts)
     if len(acts) > 0:
         before = acts[:len(acts) - 1]
         last = acts[len(acts) - 1]
         assert acts == before + [last]
         othersDial(before)
-        outside.dialsOne(last)
+        outside.connectsOne(last)
         outside.joined(before, [last])
 
 lemma sendsNone(acts: List[outside.Act]):
@@ -113,14 +113,14 @@ lemma sendsNone(acts: List[outside.Act]):
         assert outside.sent(before + [last]) == outside.sent(before) + ([last.data] if last is outside.Sent else [])
 
 fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
-    ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and (l is Lost or acts != [])
+    ensure outside.connects(acts) == 0 and len(outside.sent(acts)) <= 1 and (l is Lost or acts != [])
     ensure result is Err or l is not Lost
     ensure result is Ok or result.why.isPossible()
     match l:
         case Lost:
             return Err(errors.Closed)
         case Datagrams(to):
-            done = to.write(data)
+            done = to.send(data)
             proof:
                 othersDial(acts)
                 sendsNone(acts)
@@ -140,16 +140,16 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
             mut last = errors.fromNumber(2)
             for path in paths:
                 invariant last.isPossible() and all(a is outside.Other for a in acts)
-                match net.dialUnixPacket(path):
+                match net.connectUnixDatagramSocket(path):
                     case Ok(c):
                         return Ok(Datagrams(c))
                     case Err(why):
                         last = why
             return Err(last)
         case Packets(address):
-            return Ok(Datagrams(try net.dialPacket(address)))
+            return Ok(Datagrams(try net.connectDatagramSocket(address)))
         case Connection(address):
-            return Ok(Stream(try net.dial(address)))
+            return Ok(Stream(try net.connect(address)))
 
 fn current() -> time.Moment:
     ensure result.isValid()

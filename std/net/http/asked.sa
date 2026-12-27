@@ -2,117 +2,75 @@ use std::crypto::hmac
 use std::crypto::sha256
 use std::encoding::base64
 use std::mime
-use std::net::textproto
+use std::net::header
 use std::net::url
 use std::string as texts
 use std::strings
 
 # What a program asks of a request, and the redirect, which is an answer.
 
-pub impl part(r: Request, name: bytes) -> bytes:
-    match url.first(r.parts, name):
-        case Some(found):
-            return found
-        case None:
-            return ""
-
-pub impl place(r: Request) -> string:
-    path: view bytes = r.path
-    at = url.findByte(path, '?', 0)
-    proof:
-        if at < len(path):
-            texts.asciiCutsText(path, at)
-        else:
-            assert path[:at] == path
-    return string.ofValid(path[:at].clone())
-
-pub impl query(r: Request) -> List[url.Field]:
-    path: view bytes = r.path
-    at = url.findByte(path, '?', 0)
-    if at == len(path):
-        proof:
-            assert path[at + 1:] == ""
-            assert url.fields("") == []
-        return []
-    return url.fields(path[at + 1:])
-
 pub impl redirect(to: bytes, status: int) -> Response:
-    return Response(status, Plain, [textproto.Header("Location", to.clone())], [])
+    return Response(status, Plain, [header.Header("Location", to.clone())], [])
 
 proof redirectIsSafe(to: bytes, status: int):
-    h = textproto.Header("Location", to)
-    assert textproto.isName(h.name)
-    assert textproto.isText(to)
-    assert isFree(h)
+    h = header.Header("Location", to)
+    assert header.isName(h.name)
+    assert header.isText(to)
+    assert isAllowedHeader(h)
     r = redirect(to, status)
     assert r == Response(status, Plain, [h], "")
-    assert kindText(r.kind) == "text/plain; charset=utf-8"
-    assert textproto.isText(kindText(r.kind))
-    assert all(isFree(x) for x in r.headers)
+    assert r.kind.text() == "text/plain; charset=utf-8"
+    assert header.isText(r.kind.text())
+    assert all(isAllowedHeader(x) for x in r.headers)
 
-pub impl form(r: Request) -> List[url.Field]:
-    match header(r, "content-type"):
-        case Some(kind):
-            match mime.parse(kind):
-                case Some(media):
-                    if media.kind == "application/x-www-form-urlencoded":
-                        return url.fields(r.body)
-                case None:
-                    pass
-        case None:
-            pass
-    return []
-
-pub impl field(r: Request, name: bytes) -> Option[bytes]:
-    sent = url.first(form(r), name)
-    if sent is Some:
-        return sent
-    return url.first(query(r), name)
-
-pub impl login(r: Request) -> Option[Login]:
-    said = try header(r, "authorization")
-    if len(said) < 6:
-        assert not strings.equalFold(said[:6], "basic ")
-        return None
-    if not strings.equalFold(said[:6], "basic "):
-        return None
-    code = try base64.decode(trim(said[6:]), base64.Standard)
-    pair = try strings.cut(code, ":")
-    return Some(Login(pair.before.clone(), pair.after.clone()))
-
-# Digests hide also how long the right ones are. After they were the same, comparing the
-# texts tells nobody anything.
-pub impl hasLogin(r: Request, one: Login) -> bool:
-    match login(r):
-        case Some(given):
-            sameUser = hmac.isSame(sha256.sha256(given.user), sha256.sha256(one.user))
-            samePassword = hmac.isSame(sha256.sha256(given.password), sha256.sha256(one.password))
-            if not sameUser or not samePassword:
-                return false
-            return given == one
-        case None:
+impl Response:
+    pub impl isSafe(self) -> bool:
+        kind = self.kind.text()
+        if self.status < 100 or self.status >= 1000 or not header.isText(kind):
             return false
+        return all(isAllowedHeader(h) for h in self.headers)
 
-pub impl isForged(r: Request, trusted: List[string]) -> bool:
-    if onlyLooks(r) or r.method == "OPTIONS":
-        return false
-    return isFromElsewhere(r, trusted)
+    pub impl encode(self, keep: bool, bare: bool) -> bytes:
+        mut out: bytes = []
+        appendResponse(mut out, self, keep, bare)
+        return out
 
-pub impl isFromElsewhere(r: Request, trusted: List[string]) -> bool:
-    origin = header(r, "origin")
-    if origin is Some:
-        if any(site == origin.value for site in trusted):
-            return false
-    site = header(r, "sec-fetch-site")
-    if site is Some:
-        if site.value != "":
-            return site.value != "same-origin" and site.value != "none"
-    if origin is Some:
-        return not isOwn(origin.value, header(r, "host"))
-    return false
+    pub impl encodeStart(self, keep: bool, chunks: bool) -> bytes:
+        mut length: view bytes = ""
+        if chunks:
+            length = "Transfer-Encoding: chunked\r\n"
+        assert length == ("Transfer-Encoding: chunked\r\n" if chunks else "")
+        return withLength(self, length, keep)
 
-pub impl isSafe(r: Response) -> bool:
-    kind = kindText(r.kind)
-    if r.status < 100 or r.status >= 1000 or not textproto.isText(kind):
-        return false
-    return all(isFree(h) for h in r.headers)
+    pub impl encodeSizedStart(self, length: int, keep: bool) -> bytes:
+        mut line: bytes = "Content-Length: "
+        strconv.appendInt(mut line, length)
+        line.append("\r\n")
+        return withLength(self, line, keep)
+
+    pub impl toHeaders(self, length: Option[int]) -> List[header.Header]:
+        mut kind: List[header.Header] = []
+        if not hasNoBody(self.status):
+            kind = [header.Header("content-type", self.kind.text().bytes.clone())]
+        mut size: List[header.Header] = []
+        if length is Some and not hasNoBody(self.status):
+            size = [header.Header("content-length", strconv.intText(length.value))]
+        mut rest: List[header.Header] = []
+        for i, field in self.headers:
+            invariant rest == [
+                header.Header(h.name.toLower(), h.value)
+                for h in self.headers[:i]
+                if not isAboutConnection(h.name)
+            ]
+            if not isAboutConnection(field.name):
+                rest.push(header.Header(field.name.toLower(), field.value.clone()))
+        assert rest == [
+            header.Header(h.name.toLower(), h.value)
+            for h in self.headers
+            if not isAboutConnection(h.name)
+        ]
+        mut out: List[header.Header] = []
+        out.append(kind)
+        out.append(size)
+        out.append(rest)
+        return out

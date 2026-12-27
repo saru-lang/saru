@@ -1,6 +1,6 @@
 use std::encoding::hex
 use std::mime
-use std::net::textproto
+use std::net::header
 use std::strings
 
 pub impl isBoundary(s: bytes) -> bool:
@@ -60,7 +60,7 @@ proof markComesBack(boundary: string):
 
 pub impl field(name: bytes, value: bytes) -> Part:
     form = mime.Media("form-data", [mime.Parameter("name", name.clone())])
-    return Part([textproto.Header("Content-Disposition", form.toBytes())], value.clone())
+    return Part([header.Header("Content-Disposition", form.toBytes())], value.clone())
 
 pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     form = mime.Media(
@@ -68,8 +68,8 @@ pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     )
     return Part(
         [
-            textproto.Header("Content-Disposition", form.toBytes()),
-            textproto.Header("Content-Type", kind.clone())
+            header.Header("Content-Disposition", form.toBytes()),
+            header.Header("Content-Type", kind.clone())
         ],
         data.clone()
     )
@@ -78,12 +78,12 @@ impl formValue(p: Part, name: bytes) -> Option[bytes]:
     mut i = 0
     while i < len(p.headers):
         invariant 0 <= i <= len(p.headers)
-        invariant textproto.get(p.headers, "Content-Disposition")
-            == textproto.get(p.headers[i:], "Content-Disposition")
+        invariant header.get(p.headers, "Content-Disposition")
+            == header.get(p.headers[i:], "Content-Disposition")
         decreases len(p.headers) - i
         assert p.headers[i:] == [p.headers[i]] + p.headers[i + 1:]
         if strings.equalFold(p.headers[i].name, "Content-Disposition"):
-            assert textproto.get(p.headers[i:], "Content-Disposition") == Some(p.headers[i].value)
+            assert header.get(p.headers[i:], "Content-Disposition") == Some(p.headers[i].value)
             match mime.parse(p.headers[i].value):
                 case None:
                     return None
@@ -95,20 +95,20 @@ impl formValue(p: Part, name: bytes) -> Option[bytes]:
                             return None
                         case Some(v):
                             return Some(v.clone())
-        assert textproto.get(p.headers[i:], "Content-Disposition")
-            == textproto.get(p.headers[i + 1:], "Content-Disposition")
+        assert header.get(p.headers[i:], "Content-Disposition")
+            == header.get(p.headers[i + 1:], "Content-Disposition")
         i += 1
     assert p.headers[len(p.headers):] == []
-    assert textproto.get(p.headers[len(p.headers):], "Content-Disposition") is None
+    assert header.get(p.headers[len(p.headers):], "Content-Disposition") is None
     return None
 
 proof fieldComesBack(name: bytes, value: bytes):
     form = mime.Media("form-data", [mime.Parameter("name", name)])
-    assert field(name, value).headers == [textproto.Header("Content-Disposition", form.toBytes())]
-    assert textproto.isName("Content-Disposition")
+    assert field(name, value).headers == [header.Header("Content-Disposition", form.toBytes())]
+    assert header.isName("Content-Disposition")
     assert form.isValid()
     mime.writtenIsValue(form)
-    assert textproto.isValue(form.toBytes())
+    assert header.isValue(form.toBytes())
     assert form.isValid()
     mime.comesBack(form)
     assert mime.parse(form.toBytes()) == Some(form)
@@ -122,7 +122,7 @@ proof fieldComesBack(name: bytes, value: bytes):
     assert value([mime.Parameter("name", name)], "filename") is None
     assert form.parameters == [mime.Parameter("name", name)]
     assert value(form.parameters, "filename") is None
-    assert textproto.isSound(field(name, value).headers)
+    assert header.areValid(field(name, value).headers)
     oneHeader(field(name, value), form, "name")
     oneHeader(field(name, value), form, "filename")
     assert formValue(field(name, value), "filename") is None
@@ -138,14 +138,14 @@ proof fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     mime.writtenIsValue(form)
     mime.comesBack(form)
     p = file(name, called, kind, data)
-    assert textproto.isName("Content-Disposition") and textproto.isName("Content-Type")
-    assert textproto.isValue(form.toBytes())
+    assert header.isName("Content-Disposition") and header.isName("Content-Type")
+    assert header.isValue(form.toBytes())
     assert p.headers
         == [
-            textproto.Header("Content-Disposition", form.toBytes()),
-            textproto.Header("Content-Type", kind)
+            header.Header("Content-Disposition", form.toBytes()),
+            header.Header("Content-Type", kind)
         ]
-    assert textproto.isSound(p.headers)
+    assert header.areValid(p.headers)
     oneHeader(p, form, "name")
     oneHeader(p, form, "filename")
     assert form.parameters[1:] == [mime.Parameter("filename", called)]
@@ -238,9 +238,9 @@ impl parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
         decreases len(s) - next
         if next < 0 or next > len(s):
             return Err(Malformed)
-        match take textproto.read(s, next):
+        match take header.decode(s, next):
             case Err(why):
-                if why is textproto.Cut:
+                if why is header.Truncated:
                     return Err(Truncated)
                 return Err(Malformed)
             case Ok(found):
@@ -289,7 +289,7 @@ pub impl encode(ps: List[Part], boundary: bytes) -> bytes:
         out.append("--")
         out.append(boundary)
         out.append("\r\n")
-        out.append(textproto.write(p.headers))
+        out.append(header.encode(p.headers))
         out.append(p.data)
         out.append("\r\n")
     out.append("--")
@@ -302,12 +302,12 @@ fn body(ps: List[Part], boundary: bytes) -> bytes:
     decreases len(ps)
     if len(ps) == 0:
         return "--" + boundary + "--\r\n"
-    return "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n" + body(ps[1:], boundary)
+    return "--" + boundary + "\r\n" + header.encode(ps[0].headers) + ps[0].data + "\r\n" + body(ps[1:], boundary)
 
 lemma writtenHead(ps: List[Part], boundary: bytes, n: int):
     require 0 < n <= len(ps)
     ensure written(ps, boundary, n)
-        == "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
+        == "--" + boundary + "\r\n" + header.encode(ps[0].headers) + ps[0].data + "\r\n"
             + written(ps[1:], boundary, n - 1)
     decreases n
     pass
@@ -321,7 +321,7 @@ lemma writtenBody(ps: List[Part], boundary: bytes):
     else:
         writtenHead(ps, boundary, len(ps))
         writtenBody(ps[1:], boundary)
-        head = "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
+        head = "--" + boundary + "\r\n" + header.encode(ps[0].headers) + ps[0].data + "\r\n"
         assert head + written(ps[1:], boundary, len(ps) - 1) + stop
             == head + (written(ps[1:], boundary, len(ps) - 1) + stop)
 
@@ -400,7 +400,7 @@ lemma lineEdge(s: bytes, boundary: bytes, at: int):
 
 lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
     require isBoundary(boundary)
-    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
+    require all(header.areValid(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
     require 0 <= at <= len(s) and s[at:] == body(ps, boundary)
     ensure edge(s, boundary, at) is Some
     ensure parts(s, boundary, edge(s, boundary, at).value) == Ok(ps)
@@ -410,7 +410,7 @@ lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
     else:
         p = ps[0]
         others = ps[1:]
-        w = textproto.write(p.headers)
+        w = header.encode(p.headers)
         after = p.data + "\r\n" + body(others, boundary)
         assert s[at:] == "--" + boundary + "\r\n" + (w + after)
         edgeNext(s, boundary, at, w + after)
@@ -420,9 +420,9 @@ lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
         before = s[:n]
         assert s == before + s[n:]
         assert s == before + w + after
-        textproto.comesBackWithin(before, p.headers, after)
+        header.comesBackWithin(before, p.headers, after)
         d = n + len(w)
-        assert textproto.read(s, n) == Ok(textproto.Head(p.headers, d))
+        assert header.decode(s, n) == Ok(header.Head(p.headers, d))
         assert s[d:] == after:
             assert s[d:] == s[n:][len(w):]
         end = d + len(p.data)
@@ -478,7 +478,7 @@ proof comesBack(ps: List[Part], boundary: bytes):
 
 lemma oneHeader(p: Part, form: mime.Media, name: bytes):
     require form.isValid() and form.kind == "form-data"
-    require len(p.headers) > 0 and p.headers[0] == textproto.Header("Content-Disposition", form.toBytes())
+    require len(p.headers) > 0 and p.headers[0] == header.Header("Content-Disposition", form.toBytes())
     require len(p.headers) == 1 or len(p.headers) == 2 and p.headers[1].name == "Content-Type"
     ensure formValue(p, name) == value(form.parameters, name)
     mime.comesBack(form)
@@ -486,8 +486,8 @@ lemma oneHeader(p: Part, form: mime.Media, name: bytes):
     assert strings.equalFold(p.headers[0].name, wanted)
     assert len("Content-Type") != len(wanted)
     assert len(p.headers) == 1 or not strings.equalFold(p.headers[1].name, wanted)
-    assert textproto.values(p.headers, wanted) == [form.toBytes()]
-    assert textproto.get(p.headers, wanted) == Some(form.toBytes())
+    assert header.getAll(p.headers, wanted) == [form.toBytes()]
+    assert header.get(p.headers, wanted) == Some(form.toBytes())
     assert mime.parse(form.toBytes()) == Some(form)
 
 impl Part:

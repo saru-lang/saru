@@ -4,31 +4,38 @@
 #     type Echo() implements websocket.Handler
 #
 #     impl Echo:
-#         fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+#         fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
 #             for m in socket:
 #                 _ = socket.send(m)
 #
-#     routes.Route("GET", "/live", websocket.on(Echo()))
+#     routes.Route("GET", "/live", websocket.newUpgrade(Echo()))
 
 use std::crypto::sha1
 use std::encoding::base64
 use std::encoding::binary
 use std::errors
 use std::net
+use std::net::header
 use std::net::http
 use std::net::http::stream
-use std::net::textproto
 use std::net::url
 use std::strings
 use std::time
 
-pub type Message = Text(text: string) | Binary(data: bytes)
+pub type Message = Text(text: string) | Binary(data: bytes):
+    # The bytes of a message, of whichever kind.
+    fn toBytes(self) -> bytes:
+        match self:
+            case Text(text):
+                return text
+            case Binary(data):
+                return data
 
 # What a program does with a connection. Each has a coroutine of its own that calls talk, and
 # all only read the handler. r is the request with which it began, whose path, cookies and
 # Origin tell who that is. The connection ends when talk returns.
 pub interface Handler:
-    fn talk(self, r: http.Request, client: net.Addr, socket: Socket)
+    fn talk(self, r: http.Request, client: net.Address, socket: Socket)
 
 # One connection, for the coroutine that talks over it.
 type Socket(protocol: string):
@@ -55,7 +62,7 @@ type Socket(protocol: string):
     # Ends the connection with a code from 1000 on, or from 3000 on for one of the program's
     # own, and a reason of up to 123 bytes. Nothing can be sent after it.
     fn close(self, code: int, why: string):
-        require isCode(code) and len(why.bytes) <= 123
+        require isCloseCode(code) and len(why.bytes) <= 123
 
 type Speaker():
     fn send(self, m: Message) -> Result[Void, errors.Problem]:
@@ -85,7 +92,7 @@ type Upgrade(
     to: Handler, origins: List[string], protocols: List[string], most: int, idle: time.Duration
 ) implements stream.Handler:
     invariant 0 <= self.most < 0x1000000000000 and time.second <= self.idle
-    invariant all(textproto.isName(p) for p in self.protocols)
+    invariant all(header.isName(p) for p in self.protocols)
 
 # Frames, in which messages travel
 
@@ -114,7 +121,7 @@ type Intake(input: bytes, masked: bool, most: int, kind: int, parts: bytes):
         ensure result is Nothing and self == old(self)
             or result is Broken
             or len(self.input) < len(old(self).input)
-        ensure result is Whole implies len(contentOf(result.message)) <= self.most
+        ensure result is Whole implies len(result.message.toBytes()) <= self.most
         ensure result is Asked implies len(result.data) <= 125
 
 type Event = Nothing  # no whole frame is there
@@ -124,34 +131,26 @@ type Event = Nothing  # no whole frame is there
     | Ended(code: int)  # the other side is done, and gave this code, or 1005 for none
     | Broken(code: int)  # it broke the rules, and is told this code
 
-# The bytes of a message, of whichever kind.
-fn contentOf(m: Message) -> bytes:
-    match m:
-        case Text(text):
-            return text
-        case Binary(data):
-            return data
-
 # Whether a side may give this code for the end. The others are for programs to tell
 # themselves what has happened.
-fn isCode(code: int) -> bool:
+fn isCloseCode(code: int) -> bool:
     return 1000 <= code <= 1003 or 1007 <= code <= 1014 or 3000 <= code < 5000
 
 # With no other sites, messages of up to 1 MiB, and 30 seconds.
-fn on(to: Handler) -> Upgrade:
+fn newUpgrade(to: Handler) -> Upgrade:
     return Upgrade(to, [], [], 1048576, 30 * time.second)
 
 # What is wrong with a request, as a status, or None if it can become a WebSocket.
 fn refusal(r: http.Request, origins: List[string]) -> Option[int]:
     if r.method != "GET"
-            or not hasWord(http.header(r, "connection"), "upgrade")
-            or not hasWord(http.header(r, "upgrade"), "websocket")
-            or http.header(r, "sec-websocket-version") != Some("13"):
+            or not hasWord(r.header("connection"), "upgrade")
+            or not hasWord(r.header("upgrade"), "websocket")
+            or r.header("sec-websocket-version") != Some("13"):
         return Some(426)
-    key = http.header(r, "sec-websocket-key")
+    key = r.header("sec-websocket-key")
     if key is None or not isKey(key.value):
         return Some(400)
-    return Some(403) if http.isFromElsewhere(r, origins) else None
+    return Some(403) if r.isCrossSite(origins) else None
 
 fn hasWord(list: Option[bytes], word: bytes) -> bool:
     return list is Some
@@ -183,8 +182,8 @@ fn chosen(own: List[string], offered: Option[bytes]) -> string:
 # returns when that is done. The handler gets the request that was sent. It fails if there is
 # no connection within so much time, and with Refused if the server does not know
 # WebSocket or does not want to.
-fn visit(to: url.Url, h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
-    require url.isSound(to)
+fn connect(to: url.Url, h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
+    require to.isValid()
     ensure result is Ok or result.why.isPossible()
 
 # masked says that the frame has to hide its data with a key, as those of clients do and

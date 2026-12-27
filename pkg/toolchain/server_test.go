@@ -41,23 +41,23 @@ fn deep(n: int) -> int:
 type Site(seen: Sender[int]) implements http.Handler
 impl Site:
     seen: Sender[int]
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        _ = self.seen.send(2 if r.path == "/quit" else 1)
-        if r.path == "/slow":
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        _ = self.seen.send(2 if r.target == "/quit" else 1)
+        if r.target == "/slow":
             _ = time.sleep(400 * time.millisecond)
         mut body: bytes = []
-        if r.path == "/large":
+        if r.target == "/large":
             for _ in range(1000000):
                 body.push('x')
-        if r.path == "/deep":
+        if r.target == "/deep":
             strconv.appendInt(mut body, deep(1000000000))
-        if r.path == "/huge":
+        if r.target == "/huge":
             body.reserve(1 << 55)
         body.append(r.method)
         body.push(' ')
-        body.append(r.path)
+        body.append(r.target)
         body.push(' ')
         body.append(r.body)
         return http.Response(200, http.Plain, [], body)
@@ -65,7 +65,7 @@ fn total(seen: Receiver[int], l: net.Listener) -> int:
     mut n = 0
     for one in seen:
         if one == 2:
-            l.shutdown()
+            l.stop()
         if n < 1000000000:
             n += 1
     return n
@@ -77,7 +77,7 @@ fn run(idle: int, read: int, write: int) -> int:
     require idle > 0 and read > 0 and write > 0
     match net.listen("127.0.0.1:0"):
         case Ok(l):
-            a = l.addr()
+            a = l.address()
             mut out: bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
@@ -85,7 +85,7 @@ fn run(idle: int, read: int, write: int) -> int:
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
-            http.serveWithin(l, Site(seen), http.Limits(idle * time.millisecond, read * time.millisecond, write * time.millisecond))
+            http.serveWith(l, Site(seen), http.Limits(idle * time.millisecond, read * time.millisecond, write * time.millisecond))
             return t.wait()
         case Err(_):
             return -1

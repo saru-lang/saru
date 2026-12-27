@@ -35,9 +35,9 @@ impl f(s: bytes) -> bytes:
         return "no datagrams"
     if not sent(syslog.dialStream(lines[1], syslog.Local(3), "saru"), "one\nline"):
         return "no connection"
-    match net.dialUnixPacket(lines[2]):
+    match net.connectUnixDatagramSocket(lines[2]):
         case Ok(c):
-            return "fine" if c.write("to a file") is Ok else "not written"
+            return "fine" if c.send("to a file") is Ok else "not written"
         case Err(_):
             return "no file"
 `

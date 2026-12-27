@@ -45,7 +45,7 @@ func TestDialsWithin(t *testing.T) {
 	exe := program(t, `use std::errors
 use std::net
 use std::net::http
-use std::net::http::cookiejar
+use std::net::http::cookie
 use std::strconv
 use std::time
 impl f(port: int, ms: int, web: int) -> int:
@@ -56,14 +56,14 @@ impl f(port: int, ms: int, web: int) -> int:
         address = "http://127.0.0.1:".clone()
     strconv.appendInt(mut address, port)
     if web == 0:
-        match net.dialWithin(address, ms * time.millisecond):
+        match net.connectWithin(address, ms * time.millisecond):
             case Ok(_):
                 return 0
             case Err(why):
                 return 1 if why is TimedOut else 2
-    match http.errand("GET", address, "", ""):
+    match http.newClientRequest("GET", address, "", ""):
         case Some(e):
-            mut client = http.clientWith(3, ms * time.millisecond, 1000, http.Direct, cookiejar.new())
+            mut client = http.newClientWith(3, ms * time.millisecond, 1000, http.Direct, cookie.newJar())
             match client.send(e):
                 case Ok(reply):
                     return reply.status
@@ -108,7 +108,7 @@ impl f(s: bytes) -> bytes:
     lines = strings.split(s, '\n')
     if len(lines) != 2:
         return "?"
-    match net.dialFrom(lines[0], lines[1], 5 * time.second):
+    match net.connectFrom(lines[0], lines[1], 5 * time.second):
         case Ok(_):
             return "yes"
         case Err(_):

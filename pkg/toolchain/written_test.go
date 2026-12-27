@@ -61,9 +61,9 @@ func TestAddressesAreText(t *testing.T) {
 use std::net
 use std::net::dns
 use std::net::mail
-use std::net::netip
+use std::net::ip
 use std::net::smtp
-use std::net::textproto
+use std::net::header
 use std::net::url
 use std::strconv
 
@@ -74,27 +74,27 @@ impl run(n: int) -> bytes:
     out.append(f"{coded} {url.decode(coded, false) == raw} {string.of(url.decode("%FF", false)) is None}\n")
     base = url.Url("http", "", "h", Some(80), "é/ü", "", "")
     for ref in ["x", "../x?q#f", "?q", "/a/./b/..", ""]:
-        match url.resolve(base, ref):
+        match base.resolve(ref):
             case Some(u) if u.port is None or 0 <= u.port.value < 65536:
-                out.append(f"{url.format(u)} ")
+                out.append(f"{u.text()} ")
             case _:
                 out.append("none ")
     out.append("\n")
     for a in [mail.Address("Zoë", "z@x.y"), mail.Address("a \"b\"\\", "é \"ü@ö@x.y"), mail.Address("", "")]:
-        out.append(f"{mail.format(a)}\n")
+        out.append(f"{a.text()}\n")
     four: bytes = [192, 0, 2, 1]
     six: bytes = [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 171]
     mixed: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1]
-    out.append(f"{netip.format(four)} {netip.format(six)} {netip.format(mixed)} {dns.nameOf(four)}\n")
-    out.append(f"{net.Addr(four, 80).text()} {net.Addr(six, 65535).text()} ({net.Addr("", 1).text()})\n")
-    match textproto.read("X-Own: \xff\r\n\r\n", 0):
+    out.append(f"{ip.format(four)} {ip.format(six)} {ip.format(mixed)} {dns.reverseName(four)}\n")
+    out.append(f"{net.Address(four, 80).text()} {net.Address(six, 65535).text()} ({net.Address("", 1).text()})\n")
+    match header.decode("X-Own: \xff\r\n\r\n", 0):
         case Ok(head):
             for h in head.headers:
                 out.append(f"{h.name} {h.name.toLower()} {strconv.quote(h.value)}\n")
         case Err(_):
             pass
     said: bytes = "no \xff\r\nbox"
-    out.append(f"{smtp.text(smtp.Refused(550, said))}, {smtp.text(smtp.Lost(errors.Truncated))}\n")
+    out.append(f"{smtp.Refused(550, said).text()}, {smtp.Lost(errors.Truncated).text()}\n")
     return out
 `
 	runsAlike(t, spec, code, "a%20b%FF%C3%A9 true true\n"+

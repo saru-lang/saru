@@ -2,16 +2,32 @@
 # after RFC 6265.
 
 use std::cmp
-use std::net::netip
+use std::net::ip
 use std::net::url
 use std::strconv
 use std::string as texts
 use std::strings
 use std::time
 
-# domain and path say where it goes: to that host alone if alone is true, and
+# domain and path say where it goes: to that host alone if isHostOnly is true, and
 # otherwise to all hosts whose names end with it as well. Servers give any bytes for value.
-pub type Cookie(name: string, value: bytes, domain: string, path: string, alone: bool, secure: bool, until: Option[time.Time])
+pub type Cookie(name: string, value: bytes, domain: string, path: string, isHostOnly: bool, isSecure: bool, expires: Option[time.Time]):
+    # Whether a cookie goes with a call to u.
+    fn isFor(self, u: url.Url, at: time.Time) -> bool:
+        return (u.host == self.domain if self.isHostOnly else isWithin(u.host, self.domain)) and isBelow(u.path, self.path)
+            and (u.scheme == "https" or not self.isSecure) and (self.expires is None or at < self.expires.value)
+
+    # Whether encode makes something of it that decode can read.
+    fn isValid(self) -> bool:
+        return self.name != "" and url.isClean(self.name) and not ('=' in self.name.bytes) and not (';' in self.name.bytes)
+            and all(isPlain(s) and trimmed(s) == s for s in [self.value, self.domain.bytes, self.path.bytes]) and self.path.bytes[:1] == "/"
+
+    # The value of the header Set-Cookie with which a server gives a cookie. Words
+    # such as "; HttpOnly; SameSite=Lax" may follow it.
+    fn encode(self, at: time.Time) -> bytes:
+        require self.isValid()
+        return self.name.bytes + "=" + self.value + "; Path=" + self.path.bytes + ("" if self.isHostOnly else "; Domain=" + self.domain.bytes) + ("; Secure" if self.isSecure else "")
+            + ("; Max-Age=" + strconv.intText((self.expires.value - at) // time.second if self.expires.value > at else 0) if self.expires is Some else "")
 
 type Pair(name: bytes, value: bytes)
 
@@ -32,7 +48,7 @@ fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
     return Some(last.value) if strings.equalFold(last.name, name) else attribute(parts[:len(parts) - 1], name)
 
 fn isWithin(host: bytes, domain: bytes) -> bool:
-    return host == domain or netip.parse(host) is None and strings.hasSuffix(host, "." + domain)
+    return host == domain or ip.parse(host) is None and strings.hasSuffix(host, "." + domain)
 
 # Whether the path of a call is at or below that of a cookie.
 fn isBelow(path: bytes, top: bytes) -> bool:
@@ -102,7 +118,7 @@ fn isPlain(s: bytes) -> bool:
 # that this server may set: not one for other hosts, and not one for all hosts
 # under a name without a dot, such as "com". Its name has only visible signs of ASCII, and
 # its path is text, since no address has another one.
-fn parse(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
+fn decode(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
     parts = [pair(part) for part in strings.split(line, ';')]
     first = parts[0]
     if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not strings.contains(line, "="):
@@ -120,18 +136,13 @@ fn parse(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
         return None
     return Some(Cookie(string.ofValid(first.name), first.value, domain, path, alone, secure, end(parts[1:], at)))
 
-# Whether a cookie goes with a call to u.
-fn isFor(c: Cookie, u: url.Url, at: time.Time) -> bool:
-    return (u.host == c.domain if c.alone else isWithin(u.host, c.domain)) and isBelow(u.path, c.path)
-        and (u.scheme == "https" or not c.secure) and (c.until is None or at < c.until.value)
-
 fn isSame(a: Cookie, b: Cookie) -> bool:
-    return a.name == b.name and a.domain == b.domain and a.path == b.path and a.alone == b.alone
+    return a.name == b.name and a.domain == b.domain and a.path == b.path and a.isHostOnly == b.isHostOnly
 
 # One takes the place of another with the same name, domain and path, and one
 # that has ended only takes that away.
 fn put(cs: List[Cookie], c: Cookie, at: time.Time) -> List[Cookie]:
-    if c.until is Some and c.until.value <= at:
+    if c.expires is Some and c.expires.value <= at:
         return [x for x in cs if not isSame(x, c)]
     return [c if isSame(x, c) else x for x in cs] if any(isSame(x, c) for x in cs) else cs + [c]
 
@@ -141,7 +152,7 @@ pub fn added(cs: List[Cookie], shared: Suffixes, u: url.Url, lines: List[bytes],
     if len(lines) == 0:
         return cs
     before = added(cs, shared, u, lines[:len(lines) - 1], at)
-    c = permitted(parse(lines[len(lines) - 1], u, at), u.host, shared)
+    c = permitted(decode(lines[len(lines) - 1], u, at), u.host, shared)
     return put(before, c.value, at) if c is Some else before
 
 # What decides the order in a header: longer paths come first, and then cookies
@@ -163,11 +174,11 @@ type Suffixes(rules: List[bytes]):
     # From the file public_suffix_list.dat of publicsuffix.org. It changes often, so a
     # program brings the one that it wants. What the file writes in other letters than
     # those of ASCII is compared as it stands there.
-    fn read(file: bytes) -> Suffixes:
+    fn parse(file: bytes) -> Suffixes:
         ensure result.rules == [strings.toLower(trimmed(line)) for line in strings.split(file, '\n') if isRule(trimmed(line))]
 
     # Only names without a dot, such as "com".
-    fn short() -> Suffixes:
+    fn topLevel() -> Suffixes:
         ensure result == Suffixes([])
 
     fn has(self, domain: bytes) -> bool:
@@ -186,53 +197,41 @@ fn isShared(s: Suffixes, domain: bytes) -> bool:
 # nobody may set it.
 fn permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
     one = try c
-    if one.alone or not isShared(shared, one.domain):
+    if one.isHostOnly or not isShared(shared, one.domain):
         return Some(one)
-    return Some(one.with(alone = true)) if one.domain == host else None
+    return Some(one.with(isHostOnly = true)) if one.domain == host else None
 
-type Jar(cookies: List[Cookie], shared: Suffixes):
+type Jar(cookies: List[Cookie], suffixes: Suffixes):
     # Takes the values of the headers Set-Cookie in an answer from u.
     fn add(mut self, u: url.Url, lines: List[bytes], at: time.Time):
-        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).shared, u, lines, at))
+        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).suffixes, u, lines, at))
 
     # The value of the header Cookie in a call to u, or "" if there is none.
     fn header(self, u: url.Url, at: time.Time) -> bytes:
-        cs = [c for c in self.cookies if isFor(c, u, at)].sortBy(rank)
+        cs = [c for c in self.cookies if c.isFor(u, at)].sortBy(rank)
         return joined(cs, len(cs))
 
 # The value of the first cookie with a name in a header Cookie, as a server gets
 # it.
-fn find(header: bytes, name: bytes) -> Option[bytes]:
+fn get(header: bytes, name: bytes) -> Option[bytes]:
     found = [pair(part).value for part in strings.split(header, ';') if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None
 
-# Whether write makes something of c that parse can read.
-fn isSound(c: Cookie) -> bool:
-    return c.name != "" and url.isClean(c.name) and not ('=' in c.name.bytes) and not (';' in c.name.bytes)
-        and all(isPlain(s) and trimmed(s) == s for s in [c.value, c.domain.bytes, c.path.bytes]) and c.path.bytes[:1] == "/"
-
-# The value of the header Set-Cookie with which a server gives a cookie. Words
-# such as "; HttpOnly; SameSite=Lax" may follow it.
-fn write(c: Cookie, at: time.Time) -> bytes:
-    require isSound(c)
-    return c.name.bytes + "=" + c.value + "; Path=" + c.path.bytes + ("" if c.alone else "; Domain=" + c.domain.bytes) + ("; Secure" if c.secure else "")
-        + ("; Max-Age=" + strconv.intText((c.until.value - at) // time.second if c.until.value > at else 0) if c.until is Some else "")
-
 pub law writtenComesBack(c: Cookie, u: url.Url, at: time.Time):
     require texts.isText(c.path.bytes) and texts.isText(u.host.bytes)
-    require isSound(c) and c.alone and c.domain == u.host
-    require u.scheme == "https" or not c.secure
-    require at.isValid() and (c.until is None or c.until.value.isValid() and at < c.until.value)
-    require c.until is None or c.until.value - at <= longest and (c.until.value - at) % time.second == time.zero
-    ensure parse(write(c, at), u, at) == Some(c)
+    require c.isValid() and c.isHostOnly and c.domain == u.host
+    require u.scheme == "https" or not c.isSecure
+    require at.isValid() and (c.expires is None or c.expires.value.isValid() and at < c.expires.value)
+    require c.expires is None or c.expires.value - at <= longest and (c.expires.value - at) % time.second == time.zero
+    ensure decode(c.encode(at), u, at) == Some(c)
 
-fn new() -> Jar:
+fn newJar() -> Jar:
     ensure result == Jar([], Suffixes([]))
 
-fn newWith(shared: Suffixes) -> Jar:
+fn newJarWith(shared: Suffixes) -> Jar:
     ensure result == Jar([], shared)
 
 # A jar never gives a cookie to a host that it is not for.
 pub law staysHome(c: Cookie, u: url.Url, v: url.Url, line: bytes, at: time.Time):
-    require parse(line, u, at) == Some(c) and c.alone and isFor(c, v, at)
+    require decode(line, u, at) == Some(c) and c.isHostOnly and c.isFor(v, at)
     ensure v.host == u.host

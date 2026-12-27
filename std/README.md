@@ -36,13 +36,13 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/http/files` | Files of a directory or of a tree such as an embedded archive, for a browser, with ranges and without what a client has already. It is proved that no request reads anything outside of the directory. Links below it are never followed, names that begin with a dot are kept back, and nobody is shown what a directory has. Several ranges at once get the whole file, which HTTP allows, because hardly any client asks for them |
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
 | `net/http/websocket` | WebSocket: a server takes over a connection over HTTP/1.1, with TLS or without, and a client. It is proved that any bytes are read within their bounds, and that a frame comes back as it was written. Pages of other sites are refused. Messages are not compressed, because that is an option of the protocol by which strangers can fill the memory, and there is none over HTTP/2, because browsers ask over HTTP/1.1 |
-| `net/http/httputil` | A server that passes requests on to another one |
+| `net/http/proxy` | A server that passes requests on to another one |
 | `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server |
-| `net/http/cookiejar` | The cookies that servers gave a client, and the names under which anyone can have a domain, from the public list |
-| `net/textproto` | The headers and replies that HTTP, mail and other text protocols share |
+| `net/http/cookie` | The cookies that servers gave a client, and the names under which anyone can have a domain, from the public list |
+| `net/header` | The headers and replies that HTTP, mail and other text protocols share |
 | `net/mail` | Messages, addresses and dates of mail |
 | `net/smtp` | Sending mail |
-| `net/netip` | Addresses of version 4 and 6, and what their ranges are for |
+| `net/ip` | Addresses of version 4 and 6, and what their ranges are for |
 | `net/url` | URLs and percent encoding |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout, such as `%Y-%m-%d`. A `Time` and a `Duration` are types of their own, exact to the nanosecond, which the rest of the library takes and gives |
 | `log` | Lines with a time for the standard error or a file |

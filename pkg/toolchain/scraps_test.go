@@ -14,7 +14,7 @@ import (
 
 const scraps = `use std::encoding::hex
 use std::encoding::pem
-use std::net::netip
+use std::net::ip
 use std::net::url
 use std::path
 use std::strings
@@ -29,26 +29,26 @@ fn put(mut out: bytes, kind: bytes, data: Option[bytes]):
     out.push('\n')
 
 fn address(mut out: bytes, s: bytes):
-    a = netip.parse(s)
+    a = ip.parse(s)
     if a is None:
         out.append("no address\n")
         return
-    match netip.next(a.value):
+    match ip.next(a.value):
         case None:
             put(mut out, "next ", None)
         case Some(b):
-            put(mut out, "next ", Some(netip.format(b)))
-    match netip.prev(a.value):
+            put(mut out, "next ", Some(ip.format(b)))
+    match ip.previous(a.value):
         case None:
             put(mut out, "prev ", None)
         case Some(b):
-            put(mut out, "prev ", Some(netip.format(b)))
-    put(mut out, "plain ", Some(netip.format(netip.plain(a.value))))
-    out.push('1' if netip.isLoopback(a.value) else '0')
-    out.push('1' if netip.isPrivate(a.value) else '0')
-    out.push('1' if netip.isLinkLocal(a.value) else '0')
-    out.push('1' if netip.isMulticast(a.value) else '0')
-    out.push('1' if netip.isUnspecified(a.value) else '0')
+            put(mut out, "prev ", Some(ip.format(b)))
+    put(mut out, "plain ", Some(ip.format(ip.unmap(a.value))))
+    out.push('1' if ip.isLoopback(a.value) else '0')
+    out.push('1' if ip.isPrivate(a.value) else '0')
+    out.push('1' if ip.isLinkLocal(a.value) else '0')
+    out.push('1' if ip.isMulticast(a.value) else '0')
+    out.push('1' if ip.isUnspecified(a.value) else '0')
     out.push('\n')
 
 impl f(s: bytes) -> bytes:
@@ -63,8 +63,8 @@ impl f(s: bytes) -> bytes:
         if len(words) == 3 and words[0] == "url":
             u = url.parse(words[1])
             if u is Some and url.isClean(words[2]) and not strings.contains(words[2], "?") and not strings.contains(words[2], "#"):
-                below = url.below(u.value, words[2])
-                put(mut out, "url ", Some(url.format(below)))
+                below = u.value.join(words[2])
+                put(mut out, "url ", Some(below.text()))
     for i in range(140):
         if i <= len(s):
             out.append(hex.dump(s[:i]))

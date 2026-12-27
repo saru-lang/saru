@@ -46,23 +46,23 @@ fn deep(n: int) -> int:
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 type Whole(n: int) implements http.Handler:
-    fn right(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, r: http.Request, a: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        if r.path == "/slow":
+    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+        if r.target == "/slow":
             _ = time.sleep(500 * time.millisecond)
-        if r.path == "/deep":
+        if r.target == "/deep":
             _ = time.sleep(deep(1000000000) * time.millisecond)
-        if r.path == "/none":
+        if r.target == "/none":
             return http.Response(204, http.Plain, [], "")
         return http.Response(200, http.Plain, [], r.body.clone())
 type Pieces(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
-        if r.path == "/deep":
+        if r.target == "/deep":
             _ = time.sleep(deep(1000000000) * time.millisecond)
-        if r.path == "/broken":
+        if r.target == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
         while true:
@@ -74,7 +74,7 @@ type Pieces(n: int) implements stream.Handler:
 fn run(l: net.Listener, by: tls.Config, pieces: int):
     require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
-    place = Latest(Share(http.secure(by)))
+    place = Latest(Share(http.newServerTls(by)))
     if pieces == 1:
         stream.serveSecure(l, place, Pieces(1), limits)
     else:
@@ -87,7 +87,7 @@ impl f(pieces: int, certificates: bytes, key: bytes) -> int:
             match l:
                 case Ok(open):
                     mut out: bytes = []
-                    strconv.appendInt(mut out, open.addr().port)
+                    strconv.appendInt(mut out, open.address().port)
                     out.push('\n')
                     _ = syscall.put(1, out)
                     run(open, by, pieces)
@@ -107,12 +107,12 @@ use std::strconv
 use std::strings
 impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     mut out: bytes = []
-    mut client = http.client()
-    mut terms = net.terms(["h2", "http/1.1"])
+    mut client = http.newClient()
+    mut terms = net.newClientTls(["h2", "http/1.1"])
     terms.trusted = Some(x509.decodeAll(trusted))
-    if not net.areFit(terms):
+    if not terms.isValid():
         return "unfit"
-    client.secureBy(terms)
+    client.setTls(terms)
     lines = strings.split(addresses, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')
@@ -123,7 +123,7 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
         if words[0] != "POST":
             method = "GET"
             sent = ""
-        e = http.errand(method, words[1], "text/plain" if method == "POST" else "", sent)
+        e = http.newClientRequest(method, words[1], "text/plain" if method == "POST" else "", sent)
         match e:
             case None:
                 return "no address"

@@ -2,7 +2,7 @@ use std::cmp
 use std::errors
 use std::internal::h2
 use std::net
-use std::net::textproto
+use std::net::header
 use std::time
 
 const belowPiece = 65536
@@ -15,8 +15,8 @@ type Ask = Came(data: bytes, raw: bool)
     | Quiet
     | Ended
     | Read(stream: int, most: int, back: Sender[Reply])
-    | Answer(stream: int, status: int, headers: List[textproto.Header], body: bytes, back: Sender[Reply])
-    | AnswerLast(stream: int, status: int, headers: List[textproto.Header], body: bytes)
+    | Answer(stream: int, status: int, headers: List[header.Header], body: bytes, back: Sender[Reply])
+    | AnswerLast(stream: int, status: int, headers: List[header.Header], body: bytes)
     | Add(stream: int, piece: bytes, back: Sender[Reply])
     | AddLast(stream: int, piece: bytes)
     | GiveUp(stream: int)
@@ -157,7 +157,7 @@ pub impl Line:
                     case LineAck:
                         return Err(errors.Closed)
 
-    pub impl answer(self, status: int, take headers: List[textproto.Header], take body: bytes, ends: bool) -> Result[Void, errors.Problem]:
+    pub impl answer(self, status: int, take headers: List[header.Header], take body: bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AnswerLast(self.stream, status, headers, body))
             match sent:
@@ -232,7 +232,7 @@ pub impl Duty:
             self.line.giveUp()
 
 # Reads what comes over the connection below, for the owner that decrypts it.
-fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
+fn readBelow(take c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
     mut line = c
     mut last = time.ticks()
     while true:
@@ -273,7 +273,7 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
                     _ = sender.send(Ended)
                     return
 
-fn serveOne[A: Answerer](a: A, take headers: List[textproto.Header], take body: bytes, take line: Line):
+fn serveOne[A: Answerer](a: A, take headers: List[header.Header], take body: bytes, take line: Line):
     require h2.isRequest(headers)
     mut duty = Duty.of(line)
     a.begin(headers, body, line)
@@ -337,7 +337,7 @@ fn flushWriters(mut streams: List[Stream], machine: h2.Machine):
                 pass
         i += 1
 
-fn writeOut(mut line: net.SecureConn, mut outgoing: bytes, limit: time.Duration) -> bool:
+fn writeOut(mut line: net.SecureConnection, mut outgoing: bytes, limit: time.Duration) -> bool:
     if len(outgoing) == 0:
         return true
     line.setTimeout(limit)
@@ -382,7 +382,7 @@ lemma swapKeepsAsked(xs: List[h2.Event], i: int, j: int, whole: bool, asked: int
         assert h2.isAsked(xs[i], whole, asked, most)
         assert h2.isAsked(xs[k], whole, asked, most)
 
-type Pending(stream: int, headers: List[textproto.Header], body: bytes)
+type Pending(stream: int, headers: List[header.Header], body: bytes)
 
 type Handled(keep: bool, pending: List[Pending])
 
@@ -391,7 +391,7 @@ fn handleAsk(
     mut machine: h2.Machine,
     mut last: int,
     mut outgoing: bytes,
-    mut line: net.SecureConn,
+    mut line: net.SecureConnection,
     write: time.Duration,
     limits: h2.Limits,
     take m: Ask
@@ -696,9 +696,9 @@ fn handleAsk(
                 return Handled(false, [])
             return Handled(true, [])
 
-pub impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, take a: A):
+pub impl run[A: Answerer](take conn: net.SecureConnection, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, take a: A):
     mut line = conn
-    below = line.below()
+    below = line.underlying()
     match take below:
         case Err(_):
             return
@@ -706,8 +706,8 @@ pub impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Lim
             runWith(mut line, c, whole, limits, idle, write, a)
 
 fn runWith[A: Answerer](
-    mut line: net.SecureConn,
-    take belowConn: net.Conn,
+    mut line: net.SecureConnection,
+    take belowConn: net.Connection,
     whole: bool,
     limits: h2.Limits,
     idle: time.Duration,
@@ -741,12 +741,12 @@ fn runWith[A: Answerer](
     ownWith(mut line, mut machine, mut outgoing, out, inbox, limits, write, a)
     stop.close()
     line.sayEnd()
-    _ = line.closeWrite()
+    _ = line.closeWriting()
 
 # Hears what comes until the connection is over. Then nobody waits any more for an answer
 # or for room in the inbox, because it goes with this function.
 fn ownWith[A: Answerer](
-    mut line: net.SecureConn,
+    mut line: net.SecureConnection,
     mut machine: h2.Machine,
     mut outgoing: bytes,
     take out: Sender[Ask],

@@ -12,7 +12,42 @@ use std::path
 use std::strconv
 use std::strings
 
-pub type Url(scheme: string, user: string, host: string, port: Option[int], path: string, query: string, fragment: string)
+pub type Url(scheme: string, user: string, host: string, port: Option[int], path: string, query: string, fragment: string):
+    fn text(self) -> string:
+        require self.port is None or 0 <= self.port.value < 65536
+        return self.scheme + "://" + (self.user + "@" if self.user != "" else "") + self.host
+            + (f":{self.port.value}" if self.port is Some else "") + self.path
+            + ("?" + self.query if self.query != "" else "") + ("#" + self.fragment if self.fragment != "" else "")
+
+    # Whether u can be asked for: it has a host and a path.
+    fn isValid(self) -> bool:
+        return self.host != "" and isClean(self.host) and self.path != "" and isClean(self.path) and isClean(self.query)
+            and (self.port is None or 0 <= self.port.value < 65536)
+
+    # What an address means in a page or an answer that came from base. It may
+    # leave out the parts that are those of base, as "../b?x=1" does.
+    fn resolve(self, s: bytes) -> Option[Url]:
+        if not isWritten(s):
+            return None
+        if ':' in s and isScheme(before(s, ':')):
+            return parse(s)
+        if s[:2] == "//":
+            return parse(self.scheme.bytes + ":" + s)
+        main = before(s, '#')
+        place = before(main, '?')
+        if place == "":
+            query = after(main, '?') if '?' in main else self.query.bytes
+            return Some(self.with(query = string.ofValid(query), fragment = string.ofValid(after(s, '#'))))
+        path = place if place[0] == '/' else folder(rooted(self.path)) + place
+        return Some(self.with(path = string.ofValid(withoutDots(path)), query = string.ofValid(after(main, '?')), fragment = string.ofValid(after(s, '#'))))
+
+    # What lies under the path of u, as "c" under "/a/b/" does and under "/a/b",
+    # where resolve gives "/a/c" for the second one. A way that ends with '/' keeps
+    # that.
+    fn join(self, way: bytes) -> Url:
+        require self.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
+        whole = path.clean("/" + self.path.bytes + "/" + way)
+        return self.with(path = string.ofValid(whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole))
 
 fn isLetter(c: int) -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z'
@@ -83,12 +118,6 @@ fn parse(s: bytes) -> Option[Url]:
     server = before(place, '/')
     return withServer(scheme, server, place[len(server):], query, fragment)
 
-fn format(u: Url) -> string:
-    require u.port is None or 0 <= u.port.value < 65536
-    return u.scheme + "://" + (u.user + "@" if u.user != "" else "") + u.host
-        + (f":{u.port.value}" if u.port is Some else "") + u.path
-        + ("?" + u.query if u.query != "" else "") + ("#" + u.fragment if u.fragment != "" else "")
-
 # Any bytes as a part of an address: all but plain characters become "%" and two
 # capital hexadecimal digits.
 
@@ -129,28 +158,23 @@ pub type Field(name: bytes, value: bytes)
 pub fn field(s: bytes) -> Field:
     return Field(decodeFrom(before(s, '='), true, 0), decodeFrom(after(s, '='), true, 0))
 
-fn fields(query: bytes) -> List[Field]:
+fn parseQuery(query: bytes) -> List[Field]:
     return [field(part) for part in strings.split(query, '&') if part != ""]
 
 # The first one with a name.
-fn first(fs: List[Field], name: bytes) -> Option[bytes]:
+fn get(fs: List[Field], name: bytes) -> Option[bytes]:
     decreases len(fs)
     if len(fs) == 0:
         return None
-    return Some(fs[0].value) if fs[0].name == name else first(fs[1:], name)
+    return Some(fs[0].value) if fs[0].name == name else get(fs[1:], name)
 
 # Nothing in an address can end a word or a line where it is written down.
 fn isClean(s: bytes) -> bool:
     return all('!' <= c <= '~' for c in s)
 
-# Whether u can be asked for: it has a host and a path.
-fn isSound(u: Url) -> bool:
-    return u.host != "" and isClean(u.host) and u.path != "" and isClean(u.path) and isClean(u.query)
-        and (u.port is None or 0 <= u.port.value < 65536)
-
 pub law partsAreClean(s: bytes, u: Url):
     require parse(s) == Some(u)
-    ensure isSound(u)
+    ensure u.isValid()
 
 # The first n parts of a path, where "." means the same place and ".." the one
 # above it. A path that ends with one of them ends with '/'.
@@ -180,38 +204,13 @@ fn folder(path: bytes) -> bytes:
 fn rooted(path: bytes) -> bytes:
     return path if path[:1] == "/" else "/" + path
 
-# What an address means in a page or an answer that came from base. It may
-# leave out the parts that are those of base, as "../b?x=1" does.
-fn resolve(base: Url, s: bytes) -> Option[Url]:
-    if not isWritten(s):
-        return None
-    if ':' in s and isScheme(before(s, ':')):
-        return parse(s)
-    if s[:2] == "//":
-        return parse(base.scheme.bytes + ":" + s)
-    main = before(s, '#')
-    place = before(main, '?')
-    if place == "":
-        query = after(main, '?') if '?' in main else base.query.bytes
-        return Some(base.with(query = string.ofValid(query), fragment = string.ofValid(after(s, '#'))))
-    path = place if place[0] == '/' else folder(rooted(base.path)) + place
-    return Some(base.with(path = string.ofValid(withoutDots(path)), query = string.ofValid(after(main, '?')), fragment = string.ofValid(after(s, '#'))))
-
 pub law resolvedIsSound(base: Url, s: bytes, u: Url):
-    require isSound(base) and resolve(base, s) == Some(u)
-    ensure isSound(u)
-
-# What lies under the path of u, as "c" under "/a/b/" does and under "/a/b",
-# where resolve gives "/a/c" for the second one. A way that ends with '/' keeps
-# that.
-fn below(u: Url, way: bytes) -> Url:
-    require isSound(u) and isClean(way) and not ('?' in way) and not ('#' in way)
-    whole = path.clean("/" + u.path.bytes + "/" + way)
-    return u.with(path = string.ofValid(whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole))
+    require base.isValid() and base.resolve(s) == Some(u)
+    ensure u.isValid()
 
 pub law belowIsSound(u: Url, way: bytes):
-    require isSound(u) and isClean(way) and not ('?' in way) and not ('#' in way)
-    ensure isSound(below(u, way))
+    require u.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
+    ensure u.join(way).isValid()
 
 fn findByte(s: bytes, c: int, i: int) -> int:
     require 0 <= i <= len(s)

@@ -334,7 +334,7 @@ fn after(first: Notes, log: List[http.Request]) -> Notes:
     return act(after(first, log[:len(log) - 1]), log[len(log) - 1]).state
 
 type Notebook(notes: Notes) implements http.Server:
-    fn after(self, saved: bytes, log: List[http.Request]) -> bool:
+    fn isAfter(self, saved: bytes, log: List[http.Request]) -> bool:
         return self.notes == after(Notes(0, ""), log)
             if saved == ""
             else loaded(saved) is Some and self.notes == after(loaded(saved).value, log)
@@ -345,7 +345,7 @@ type Notebook(notes: Notes) implements http.Server:
     fn answers(self, r: http.Request) -> http.Response:
         return act(self.notes, r).answer
 
-    fn follows(self, was: Notebook, r: http.Request) -> bool:
+    fn canFollow(self, was: Notebook, r: http.Request) -> bool:
         return self.notes == act(was.notes, r).state
 `
 
@@ -357,7 +357,7 @@ const notesCode = `impl Notebook:
     invariant 0 <= self.count <= 1000000
 
     fn empty() -> Notebook:
-        ensure result.after("", [])
+        ensure result.isAfter("", [])
         return Notebook(0, [])
 
     proof goesOn(self, was: Notebook, saved: bytes, log: List[http.Request], r: http.Request):
@@ -402,7 +402,7 @@ fn main(args: List[bytes]) -> int:
         case Ok:
             return 0
         case Err(why):
-            _ = os.errorOutput().write(f"{http.text(why)}\n")
+            _ = os.errorOutput().write(f"{why.text()}\n")
             return 1
 `
 

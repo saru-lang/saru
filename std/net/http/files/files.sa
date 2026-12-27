@@ -4,9 +4,9 @@ use std::errors
 use std::io::fs
 use std::mime
 use std::net
+use std::net::header
 use std::net::http
 use std::net::http::stream
-use std::net::textproto
 use std::net::url
 use std::os
 use std::outside
@@ -20,14 +20,14 @@ const piece = 65536  # how much of a file is in the memory at once
 
 pub impl Directory:
     pub from: os.Root
-    pub fresh: time.Duration
+    pub maxAge: time.Duration
 
     pub impl serve(
-        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+        self, r: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        if not http.onlyLooks(r):
+        if not r.isReadOnly():
             return talk.answer(wrongMethod())
-        match wayTo(http.place(r)):
+        match wayTo(r.path()):
             case None:
                 return talk.answer(plain(404))
             case Some(way):
@@ -61,7 +61,7 @@ pub impl Directory:
     fn tell(
         self, take r: http.Response, ghost seen: List[outside.Act], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked and http.isSafe(r) and areBelow(self.from.path, seen, seen)
+        require talk.state is Asked and r.isSafe() and areBelow(self.from.path, seen, seen)
         ensure (result is Ok or result.why.isPossible())
             and areBelow(self.from.path, seen + acts, seen + acts)
         told = talk.answer(r)
@@ -137,9 +137,9 @@ pub impl Directory:
                 c = choice(r, a)
                 match spanOf(c, a.length):
                     case None:
-                        return talk.answer(answerFor(a, c, self.fresh))
+                        return talk.answer(answerFor(a, c, self.maxAge))
                     case Some(span):
-                        begun = talk.beginSized(answerFor(a, c, self.fresh), span.to - span.from)
+                        begun = talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
                         if begun is Err or r.method == "HEAD":
                             return begun
                         proof:
@@ -150,15 +150,15 @@ pub impl Directory:
                         return sent
 
 fn wrongMethod() -> http.Response:
-    ensure http.isSafe(result)
+    ensure result.isSafe()
     return http.Response(
-        405, http.Plain, [textproto.Header("Allow", "GET, HEAD")], "Method Not Allowed\n"
+        405, http.Plain, [header.Header("Allow", "GET, HEAD")], "Method Not Allowed\n"
     )
 
 fn plain(status: int) -> http.Response:
     require 100 <= status < 1000
-    ensure http.isSafe(result)
-    mut body: bytes = http.reason(status).clone()
+    ensure result.isSafe()
+    mut body: bytes = http.statusText(status).clone()
     body.push('\n')
     return http.Response(status, http.Plain, [], body)
 
@@ -180,7 +180,7 @@ lemma placeIsBelow(root: bytes, s: disk.Step, place: bytes, done: List[outside.A
     pass
 
 fn failure(why: errors.Problem) -> http.Response:
-    ensure http.isSafe(result)
+    ensure result.isSafe()
     match why:
         case NotFound | NotDirectory | Denied | Invalid:
             return plain(404)
@@ -196,10 +196,10 @@ fn failure(why: errors.Problem) -> http.Response:
 # What a request gets for a directory without the "/" at its end: the same with it, from
 # where the last name is.
 fn onward(r: http.Request) -> http.Response:
-    ensure http.isSafe(result)
-    place = http.place(r)
+    ensure result.isSafe()
+    place = r.path()
     name = lastName(place)
-    path: view bytes = r.path
+    path: view bytes = r.target
     to: bytes = f"./{name}/{path[place.countBytes():]}"
     if url.isClean(to):
         return http.redirect(to, 308)
@@ -338,7 +338,7 @@ fn about(f: os.File, way: bytes) -> Result[About, errors.Problem]:
     return Ok(About(kindOf(way, start), info.size, info.modified, dateTag(info)))
 
 lemma kindIsText(way: bytes, start: bytes):
-    ensure textproto.isText(kindOf(way, start))
+    ensure header.isText(kindOf(way, start))
     mime.kindsArePlain(path.extension(way), start)
     if mime.typeByEnding(path.extension(way)) is Some:
         plainIsText(mime.typeByEnding(path.extension(way)).value)
@@ -348,11 +348,11 @@ lemma kindIsText(way: bytes, start: bytes):
 
 lemma plainIsText(s: bytes):
     require mime.isPlainText(s)
-    ensure textproto.isText(s)
+    ensure header.isText(s)
     pass
 
 fn dateTag(info: fs.Info) -> bytes:
-    ensure textproto.isText(result)
+    ensure header.isText(result)
     mut tag: bytes = "\""
     strconv.appendInt(mut tag, info.modified.seconds)
     tag.push('.')
@@ -367,7 +367,7 @@ fn dateTag(info: fs.Info) -> bytes:
     return tag
 
 lemma numberIsText(n: int):
-    ensure textproto.isText(strconv.intText(n))
+    ensure header.isText(strconv.intText(n))
     if n < 0:
         digitsAreText(-n)
     else:
@@ -375,7 +375,7 @@ lemma numberIsText(n: int):
 
 lemma digitsAreText(n: int):
     require 0 <= n
-    ensure textproto.isText(strconv.digits(n))
+    ensure header.isText(strconv.digits(n))
     decreases n
     pass
 
@@ -398,7 +398,7 @@ fn spanOf(c: Choice, length: int) -> Option[Span]:
 # The answer without its body.
 fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
     require c is Part implies 0 <= c.from < c.to
-    ensure http.isSafe(result) and result.body == ""
+    ensure result.isSafe() and result.body == ""
     mut headers = headersFor(a, fresh)
     proof:
         headersAreFree(a, fresh)
@@ -412,10 +412,10 @@ fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
         case Part(from, to):
             proof:
                 some = "bytes " + strconv.intText(from) + "-" + strconv.intText(to - 1)
-                assert textproto.isText(some)
-                assert textproto.isText(some + "/" + strconv.intText(a.length))
+                assert header.isText(some)
+                assert header.isText(some + "/" + strconv.intText(a.length))
                 isFreeWith("Content-Range", some + "/" + strconv.intText(a.length))
-            headers.push(textproto.Header("Content-Range", f"bytes {from}-{to - 1}/{a.length}"))
+            headers.push(header.Header("Content-Range", f"bytes {from}-{to - 1}/{a.length}"))
             return http.Response(206, http.Other(a.kind.clone()), headers, "")
         case Same:
             return http.Response(304, http.Plain, headers, "")
@@ -423,55 +423,55 @@ fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
             return http.Response(412, http.Plain, [], "")
         case Beyond:
             return http.Response(
-                416, http.Plain, [textproto.Header("Content-Range", f"bytes */{a.length}")], ""
+                416, http.Plain, [header.Header("Content-Range", f"bytes */{a.length}")], ""
             )
 
 lemma headersAreFree(a: About, fresh: time.Duration):
-    require textproto.isText(a.tag) and a.changed.isValid()
-    ensure all(http.isFree(h) for h in headersFor(a, fresh))
+    require header.isText(a.tag) and a.changed.isValid()
+    ensure all(http.isAllowedHeader(h) for h in headersFor(a, fresh))
     numberIsText(fresh // time.second)
     isFreeWith("ETag", a.tag)
-    assert textproto.isText("max-age=" + strconv.intText(fresh // time.second))
-        and textproto.isText(caching(fresh))
+    assert header.isText("max-age=" + strconv.intText(fresh // time.second))
+        and header.isText(caching(fresh))
     isFreeWith("Cache-Control", caching(fresh))
-    assert http.isFree(textproto.Header("Accept-Ranges", "bytes"))
-    assert http.isFree(textproto.Header("X-Content-Type-Options", "nosniff"))
+    assert http.isAllowedHeader(header.Header("Accept-Ranges", "bytes"))
+    assert http.isAllowedHeader(header.Header("X-Content-Type-Options", "nosniff"))
     if isDate(a.changed):
         dateIsText(a.changed)
         isFreeWith("Last-Modified", dateText(a.changed))
     hs = headersFor(a, fresh)
-    assert hs[0] == textproto.Header("ETag", a.tag)
-        and hs[1] == textproto.Header("Accept-Ranges", "bytes")
-    assert hs[2] == textproto.Header("Cache-Control", caching(fresh))
-    assert hs[3] == textproto.Header("X-Content-Type-Options", "nosniff")
+    assert hs[0] == header.Header("ETag", a.tag)
+        and hs[1] == header.Header("Accept-Ranges", "bytes")
+    assert hs[2] == header.Header("Cache-Control", caching(fresh))
+    assert hs[3] == header.Header("X-Content-Type-Options", "nosniff")
     assert len(hs) == 4
-        or len(hs) == 5 and hs[4] == textproto.Header("Last-Modified", dateText(a.changed))
-    assert all(http.isFree(hs[k]) for k in range(len(hs))):
+        or len(hs) == 5 and hs[4] == header.Header("Last-Modified", dateText(a.changed))
+    assert all(http.isAllowedHeader(hs[k]) for k in range(len(hs))):
         assert k == 0 or k == 1 or k == 2 or k == 3 or k == 4
         x = hs[k]
         if k == 0:
-            assert x == textproto.Header("ETag", a.tag)
+            assert x == header.Header("ETag", a.tag)
         elif k == 1:
-            assert x == textproto.Header("Accept-Ranges", "bytes")
+            assert x == header.Header("Accept-Ranges", "bytes")
         elif k == 2:
-            assert x == textproto.Header("Cache-Control", caching(fresh))
+            assert x == header.Header("Cache-Control", caching(fresh))
         elif k == 3:
-            assert x == textproto.Header("X-Content-Type-Options", "nosniff")
+            assert x == header.Header("X-Content-Type-Options", "nosniff")
         else:
-            assert x == textproto.Header("Last-Modified", dateText(a.changed))
-        assert http.isFree(x)
+            assert x == header.Header("Last-Modified", dateText(a.changed))
+        assert http.isAllowedHeader(x)
 
 lemma dateIsText(changed: time.Time):
     require isDate(changed) and changed.isValid()
-    ensure textproto.isText(dateText(changed))
+    ensure header.isText(dateText(changed))
     http.dateIsPlain(changed)
 
 lemma isFreeWith(name: string, value: bytes):
-    require http.isFree(textproto.Header(name, "")) and textproto.isText(value)
-    ensure http.isFree(textproto.Header(name, value))
+    require http.isAllowedHeader(header.Header(name, "")) and header.isText(value)
+    ensure http.isAllowedHeader(header.Header(name, value))
     pass
 
-# A file that has become shorter fails with Cut, and the client learns that it has not got
+# A file that has become shorter fails with Truncated, and the client learns that it has not got
 # all of it.
 fn copied(f: os.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, acts)
@@ -491,14 +491,14 @@ fn copied(f: os.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.
 
 pub impl Tree:
     pub from: fs.Tree
-    pub fresh: time.Duration
+    pub maxAge: time.Duration
 
     fn serve(
-        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+        self, r: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        if not http.onlyLooks(r):
+        if not r.isReadOnly():
             return talk.answer(wrongMethod())
-        match wayTo(http.place(r)):
+        match wayTo(r.path()):
             case None:
                 return talk.answer(plain(404))
             case Some(way):
@@ -527,9 +527,9 @@ pub impl Tree:
         c = choice(r, a)
         match spanOf(c, a.length):
             case None:
-                return talk.answer(answerFor(a, c, self.fresh))
+                return talk.answer(answerFor(a, c, self.maxAge))
             case Some(span):
-                try talk.beginSized(answerFor(a, c, self.fresh), span.to - span.from)
+                try talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
                 mut at = span.from
                 while at < span.to and at < len(data):
                     invariant 0 <= at
@@ -542,11 +542,11 @@ pub impl Tree:
                 return Ok
 
 fn digestTag(data: bytes) -> bytes:
-    ensure textproto.isText(result)
+    ensure header.isText(result)
     digest = sha256.sha256(data)
     mut tag: bytes = "\""
     for i in range(16):
-        invariant textproto.isText(tag)
+        invariant header.isText(tag)
         tag.push(hex.digit(digest[i] // 16))
         tag.push(hex.digit(digest[i] % 16))
     tag.push('"')
@@ -555,10 +555,10 @@ fn digestTag(data: bytes) -> bytes:
 type Span(from: int, to: int):
     invariant 0 <= self.from <= self.to
 
-pub impl directory(path: bytes) -> Result[Directory, errors.Problem]:
+pub impl openDirectory(path: bytes) -> Result[Directory, errors.Problem]:
     return Ok(Directory(try os.openRoot(path), time.zero))
 
-pub impl tree(take from: fs.Tree) -> Tree:
+pub impl newTree(take from: fs.Tree) -> Tree:
     return Tree(from, time.zero)
 
 impl isShown(way: bytes) -> bool:
@@ -589,25 +589,25 @@ proof staysInTree(place: bytes, way: bytes):
         assert not isOpen(".")
 
 impl choice(r: http.Request, a: About) -> Choice:
-    wanted = http.header(r, "if-match")
+    wanted = r.header("if-match")
     if wanted is Some:
         if not isAmong(a.tag, wanted.value):
             return Failed
     if isKnown(r, a):
         return Same
-    asked = http.header(r, "range")
+    asked = r.header("range")
     if asked is None:
         return Whole
-    condition = http.header(r, "if-range")
+    condition = r.header("if-range")
     if r.method != "GET" or not isStill(condition, a):
         return Whole
     return partIn(asked.value, a.length)
 
 impl isKnown(r: http.Request, a: About) -> bool:
-    tags = http.header(r, "if-none-match")
+    tags = r.header("if-none-match")
     if tags is Some:
         return isAmong(a.tag, tags.value)
-    since = http.header(r, "if-modified-since")
+    since = r.header("if-modified-since")
     if since is Some:
         return isNotAfter(a.changed, since.value)
     return false
@@ -682,14 +682,14 @@ impl kindOf(way: bytes, start: bytes) -> string:
         return "text/plain; charset=utf-8"
     return kind
 
-impl headersFor(a: About, fresh: time.Duration) -> List[textproto.Header]:
-    mut out: List[textproto.Header] = []
-    out.push(textproto.Header("ETag", a.tag.clone()))
-    out.push(textproto.Header("Accept-Ranges", "bytes"))
-    out.push(textproto.Header("Cache-Control", caching(fresh)))
-    out.push(textproto.Header("X-Content-Type-Options", "nosniff"))
+impl headersFor(a: About, fresh: time.Duration) -> List[header.Header]:
+    mut out: List[header.Header] = []
+    out.push(header.Header("ETag", a.tag.clone()))
+    out.push(header.Header("Accept-Ranges", "bytes"))
+    out.push(header.Header("Cache-Control", caching(fresh)))
+    out.push(header.Header("X-Content-Type-Options", "nosniff"))
     if isDate(a.changed):
-        out.push(textproto.Header("Last-Modified", dateText(a.changed)))
+        out.push(header.Header("Last-Modified", dateText(a.changed)))
     return out
 
 impl caching(fresh: time.Duration) -> bytes:

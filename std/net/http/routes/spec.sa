@@ -1,12 +1,12 @@
 # Which handler answers a request, by its method and path:
 #
-#     site = routes.table([
+#     site = routes.newTable([
 #         routes.get("/", Home(store)),
 #         routes.get("/notes/{id}", Note(store)),
 #         routes.post("/notes", Add(store)),
-#         routes.below("/static", files.tree(archive)),
+#         routes.below("/static", files.newTree(archive)),
 #     ])
-#     stream.listenAndServe("127.0.0.1:8080", site)
+#     stream.serveAt("127.0.0.1:8080", site)
 #
 # Everything that answers is a stream.Handler, and so is a table. So a handler that does
 # something ahead of another one or after it, such as writing a log, is a type that holds
@@ -16,13 +16,13 @@ use std::errors
 use std::net
 use std::net::http
 use std::net::http::stream
-use std::net::textproto
+use std::net::header
 use std::net::url
 use std::strings
 use std::time
 
 # A path is a series of texts with "/" ahead of each. "{id}" stands for any text that is
-# not empty, also ".." or one with a "/", and http.part(r, "id") gives it. "{rest...}" at
+# not empty, also ".." or one with a "/", and r.part("id") gives it. "{rest...}" at
 # the end stands for all that follows, also nothing: "/a/{rest...}" is also the way of "/a".
 # It needs no name. The texts of a request are compared without their percent signs, so "%2F"
 # is a part of a text and ends none.
@@ -111,10 +111,10 @@ pub type Step = Exactly(text: bytes) | Named(name: bytes) | Rest(name: bytes)
 type Below(steps: int, to: stream.Handler) implements stream.Handler
 
 # Answers with what a function says, which only looks at the request. A handler that asks
-# others, or waits, is a type. If the answer is none that http.isSafe allows, it is 500.
+# others, or waits, is a type. If the answer is none that Response.isSafe allows, it is 500.
 type Page(answer: fn(http.Request) -> http.Response) implements http.Handler:
-    pub fn right(self, r: http.Request, a: http.Response) -> bool:
-        return a == self.answer(r) or not http.isSafe(self.answer(r)) and a == plain(500)
+    pub fn isRight(self, r: http.Request, a: http.Response) -> bool:
+        return a == self.answer(r) or not self.answer(r).isSafe() and a == statusResponse(500)
 
 # A handler that gives its answer as a whole, for requests of which the body has up to so
 # many bytes. A longer one is answered with 413.
@@ -124,16 +124,16 @@ type Whole(to: http.Handler, most: int) implements stream.Handler:
 # The same, but after so much time the answer is 503. Nothing can stop the other
 # handler, and its connection serves no other request before that has come to an end. So
 # what it waits for needs a limit of its own.
-type Within(limit: time.Duration, to: http.Handler) implements stream.Handler
+type TimeLimit(limit: time.Duration, to: http.Handler) implements stream.Handler
 
 # Lets only those in who show one of these. realm is what the browser tells the user of
 # what the password is for.
-type Guarded(realm: string, logins: List[http.Login], to: stream.Handler) implements stream.Handler:
+type LoginGuard(realm: string, logins: List[http.Login], to: stream.Handler) implements stream.Handler:
     invariant isRealm(self.realm)
 
-# Answers with 403 to what a page of another site has made a browser send, as http.isForged
+# Answers with 403 to what a page of another site has made a browser send, as Request.isForged
 # tells. trusted are the sites that may.
-type OwnSite(trusted: List[string], to: stream.Handler) implements stream.Handler
+type ForgeryGuard(trusted: List[string], to: stream.Handler) implements stream.Handler
 
 # Several can take a request. Going from the left, a text comes ahead of a name, and a name
 # ahead of all the rest: "/notes/new" of "/notes/{id}", and that of "/notes/{rest...}".
@@ -144,7 +144,7 @@ type OwnSite(trusted: List[string], to: stream.Handler) implements stream.Handle
 # saru check sees by itself that the routes which a program writes down are clear, for about
 # eighty in one table. What is more goes into tables of their own with below, each best
 # made by a function. For routes that come from elsewhere, ask areClear first.
-fn table(routes: List[Route]) -> Table:
+fn newTable(routes: List[Route]) -> Table:
     require areClear(routes)
     return Table(routes, waysOf(routes))
 
@@ -248,24 +248,24 @@ pub law orderMeansNothing(
     ensure a[i] == b[j]
 
 fn isRoute(method: bytes, path: bytes) -> bool:
-    return isPath(path) and (method == "" or textproto.isName(method))
+    return isPath(path) and (method == "" or header.isName(method))
 
 # Routes to handlers that give their answer as a whole. Their request comes with its body,
 # which has up to 1 MiB. A Route itself takes any stream.Handler.
 fn get(path: string, to: http.Handler) -> Route:
-    return Route("GET", path, whole(to))
+    return Route("GET", path, newWhole(to))
 
 fn post(path: string, to: http.Handler) -> Route:
-    return Route("POST", path, whole(to))
+    return Route("POST", path, newWhole(to))
 
 fn put(path: string, to: http.Handler) -> Route:
-    return Route("PUT", path, whole(to))
+    return Route("PUT", path, newWhole(to))
 
 fn patch(path: string, to: http.Handler) -> Route:
-    return Route("PATCH", path, whole(to))
+    return Route("PATCH", path, newWhole(to))
 
 fn delete(path: string, to: http.Handler) -> Route:
-    return Route("DELETE", path, whole(to))
+    return Route("DELETE", path, newWhole(to))
 
 # All that is below a path, with any method: another table, or files. The handler sees the
 # path of the request without this one. Whoever asks for this path itself is sent on to it
@@ -282,12 +282,12 @@ fn afterSteps(path: bytes, n: int) -> Option[bytes]:
         return None
     return Some(path[at:]) if n <= 1 else afterSteps(path[at + 1:], n - 1)
 
-fn whole(to: http.Handler) -> Whole:
+fn newWhole(to: http.Handler) -> Whole:
     return Whole(to, 1048576)
 
 fn isRealm(s: bytes) -> bool:
     return all(' ' <= c <= '~' and c != '"' and c != '\\' for c in s)
 
 # An answer that says no more than its status.
-fn plain(status: int) -> http.Response:
-    return http.Response(status, http.Plain, [], http.reason(status).bytes + "\n")
+fn statusResponse(status: int) -> http.Response:
+    return http.Response(status, http.Plain, [], http.statusText(status).bytes + "\n")

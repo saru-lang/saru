@@ -4,7 +4,7 @@
 
 use std::encoding::binary
 use std::internal::hpack
-use std::net::textproto
+use std::net::header
 use std::net::url
 
 # Frames
@@ -75,24 +75,24 @@ pub type Limits(streams: int, head: int, body: int):
 # What has happened. The headers of a request have small names, and are those that
 # every request must have, in this order and once each: ":method", ":scheme",
 # ":authority", which may be empty, and ":path"; and then the others.
-pub type Event = Asked(stream: int, headers: List[textproto.Header], body: bytes)  # a whole request
-    | Begun(stream: int, headers: List[textproto.Header])  # a request whose body comes in pieces
-    | Replied(stream: int, status: int, headers: List[textproto.Header])  # an answer whose body comes in pieces
+pub type Event = Asked(stream: int, headers: List[header.Header], body: bytes)  # a whole request
+    | Begun(stream: int, headers: List[header.Header])  # a request whose body comes in pieces
+    | Replied(stream: int, status: int, headers: List[header.Header])  # an answer whose body comes in pieces
     | Piece(stream: int, data: bytes)
     | Ended(stream: int)  # the body is whole
     | GivenUp(stream: int)  # the other side has ended a request; in a server it counts as one at a time until it is answered or given up
     | Untouched(stream: int)  # the server has not looked at a call, so it can go to another connection
 
-fn isRequest(hs: List[textproto.Header]) -> bool:
+fn isRequest(hs: List[header.Header]) -> bool:
     return len(hs) >= 4 and hs[0].name == ":method" and hs[1].name == ":scheme" and hs[2].name == ":authority" and hs[3].name == ":path"
-        and textproto.isName(hs[0].value) and hs[3].value != "" and url.isClean(hs[3].value)
-        and all(textproto.isText(h.value) for h in hs) and all(textproto.isName(h.name) for h in hs[4:])
+        and header.isName(hs[0].value) and hs[3].value != "" and url.isClean(hs[3].value)
+        and all(header.isText(h.value) for h in hs) and all(header.isName(h.name) for h in hs[4:])
 
 # Whether they can go into a message.
-fn areSendable(hs: List[textproto.Header]) -> bool:
-    return areShort(hs) and all(textproto.isName(h.name) and textproto.isText(h.value) for h in hs)
+fn areSendable(hs: List[header.Header]) -> bool:
+    return areShort(hs) and all(header.isName(h.name) and header.isText(h.value) for h in hs)
 
-fn areShort(hs: List[textproto.Header]) -> bool:
+fn areShort(hs: List[header.Header]) -> bool:
     return all(len(h.name.bytes) < 0x100000 and len(h.value) < 0x100000 for h in hs)
 
 pub fn streamOf(e: Event) -> int:
@@ -138,7 +138,7 @@ pub fn isTold(e: Event, called: int, most: int) -> bool:
         return false
     match e:
         case Replied(_, status, headers):
-            return 200 <= status < 600 and all(textproto.isText(h.value) and textproto.isName(h.name) for h in headers)
+            return 200 <= status < 600 and all(header.isText(h.value) and header.isName(h.name) for h in headers)
         case Piece(_, data):
             return 0 < len(data) <= most
         case Asked(_, _, _):
@@ -175,7 +175,7 @@ type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest:
 
     # Answers a request. ends tells whether the body is whole, or more of it follows
     # with add. For a stream that is gone it does nothing.
-    fn answer(mut self, stream: int, status: int, headers: List[textproto.Header], body: bytes, ends: bool, mut out: bytes):
+    fn answer(mut self, stream: int, status: int, headers: List[header.Header], body: bytes, ends: bool, mut out: bytes):
         require 0 < stream <= self.asked and 100 <= status < 1000 and areSendable(headers)
         ensure self.limits == old(self).limits and self.whole == old(self).whole and self.asked == old(self).asked and self.largest == old(self).largest
         ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
@@ -237,7 +237,7 @@ type Caller(limits: Limits, ghost sent: bytes, room: int, largest: int, called: 
 
     # Asks for something, and gives the number of its stream. None if the server takes no
     # more at the moment, or isOver.
-    fn call(mut self, headers: List[textproto.Header], body: bytes, ends: bool, mut out: bytes) -> Option[int]:
+    fn call(mut self, headers: List[header.Header], body: bytes, ends: bool, mut out: bytes) -> Option[int]:
         require isRequest(headers) and areShort(headers)
         ensure self.limits == old(self).limits and self.largest == old(self).largest
         ensure (result is Some) == old(self).ready

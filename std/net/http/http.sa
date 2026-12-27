@@ -1,4 +1,4 @@
-use std::net::textproto
+use std::net::header
 use std::net::url
 use std::strconv
 use std::string as texts
@@ -7,11 +7,141 @@ use std::time
 
 pub impl Request:
     pub method: string
-    pub path: string
+    pub target: string
     pub head: view bytes
     pub body: bytes
     pub at: time.Time
     pub parts: List[url.Field]
+
+    pub impl part(self, name: bytes) -> bytes:
+        match url.get(self.parts, name):
+            case Some(found):
+                return found
+            case None:
+                return ""
+
+    pub impl path(self) -> string:
+        path: view bytes = self.target
+        at = url.findByte(path, '?', 0)
+        proof:
+            if at < len(path):
+                texts.asciiCutsText(path, at)
+            else:
+                assert path[:at] == path
+        return string.ofValid(path[:at].clone())
+
+    pub impl query(self) -> List[url.Field]:
+        path: view bytes = self.target
+        at = url.findByte(path, '?', 0)
+        if at == len(path):
+            proof:
+                assert path[at + 1:] == ""
+                assert url.parseQuery("") == []
+            return []
+        return url.parseQuery(path[at + 1:])
+
+    pub impl form(self) -> List[url.Field]:
+        match self.header("content-type"):
+            case Some(kind):
+                match mime.parse(kind):
+                    case Some(media):
+                        if media.kind == "application/x-www-form-urlencoded":
+                            return url.parseQuery(self.body)
+                    case None:
+                        pass
+            case None:
+                pass
+        return []
+
+    pub impl field(self, name: bytes) -> Option[bytes]:
+        sent = url.get(self.form(), name)
+        if sent is Some:
+            return sent
+        return url.get(self.query(), name)
+
+    pub impl login(self) -> Option[Login]:
+        said = try self.header("authorization")
+        if len(said) < 6:
+            assert not strings.equalFold(said[:6], "basic ")
+            return None
+        if not strings.equalFold(said[:6], "basic "):
+            return None
+        code = try base64.decode(trim(said[6:]), base64.Standard)
+        pair = try strings.cut(code, ":")
+        return Some(Login(pair.before.clone(), pair.after.clone()))
+
+    # Digests hide also how long the right ones are. After they were the same, comparing the
+    # texts tells nobody anything.
+    pub impl hasLogin(self, one: Login) -> bool:
+        match self.login():
+            case Some(given):
+                sameUser = hmac.isSame(sha256.sha256(given.user), sha256.sha256(one.user))
+                samePassword = hmac.isSame(sha256.sha256(given.password), sha256.sha256(one.password))
+                if not sameUser or not samePassword:
+                    return false
+                return given == one
+            case None:
+                return false
+
+    pub impl isForged(self, trusted: List[string]) -> bool:
+        if self.isReadOnly() or self.method == "OPTIONS":
+            return false
+        return self.isCrossSite(trusted)
+
+    pub impl isCrossSite(self, trusted: List[string]) -> bool:
+        origin = self.header("origin")
+        if origin is Some:
+            if any(site == origin.value for site in trusted):
+                return false
+        site = self.header("sec-fetch-site")
+        if site is Some:
+            if site.value != "":
+                return site.value != "same-origin" and site.value != "none"
+        if origin is Some:
+            return not isOwn(origin.value, self.header("host"))
+        return false
+
+    pub impl headers(self) -> List[header.Header]:
+        mut text: bytes = []
+        if self.head != "":
+            text.append(self.head)
+            text.append("\n\r\n")
+            assert text == self.head + "\n\r\n"
+        else:
+            text.append("\r\n")
+            assert text == "\r\n"
+        match take header.decode(text, 0):
+            case Ok(head):
+                match take head:
+                    case Head(headers, _):
+                        return headers
+            case Err(_):
+                return []
+
+    pub impl header(self, name: bytes) -> Option[bytes]:
+        lines = strings.split(self.head, '\n')
+        mut i = 0
+        while i < len(lines):
+            invariant 0 <= i <= len(lines)
+            invariant all(not isNamed(lines[k], name) for k in range(i))
+            decreases len(lines) - i
+            if isNamed(lines[i], name):
+                proof:
+                    valuesFirst(lines, name, i)
+                return Some(value(lines[i], name).clone())
+            i += 1
+        proof:
+            valuesNone(lines, name, len(lines))
+        return None
+
+    pub impl cookie(self, name: bytes) -> Option[bytes]:
+        match self.header("cookie"):
+            case Some(cookies):
+                return cookie.get(cookies, name)
+            case None:
+                return None
+
+    pub impl isReadOnly(self) -> bool
 
 # Reading a request.
 
@@ -272,11 +402,11 @@ fn readFirst(line: bytes) -> Option[First]:
 
 # The rest of the head goes from start to end - 3, if there is more than the
 # first line.
-fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: time.Time) -> Opening from s, first:
+fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: time.Time) -> RequestStart from s, first:
     require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
     ensure result == openingOf(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
-    if not textproto.isName(first.method) or len(first.path) == 0 or not url.isClean(first.path):
+    if not header.isName(first.method) or len(first.path) == 0 or not url.isClean(first.path):
         return Refused(400)
     newest = first.version == "HTTP/1.1\r"
     if not newest and first.version != "HTTP/1.0\r":
@@ -291,7 +421,7 @@ fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: tim
     assert head == s[start:end - 3]
     keep = newest and not seen.close
     proof:
-        textproto.nameIsText(first.method)
+        header.nameIsText(first.method)
         texts.asciiIsText(first.path)
     if seen.te > 0:
         if seen.te > 1 or seen.lengths > 0 or not newest:
@@ -342,7 +472,7 @@ lemma bodyStage(b: bodies.Body, at: bodies.Stage):
     pass
 
 # Reads the head of the request at the start of what a connection has sent.
-pub impl parseOpening(s: bytes, at: time.Time) -> Opening from s:
+pub impl decodeRequestStart(s: bytes, at: time.Time) -> RequestStart from s:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
@@ -370,20 +500,20 @@ pub impl parseOpening(s: bytes, at: time.Time) -> Opening from s:
 lemma openingByLines(s: bytes, most: int, end: int, lines: List[bytes], line: bytes, at: time.Time):
     require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require strings.split(s[:end - 3], '\n') == [line] + lines
-    ensure parseOpening(s, at) == openingOf(s, end, lines, strings.split(line, ' '), at)
+    ensure decodeRequestStart(s, at) == openingOf(s, end, lines, strings.split(line, ' '), at)
     assert strings.split(s[:end - 3], '\n')[1:] == lines
 
 lemma openingBounds(s: bytes, at: time.Time):
-    require parseOpening(s, at) is Opened
-    ensure 4 <= parseOpening(s, at).next <= len(s) and parseOpening(s, at).request.body == ""
-    ensure isPositive(parseOpening(s, at).body)
+    require decodeRequestStart(s, at) is Opened
+    ensure 4 <= decodeRequestStart(s, at).next <= len(s) and decodeRequestStart(s, at).request.body == ""
+    ensure isPositive(decodeRequestStart(s, at).body)
     head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
     assert head is Some
     end = head.value
     assert 4 <= end <= len(s)
     lines = strings.split(s[:end - 3], '\n')
     o = openingOf(s, end, lines[1:], strings.split(lines[0], ' '), at)
-    assert parseOpening(s, at) == o
+    assert decodeRequestStart(s, at) == o
     assert o.next == end
     lengths = values(lines[1:], "content-length")
     if len(lengths) > 0 and strconv.isNumber(lengths[0]):
@@ -419,8 +549,8 @@ lemma sizedTaken(n: int, s: bytes):
             assert s[:n] == [s[0]] + rest[:n - 1]
 
 # Finds the request at the start of what a connection has sent.
-pub impl parse(s: bytes, at: time.Time) -> Message from s:
-    match take parseOpening(s, at):
+pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
+    match take decodeRequestStart(s, at):
         case Incomplete:
             return More
         case Refused(status):
@@ -473,48 +603,15 @@ impl asksToWait(line: bytes) -> bool:
     return strings.equalFold(value(line, "expect"), "100-continue")
 
 pub impl isWaiting(s: bytes, at: time.Time) -> bool:
-    o = parseOpening(s, at)
+    o = decodeRequestStart(s, at)
     match o:
         case Opened(_, next, _, _, _, waits):
             if not waits or len(s) != next:
                 return false
-            m = parse(s, at)
+            m = decodeRequest(s, at)
             return m is More
         case _:
             return false
-
-pub impl headers(r: Request) -> List[textproto.Header]:
-    mut text: bytes = []
-    if r.head != "":
-        text.append(r.head)
-        text.append("\n\r\n")
-        assert text == r.head + "\n\r\n"
-    else:
-        text.append("\r\n")
-        assert text == "\r\n"
-    match take textproto.read(text, 0):
-        case Ok(head):
-            match take head:
-                case Head(headers, _):
-                    return headers
-        case Err(_):
-            return []
-
-pub impl header(r: Request, name: bytes) -> Option[bytes]:
-    lines = strings.split(r.head, '\n')
-    mut i = 0
-    while i < len(lines):
-        invariant 0 <= i <= len(lines)
-        invariant all(not isNamed(lines[k], name) for k in range(i))
-        decreases len(lines) - i
-        if isNamed(lines[i], name):
-            proof:
-                valuesFirst(lines, name, i)
-            return Some(value(lines[i], name).clone())
-        i += 1
-    proof:
-        valuesNone(lines, name, len(lines))
-    return None
 
 lemma valuesOne(line: bytes, rest: List[bytes], name: bytes):
     ensure isNamed(line, name) implies values([line] + rest, name) == [value(line, name)] + values(rest, name)
@@ -550,14 +647,7 @@ lemma valuesFirst(lines: List[bytes], name: bytes, i: int):
     valuesOne(lines[i], lines[i + 1:], name)
     assert values(lines, name) == [value(lines[i], name)] + values(lines[i + 1:], name)
 
-pub impl cookie(r: Request, name: bytes) -> Option[bytes]:
-    match header(r, "cookie"):
-        case Some(cookies):
-            return cookiejar.find(cookies, name)
-        case None:
-            return None
-
-pub impl reason(status: int) -> view string:
+pub impl statusText(status: int) -> view string:
     if status == 200:
         return "OK"
     if status == 201:
@@ -628,23 +718,12 @@ pub impl reason(status: int) -> view string:
         return "HTTP Version Not Supported"
     return "Other"
 
-pub impl kindText(k: Kind) -> view string:
-    match k:
-        case Plain:
-            return "text/plain; charset=utf-8"
-        case Json:
-            return "application/json"
-        case Html:
-            return "text/html; charset=utf-8"
-        case Other(name):
-            return name
-
 pub impl formatDate(t: time.Time) -> string
 
 proof dateIsPlain(t: time.Time):
     time.plainStays(t.toMoment(time.zero), "%a, %d %b %Y %H:%M:%S GMT")
 
-fn appendHeaderLines(mut out: bytes, hs: List[textproto.Header], n: int):
+fn appendHeaderLines(mut out: bytes, hs: List[header.Header], n: int):
     require 0 <= n <= len(hs)
     ensure out == old(out) + headerLines(hs, n)
     mut i = 0
@@ -659,23 +738,23 @@ fn appendHeaderLines(mut out: bytes, hs: List[textproto.Header], n: int):
         out.append("\r\n")
         i += 1
 
-lemma headerLineNext(hs: List[textproto.Header], n: int):
+lemma headerLineNext(hs: List[header.Header], n: int):
     require 0 < n <= len(hs)
     ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
     pass
 
 # The first line of an answer and what its body is.
 fn appendStatus(mut out: bytes, r: Response):
-    ensure out == old(out) + "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status).bytes + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind).bytes + "\r\n")
+    ensure out == old(out) + "HTTP/1.1 " + strconv.intText(r.status) + " " + statusText(r.status).bytes + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + r.kind.text().bytes + "\r\n")
     out.append("HTTP/1.1 ")
     strconv.appendInt(mut out, r.status)
     out.push(' ')
-    out.append(reason(r.status))
+    out.append(statusText(r.status))
     out.append("\r\n")
     if not hasNoBody(r.status):
         out.append("Content-Type: ")
-        out.append(kindText(r.kind))
+        out.append(r.kind.text())
         out.append("\r\n")
 
 fn appendHeadEnd(mut out: bytes, r: Response, keep: bool):
@@ -687,7 +766,7 @@ fn appendHeadEnd(mut out: bytes, r: Response, keep: bool):
         out.append("Connection: close\r\n\r\n")
 
 fn appendResponse(mut out: bytes, r: Response, keep: bool, bare: bool):
-    ensure out == old(out) + write(r, keep, bare)
+    ensure out == old(out) + r.encode(keep, bare)
     appendStatus(mut out, r)
     if not hasNoBody(r.status):
         out.append("Content-Length: ")
@@ -696,24 +775,6 @@ fn appendResponse(mut out: bytes, r: Response, keep: bool, bare: bool):
     appendHeadEnd(mut out, r, keep)
     if not bare and not hasNoBody(r.status):
         out.append(r.body)
-
-pub impl write(r: Response, keep: bool, bare: bool) -> bytes:
-    mut out: bytes = []
-    appendResponse(mut out, r, keep, bare)
-    return out
-
-pub impl writeStart(r: Response, keep: bool, chunks: bool) -> bytes:
-    mut length: view bytes = ""
-    if chunks:
-        length = "Transfer-Encoding: chunked\r\n"
-    assert length == ("Transfer-Encoding: chunked\r\n" if chunks else "")
-    return withLength(r, length, keep)
-
-pub impl writeSized(r: Response, length: int, keep: bool) -> bytes:
-    mut line: bytes = "Content-Length: "
-    strconv.appendInt(mut line, length)
-    line.append("\r\n")
-    return withLength(r, line, keep)
 
 # length is the line that says how long the body is, if there is one.
 fn withLength(r: Response, length: bytes, keep: bool) -> bytes:
@@ -734,7 +795,7 @@ fn withLength(r: Response, length: bytes, keep: bool) -> bytes:
         startIs(r, length, keep)
     return out
 
-pub impl writeSwitch(protocol: string, headers: List[textproto.Header]) -> bytes:
+pub impl encodeSwitch(protocol: string, headers: List[header.Header]) -> bytes:
     mut out: bytes = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
     out.append(protocol)
     out.append("\r\n")
@@ -743,8 +804,8 @@ pub impl writeSwitch(protocol: string, headers: List[textproto.Header]) -> bytes
     return out
 
 lemma startIs(r: Response, length: bytes, keep: bool):
-    ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status).bytes + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind).bytes + "\r\n")
+    ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + statusText(r.status).bytes + "\r\n"
+        + ("" if hasNoBody(r.status) else "Content-Type: " + r.kind.text().bytes + "\r\n")
         + ("" if hasNoBody(r.status) else length)
         + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
     pass
@@ -851,8 +912,6 @@ lemma stampStays(at: time.Time):
     require isStamp(at)
     ensure 0 <= at.toUnix(time.millisecond) < 0x20000000000000 and stamp(at.toUnix(time.millisecond)) == at
     time.unixKeeps(at, time.millisecond)
-
-pub impl onlyLooks(r: Request) -> bool
 
 impl logStart(file: bytes) -> Option[int]:
     if len(file) < 7:
@@ -1039,3 +1098,15 @@ proof wholeRecordIsKept(log: bytes, s: bytes, at: time.Time):
     else:
         recordStays(log, more)
         wholeRecordIsKept(log[wholeRecord(log).value:], s, at)
+
+impl Kind:
+    pub impl text(self) -> view string:
+        match self:
+            case Plain:
+                return "text/plain; charset=utf-8"
+            case Json:
+                return "application/json"
+            case Html:
+                return "text/html; charset=utf-8"
+            case Other(name):
+                return name

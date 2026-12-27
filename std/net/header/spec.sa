@@ -13,8 +13,8 @@ pub type Header(name: string, value: bytes)
 # headers are those of a head that ends before next.
 pub type Head(headers: List[Header], next: int)
 
-pub type Problem = Cut  # the input ends too early
-    | Bad  # it is something else
+pub type Problem = Truncated  # the input ends too early
+    | Malformed  # it is something else
 
 # Where c is first, looking from i on, or len(s).
 fn find(s: bytes, c: int, i: int) -> at: int:
@@ -69,26 +69,26 @@ fn isText(s: bytes) -> bool:
 fn isValue(s: bytes) -> bool:
     return isText(s) and trimmed(s) == s
 
-fn isSound(hs: List[Header]) -> bool:
+fn areValid(hs: List[Header]) -> bool:
     return all(isName(h.name) and isValue(h.value) for h in hs)
 
 # The head that begins at a place. An empty line ends it.
-fn read(s: bytes, at: int) -> r: Result[Head, Problem]:
+fn decode(s: bytes, at: int) -> r: Result[Head, Problem]:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure r is Err or at < r.value.next <= len(s)
     first = line(s, at)
     if first is None:
-        return Err(Cut)
+        return Err(Truncated)
     if first.value.text == "":
         return Ok(Head([], first.value.next))
     end = find(first.value.text, ':', 0)
     if end == len(first.value.text) or not isName(first.value.text[:end]):
-        return Err(Bad)
+        return Err(Malformed)
     v = value(s, at + end + 1)
     if v is None:
-        return Err(Cut)
-    rest = try read(s, v.value.next)
+        return Err(Truncated)
+    rest = try decode(s, v.value.next)
     return Ok(Head([Header(string.ofValid(first.value.text[:end]), v.value.text)] + rest.headers, rest.next))
 
 # The first n headers, each on a line.
@@ -98,43 +98,43 @@ fn lines(hs: List[Header], n: int) -> bytes:
         return ""
     return lines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
 
-fn write(hs: List[Header]) -> bytes:
+fn encode(hs: List[Header]) -> bytes:
     return lines(hs, len(hs)) + "\r\n"
 
 pub law comesBack(hs: List[Header], rest: bytes):
-    require isSound(hs)
-    ensure read(write(hs) + rest, 0) == Ok(Head(hs, len(write(hs))))
+    require areValid(hs)
+    ensure decode(encode(hs) + rest, 0) == Ok(Head(hs, len(encode(hs))))
 
 # The values that headers give for a name, whose letters may be large or small.
-fn values(hs: List[Header], name: bytes) -> List[bytes]:
+fn getAll(hs: List[Header], name: bytes) -> List[bytes]:
     return [h.value for h in hs if strings.equalFold(h.name, name)]
 
 # The first of them.
 fn get(hs: List[Header], name: bytes) -> Option[bytes]:
-    return Some(values(hs, name)[0]) if len(values(hs, name)) > 0 else None
+    return Some(getAll(hs, name)[0]) if len(getAll(hs, name)) > 0 else None
 
 # What a server says to a command: a code of three digits and some lines.
 pub type Reply(code: int, lines: List[bytes], next: int)
 
 # The reply that begins at a place. All its lines begin with the code, and all
 # but the last have '-' after it.
-fn readReply(s: bytes, at: int) -> r: Result[Reply, Problem]:
+fn decodeReply(s: bytes, at: int) -> r: Result[Reply, Problem]:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure r is Err or at < r.value.next <= len(s)
     first = line(s, at)
     if first is None:
-        return Err(Cut)
+        return Err(Truncated)
     text = first.value.text
     if len(text) < 3 or not strconv.isNumber(text[:3]) or text[0] == '0':
-        return Err(Bad)
+        return Err(Malformed)
     code = strconv.number(text[:3])
     if len(text) == 3 or text[3] == ' ':
         return Ok(Reply(code, [text[4:]], first.value.next))
     if text[3] != '-':
-        return Err(Bad)
-    rest = try readReply(s, first.value.next)
-    return Ok(Reply(code, [text[4:]] + rest.lines, rest.next)) if rest.code == code else Err(Bad)
+        return Err(Malformed)
+    rest = try decodeReply(s, first.value.next)
+    return Ok(Reply(code, [text[4:]] + rest.lines, rest.next)) if rest.code == code else Err(Malformed)
 
 # A text among commands ends with a line that is only a dot. So a line of the
 # text that begins with a dot gets another one, and each line ends with "\r\n".
@@ -148,26 +148,26 @@ fn joined(ls: List[bytes], n: int) -> bytes:
         return ""
     return joined(ls, n - 1) + dottedLine(ls[n - 1])
 
-fn dotted(ls: List[bytes]) -> bytes:
+fn encodeText(ls: List[bytes]) -> bytes:
     return joined(ls, len(ls)) + ".\r\n"
 
 pub type Text(lines: List[bytes], next: int)
 
-fn undotted(s: bytes, at: int) -> t: Option[Text]:
+fn decodeText(s: bytes, at: int) -> t: Option[Text]:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure t is None or at < t.value.next <= len(s)
     first = try line(s, at)
     if first.text == ".":
         return Some(Text([], first.next))
-    rest = try undotted(s, first.next)
+    rest = try decodeText(s, first.next)
     return Some(Text([first.text[1:] if first.text[:1] == "." else first.text] + rest.lines, rest.next))
 
 pub law textComesBack(ls: List[bytes], rest: bytes):
     require all(all(c != '\r' and c != '\n' for c in l) for l in ls)
-    ensure undotted(dotted(ls) + rest, 0) == Some(Text(ls, len(dotted(ls))))
+    ensure decodeText(encodeText(ls) + rest, 0) == Some(Text(ls, len(encodeText(ls))))
 
 # A head that stands anywhere comes back as well.
 pub law comesBackWithin(before: bytes, hs: List[Header], rest: bytes):
-    require isSound(hs)
-    ensure read(before + write(hs) + rest, len(before)) == Ok(Head(hs, len(before) + len(write(hs))))
+    require areValid(hs)
+    ensure decode(before + encode(hs) + rest, len(before)) == Ok(Head(hs, len(before) + len(encode(hs))))
