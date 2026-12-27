@@ -8,12 +8,11 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 | Module | Purpose |
 | --- | --- |
-| `cmp` | Which of two values comes first |
-| `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
 | `List`, in `builtin/list` | What a list of any type can do, as `xs.sort()`: finding, changing and sorting. It needs no `use` line, and `saru doc List` shows it. The other types of the language follow, as the last part of [`renamed.txt`](renamed.txt) says; Go has `slices` for it |
 | `bytes`, in `builtin/bytes` | What only `bytes` can do, as `b.find(", ")`: finding, splitting and changing parts, without a `use` line. `saru doc bytes` shows it; Go has `strings` and `bytes` for it |
 | `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
 | `set` | The same for `Set`, whose values are there once each |
+| `Plus`, `Ordered` and others, in `builtin/operators` | What makes `+`, `<` and the other operators work for a type of one's own, and `min` and `max`. A name of the program wins over them |
 | `string` | The types `string` and `char`, which need no `use` line |
 | `strconv` | Numbers in text |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode |
@@ -184,7 +183,7 @@ These packages have no module of their own, because something else does their wo
 | `maps` | `map` |
 | `sort`, `slices` | the methods of `List` |
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
-| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |
+| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
 | `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |

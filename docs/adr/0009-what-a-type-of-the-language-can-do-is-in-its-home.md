@@ -2,7 +2,7 @@
 
 `xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. `List` and `bytes` have moved. The others are in the last part of that file, and follow them.
 
-Both forms are calls of a function with one full name, which only the frontend knows. `pkg/kernel` and `pkg/verify` are unchanged. The other way was a block of methods in a declaration of `List`, as `string` has one. Its methods would have to share the bounds of `T`, and every law and helper would need a second place. As functions, each says what it asks: `sort[T: cmp.Ordered]` is there for a `T` with an order, and a list of anything else is refused with the name of what is missing.
+Both forms are calls of a function with one full name, which only the frontend knows. `pkg/kernel` and `pkg/verify` are unchanged. The other way was a block of methods in a declaration of `List`, as `string` has one. Its methods would have to share the bounds of `T`, and every law and helper would need a second place. As functions, each says what it asks: `sort[T: Ordered]` is there for a `T` with an order, and a list of anything else is refused with the name of what is missing.
 
 ## One name, one method
 
@@ -44,9 +44,17 @@ Executables have the same size.
 4. `std::strconv` goes to `int`, `f64` and `bool`. The compiler calls some of it for a text with values, which goes to `std::internal`.
 5. `std::map` and `std::set` go last. Their types have the methods already, and only ideas and laws get the name of the type.
 
-6. `std::cmp` and `std::ops` go too. What makes the operators work for a type of one's own belongs to the language, so it is `type Money(cents: int) implements Plus, Ordered`, without a `use` line. A name of the program wins over these.
+6. `std::cmp` and `std::ops` go too, see [below](#what-makes-an-operator-work).
 
 What stays a module is what only some programs name, such as the tables by the name of a script in `std::unicode`.
+
+## What makes an operator work
+
+`type Money(cents: int) implements Plus, Ordered` needs no `use` line, and neither do `min(a, b)` and `max(a, b)`. What gives a type of one's own an operator belongs to the language, as the operator does. All of it is in `std/builtin/operators`.
+
+A program can have these names itself. What one means is settled for a module as a whole, by its declarations: if it declares a function, a type or an interface of that name, that is meant everywhere in it, and else that of the language. So it never depends on a type. An interface is known by its declaration and not by its name, and the full names of those of the language begin with a sign that no program can write. So a law that was proved with the `Ordered` of a program never counts where the language asks for its own, or the other way round. The cases of a type, as in `type Token = Plus | Minus`, are values and cannot stand where an interface does, so they take nothing away. Whoever declares `Ordered` and wants both writes `use std::builtin::operators` and `operators.Ordered`.
+
+The methods are phrases, as `a.plus(b)` and `a.dividedBy(b)`, because `a.divide(b)` changes `a` in `std::math::big`, as `a.add(b)` does.
 
 ## Names that programs show
 

@@ -30,8 +30,7 @@ func refusedPackages(t *testing.T, list []refusedPackage) {
 // [spec: constants/of-any-type]
 func TestConstantsOfAnyType(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, `use std::ops
-
+	runsAlike(t, `
 const weekdays = ["mon", "tue", "wed"]
 const primes = [2, 3, 5, 7, 11]
 const origin = Point(0, -3)
@@ -51,7 +50,7 @@ const halves = [mean, 0.5]
 
 type Point(x: int, y: int)
 type Shape = Dot | Line(a: Point, b: Point) | Named(name: bytes, sizes: List[int]) | Tree(left: Shape, n: int)
-type Length(n: int) implements ops.Times:
+type Length(n: int) implements Times:
     fn times(self, k: int) -> Length:
         require 0 <= self.n * k <= 1000000
         return Length(self.n * k)

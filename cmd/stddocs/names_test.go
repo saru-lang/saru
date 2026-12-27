@@ -12,17 +12,15 @@ import (
 // notYet has the modules whose names are still to follow the rules of std/README.md, each
 // with all below it, and why.
 var notYet = map[string]string{
-	"cmp":     "it is open whether what the types of the language can do becomes methods of them",
-	"map":     "as cmp",
-	"ops":     "as cmp",
-	"set":     "as cmp",
-	"strconv": "as cmp",
-	"string":  "as cmp",
-	"unicode": "as cmp",
+	"map":     "it is open which of its names become methods of the types of the language",
+	"set":     "it is open which of its names become methods of the types of the language",
+	"strconv": "it is open which of its names become methods of the types of the language",
+	"string":  "it is open which of its names become methods of the types of the language",
+	"unicode": "it is open which of its names become methods of the types of the language",
 }
 
 const (
-	operator = "an operator has the name of its method in std::ops and std::cmp"
+	operator = "an operator has the name of its method, which reads as a phrase"
 	signs    = "people look for the name that the standard gives, and v.verify(...) reads as the question that it answers"
 	starts   = "Python, Rust and JavaScript have this name, and everybody looks for it"
 	acts     = "it does something and says whether it did"
@@ -33,6 +31,11 @@ const (
 
 // exceptions has the names that break a rule, and why each is better than one that does not.
 var exceptions = map[string]string{
+	"builtin::operators.Ordered.before":      operator,
+	"builtin::operators.int.before":          operator,
+	"builtin::operators.bool.before":         operator,
+	"builtin::operators.f64.before":          operator,
+	"builtin::operators.bytes.before":        operator,
 	"builtin::bytes.bytes.startsWith":        starts,
 	"builtin::bytes.bytes.endsWith":          starts,
 	"builtin::bytes.bytes.contains":          starts,

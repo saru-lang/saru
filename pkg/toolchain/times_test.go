@@ -38,8 +38,7 @@ law texts(t: time.Time, d: time.Duration):
     ensure time.parseTime(t.text()) == Some(t)
     ensure time.parseDuration(d.text()) == Some(d)
 `
-	const code = `use std::cmp
-use std::errors
+	const code = `use std::errors
 use std::time
 
 proof later(t: time.Time):
@@ -76,7 +75,7 @@ fn retried(tries: int, inbox: Receiver[int]) -> Result[int, errors.Problem]:
         if until - time.ticks() <= time.zero:
             break
         try time.sleep(pause)
-        pause = cmp.min(2 * pause, 30 * time.second)
+        pause = min(2 * pause, 30 * time.second)
     return Err(errors.TimedOut)
 
 fn each(rounds: int) -> time.Duration:

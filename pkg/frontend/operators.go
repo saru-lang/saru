@@ -18,8 +18,18 @@ import (
 // A type can have a method for each type on the right. Each but the one for the
 // type itself then has a name of its own, as Time.minus(Duration).
 
-// signs has the methods of the operators.
-var signs = map[string]string{comes: "<", "plus": "+", "minus": "-", "times": "*", "over": "/", "quotient": "//", "rest": "%", "negative": "-"}
+// signs has the sign of each method of an operator.
+var signs = map[string]string{comes: "<", "plus": "+", "minus": "-", "times": "*", "dividedBy": "/", "floorDividedBy": "//", "remainder": "%", "negative": "-"}
+
+// operations has, for the same methods, what the sign means for numbers and lists, and
+// the interface that asks for the method.
+var operations = map[string]struct {
+	kind core.Kind
+	of   string
+}{
+	comes: {core.Lt, "Ordered"}, "plus": {core.Add, "Plus"}, "minus": {core.Sub, "Minus"}, "times": {core.Mul, "Times"}, "dividedBy": {core.Div, "Divide"},
+	"floorDividedBy": {core.Div, "FloorDivide"}, "remainder": {core.Mod, "Remainder"}, "negative": {core.Neg, "Negative"},
+}
 
 // comes is the method of an order.
 const comes = "before"
@@ -37,10 +47,10 @@ func operator(e *core.Expr) (sign, method string) {
 	case core.Neg:
 		method = "negative"
 	case core.Mod:
-		method = "rest"
+		method = "remainder"
 	case core.Div:
-		if method = "quotient"; e.Name == "/" {
-			method = "over"
+		if method = "floorDividedBy"; e.Name == "/" {
+			method = "dividedBy"
 		}
 	case core.Lt:
 		return "<", comes
@@ -114,7 +124,7 @@ func headOf(t *core.Type) string {
 }
 
 // open says that an interface leaves types open, which each method that a type
-// has for it settles. So do those of std::ops.
+// has for it settles. So do those of the language.
 func (d *interfaceDecl) open() bool { return len(d.params) > 0 }
 
 // operates says that an interface asks for the method of an operator. One that
@@ -123,7 +133,7 @@ func (d *interfaceDecl) open() bool { return len(d.params) > 0 }
 // whose method changes or takes an operand.
 func (d *interfaceDecl) operates(method string) bool {
 	if method == comes {
-		return d.name == "Ordered" && d.mod.path == cmpPath
+		return d.name == "Ordered" && d.mod.path == operatorsPath
 	}
 	sides := 2
 	if method == "negative" {
@@ -135,8 +145,6 @@ func (d *interfaceDecl) operates(method string) bool {
 		return f.Name == method && !slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Mode != unsettled })
 	})
 }
-
-const cmpPath = "std/cmp"
 
 // forms lists the names of the methods that a type has for an operator, one for
 // each type on the right.
@@ -270,13 +278,13 @@ func (c *checker) fitting(e *core.Expr, t, right *core.Type, sides []side, machi
 func (c *checker) noOperator(e *core.Expr, t *core.Type) {
 	sign, method := operator(e)
 	if method == comes {
-		core.Fail(e.Pos, "type", "%s has no order for %s; its type gets one with implements cmp.Ordered and fn before(self, b: Self) -> bool", t.Shown(), sign)
+		core.Fail(e.Pos, "type", "%s has no order for %s; its type gets one with implements Ordered and fn before(self, b: Self) -> bool", t.Shown(), sign)
 	}
-	of, params := strings.ToUpper(method[:1])+method[1:], "self, b: ..."
+	of, params := operations[method].of, "self, b: ..."
 	if method == "negative" {
 		params = "self"
 	}
-	core.Fail(e.Pos, "type", "%s has no %s; its type gets one with implements ops.%s, of std::ops, and fn %s(%s) -> ...", t.Shown(), sign, of, method, params)
+	core.Fail(e.Pos, "type", "%s has no %s; its type gets one with implements %s and fn %s(%s) -> ...", t.Shown(), sign, of, method, params)
 }
 
 // explained adds to a mistake about what stands on the right what may stand
@@ -448,7 +456,6 @@ func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, bot
 // which therefore has to say what it gives. It returns nil if nothing is left to
 // show.
 func (c *checker) settles(pos core.Pos, name string, self *core.Type, params []core.Param) *core.Expr {
-	kind := map[string]core.Kind{"plus": core.Add, "minus": core.Sub, "times": core.Mul, "over": core.Div, "quotient": core.Div, "rest": core.Mod, "negative": core.Neg, comes: core.Lt}
 	of, short, _ := cutLast(plainName(name))
 	t := c.stands(self)
 	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && strings.TrimSuffix(m.name, stored) == strings.TrimSuffix(c.made[self.Name].of.name, stored) {
@@ -457,8 +464,8 @@ func (c *checker) settles(pos core.Pos, name string, self *core.Type, params []c
 		}
 		return nil
 	}
-	e := node(kind[short], pos)
-	if short == "over" {
+	e := node(operations[short].kind, pos)
+	if signs[short] == "/" {
 		e.Name = "/"
 	}
 	for _, p := range params {
@@ -519,7 +526,7 @@ func (c *checker) adoptSignOf(d *core.Def, t *defDecl, self *core.Type) {
 	c.promised[d.Name] = append(c.promised[d.Name], c.called...)
 }
 
-// ordered lets a type that stands for whole numbers implement cmp.Ordered: what
+// ordered lets a type that stands for whole numbers implement Ordered: what
 // its values stand for says which comes first.
 func (m *module) ordered(d *typeDecl, alias *core.Type) *defDecl {
 	if alias == nil || !alias.IsInt() {

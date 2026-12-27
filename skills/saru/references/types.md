@@ -92,9 +92,7 @@ impl Total:
 ## Any type that keeps some laws
 
 ```python
-use std::cmp
-
-type Version(major: int, minor: int) implements cmp.Ordered:
+type Version(major: int, minor: int) implements Ordered:
     fn before(self, b: Version) -> bool:        # a method: v.before(w)
         return self.major < b.major or self.major == b.major and self.minor < b.minor
 
@@ -103,7 +101,7 @@ fn newest(versions: List[Version]) -> Version:
     return versions.max()
 ```
 
-`max` of a `List` takes one of any type `T` that keeps the laws of `cmp.Ordered`. An `interface` states such laws:
+`max` of a `List` takes one of any type `T` that keeps the laws of `Ordered`. An `interface` states such laws:
 
 ```python
 interface Ordered:
@@ -113,7 +111,7 @@ interface Ordered:
         ensure not (self.before(b) and b.before(self))
 ```
 
-A type keeps them if its declaration says `implements` and its `impl` has a proof of each law. `int`, `bool` and `bytes` implement `cmp.Ordered` already.
+A type keeps them if its declaration says `implements` and its `impl` has a proof of each law. `int`, `bool` and `bytes` implement `Ordered` already.
 
 ```python
 impl Version:
@@ -145,12 +143,9 @@ An interface can also have functions with `ensure`, which only code calls, and a
 ## Operators
 
 ```python
-use std::cmp
-use std::ops
-
 const most = 0x7fffffffffffffff
 
-type Length(nanos: int) implements cmp.Ordered, ops.Times:
+type Length(nanos: int) implements Ordered, Times:
     fn times(self, n: int) -> Length:
         require -most <= self.nanos * n <= most
         return Length(self.nanos * n)
@@ -158,7 +153,7 @@ type Length(nanos: int) implements cmp.Ordered, ops.Times:
     fn before(self, b: Length) -> bool:
         return self.nanos < b.nanos
 
-type Time(nanos: int) implements ops.Minus, ops.Plus:
+type Time(nanos: int) implements Minus, Plus:
     fn plus(self, d: Length) -> Time:
         require -most <= self.nanos + d.nanos <= most
         return Time(self.nanos + d.nanos)
@@ -172,25 +167,27 @@ type Time(nanos: int) implements ops.Minus, ops.Plus:
         return Length(self.nanos - b.nanos)
 ```
 
+The interfaces of the operators need no `use` line, and neither do `min(a, b)` and `max(a, b)`. A function, a type or an interface that a module declares itself wins over the one with its name: with an `interface Ordered` of your own, `Ordered` means that one in the whole module. A case such as `Plus` in `type Token = Plus | Minus` is a value and takes nothing away. `saru doc Ordered` shows them all.
+
 Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one. `Time` and `Duration` of [`std::time`](programs.md#time) are made this way, with sums that stop at the ends in place of the `require`.
 
 | Written | Runs | Which the type has with |
 | --- | --- | --- |
-| `a + b` | `a.plus(b)` | `ops.Plus` |
-| `a - b` | `a.minus(b)` | `ops.Minus` |
-| `a * b` | `a.times(b)` | `ops.Times` |
-| `a / b` | `a.over(b)` | `ops.Over` |
-| `a // b` | `a.quotient(b)` | `ops.Quotient` |
-| `a % b` | `a.rest(b)` | `ops.Rest` |
-| `-a` | `a.negative()` | `ops.Negative` |
-| `a < b`, `a > b` | `a.before(b)`, `b.before(a)` | `cmp.Ordered` |
-| `a <= b`, `a >= b` | `not b.before(a)`, `not a.before(b)` | `cmp.Ordered` |
+| `a + b` | `a.plus(b)` | `Plus` |
+| `a - b` | `a.minus(b)` | `Minus` |
+| `a * b` | `a.times(b)` | `Times` |
+| `a / b` | `a.dividedBy(b)` | `Divide` |
+| `a // b` | `a.floorDividedBy(b)` | `FloorDivide` |
+| `a % b` | `a.remainder(b)` | `Remainder` |
+| `-a` | `a.negative()` | `Negative` |
+| `a < b`, `a > b` | `a.before(b)`, `b.before(a)` | `Ordered` |
+| `a <= b`, `a >= b` | `not b.before(a)`, `not a.before(b)` | `Ordered` |
 
 - The type on the left decides. Where a number stands there, `5 * d` runs `d.times(5)` and `5 + d` runs `d.plus(5)`; the other operators need the declared type on the left.
 - A type can have one method for each type on the right, as `minus` above, and each says what it needs with `require`. `==` compares all of two values and cannot be given another meaning.
 - `a += b` is `a = a + b`. For a value that holds much memory, a method that changes it in place, such as `add` of `big.Int`, is the cheaper way.
 - An operator says with `return` what it gives. It only reads both sides, and cannot use the system or wait. A type that stands for a number or a list has the operators of these in promises, so its methods have to give just that, as `ensure result == self + b`.
-- Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of `std::ops` leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
+- Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of the operators leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
 
 ## Values in a text
 
@@ -245,7 +242,7 @@ A new type that implements `Discount` can be given at once, and nothing that tak
 - Only the methods of the interface can be used on it. `match` cannot tell what type it was, so what differs between types belongs in a method.
 - A proof knows what the interface promises, and nothing of which types there are. That a value made from `Minus(50, 5)` acts as that one does is known. State as a `law` of the interface what callers need of every type.
 - An interface that promises something needs at least one type in the program that implements it.
-- An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered`, `io.Reader` and `io.Writer` are such.
+- An interface with a method that has a second `Self`, or none, is not a type of values. `Ordered`, `io.Reader` and `io.Writer` are such.
 - A parameter of a method that is a function needs `take`, because one code serves all functions that are given.
 
 A call is a branch on the type, as a `match` written by hand is, and costs the same.
@@ -339,4 +336,4 @@ The name of a `fn` or a nameless function becomes such a value where the type is
 
 ## Laws for a function
 
-A law can be for a function: `law twiceGrows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`, also those of modules to which an `opaque fn twice` does not show how it says its answer. If the function is for any type, as `max[T: cmp.Ordered]` is, the law has the same type parameters.
+A law can be for a function: `law twiceGrows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`, also those of modules to which an `opaque fn twice` does not show how it says its answer. If the function is for any type, as `max[T: Ordered]` is, the law has the same type parameters.

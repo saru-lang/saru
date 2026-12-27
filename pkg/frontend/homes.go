@@ -94,6 +94,11 @@ func (m *module) needsHomes(lib Library) {
 	if len(m.asked) == 0 {
 		return
 	}
+	for _, name := range []string{"before", "oneWay", "leadsOn", "decides"} { // methods of an order
+		if pos, ok := m.asked[name]; ok {
+			m.uses[operatorsUse] = token{text: operatorsPath, pos: pos}
+		}
+	}
 	for _, parts := range homes {
 		for _, path := range parts {
 			if m.is(path) {
@@ -293,6 +298,8 @@ func Homes(word string) []string {
 	switch {
 	case textTypes[word]:
 		return []string{stringPath}
+	case operatorNames[word]:
+		return []string{operatorsPath}
 	case tables[word] != "":
 		return []string{tables[word]}
 	}

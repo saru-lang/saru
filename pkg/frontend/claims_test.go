@@ -31,7 +31,7 @@ type Box[T](of: T):
 law wrong():
     ensure 1 == 2
 `
-	const lemma = "use std::cmp\n\nlemma holds[T: Always](x: T, y: T):\n    ensure x.NAME(y)\n    pass\n\n"
+	const lemma = "lemma holds[T: Always](x: T, y: T):\n    ensure x.NAME(y)\n    pass\n\n"
 	for name, c := range map[string]struct{ method, x, y, says string }{
 		"int":                 {"before", "3", "2", "int does not implement Always"},
 		"bool":                {"before", "true", "false", "bool does not implement Always"},

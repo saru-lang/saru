@@ -85,6 +85,9 @@ func (m *module) full(name string) string {
 	if other := m.seen[of]; other != nil && rest != "" {
 		return other.full(rest) // a method that this module gives a type of that one
 	}
+	if m.path == operatorsPath && builtinTypes[of] == nil && !owned[of] && !textTypes[of] {
+		return inner + name
+	}
 	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || textTypes[of] || tableOf(of) != "" || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
@@ -118,6 +121,9 @@ func (c *checker) absolute(name string) string {
 			c.shown(m, name)
 		}
 		return name
+	}
+	if m := c.at.mod.ofLanguage(name); m != nil && !capital(name) {
+		return m.full(name)
 	}
 	c.promise(name)
 	return c.at.mod.full(name)
@@ -588,7 +594,13 @@ func (c *checker) claims(t *core.Type, want *interfaceDecl) (ok bool) {
 
 func (c *checker) interfaceOf(n *token) *interfaceDecl {
 	c.here = n.pos
+	if m := c.at.mod.ofLanguage(n.text); m != nil {
+		return c.interfaces[m.full(n.text)]
+	}
 	d := c.interfaces[c.absolute(n.text)]
+	if d == nil && operatorNames[n.text] && !c.at.mod.std() {
+		core.Fail(n.pos, "unknown-type", "%s is a type of this module and no interface; for that of the language, write use std::builtin::operators as operators and operators.%s", n.text, n.text)
+	}
 	if d == nil {
 		core.Fail(n.pos, "unknown-type", "there is no interface named %s", n.text)
 	}

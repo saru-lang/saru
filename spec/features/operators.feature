@@ -12,3 +12,10 @@ Feature: Operators of a program's own types
     Given a type for moments that can be moved by a length of time
     When a program adds two moments
     Then the check refuses it and says what can be added to a moment
+
+  @operators/names-of-a-program-win
+  Scenario: A program can have the names of the language itself
+    Given a program without a use line whose types implement "Plus" and "Ordered"
+    When one of its modules declares an interface "Ordered", a type "Plus" or a function "min" itself
+    Then the name means its own everywhere in that module, and that of the language in the others
+    And nothing that was proved with the one counts for the other

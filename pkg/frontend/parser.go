@@ -543,7 +543,7 @@ func (p *parser) typeParams() []typeParam {
 	p.list("[", "]", func() {
 		q := typeParam{name: p.fresh().text}
 		if p.accept(":") {
-			b := p.path()
+			b := p.interfacePath()
 			q.bound = &b
 		}
 		out = append(out, q)
@@ -872,9 +872,9 @@ func (p *parser) implementing(d *typeDecl) {
 		if d.stores {
 			core.Fail(at.pos, "syntax", "write implements at the declaration of the type %s, which says what it offers", d.Name)
 		}
-		d.implements = append(d.implements, p.path())
+		d.implements = append(d.implements, p.interfacePath())
 		for p.accept(",") {
-			d.implements = append(d.implements, p.path())
+			d.implements = append(d.implements, p.interfacePath())
 		}
 	}
 }
@@ -1061,7 +1061,7 @@ func (p *parser) extend(at token, names []token) {
 		core.Fail(at.pos, "syntax", "only the standard library gives %s methods", names[0].text)
 	}
 	p.expect("implements")
-	of, from := p.path(), p.at
+	of, from := p.interfacePath(), p.at
 	for _, t := range names {
 		p.at = from
 		n := t.text
