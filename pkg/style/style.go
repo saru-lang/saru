@@ -127,10 +127,13 @@ func (f *file) declaration(l *line) {
 		return
 	}
 	f.underscores(l)
+	if word == "fn" && f.promises {
+		f.letters(l, name, true)
+	}
 	if (word == "fn" || word == "impl") && !f.promises && len(l.block) > 0 {
 		f.long(l, name)
 		f.deep(l, name)
-		f.letters(l, name)
+		f.letters(l, name, word == "fn")
 		f.choices(l)
 	}
 }
@@ -285,8 +288,11 @@ func (f *file) deep(l *line, name string) {
 
 // letters finds names of one letter. Good ones are i and j for places, n for a count, those
 // of a calculation, two things of one kind, as a and b, coordinates, and s for the text or
-// the bytes that a function is given, as in trim(s), where no word says more.
-func (f *file) letters(l *line, name string) {
+// the bytes that a function is given, as in trim(s), where no word says more. The
+// parameters of an impl are those of its promise, so they are looked at there, and there
+// nothing else is. given says whether they are at hand.
+func (f *file) letters(l *line, name string, given bool) {
+	head := l
 	at, good := map[string]int{}, map[string]bool{"i": true, "j": true, "n": true, "_": true}
 	f.each(l, func(l *line) {
 		for i := l.from; i < l.to; i++ {
@@ -294,12 +300,15 @@ func (f *file) letters(l *line, name string) {
 			if w.Kind != 'n' || len(w.Text) > 1 || w.Text < "a" || w.Verbatim || i > l.from && f.Words[i-1].Text == "." {
 				continue // no variable, or one of a nameless function
 			}
-			if _, known := at[w.Text]; w.Declares && !known && !f.plain(i, l) {
+			if _, known := at[w.Text]; w.Declares && !known && !f.plain(i, l) && (l == head && given || l != head && !f.promises) {
 				at[w.Text] = i
 			}
 			good[w.Text] = good[w.Text] || f.computes(i, l)
 		}
 	})
+	if slices.ContainsFunc(f.Words[l.from:l.to], func(w frontend.Word) bool { return w.Text == "self" }) {
+		good["b"] = true // beside self, as a and b are beside each other
+	}
 	for _, group := range []string{"ab", "xyzt"} {
 		_, one := at[group[:1]]
 		if _, two := at[group[1:2]]; one && two {

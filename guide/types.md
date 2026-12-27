@@ -58,9 +58,9 @@ type Total(ghost seen: List[int]):
     fn sum(self) -> int:
         return add(self.seen)
 
-    fn push(mut self, x: int):
-        require 0 <= x <= 255 and len(self.seen) < 1000
-        ensure self.seen == old(self).seen + [x]
+    fn push(mut self, value: int):
+        require 0 <= value <= 255 and len(self.seen) < 1000
+        ensure self.seen == old(self).seen + [value]
 
 fn add(xs: List[int]) -> int:
     decreases len(xs)
@@ -80,10 +80,10 @@ impl Total:
     impl sum(self) -> int:
         return self.now
 
-    impl push(mut self, x: int):
-        self.now += x
+    impl push(mut self, value: int):
+        self.now += value
         proof:
-            self.seen = self.seen + [x]
+            self.seen = self.seen + [value]
             assert self.seen[:len(self.seen) - 1] == old(self).seen
 ```
 

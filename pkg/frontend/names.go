@@ -97,18 +97,22 @@ func (m *module) full(name string) string {
 	return m.prefix + "." + name
 }
 
-// behind says that a value stands ahead of the module that a call means, as a parameter path does
+// behind says that a value stands ahead of the module that a call or a field means, as a parameter path does
 // ahead of std::path in path.join(path, name).
 func (c *checker) behind(e *core.Expr) string {
 	r := e.Args[0]
-	if r.Kind != core.Var || c.at.mod.seen[r.Name] == nil {
+	if r.Kind != core.Var {
 		return ""
 	}
-	m := c.at.mod.seen[r.Name]
+	of := plain(r.Name)
+	m := c.at.mod.seen[of]
+	if m == nil {
+		return ""
+	}
 	if full := m.full(e.Name); c.fns[full] == nil && c.defs[full] == nil && c.variants[full] == (variantRef{}) {
 		return ""
 	}
-	return "; " + r.Name + " is a value here, which stands ahead of the module " + usePath(m.path) + ", so give the value another name"
+	return "; " + of + " is a value here, which stands ahead of the module " + usePath(m.path) + ", so give the value another name"
 }
 
 // absolute gives the full name of what a name in the program text means. Names
