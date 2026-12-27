@@ -1,0 +1,135 @@
+package toolchain
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// A type that contains itself is stored as it is declared, also where a part on the
+// way there, such as a Map, stands for something else than it stores.
+func TestTypesThatHoldThemselvesInOthers(t *testing.T) {
+	t.Parallel()
+	const count = "\nfn count(a: A) -> int:\n    ensure result == len(a.of)\n"
+	const more = "use std::collections::deque\nuse std::collections::sorted\n\n"
+	for name, types := range map[string]string{
+		"a Map":                  "type A(of: Map[string, A])",
+		"a Set":                  "type A(of: Set[A])",
+		"keys":                   "type A(of: Map[A, int])",
+		"an Option beside a Map": "type A(of: Map[string, int], next: Option[A])",
+		"a List beside a Set":    "type A(of: Set[int], below: List[A])",
+		"a Map in a List":        "type A(of: List[Map[string, A]])",
+		"each other":             "type A(of: Map[string, B])\ntype B = End | More(back: List[A], one: Option[A])",
+		"a type for any type":    "type A(of: Map[string, Tree[A]])\ntype Tree[T](value: T, below: Map[string, Tree[T]], beside: List[Tree[T]])",
+		"two for any type":       "type A(of: Map[string, Tree[Set[int]]])\ntype Tree[T](value: T, below: List[Leaf[T]])\ntype Leaf[T](value: T, back: List[Tree[T]], one: Option[Tree[T]])",
+		"others of the library":  more + "type A(of: Deque[A], by: sorted.Map[string, A])",
+	} {
+		types = strings.ReplaceAll(types, "Deque[", "deque.Deque[")
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			code := "impl count(a: A) -> int:\n    return a.of.len()\n"
+			if strings.Contains(types, "of: List") {
+				code = strings.Replace(code, "a.of.len()", "len(a.of)", 1)
+			}
+			for _, stores := range []string{"", "impl A:\n    pub of: OF\n\n"} {
+				if of, one := strings.CutPrefix(types, "type A(of: "); stores != "" {
+					if !one || !strings.HasSuffix(of, ")") || strings.ContainsAny(of, "\n") || strings.Contains(of, ": ") {
+						continue
+					}
+					stores = strings.Replace(stores, "OF", strings.TrimSuffix(of, ")"), 1)
+				}
+				for _, d := range check(t, map[string]string{"spec.sa": types + "\n" + count, "a.sa": stores + code}).Diagnostics {
+					t.Errorf("%s\n goal %s", d, d.Goal)
+				}
+			}
+		})
+	}
+}
+
+// No value has infinitely many parts, and what a value stands for is told from
+// smaller ones, wherever the impl that says it is met.
+func TestTypesThatCannotHoldThemselves(t *testing.T) {
+	t.Parallel()
+	const node = "type A(below: %s, seen: Set[int])\ntype Bag(items: List[A])\n"
+	const bag = "impl Bag:\n    kept: List[A]\n    taken: int\n\n    represents %s\n    invariant 0 <= self.taken <= len(self.kept)\n"
+	const rest, parts = "Bag(self.kept[self.taken:])", "is made from its parts alone"
+	for name, c := range map[string]struct{ spec, code, says string }{
+		"directly":                                  {"type A(of: Map[string, A], seen: Set[int], one: A)", "", "always contains another one"},
+		"through another":                           {"type A(seen: Set[int], one: B)\ntype B(back: A)", "", "always contains another one"},
+		"in every case":                             {"type A(seen: Set[int], one: B)\ntype B = One(next: A) | Two(next: B)", "", "always contains another one"},
+		"in ever larger types":                      {"type A(seen: Set[int], of: Map[string, B[int]])\ntype B[T](x: T, next: Map[string, B[Set[T]]])", "", "needs itself for ever larger types"},
+		"an impl of itself":                         {"type A(seen: Set[int], bag: Bag)\ntype Bag(items: List[Bag])", strings.ReplaceAll(fmt.Sprintf(bag, "Bag(self.kept)"), "[A]", "[Bag]"), "is made from what others of its kind stand for"},
+		"what is not known to be smaller":           {fmt.Sprintf(node, "Bag"), fmt.Sprintf(bag, rest), parts},
+		"what is not known to be smaller in a Map":  {fmt.Sprintf(node, "Map[string, Bag]"), fmt.Sprintf(bag, rest), parts},
+		"what is not known to be smaller in a List": {fmt.Sprintf(node, "List[Bag]"), fmt.Sprintf(bag, rest), parts},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ds := check(t, map[string]string{"spec.sa": c.spec + "\nfn f(a: A) -> int:\n    ensure result == len(a.seen)\n", "a.sa": c.code + "\nimpl f(a: A) -> int:\n    return a.seen.len()\n"}).Diagnostics
+			if len(ds) == 0 {
+				t.Fatal("accepted")
+			}
+			if !slices.ContainsFunc(ds, func(d *core.Diagnostic) bool { return strings.Contains(d.Message, c.says) }) {
+				t.Error(ds[0])
+			}
+		})
+	}
+}
+
+// Such values are made, copied, compared, changed and freed as any others.
+func TestValuesThatHoldThemselvesRun(t *testing.T) {
+	t.Parallel()
+	got := numbered(t, `type Value = Null | Number(n: int) | Array(items: List[Value]) | Object(members: Map[string, Value])
+
+fn deep(n: int) -> Value:
+    mut value = Number(n)
+    for i in range(n):
+        mut members: Map[string, Value] = Map.new()
+        members.put("next", value)
+        members.put("beside", Array([Null, Number(i)]))
+        value = Object(members)
+    return value
+
+fn total(value: Value) -> int:
+    decreases size(value)
+    ensure true
+    match value:
+        case Null:
+            return 0
+        case Number(n):
+            return n % 1000
+        case Array(items):
+            mut sum = 0
+            for item in items:
+                sum = (sum + total(item)) % 1000000
+            return sum
+        case Object(members):
+            mut sum = 0
+            for _, _, member in members:
+                sum = (sum + total(member)) % 1000000
+            return sum
+
+impl results() -> List[int]:
+    value = deep(2000)
+    copy = value.clone()
+    mut out: List[int] = []
+    out.push(total(value))
+    out.push(1 if copy == value else 0)
+    out.push(1 if deep(3) == deep(4) else 0)
+    match move copy:
+        case Object(members):
+            mut changed = members
+            changed.put("next", Null)
+            out.push(total(Object(changed)))
+        case _:
+            out.push(-1)
+    out.push(total(value))
+    return out
+`)
+	if s := strings.Join(got, " "); s != "999000 1 0 999 999000" {
+		t.Error(s)
+	}
+}

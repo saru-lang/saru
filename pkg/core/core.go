@@ -787,6 +787,9 @@ func (p *Program) AddType(d *TypeDecl) {
 }
 
 func (p *Program) AddDef(d *Def) {
+	if p.defs[d.Name] != nil {
+		panic("two defs are named " + d.Name) // calls would be counted as those of the other
+	}
 	p.Defs = append(p.Defs, d)
 	p.defs[d.Name] = d
 }
@@ -1110,6 +1113,9 @@ const Void = "Void"
 // Stored ends the internal name of a struct that has other fields than the
 // type it stores.
 const Stored = "~"
+
+// Meaning begins the name of a def that says what a value of a type stands for.
+const Meaning = "meaning of "
 
 // OfParameter stands between a function and a parameter in the name of the constant
 // that this is if a call does not give it.

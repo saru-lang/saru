@@ -473,16 +473,15 @@ func (m *module) promised(f *fnDecl) bool {
 
 // How the values of a type can be stored if its declaration is all that says so.
 const (
-	unstored = iota // it contains itself, and not only in lists or beside parts that stand for others
+	unstored = iota // a part of it has no impl that says how
 	byParts         // like it says, but a part of it stands for something else
 	asItIs          // just like it says
 )
 
 // storable finds how the values of each type without an impl are stored. If a
 // part stands for something else, so does the whole: then the type gets a twin
-// for code that runs, which holds the parts as they are stored. There is no
-// storage at all if a value would contain itself, or lists of itself beside a
-// part that stands for something else.
+// for code that runs, which holds the parts as they are stored. A value that
+// contains others of its type holds those as the twin stores them.
 func (c *checker) storable(mods []*module) {
 	kinds := map[*typeEntry]int{}
 	find := func(m *module, name string) (*module, *typeEntry) {
@@ -580,44 +579,11 @@ func (c *checker) storable(mods []*module) {
 		case least == asItIs:
 			return kinds[e]
 		case inside[e]:
-			return unstored
+			return byParts // one in itself is stored as the whole is
 		}
 		inside[e] = true
 		defer delete(inside, e)
 		return min(byParts, kinds[e], whole(e, given))
-	}
-	// within says whether values of e may be somewhere in one of e.
-	within := func(e *typeEntry) bool {
-		seen := map[*typeEntry]bool{}
-		var in func(m *module, t *core.Type) bool
-		in = func(m *module, t *core.Type) bool {
-			if t.Elem != nil {
-				return in(m, t.Elem)
-			}
-			if t.Kind != core.Named || builtinTypes[t.Name] != nil {
-				return false
-			}
-			if slices.ContainsFunc(t.Args, func(a *core.Type) bool { return in(m, a) }) {
-				return true
-			}
-			of, x := find(m, t.Name)
-			switch {
-			case x == e:
-				return true
-			case x == nil || seen[x]:
-				return false
-			}
-			seen[x] = true
-			if x.logic != nil && x.logic.alias != nil {
-				return in(of, x.logic.alias)
-			}
-			return x.machine != nil && slices.ContainsFunc(x.machine.Machine, func(v core.Variant) bool {
-				return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return in(x.machine.mod, f.Type) })
-			})
-		}
-		return slices.ContainsFunc(e.machine.Machine, func(v core.Variant) bool {
-			return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return in(e.machine.mod, f.Type) })
-		})
 	}
 	var all []*typeEntry
 	for _, m := range mods {
@@ -634,11 +600,7 @@ func (c *checker) storable(mods []*module) {
 	for again := true; again; {
 		again = false
 		for _, e := range all {
-			k := min(kinds[e], whole(e, nil))
-			if k == byParts && within(e) {
-				k = unstored
-			}
-			if k != kinds[e] {
+			if k := min(kinds[e], whole(e, nil)); k != kinds[e] {
 				kinds[e], again = k, true
 			}
 		}
@@ -654,7 +616,7 @@ func (c *checker) storable(mods []*module) {
 			e.machine = nil
 			d.mod.machine = slices.DeleteFunc(d.mod.machine, func(x *typeDecl) bool { return x == d })
 			if len(d.implements)+len(d.Always) > 0 {
-				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, directly or beside values that have an impl with other fields; so it needs an impl with fields of its own", d.Name)
+				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored, because a part of it has no impl that says so", d.Name)
 			}
 		}
 	}
@@ -692,11 +654,15 @@ func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
 		}
 		return means
 	}
+	if d.Model != nil {
+		return d.Model
+	}
 	meant, kept := make([]*core.Type, len(m.args)), make([]*core.Type, len(m.args))
 	for i, a := range m.args {
 		meant[i], kept[i] = c.stands(a), a.Logic()
 	}
-	out := c.piecewise(d, t, c.instance(d.Pos, of.twin, meant, false))
+	c.parts(d, t, c.instance(d.Pos, of.twin, meant, false))
+	out := d.Model
 	if out == nil {
 		// A part whose impl says what it stands for may keep an argument as
 		// it is stored.

@@ -483,6 +483,9 @@ func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kern
 	if e.Kind == core.Call && visit != nil {
 		visit(e, guard, args)
 	}
+	if e.Kind == core.Model { // what a value stands for may take calls as well
+		return g.term(g.prog.Type(e.Args[0].Type.Name).Model, env{"self": args[0]}, guard, visit)
+	}
 	return g.apply(e, args, in)
 }
 
@@ -597,8 +600,6 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 		return kernel.App("hash "+t.String(), kernel.Int, args...)
 	case core.Holds:
 		return kernel.And(g.meanings(g.prog.Type(e.Args[0].Type.Name).Always, env{"self": args[0]})...)
-	case core.Model:
-		return g.meaning(g.prog.Type(e.Args[0].Type.Name).Model, env{"self": args[0]})
 	case core.Call:
 		return kernel.App(e.Name, sortOf(e.Type), args...)
 	case core.Fit, core.Shown:

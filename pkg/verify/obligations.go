@@ -305,7 +305,11 @@ func (g *gen) defs(ds []*core.Def) {
 			for i := range next {
 				next[i] = next[i].Subst(names)
 			}
-			g.prove(st, e.Pos, "the recursion of "+d.Name+" ends", smaller(next, rank))
+			what := "the recursion of " + d.Name + " ends"
+			if of, ok := strings.CutPrefix(d.Name, core.Meaning); ok {
+				what = "what a " + core.PlainName(of) + " stands for is made from its parts alone, as it has to be where it holds others of its type"
+			}
+			g.prove(st, e.Pos, what, smaller(next, rank))
 			if len(to.Checks) > 0 && len(names) == 0 {
 				call := kernel.App(to.Name, sortOf(to.Result), args...)
 				learned = append(learned, lesson{guard, promise(to, at, call)})

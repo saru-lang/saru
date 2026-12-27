@@ -384,7 +384,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	noCoroutines(pos, args)
 	args = c.unmarkedOf(e, args)
 	if machine && e.machine == nil {
-		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has an impl with other fields; so it needs an impl of its own", e.name)
+		core.Fail(pos, "unknown-type", "nothing says how %s is stored, because it or a part of it has no impl that says so", e.name)
 	}
 	t := &core.Type{Kind: core.Named, Name: instanceName(e.name, args), Args: args}
 	logic := make([]*core.Type, len(args))
@@ -400,6 +400,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		return t
 	}
 	if len(t.Name) > 1000 {
+		c.grows = true
 		core.Fail(pos, "type", "%s needs itself for ever larger types", e.name)
 	}
 	c.made[t.Name] = made{e, args}
@@ -464,6 +465,9 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 
 // selfFacts checks the always and model clauses of an impl.
 func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args []*core.Type) {
+	if c.grows {
+		return // there are hundreds, and the last of them has no fields
+	}
 	c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
 		c.owner = e.name
