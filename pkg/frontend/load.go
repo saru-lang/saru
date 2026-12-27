@@ -110,7 +110,10 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	if root.Path == coroutinesPath {
 		c.prog.Coroutines = ""
 	}
-	names := map[string]int{"bits": 1, "syscall": 1, stringType: 1, "map": 1, "set": 1}
+	names := map[string]int{"bits": 1, "syscall": 1, "map": 1, "set": 1}
+	for word := range homes {
+		names[word] = 1 // for the module of that type, whatever others are called
+	}
 	for i := 0; i < len(order); i++ {
 		order[i].needsHomes(lib)
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {

@@ -192,3 +192,24 @@ func records(b []*core.Stmt) bool {
 			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return records(a.Body) })
 	})
 }
+
+// A module of a program can be called effects as well, if it gets another name where it is
+// used. What it declares is apart from what the library has, whose methods it does not get.
+func TestAnotherModuleCalledEffects(t *testing.T) {
+	t.Parallel()
+	const own = "pub type Effect = Connected(n: int) | Mine\n\npub fn sends(xs: List[Effect]) -> int:\n    return 7\n"
+	const use = "use effects as other\n\n"
+	const code = use + "impl ask(xs: List[other.Effect]) -> int:\n    return 7\n"
+	for name, c := range map[string]struct{ promise, says string }{
+		"both apart":            {"result == other.sends(xs) and effects == [] and effects.connects() == 0", ""},
+		"a method of the other": {"result == xs.connects()", "has no method connects"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"effects/spec.sa": own, "spec.sa": use + "fn ask(xs: List[other.Effect]) -> int:\n    ensure " + c.promise + "\n", "a.sa": code})
+			if c.says == "" && !r.OK || c.says != "" && (r.OK || len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, c.says)) {
+				t.Errorf("want %q, got %v", c.says, r.Diagnostics)
+			}
+		})
+	}
+}
