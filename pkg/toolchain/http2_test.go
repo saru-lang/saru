@@ -188,6 +188,41 @@ func filesFor(t *testing.T) siteFiles {
 	return a
 }
 
+// answersHead sends a request whose names and path net/http would not send, and says
+// whether an answer comes and no reset of the stream.
+func answersHead(t *testing.T, address string, pool *x509.CertPool, path, name string) bool {
+	t.Helper()
+	c, err := tls.Dial("tcp", strings.TrimPrefix(address, "https://"), &tls.Config{RootCAs: pool, ServerName: "localhost", NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	var block []byte
+	for _, h := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", "localhost"}, {":path", path}, {name, "a"}} {
+		block = append(append(block, 0, byte(len(h[0]))), h[0]...)
+		block = append(append(block, byte(len(h[1]))), h[1]...)
+	}
+	const settings, headers, reset, ends = 4, 1, 3, 5 // ends: of the headers and of the request
+	out := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0, 0, 0, settings, 0, 0, 0, 0, 0)
+	out = append(out, 0, 0, byte(len(block)), headers, ends, 0, 0, 0, 1)
+	if _, err := c.Write(append(out, block...)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var head [9]byte
+		if _, err := io.ReadFull(c, head[:]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.CopyN(io.Discard, c, int64(head[0])<<16|int64(head[1])<<8|int64(head[2])); err != nil {
+			t.Fatal(err)
+		}
+		if head[3] == headers || head[3] == reset {
+			return head[3] == headers
+		}
+	}
+}
+
 func TestHTTP2ForGo(t *testing.T) {
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: bytes, key: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
@@ -297,6 +332,18 @@ func TestHTTP2ForGo(t *testing.T) {
 			all.Wait()
 			if opened.Load() > 0 {
 				t.Errorf("%d connections more", opened.Load())
+			}
+
+			for _, c := range []struct {
+				path, name string
+				ok         bool
+			}{
+				{"/", "x-own", true}, {"/", "X-Own", false}, {"/", "x own", false}, {"/", "x-\xff", false},
+				{"/", "x-é", false}, {"/", "x\r\nhost", false}, {"/", "x:y", false}, {"/", "", false}, {"/", "x-own", true},
+			} {
+				if got := answersHead(t, address, by.pool, c.path, c.name); got != c.ok {
+					t.Errorf("a request for %q with the header %q: answered is %v", c.path, c.name, got)
+				}
 			}
 
 			if pieces == 0 {
