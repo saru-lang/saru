@@ -582,8 +582,8 @@ impl top(xs: List[int]) -> int:
 	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	const known = "use std::cmp\ntype Version(n: int) implements cmp.Ordered\n" + top
-	hidden := strings.Replace(version, "type Version(n: int) implements cmp.Ordered\n", "", 1)
+	const known = "type Version(n: int) implements Ordered\n" + top
+	hidden := strings.Replace(version, "type Version(n: int) implements Ordered\n", "", 1)
 	for name, more := range map[string]string{
 		"its type":              "",
 		"a method":              "fn first(a: Version, b: Version) -> bool:\n    return a.before(b)\n",
@@ -1186,7 +1186,7 @@ proof wrong(n: int):
 ` + single, `impl go(n: int) -> int:
     s: Shape = Group([Square(n)])
     return s.area()`, "termination", "can lead to itself"},
-		{"two values of one type", "use std::cmp\nfn go(xs: List[cmp.Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
+		{"two values of one type", "fn go(xs: List[Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
 		{"a type that does not implement it", shape + square + single, `impl go(n: int) -> int:
     s: Shape = n
     return s.area()`, "type", "expected Shape, found int"},

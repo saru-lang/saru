@@ -58,8 +58,8 @@ impl f(s: bytes) -> bytes:
                 all_ = e.findAll(b.value)
                 for k in range(len(all_)):
                     put(mut out, all_[k])
-                text = string.of(b.value.clone())
-                new = string.of(c.value.clone())
+                text = string.from(b.value.clone())
+                new = string.from(c.value.clone())
                 if text is Some and new is Some and text.value.countBytes() <= 1000000:
                     out.append(hex.encode(e.replace(text.value, new.value)))
                     for part in e.split(text.value):

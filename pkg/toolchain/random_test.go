@@ -401,7 +401,7 @@ fn wide(n: int, k: int) -> int:
     by = [1, 1000, 12345678, 9007199254740993]
     return n * by[k % 4] + k
 fn textOr(s: bytes) -> string:
-    match string.of(s.clone()):
+    match string.from(s.clone()):
         case Some(t): return t
         case None: return "漢!".clone()
 fn half(n: int) -> int:

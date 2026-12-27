@@ -611,6 +611,9 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 			c.about(s, t, args)
 		})
 	})
+	if f := c.fns[t.mod.full(t.Name)]; f != nil && !t.Law && t.Returns == nil && c.sparing(t.mod) {
+		c.fn(f, c.anyTypes(f.params, context{mod: t.mod})) // a promise speaks of it, and only its code shows that there is such a value
+	}
 	return s
 }
 

@@ -1,6 +1,6 @@
 # What a type of the language can do is in its home
 
-`xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. `List` and `bytes` have moved. The others are in the last part of that file, and follow them.
+`xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. The numbers, `bool`, `Map` and `Set` are in the last part of that file, and follow the others.
 
 Both forms are calls of a function with one full name, which only the frontend knows. `pkg/kernel` and `pkg/verify` are unchanged. The other way was a block of methods in a declaration of `List`, as `string` has one. Its methods would have to share the bounds of `T`, and every law and helper would need a second place. As functions, each says what it asks: `sort[T: Ordered]` is there for a `T` with an order, and a list of anything else is refused with the name of what is missing.
 
@@ -40,7 +40,7 @@ Executables have the same size.
 
 1. `xs.cut(n)` of the language becomes `xs.truncate(n)`, so that `cut` is free for texts.
 2. `std::strings` goes to `bytes`. `string` gets the questions that it lacks, such as `contains`, in the same step, because the text of a program does not tell which of the two a value is.
-3. `std::string`, `std::unicode::utf8` and `std::unicode` go to `string` and `char`. The tables of Unicode are a part of their own.
+3. `std::string` and most of `std::unicode` go to `string` and `char`. The tables of Unicode are loaded only for a program that asks for all letters. `std::unicode::utf8` is about bytes that may be no text, so it goes to `bytes`, as `b.charAt(i)`.
 4. `std::strconv` goes to `int`, `f64` and `bool`. The compiler calls some of it for a text with values, which goes to `std::internal`.
 5. `std::map` and `std::set` go last. Their types have the methods already, and only ideas and laws get the name of the type.
 

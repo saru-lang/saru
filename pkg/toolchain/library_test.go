@@ -48,10 +48,10 @@ fn textMixed(sum: u64, s: bytes) -> u64:
 
 fn kinds(c: char) -> u64:
     ensure true
-    mut k = bit(unicode.isLetter(c)) + 2 * bit(unicode.isDigit(c)) + 4 * bit(unicode.isNumber(c))
-    k += 8 * bit(unicode.isSpace(c)) + 16 * bit(unicode.isLower(c)) + 32 * bit(unicode.isUpper(c))
-    k += 64 * bit(unicode.isTitle(c)) + 128 * bit(unicode.isMark(c)) + 256 * bit(unicode.isPunct(c))
-    k += 512 * bit(unicode.isSymbol(c)) + 1024 * bit(unicode.isControl(c)) + 2048 * bit(unicode.isPrint(c))
+    mut k = bit(c.isLetter()) + 2 * bit(c.isDigit()) + 4 * bit(c.isNumber())
+    k += 8 * bit(c.isSpace()) + 16 * bit(c.isLower()) + 32 * bit(c.isUpper())
+    k += 64 * bit(c.isTitle()) + 128 * bit(c.isMark()) + 256 * bit(c.isPunctuation())
+    k += 512 * bit(c.isSymbol()) + 1024 * bit(c.isControl()) + 2048 * bit(c.isPrintable())
     return k
 
 impl results() -> List[int]:
@@ -61,25 +61,25 @@ impl results() -> List[int]:
         mut text: string = ""
         mut same = 0
         for n in range(block * 1000 - 1000, block * 1000):
-            match char.of(n):
+            match char.from(n):
                 case None: h = mixed(h, 0)
                 case Some(c):
                     h = mixed(h, kinds(c))
-                    lower = unicode.toLower(c)
-                    upper = unicode.toUpper(c)
-                    h = mixed(mixed(mixed(h, lower.code), upper.code), unicode.toTitle(c).code)
+                    lower = c.toLower()
+                    upper = c.toUpper()
+                    h = mixed(mixed(mixed(h, lower.code), upper.code), c.toTitle().code)
                     text.push(c)
                     one = c.text()
                     low = lower.text()
                     high = upper.text()
-                    if unicode.isSameFolded(one, low) and unicode.isSameFolded(high, one):
+                    if one.isSameIgnoringCase(low) and high.isSameIgnoringCase(one):
                         same += 1
-        small = unicode.lowerText(text)
-        large = unicode.upperText(text)
+        small = text.toLower()
+        large = text.toUpper()
         h = textMixed(textMixed(h, small), large)
         out.push(h >> 1)
         out.push(same)
-        out.push(1 if unicode.isSameFolded(small, large) else 0)
+        out.push(1 if small.isSameIgnoringCase(large) else 0)
     return out
 `
 

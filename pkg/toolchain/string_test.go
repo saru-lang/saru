@@ -46,7 +46,7 @@ fn run(n: int) -> bytes:
 law joins(a: string, b: string):
     ensure (a + b).bytes == a.bytes + b.bytes and width(a) == a.countBytes()
 law ofBytes(b: bytes):
-    ensure string.of(b) is None or string.of(b).value.bytes == b
+    ensure string.from(b) is None or string.from(b).value.bytes == b
 law bytesOfLiterals():
     ensure width(greeting) == 6 and greeting == "h" + "éllo" and "a" + " ".trim() == "a"
 `
@@ -120,9 +120,9 @@ impl run(n: int) -> bytes:
     if first("é1") == Some('é') and first("") is None and 'a' < 'é' and "a" < "é" and joined == "abé" and x != "a":
         out.append("alike\n")
     bad: bytes = "a\xc3"
-    none = string.of(bad)
-    good = string.of("ok")
-    if good == Some("ok") and none is None and char.of(0xd800) is None and not x == out[:0] and not out[:0] == x:
+    none = string.from(bad)
+    good = string.from("ok")
+    if good == Some("ok") and none is None and char.from(0xd800) is None and not x == out[:0] and not out[:0] == x:
         out.append("checked\n")
     return out
 `
@@ -181,15 +181,13 @@ func TestWaysAroundStrings(t *testing.T) {
 // Whoever makes a string shows that its bytes are valid, also within the library.
 func TestStringsAreProvedValid(t *testing.T) {
 	t.Parallel()
-	accepted(t, map[string]string{"spec.sa": `use std::string as texts
-
+	accepted(t, map[string]string{"spec.sa": `
 fn joined(a: string, b: string, n: int) -> string:
-    ensure result.bytes == a.bytes + b.bytes and texts.isText(result)
-`, "a.sa": `use std::string as texts
-
+    ensure result.bytes == a.bytes + b.bytes and string.isText(result)
+`, "a.sa": `
 impl joined(a: string, b: string, n: int) -> string:
     s = a + b
-    assert texts.isText(s)
+    assert string.isText(s)
     return s
 `})
 	unproved := func(spec, code string) {
@@ -198,9 +196,9 @@ impl joined(a: string, b: string, n: int) -> string:
 			t.Errorf("%v", d)
 		}
 	}
-	unproved("use std::string as texts\n\nlaw every(b: bytes):\n    ensure texts.isText(b)\n", "proof every(b: bytes):\n    pass\n")
+	unproved("law every(b: bytes):\n    ensure string.isText(b)\n", "proof every(b: bytes):\n    pass\n")
 	unproved("law same(a: string, b: string):\n    ensure a == b\n", "proof same(a: string, b: string):\n    pass\n")
-	unproved("fn f(b: bytes) -> string:\n    ensure result.bytes == b\n", "impl f(b: bytes) -> string:\n    match string.of(b.clone()):\n        case Some(s): return s\n        case None: return \"\"\n")
+	unproved("fn f(b: bytes) -> string:\n    ensure result.bytes == b\n", "impl f(b: bytes) -> string:\n    match string.from(b.clone()):\n        case Some(s): return s\n        case None: return \"\"\n")
 }
 
 // Random programs join, take apart and compare random strings, with characters of 1

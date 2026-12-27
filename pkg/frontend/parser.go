@@ -693,7 +693,7 @@ func (p *parser) use() {
 		short = p.fresh().text
 		as = " as " + short
 	} else if t.text == stringPath {
-		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
+		core.Fail(t.pos, "syntax", "what std::builtin::string has belongs to string and char and needs no use line")
 	} else if word := HomeAt(t.text); word != "" {
 		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
 	}

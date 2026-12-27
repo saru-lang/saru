@@ -1,7 +1,7 @@
-// Command unicodetables writes the tables of std/unicode from Go's unicode
+// Command unicodetables writes the tables of std/builtin/char from Go's unicode
 // package.
 //
-//	go run ./cmd/unicodetables > std/unicode/tables.sa
+//	go run ./cmd/unicodetables > std/builtin/char/tables.sa
 package main
 
 import (
@@ -260,7 +260,7 @@ func main() {
 
 	fmt.Println("# Tables of Unicode properties and letter case, made by cmd/unicodetables")
 	fmt.Println("# from Go's package unicode (Unicode " + unicode.Version + "). Make again with:")
-	fmt.Println("#   go run ./cmd/unicodetables > std/unicode/tables.sa")
+	fmt.Println("#   go run ./cmd/unicodetables > std/builtin/char/tables.sa")
 	fmt.Println()
 	fmt.Printf("const kindLimit = %d\n", kindLimit)
 	fmt.Printf("const caseLimit = %d\n", caseLimit)

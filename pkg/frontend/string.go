@@ -28,7 +28,7 @@ const (
 	charType   = "char"
 	// stringUse stands for the module that declares them.
 	stringUse  = "\"string"
-	stringPath = "std/string"
+	stringPath = "std/builtin/string"
 	// oneByte and oneChar mark a number that is written as a character. Only the
 	// first can be a byte.
 	oneByte = "'"
@@ -272,7 +272,7 @@ func (c *checker) asBytes(e *core.Expr, want *core.Type, machine bool) *core.Exp
 		core.Fail(e.Pos, "type", "expected bytes, found a view of a string; clone it first")
 	}
 	call := node(core.Call, e.Pos, e)
-	call.Name, call.Index = c.fn(c.fns[stringType+".intoBytes"], nil).Name, resolved
+	call.Name, call.Index = c.fn(c.fns[stringType+".toBytes"], nil).Name, resolved
 	return c.value(call, want)
 }
 

@@ -265,7 +265,7 @@ use std::os
 type User(name: string, tags: List[string]) implements json.Coded
 
 fn named(b: bytes) -> string:
-    match string.of(b.clone()):
+    match string.from(b.clone()):
         case Some(s): return s.trim()
         case None: return "?"
 
@@ -279,7 +279,7 @@ lemma keys(s: string):
     ensure key(s) == s
 
 lemma names(b: bytes):
-    require string.of(b) is None
+    require string.from(b) is None
     ensure named(b) == "?"
 
 fn main(args: List[bytes]):

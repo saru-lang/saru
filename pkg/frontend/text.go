@@ -160,7 +160,7 @@ func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, numbe
 		return e, true
 	case t.IsSeq() && t.Elem.IsInt():
 		if whole {
-			core.Fail(e.Pos, "type", "this is bytes, which may be no text; string.of gives a string if they are, and with bytes for its place the whole may have them, as in x: bytes = f\"...\"")
+			core.Fail(e.Pos, "type", "this is bytes, which may be no text; string.from gives a string if they are, and with bytes for its place the whole may have them, as in x: bytes = f\"...\"")
 		}
 		return e, false
 	case isString(t):

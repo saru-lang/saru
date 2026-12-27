@@ -32,7 +32,7 @@ func TestNamesOfTheLanguage(t *testing.T) {
 		"any type of that of all, for the own one": {own + "fn f[T: Ordered](a: T, b: T) -> bool:\n    return a.before(b)\n\nfn g[T: operators.Ordered](a: T) -> bool:\n    return f(a, a)\n", "", "does not implement Ordered"},
 		"a law of the other":                       {own + "law f(a: Any):\n    ensure true\n", "proof f(a: Any):\n    a.oneWay(a)\n", "oneWay"},
 		"the type of a value":                      {"interface Plus:\n    fn weight(self) -> int\n\ntype A(n: int) implements Plus:\n    fn weight(self) -> int:\n        return self.n\n\nfn f(p: Plus) -> int:\n    return p.weight()\n", "", ""},
-		"that of all as the type of a value":       {"fn f(p: Ordered) -> int:\n    return 1\n", "", "Ordered"},
+		"that of all as the type of a value":       {"fn f(p: Ordered) -> int:\n    return 1\n", "", "write a type parameter, as in [T: Ordered]"},
 		"a function of its own":                    {"fn min(a: int) -> int:\n    return a\n\nfn f(n: int) -> int:\n    return min(n)\n", "", ""},
 		"a function of its own, called as another": {"fn min(a: int) -> int:\n    return a\n\nfn f(n: int) -> int:\n    return min(n, 1)\n", "", "expected 1 arguments"},
 		"one that the promises cannot see":         {"fn f(n: int) -> int:\n    return min(n, 1)\n", "fn min(a: int, b: int) -> int:\n    return a\n", "a promise cannot use min"},

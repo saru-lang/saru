@@ -34,7 +34,7 @@ impl Fake:
     fn query(mut self, command: string, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         self.left = len(args)
         mut names: List[bytes] = []
-        names.push(command.clone().intoBytes())
+        names.push(command.clone().toBytes())
         proof:
             self.said = self.said + [driver.Queried(command, args, Ok(names))]
         return Ok(names)

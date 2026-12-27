@@ -40,7 +40,7 @@ impl f(xs: List[int]) -> List[int]:
         put(mut out, strconv.formatInt(x, 10))
         put(mut out, strconv.formatInt(x, 16))
         raw.push(x % 256)
-        match string.of(raw.clone()):
+        match string.from(raw.clone()):
             case Some(s):
                 put(mut out, s)
                 for c in s:

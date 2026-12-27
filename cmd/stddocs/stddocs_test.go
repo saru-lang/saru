@@ -56,7 +56,7 @@ func TestPlaces(t *testing.T) {
 // saru doc finds with the types of a program what this command finds by its form.
 func TestSameAsDoc(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"errors", "time", "unicode", "io", "map", "set", "string"} {
+	for _, name := range []string{"errors", "time", "unicode", "io", "map", "set", "builtin::string"} {
 		r, err := toolchain.Doc("std::"+name, "")
 		if err != nil || len(r.Diagnostics) > 0 {
 			t.Fatal(err, r)

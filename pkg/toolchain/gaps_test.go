@@ -86,7 +86,7 @@ impl f(s: bytes) -> bytes:
             pass
         case Some(e):
             for line in s.split('\n'):
-                text = string.of(line.clone())
+                text = string.from(line.clone())
                 if text is Some and text.value.countBytes() < 1000:
                     out.append(e.replaceBy(text.value, swapped))
                 out.push('\n')

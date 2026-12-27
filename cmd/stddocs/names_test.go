@@ -15,14 +15,13 @@ var notYet = map[string]string{
 	"map":     "it is open which of its names become methods of the types of the language",
 	"set":     "it is open which of its names become methods of the types of the language",
 	"strconv": "it is open which of its names become methods of the types of the language",
-	"string":  "it is open which of its names become methods of the types of the language",
-	"unicode": "it is open which of its names become methods of the types of the language",
 }
 
 const (
 	operator = "an operator has the name of its method, which reads as a phrase"
 	signs    = "people look for the name that the standard gives, and v.verify(...) reads as the question that it answers"
 	starts   = "Python, Rust and JavaScript have this name, and everybody looks for it"
+	language = "it is a type of the language, as int is"
 	acts     = "it does something and says whether it did"
 	keys     = "a field for a key that is held, as in e.keys.shift"
 	bases    = "promises speak of what it gives, which they can only of a function while Int stands for an int"
@@ -36,6 +35,13 @@ var exceptions = map[string]string{
 	"builtin::operators.bool.before":         operator,
 	"builtin::operators.f64.before":          operator,
 	"builtin::operators.bytes.before":        operator,
+	"builtin::string.string":                 language,
+	"builtin::string.char":                   language,
+	"builtin::string.string.before":          operator,
+	"builtin::string.char.before":            operator,
+	"builtin::string.string.contains":        starts,
+	"builtin::string.string.startsWith":      starts,
+	"builtin::string.string.endsWith":        starts,
 	"builtin::bytes.bytes.startsWith":        starts,
 	"builtin::bytes.bytes.endsWith":          starts,
 	"builtin::bytes.bytes.contains":          starts,
@@ -179,6 +185,7 @@ func TestRenamed(t *testing.T) {
 			if name := strings.TrimSuffix(r.New, "()"); !home[name] && (r.Is() == "method" || r.IsOfType()) {
 				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
 			}
+		case home[strings.TrimSuffix(r.New, "()")]:
 		case there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but it is still there", r.Old, r.Module, r.New)
 		case !there[at+"."+r.New] && !elsewhere[r.New]:

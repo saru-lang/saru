@@ -1,0 +1,126 @@
+# Bytes as characters of Unicode, for bytes that may be no text: b.charAt(i), b.codes().
+# The code of a character is a number below 0x110000 that is no surrogate, and takes 1 to 4
+# bytes. What a string and a char can do needs none of this.
+
+fn isCode(c: int) -> bool:
+    return 0 <= c < 0xd800 or 0xe000 <= c < 0x110000
+
+# What stands for bytes that are no character.
+pub const replacement = 0xfffd
+
+fn encoded(c: int) -> bytes:
+    if not isCode(c):
+        return [0xef, 0xbf, 0xbd]
+    if c < 0x80:
+        return [c]
+    if c < 0x800:
+        return [0xc0 + c // 64, 0x80 + c % 64]
+    if c < 0x10000:
+        return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
+    return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
+
+# A character, and how many bytes it takes. Bytes that are no character give
+# REPLACEMENT and a size of 1, so that a reader can go on after them.
+pub type Decoded(value: int, size: int)
+
+fn isTail(s: bytes, i: int) -> bool:
+    require 0 <= i
+    return i < len(s) and 0x80 <= s[i] < 0xc0
+
+fn charAt(s: bytes, i: int) -> r: Decoded:
+    require 0 <= i < len(s)
+    ensure 1 <= r.size <= 4 and isCode(r.value)
+    bad = Decoded(replacement, 1)
+    if i < 0 or i >= len(s) or s[i] < 0:
+        return bad
+    if s[i] < 0x80:
+        return Decoded(s[i], 1)
+    if s[i] < 0xc2 or not isTail(s, i + 1):
+        return bad
+    if s[i] < 0xe0:
+        return Decoded((s[i] - 0xc0) * 64 + s[i + 1] - 0x80, 2)
+    if not isTail(s, i + 2):
+        return bad
+    if s[i] < 0xf0:
+        c = (s[i] - 0xe0) * 4096 + (s[i + 1] - 0x80) * 64 + s[i + 2] - 0x80
+        return Decoded(c, 3) if c >= 0x800 and isCode(c) else bad
+    if s[i] >= 0xf5 or not isTail(s, i + 3):
+        return bad
+    c = (s[i] - 0xf0) * 262144 + (s[i + 1] - 0x80) * 4096 + (s[i + 2] - 0x80) * 64 + s[i + 3] - 0x80
+    return Decoded(c, 4) if 0x10000 <= c < 0x110000 else bad
+
+pub law charAtReadsEncoded(c: int, rest: bytes):
+    require isCode(c)
+    ensure charAt(encoded(c) + rest, 0) == Decoded(c, len(encoded(c)))
+
+fn codesFrom(s: bytes, i: int) -> List[int]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return []
+    c = charAt(s, i)
+    return [c.value] + codesFrom(s, i + c.size)
+
+# All characters of a text.
+fn codes(s: bytes) -> List[int]:
+    return codesFrom(s, 0)
+
+fn codesFirst(cs: List[int], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return codesFirst(cs, n - 1) + encoded(cs[n - 1])
+
+# The text that has these characters.
+fn fromCodes(cs: List[int]) -> bytes:
+    require len(cs) <= 0x1000000000000
+    return codesFirst(cs, len(cs))
+
+pub law codesComeBack(cs: List[int]):
+    require all(isCode(c) for c in cs) and len(cs) <= 0x1000000000000
+    ensure codes(fromCodes(cs)) == cs
+
+fn countCodesFrom(s: bytes, i: int) -> n: int:
+    decreases len(s) - i
+    ensure n >= 0 and (n == 0 or n <= len(s) - i)
+    if i < 0 or i >= len(s):
+        return 0
+    return 1 + countCodesFrom(s, i + charAt(s, i).size)
+
+fn countCodes(s: bytes) -> n: int:
+    ensure 0 <= n <= len(s)
+    return countCodesFrom(s, 0)
+
+pub law countIsLength(s: bytes):
+    ensure countCodes(s) == len(codes(s))
+
+# Whether what follows from i on, where a character begins, is one after another.
+pub fn isUtf8From(s: bytes, i: int) -> bool:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return true
+    c = charAt(s, i)
+    return (c.size > 1 or 0 <= s[i] < 0x80) and isUtf8From(s, i + c.size)
+
+fn isUtf8(s: bytes) -> bool:
+    return isUtf8From(s, 0)
+
+# With REPLACEMENT for each byte that belongs to no character.
+fn toUtf8(s: bytes) -> bytes:
+    require len(s) <= 0x1000000000000
+    return fromCodes(codes(s))
+
+# A text that is valid stays as it is, and what follows it decides whether the
+# whole is valid.
+pub law utf8Stays(a: bytes, b: bytes):
+    require len(a) <= 0x1000000000000 and isUtf8(a)
+    ensure toUtf8(a) == a
+    ensure isUtf8(a + b) == isUtf8(b)
+
+# The same for texts of any length.
+pub law utf8Joins(a: bytes, b: bytes):
+    require isUtf8(a)
+    ensure isUtf8(a + b) == isUtf8(b)
+
+pub law codesStart(s: bytes):
+    require len(s) > 0
+    ensure codes(s) == [charAt(s, 0).value] + codes(s[charAt(s, 0).size:])

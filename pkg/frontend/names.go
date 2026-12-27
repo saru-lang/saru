@@ -107,6 +107,7 @@ func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok && textTypes[of] {
 		if m := c.mods[stringPath]; m != nil && !m.open[name] {
 			c.shown(m, rest)
+			return m.full(rest)
 		}
 		return name
 	}
@@ -253,6 +254,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	}
 	if of := c.interfaces[name]; e == nil && of != nil {
 		return c.mixed(pos, of)
+	}
+	if e == nil && operatorNames[t.Name] && capital(t.Name) {
+		core.Fail(pos, "type", "%s says what an operator does for values of one type, so it cannot be the type of a value; write a type parameter, as in [T: %s]", t.Name, t.Name)
 	}
 	if e == nil && t.Name == "Coroutine" {
 		return c.coroutine(pos, t, machine)

@@ -66,8 +66,8 @@ fn textOf(b: bytes) -> Option[string]:
     mut out: string = ""
     for c in b:
         if c >= 0x80:
-            return string.of(b.clone())
-        out.push(try char.of(c))
+            return string.from(b.clone())
+        out.push(try char.from(c))
     return Some(out)
 
 fn one(line: bytes) -> bytes:

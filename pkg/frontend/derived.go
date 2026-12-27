@@ -186,7 +186,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 			w.put(b, depth+1, "return %s", w.fail(step, w.unlike(wanted)))
 		}
 		if s.kind == stringShape && !f.hasStrings(s) { // the format may hold what is no text
-			w.put(b, depth, "%s = try string.of(%s.clone()) else %s", name, look, w.fail(step, w.unlike(wanted)))
+			w.put(b, depth, "%s = try string.from(%s.clone()) else %s", name, look, w.fail(step, w.unlike(wanted)))
 		} else if look != name {
 			w.put(b, depth, "%s = %s.clone()", name, look)
 		}
@@ -263,7 +263,7 @@ func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x s
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		w.put(b, depth, "assert %s.to%s() == Some(%s)", w.writes(inSpec, f, s, x), f.kind(s), f.plainOf(s, x))
 		if s.kind == stringShape && !f.hasStrings(s) {
-			w.put(b, depth, "assert string.of(%s.bytes) == Some(%s)", x, x)
+			w.put(b, depth, "assert string.from(%s.bytes) == Some(%s)", x, x)
 		}
 	case listShape, tableShape, maybeShape:
 		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
