@@ -1,0 +1,107 @@
+use std::net
+use std::net::header
+use std::net::url
+
+impl valueOf(variables: List[bytes], name: bytes) -> bytes:
+    mut start = name.clone()
+    start.push('=')
+    for i, variable in variables:
+        invariant [v[len(name) + 1:] for v in variables[:i] if v.startsWith(name + "=")] == []
+        v: view bytes = variable
+        if v.startsWith(start):
+            assert len(name) + 1 <= len(v)
+            proof:
+                firstFound(variables, name, i, len(variables))
+                assert variables[:len(variables)] == variables
+            return v[len(name) + 1:].clone()
+        assert variables[:i + 1][:i] == variables[:i]
+        assert [w[len(name) + 1:] for w in variables[:i + 1] if w.startsWith(name + "=")] == []
+    assert variables[:len(variables)] == variables
+    return ""
+
+lemma firstFound(variables: List[bytes], name: bytes, i: int, n: int):
+    require 0 <= i < n <= len(variables) and variables[i].startsWith(name + "=")
+    require [v[len(name) + 1:] for v in variables[:i] if v.startsWith(name + "=")] == []
+    ensure len([v[len(name) + 1:] for v in variables[:n] if v.startsWith(name + "=")]) > 0
+    ensure [v[len(name) + 1:] for v in variables[:n] if v.startsWith(name + "=")][0]
+        == variables[i][len(name) + 1:]
+    decreases n
+    pass
+
+impl headerOf(variable: bytes) -> Option[header.Header]:
+    at = try variable.find("=")
+    proof:
+        bytes.findAt(variable, "=")
+    head: view bytes = "HTTP_"
+    if not variable.startsWith(head) or at < 5:
+        return None
+    mut name: bytes = []
+    for i in range(5, at):
+        invariant name == dashed(variable[5:i])
+        c = variable[i]
+        name.push('-' if c == '_' else c)
+        assert dashed(variable[5:i + 1]) == dashed(variable[5:i]) + ['-' if c == '_' else c]
+    value = variable[at + 1:].clone()
+    if header.isName(name) and header.isValue(value):
+        proof:
+            header.nameIsText(name)
+        return Some(header.Header(string.fromValid(name), value))
+    return None
+
+impl headersOf(variables: List[bytes], n: int) -> List[header.Header]:
+    mut out: List[header.Header] = []
+    mut i = 0
+    while i < n:
+        invariant 0 <= i
+            and (i <= n or i == 0)
+            and out == headersOf(variables, i)
+            and header.areValid(out)
+        decreases n - i
+        match headerOf(variables[i]):
+            case Some(h):
+                assert header.isName(h.name) and header.isValue(h.value)
+                assert headersOf(variables, i + 1) == headersOf(variables, i) + [h]
+                out.push(h.clone())
+            case None:
+                assert headersOf(variables, i + 1) == headersOf(variables, i)
+        i += 1
+    assert n > 0 or i == 0
+    return out
+
+impl headOf(hs: List[header.Header]) -> bytes:
+    if len(hs) == 0:
+        return ""
+    lines = header.encode(hs)
+    assert len(header.encode(hs)) >= 3
+    return lines[:len(lines) - 3].clone()
+
+impl targetOf(variables: List[bytes]) -> bytes:
+    whole = valueOf(variables, "REQUEST_URI")
+    if len(whole) > 0:
+        return whole
+    query = valueOf(variables, "QUERY_STRING")
+    mut out = valueOf(variables, "SCRIPT_NAME")
+    out.append(valueOf(variables, "PATH_INFO"))
+    if len(query) > 0:
+        out.push('?')
+        out.append(query)
+    return out
+
+pub impl decodeRequest(variables: List[bytes]) -> Option[RequestHead]:
+    method = valueOf(variables, "REQUEST_METHOD")
+    target = targetOf(variables)
+    if not header.isName(method) or len(target) == 0 or not url.isClean(target):
+        return None
+    mut hs = headersOf(variables, len(variables))
+    kind = valueOf(variables, "CONTENT_TYPE")
+    if len(kind) > 0 and header.isValue(kind):
+        hs.push(header.Header("Content-Type", kind.clone()))
+    assert hs
+        == headersOf(variables, len(variables))
+            + ([header.Header("Content-Type", kind)] if kind != "" and header.isValue(kind) else [])
+    proof:
+        header.nameIsText(method)
+        string.asciiIsText(target)
+    return Some(RequestHead(string.fromValid(method), string.fromValid(target), headOf(hs)))
+
+pub impl clientAddress(variables: List[bytes]) -> net.Address

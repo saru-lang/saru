@@ -1,6 +1,6 @@
 use std::errors
 use std::internal::syscall
-use std::net::ip
+use std::net
 use std::time
 
 # What a request is answered with, and how much of the input it was.
@@ -441,47 +441,20 @@ fn hangUpIdle(mut allOf: List[Connection], at: time.Time):
         if allOf[i].open and at - allOf[i].moved > idle:
             hangUp(i, mut allOf[i])
 
-# The address and the port that a text such as "0.0.0.0:80", "[::]:80" or "80"
-# names.
-type Place(address: bytes, port: int)
-
-fn placeOf(s: bytes) -> Option[Place]:
-    ensure result is None or len(result.value.address) == 4 or len(result.value.address) == 16
-    ensure result is None or 0 <= result.value.port < 65536
-    colon = s.findLast(":")
-    mut port: view bytes = s
-    if colon is Some:
-        port = s[colon.value + 1:]
-    if len(port) > 5 or not int.areDigits(port):
-        return None
-    number = int.fromDigits(port)
-    if number > 65535:
-        return None
-    if colon is None:
-        return Some(Place([127, 0, 0, 1], number))
-    end = colon.value
-    six = end >= 2 and s[0] == '[' and s[end - 1] == ']'
-    mut host = s[:end]
-    if six:
-        host = s[1:end - 1]
-    address = try ip.parse(host)
-    if len(address) != (16 if six else 4):
-        return None
-    return Some(Place(address, number))
-
-pub impl serveLogged[S: Server](place: bytes, file: bytes, take first: S) -> Result[Void, Stop]:
+pub impl serveLogged[S: Server](address: bytes, file: bytes, take first: S) -> Result[Void, Stop]:
+    if not net.hasHost(address):
+        return Err(Lost(errors.NoHost))
     if len(file) == 0 or file.find("\0") is Some:
         return Err(Lost(errors.Invalid))
     mut path = file.clone()
     path.push(0)
-    return work(place, path, first)
+    return work(address, path, first)
 
 # path ends with a zero.
-fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Stop]:
+fn work[S: Server](address: bytes, path: bytes, take first: S) -> Result[Void, Stop]:
     require len(path) > 0 and path[len(path) - 1] == 0 and first.isAfter("", [])
-    where = placeOf(place)
-    if where is None:
-        return Err(Lost(errors.Invalid))
+    proof:
+        effects += [effects.Other]
     mut file = try errors.toResult(syscall.open(path)) else why: Err(Lost(why))
     mut held: bytes = []
     held.reserve(1048576)
@@ -514,9 +487,8 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Sto
     left = left - whole if whole < left else 0
     _ = held.replace([])
 
-    proof:
-        effects += [effects.Other]
-    listener = try errors.toResult(syscall.listen(where.value.address, where.value.port)) else why: Err(Lost(why))
+    l = try net.listen(address) else why: Err(Lost(why))
+    listener = l.id
     queue = try errors.toResult(syscall.queue()) else why: Err(Lost(why))
     try errors.toVoid(syscall.watch(queue, listener, 0)) else why: Err(Lost(why))
     mut allOf: List[Connection] = []

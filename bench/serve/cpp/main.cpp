@@ -3,6 +3,7 @@
 #include "../../programs/shop/cpp/shop.h"
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cstring>
 #include <ctime>
 #include <strings.h>
 #include <sys/event.h>
@@ -156,7 +157,7 @@ int main(int argc, char **argv) {
   setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   sockaddr_in address{};
   address.sin_family = AF_INET;
-  address.sin_port = htons(atoi(argv[1]));
+  address.sin_port = htons(atoi(strrchr(argv[1], ':') + 1));
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   if (bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0 || listen(listener, 1024) != 0) return 6;
   fcntl(listener, F_SETFL, O_NONBLOCK);

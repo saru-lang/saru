@@ -15,7 +15,7 @@ var renamed string
 type Renamed struct {
 	Release  string // the first one with the new name
 	Module   string // as in a use line, with std::
-	Old, New string // the new one begins with std:: if another module has it: std::fs.read
+	Old, New string // the new one begins with std:: if another module has it: std::fs.read; a module that is gone has none
 }
 
 // Elsewhere gives the module that has the new name if that is another one, and the name there.
@@ -55,7 +55,7 @@ var Renames = sync.OnceValue(func() (out []Renamed) {
 		case len(words) == 1:
 			release = strings.Trim(words[0], "[]")
 		case len(words) == 2:
-			out = append(out, Renamed{Release: release, Old: words[0], New: words[1]})
+			out = append(out, Renamed{Release: release, Old: words[0], New: strings.TrimPrefix(words[1], "-")})
 		case len(words) > 2:
 			out = append(out, Renamed{Release: release, Module: "std::" + words[0], Old: words[1], New: strings.Join(words[2:], " ")})
 		}

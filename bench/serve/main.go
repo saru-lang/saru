@@ -99,8 +99,7 @@ func measure(exe, log string, l load, long time.Duration) result {
 	must(err)
 	address := free.Addr().String()
 	free.Close()
-	_, port, _ := net.SplitHostPort(address)
-	s := exec.Command(exe, port, log)
+	s := exec.Command(exe, address, log)
 	must(s.Start())
 	var c net.Conn
 	for {

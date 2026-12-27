@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cgi"
 	"net/http/fcgi"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -24,19 +23,6 @@ import (
 	"time"
 )
 
-// A copy of this program with this variable is a program of a web server.
-const asScript = "SARU_TEST_SCRIPT"
-
-func init() {
-	if os.Getenv(asScript) == "" {
-		return
-	}
-	if err := cgi.Serve(http.HandlerFunc(tells)); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
 // tells answers with what it knows of a request.
 func tells(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
@@ -50,7 +36,6 @@ func tells(w http.ResponseWriter, r *http.Request) {
 
 const gateways = `use std::net
 use std::net::http
-use std::net::http::cgi
 use std::net::http::fcgi
 use std::net::http::proxy
 use std::net::ip
@@ -99,21 +84,10 @@ impl Tells:
         body.append(r.body)
         return http.Response(201, http.Other("text/x-own"), hs, body)
 
-# "child" for a program of a web server, or the kind of server, its address, and
-# what it needs, each in a line.
+# The kind of server, its address, and what it needs, each in a line.
 impl f(s: bytes):
     parts = s.split('\n')
-    if s == "child":
-        _ = cgi.serve(Tells("own"))
     if len(parts) < 3:
-        return
-    if parts[0] == "cgi":
-        mut variables: List[bytes] = []
-        variables.push("SARU_TEST_SCRIPT=1")
-        mut args: List[bytes] = []
-        if len(parts) > 3:
-            args.push(parts[3].clone())
-        _ = http.serveAt[cgi.Script](parts[1], cgi.Script(parts[2].clone(), args, "/base", "", variables, false))
         return
     if parts[0] == "fcgi":
         match net.listen(parts[1]):
@@ -189,7 +163,6 @@ func ask(t *testing.T, method, address string, body string, headers ...string) s
 func TestGateways(t *testing.T) {
 	t.Parallel()
 	exe := program(t, gateways, "fn f(s: bytes):\n    ensure true\n", "f")
-	t.Run("scripts", func(t *testing.T) { scripts(t, exe) })
 	t.Run("programs", func(t *testing.T) { programs(t, exe) })
 	t.Run("proxy", func(t *testing.T) { proxies(t, exe) })
 	t.Run("closing", func(t *testing.T) { closings(t, exe) })
@@ -230,58 +203,6 @@ func closings(t *testing.T, exe string) {
 		})
 	}
 	all.Wait()
-}
-
-func scripts(t *testing.T, exe string) {
-	child := filepath.Join(t.TempDir(), "child")
-	if err := os.WriteFile(child, []byte("child"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	asks := func(address string) []string {
-		large := strings.Repeat("0123456789", 100000)
-		var all []string
-		for _, a := range []string{
-			ask(t, "POST", address+"/base/a%20b?c=d&e", "body", "X-Two", "1", "X-Two", "2", "Cookie", "f=g", "Cookie", "h=i", "Proxy", "evil"),
-			ask(t, "GET", address+"/base", ""),
-			ask(t, "PUT", address+"/base/large", large),
-		} {
-			all = append(all, a)
-		}
-		return all
-	}
-	host := httptest.NewServer(&cgi.Handler{Path: self, Root: "/base", Env: []string{asScript + "=1"}})
-	defer host.Close()
-	want := asks(host.URL)
-	if !strings.HasPrefix(want[0], `201 ["text/x-own"] ["a" "b"] [] POST /base/a%20b?c=d&e example.org 127.0.0.1 `) {
-		t.Fatal(want[0])
-	}
-	if got := asks("http://" + gateway(t, exe, "cgi", self)); !slices.Equal(got, want) {
-		t.Fatalf("a program of Go says\n%.300q, not\n%.300q", got, want)
-	}
-	plain := func(all []string) []string {
-		for i := range all {
-			all[i] = strings.NewReplacer(`["1, 2"]`, "1, 2", `["f=g; h=i"]`, "f=g; h=i", "127.0.0.1 [] []", "127.0.0.1  ").Replace(all[i])
-		}
-		return all
-	}
-	want = plain(want)
-	ours := httptest.NewServer(&cgi.Handler{Path: exe, Args: []string{child}, Root: "/base"})
-	defer ours.Close()
-	if got := asks(ours.URL); !slices.Equal(got, want) {
-		t.Fatalf("under Go, a program says\n%.300q, not\n%.300q", got, want)
-	}
-	if got := asks("http://" + gateway(t, exe, "cgi", exe+"\n"+child)); !slices.Equal(got, want) {
-		t.Fatalf("a program says\n%.300q, not\n%.300q", got, want)
-	}
-	for _, wrong := range []string{"/usr/bin/true", "/nowhere"} {
-		if got := ask(t, "GET", "http://"+gateway(t, exe, "cgi", wrong)+"/base", ""); !strings.HasPrefix(got, "50") {
-			t.Fatalf("%s: %s", wrong, got)
-		}
-	}
 }
 
 // record is one of FastCGI.

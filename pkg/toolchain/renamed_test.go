@@ -31,6 +31,7 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 		{"what a call did outside", "use std::outside\nfn f(n: int) -> int:\n    ensure outside.connects(effects) == 0\n", "impl f(n: int) -> int:\n    return n\n", "outside.connects(x, ...) is x.connects(...) now"},
 		{"the word for it", "fn f(n: int) -> int:\n    ensure acts == []\n", "impl f(n: int) -> int:\n    return n\n", "it is effects now"},
 		{"a module", spec, "use std::math::cmplx\nimpl f(n: int) -> int:\n    return n\n", "it is std::math::complex now"},
+		{"a module that is gone", spec, "use std::net::http::cgi\nimpl f(n: int) -> int:\n    return n\n", "it is gone, and std::net::http::fcgi has some of its names"},
 		{"another way to write it", spec, "use std::time\nimpl f(n: int) -> int:\n    return 1 if time.parseRfc3339(\"a\") is None else 0\n", "write parse(s, time.rfc3339)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

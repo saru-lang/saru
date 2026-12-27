@@ -113,6 +113,14 @@ func TestRenewed(t *testing.T) {
 			"use std::log::slog\nx = slog.Form.line(slog.Plain)\n",
 			"use std::log\nx = log.Form.line(log.Pairs)\n",
 		},
+		"a module that is gone, for names that another one has": {
+			"use std::net::http::cgi\nx: cgi.Asked = cgi.asked(vs)\n",
+			"use std::net::http::fcgi\nx: fcgi.RequestHead = fcgi.decodeRequest(vs)\n",
+		},
+		"a module that is gone with what it did": {
+			"use std::net::http::cgi\nx = cgi.serve(h)\n",
+			"use std::net::http::cgi\nx = cgi.serve(h)\n",
+		},
 		"a value with the name of a module that moved": {
 			"use std::flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
 			"use std::cli as flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",

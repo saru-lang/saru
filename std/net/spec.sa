@@ -27,7 +27,7 @@ pub type Address(ip: bytes, port: int):
 
 # Takes connections. A loop `for c in l:` goes over them until the listener is
 # shut down, and only waits when the system cannot open another one for lack of
-# files.
+# files. id is the number that the system has for it.
 type Listener(id: int, path: bytes):
     # Fails with Closed when the listener is shut down.
     fn accept(self) -> Result[Connection, errors.Problem]:
@@ -336,13 +336,27 @@ type DatagramSocket(id: int, readBy: int):
     fn localAddress(self) -> Address:
         ensure result.isValid()
 
-# An address is a host and a port, as in "127.0.0.1:8080", "[::1]:8080" or
-# "localhost:8080". ":8080" stands for all addresses of this computer, and with
-# port 0 the system picks one.
+# Listens at an address, which is always a host and a port. "127.0.0.1:8080", "[::1]:8080" and
+# "localhost:8080" are for this computer only. "0.0.0.0:8080" is for every network that it has,
+# and "[::]:8080" is too, with those of IPv6. With port 0 the system picks one.
+#
+# Fails with NoHost for an address without a host, such as "8080" or ":8080", before anything is
+# opened. So who can reach a program does not hang on one sign.
 fn listen(address: bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Other]
+    ensure hasHost(address) or result == Err(errors.NoHost)
+    ensure effects == ([effects.Other] if hasHost(address) else [])
 
+# Whether something stands ahead of the port, which is behind the last colon.
+fn hasHost(address: bytes) -> bool:
+    match address.findLast(":"):
+        case Some(at):
+            return at > 0
+        case None:
+            return false
+
+# Connects to an address such as "example.com:80". Without a host, as in ":8080", it is that of
+# this computer.
 fn connect(address: bytes) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     ensure effects == effects.connected(effects.plain(address), result is Err)
@@ -387,9 +401,11 @@ fn connectSecureWith(address: bytes, by: ClientTls, limit: time.Duration) -> Res
     ensure result is Err or result.value.to.isSecure
     ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
 
+# Takes datagrams at an address, which has a host as that of listen does.
 fn openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Other]
+    ensure hasHost(address) or result == Err(errors.NoHost)
+    ensure effects == ([effects.Other] if hasHost(address) else [])
 
 # For datagrams to an address and from there only.
 fn connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:

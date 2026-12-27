@@ -164,6 +164,7 @@ func TestRenamed(t *testing.T) {
 			at = now
 		}
 		switch {
+		case r.Module == "" && r.New == "" && !there[r.Old]: // it is gone
 		case r.Module == "" && !std.Public(r.New) && std.Module(strings.ReplaceAll(r.New, "::", "/")) != nil: // programs could not use it before either
 		case r.Module == "" && (there[r.Old] || !there[r.New]):
 			t.Errorf("renamed.txt says that %s is %s now", r.Old, r.New)
@@ -184,7 +185,7 @@ func TestRenamed(t *testing.T) {
 func TestListForTheReleaseNotes(t *testing.T) {
 	t.Parallel()
 	got := changed("0.4.0")
-	for _, want := range []string{"### Modules\n\n| Before | Now |", "| `std::math::cmplx` | `std::math::complex` |", "\n\n### `std::archive::tar`\n", "| `headAt` | `decodeHeader` |"} {
+	for _, want := range []string{"### Modules\n\n| Before | Now |", "| `std::math::cmplx` | `std::math::complex` |", "\n\n### `std::archive::tar`\n", "| `headAt` | `decodeHeader` |", "| `std::net::http::cgi` | gone |"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the list has no %q", want)
 		}

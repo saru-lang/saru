@@ -35,7 +35,7 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
 | `net/http/websocket` | WebSocket: a server takes over a connection over HTTP/1.1, with TLS or without, and a client. It is proved that any bytes are read within their bounds, and that a frame comes back as it was written. Pages of other sites are refused. Messages are not compressed, because that is an option of the protocol by which strangers can fill the memory, and there is none over HTTP/2, because browsers ask over HTTP/1.1 |
 | `net/http/proxy` | A server that passes requests on to another one |
-| `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server |
+| `net/http/fcgi` | Programs behind a web server that go on after each request (FastCGI). Go also has CGI, where the server starts a program for each request, which new programs do not do |
 | `net/http/cookie` | The cookies that servers gave a client, and the names under which anyone can have a domain, from the public list |
 | `net/header` | The headers and replies that HTTP, mail and other text protocols share |
 | `net/mail` | Messages, addresses and dates of mail |

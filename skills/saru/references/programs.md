@@ -189,7 +189,9 @@ fn talk(take given: net.Connection):
             return
 ```
 
-A coroutine without a name that runs out of memory [ends alone](coroutines.md#when-a-coroutine-fails), so one client cannot stop the server. A connection is closed when its owner gives it up. The loop over a listener ends when another coroutine calls `l.shutdown()`, and the function then waits for the connections that are open.
+An address to listen at always has a host and a port. `127.0.0.1:8080`, `[::1]:8080` and `localhost:8080` are for this computer only, and `0.0.0.0:8080` and `[::]:8080` for every network that it has. `8080` and `:8080` fail with `NoHost` wherever a program listens or takes datagrams, before anything is opened, and the text of that names both ways. With port 0 the system picks one.
+
+A coroutine without a name that runs out of memory [ends alone](coroutines.md#when-a-coroutine-fails), so one client cannot stop the server. A connection is closed when its owner gives it up. The loop over a listener ends when another coroutine calls `l.stop()`, and the function then waits for the connections that are open.
 
 For HTTP, a type `implements http.Handler`:
 
@@ -203,7 +205,7 @@ impl Hello:
         return a.status == 200
 
     fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        return http.Response(200, http.Plain, [], f"{self.greeting}{r.path}")
+        return http.Response(200, http.Plain, [], f"{self.greeting}{r.target}")
 
 impl hello() -> bool:
     return http.serveAt("127.0.0.1:8080", Hello("hello ")) is Ok
@@ -259,7 +261,7 @@ fn about(r: http.Request) -> http.Response:
           decreases size(self)
           served = self.to.serve(r, client, mut talk)
           status = talk.status()
-          log.print(f"{r.method} {r.path} {status.value if status is Some else 0}")
+          log.print(f"{r.method} {r.target} {status.value if status is Some else 0}")
           return served
   ```
 
@@ -294,7 +296,7 @@ impl Live:
 
 ## Servers that keep their state
 
-`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/internal/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
+`http.serveLogged(address, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/internal/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The address has a host, [as everywhere](#servers).
 
 The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 
