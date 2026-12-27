@@ -1,7 +1,6 @@
 use std::errors
 use std::net
 use std::os
-use std::outside
 use std::time
 
 # How lines go. Lost says that there is no connection now.
@@ -35,18 +34,18 @@ pub impl Writer:
                 return Ok
             self.line = Lost
         proof:
-            first = acts
+            first = effects
         made = reach(self.goal)
         proof:
-            reachesOnce(self.goal, acts[len(first):], made is Err)
-            outside.joined(first, acts[len(first):])
-            outside.joinedSent(first, acts[len(first):])
-            reached = acts
+            reachesOnce(self.goal, effects[len(first):], made is Err)
+            effects.joined(first, effects[len(first):])
+            effects.joinedSent(first, effects[len(first):])
+            reached = effects
         self.line = try made
         done = put(self.line, out)
         proof:
-            outside.joined(reached, acts[len(reached):])
-            outside.joinedSent(reached, acts[len(reached):])
+            effects.joined(reached, effects[len(reached):])
+            effects.joinedSent(reached, effects[len(reached):])
         if done is Err:
             self.line = Lost
         return done
@@ -55,7 +54,7 @@ pub impl Writer:
         require isTag(tag)
         ensure result is Err or result.value == Writer(f, tag)
         ensure result is Ok or result.why.isPossible()
-        ensure isReach(goal, acts, result is Err)
+        ensure isReach(goal, effects, result is Err)
         line = try reach(goal)
         mut host: bytes = "-"
         match os.hostName():
@@ -67,52 +66,52 @@ pub impl Writer:
         return Ok(Writer(f.clone(), tag.clone(), goal, line, host, os.processId()))
 
 # What it does to get to a goal.
-fn isReach(goal: Goal, acts: List[outside.Act], failed: bool) -> bool:
+fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
     match goal:
         case Connection(address):
-            return acts == outside.connected(outside.plain(address), failed)
+            return did == effects.connected(effects.plain(address), failed)
         case _:
-            return all(a is outside.Other for a in acts)
+            return all(a is effects.Other for a in did)
 
-lemma reachesOnce(goal: Goal, acts: List[outside.Act], failed: bool):
-    require isReach(goal, acts, failed)
-    ensure outside.connects(acts) <= 1 and outside.sent(acts) == []
-    sendsNone(acts)
+lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
+    require isReach(goal, did, failed)
+    ensure did.connects() <= 1 and did.sent() == []
+    sendsNone(did)
     match goal:
         case Connection(address):
-            place = outside.plain(address)
-            outside.connectsOne(outside.Connected(place))
-            outside.connectsOne(outside.Failed(place))
-            outside.joined([outside.Connected(place)], [outside.Failed(place)])
-            assert acts == [outside.Connected(place)] + ([outside.Failed(place)] if failed else [])
+            place = effects.plain(address)
+            effects.connectsOne(effects.Connected(place))
+            effects.connectsOne(effects.Failed(place))
+            effects.joined([effects.Connected(place)], [effects.Failed(place)])
+            assert did == [effects.Connected(place)] + ([effects.Failed(place)] if failed else [])
         case _:
-            othersDial(acts)
+            othersDial(did)
 
-lemma othersDial(acts: List[outside.Act]):
-    require all(a is outside.Other for a in acts)
-    ensure outside.connects(acts) == 0
-    decreases len(acts)
-    if len(acts) > 0:
-        before = acts[:len(acts) - 1]
-        last = acts[len(acts) - 1]
-        assert acts == before + [last]
+lemma othersDial(did: List[effects.Effect]):
+    require all(a is effects.Other for a in did)
+    ensure did.connects() == 0
+    decreases len(did)
+    if len(did) > 0:
+        before = did[:len(did) - 1]
+        last = did[len(did) - 1]
+        assert did == before + [last]
         othersDial(before)
-        outside.connectsOne(last)
-        outside.joined(before, [last])
+        effects.connectsOne(last)
+        effects.joined(before, [last])
 
-lemma sendsNone(acts: List[outside.Act]):
-    require all(a is not outside.Sent for a in acts)
-    ensure outside.sent(acts) == []
-    decreases len(acts)
-    if len(acts) > 0:
-        before = acts[:len(acts) - 1]
-        last = acts[len(acts) - 1]
-        assert acts == before + [last]
+lemma sendsNone(did: List[effects.Effect]):
+    require all(a is not effects.Sent for a in did)
+    ensure did.sent() == []
+    decreases len(did)
+    if len(did) > 0:
+        before = did[:len(did) - 1]
+        last = did[len(did) - 1]
+        assert did == before + [last]
         sendsNone(before)
-        assert outside.sent(before + [last]) == outside.sent(before) + ([last.data] if last is outside.Sent else [])
+        assert (before + [last]).sent() == before.sent() + ([last.data] if last is effects.Sent else [])
 
 fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
-    ensure outside.connects(acts) == 0 and len(outside.sent(acts)) <= 1 and (l is Lost or acts != [])
+    ensure effects.connects() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
     ensure result is Err or l is not Lost
     ensure result is Ok or result.why.isPossible()
     match l:
@@ -121,24 +120,24 @@ fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
         case Datagrams(to):
             done = to.send(data)
             proof:
-                othersDial(acts)
-                sendsNone(acts)
+                othersDial(effects)
+                sendsNone(effects)
             return done
         case Stream(to):
             done = to.write(data)
             proof:
-                outside.aboutSaid(to.to, data, done is Err)
+                effects.aboutSaid(to.to, data, done is Err)
             return done
 
 fn reach(goal: Goal) -> Result[Line, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure isReach(goal, acts, result is Err) and (result is Err or result.value is not Lost)
+    ensure isReach(goal, effects, result is Err) and (result is Err or result.value is not Lost)
     match goal:
         case Here:
             paths: List[bytes] = ["/dev/log", "/var/run/syslog", "/var/run/log"]
             mut last = errors.fromNumber(2)
             for path in paths:
-                invariant last.isPossible() and all(a is outside.Other for a in acts)
+                invariant last.isPossible() and all(a is effects.Other for a in effects)
                 match net.connectUnixDatagramSocket(path):
                     case Ok(c):
                         return Ok(Datagrams(c))

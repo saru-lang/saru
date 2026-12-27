@@ -344,6 +344,7 @@ func (p *parser) path() token {
 	}
 	p.needsTable(t)
 	if p.is(".") {
+		p.maySpeakOf(t)
 		p.next()
 		n := p.name()
 		if homes[t.text] != nil {
@@ -432,6 +433,7 @@ func (p *parser) typ() *core.Type {
 	}
 	switch {
 	case homes[t.text] != nil && p.is("."): // a type that the home of this one has
+		p.maySpeakOf(t)
 		p.next()
 		n := p.name()
 		p.mayAsk(n)
@@ -713,6 +715,9 @@ func (p *parser) use() {
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
+	}
+	if short == core.EffectsName {
+		core.Fail(t.pos, "effects", "effects is what a function does outside of the program; give the module another name, as in use %s as other", usePath(t.text))
 	}
 	if goneUse([]token{{text: usePath(t.text)}}) {
 		p.src.former[short] = token{text: usePath(t.text), pos: t.pos}
@@ -1211,12 +1216,12 @@ func (p *parser) promise() {
 		p.src.defs = append(p.src.defs, d)
 		return
 	}
-	acts := slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.ActsName) }) &&
-		!slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Name == core.ActsName })
-	if acts && f.pure != nil {
-		core.Fail(f.Pos, "acts", "%s says what it gives with a body, which does nothing outside of the program; say what is true of the result with ensure instead", f.Name)
+	tells := slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.EffectsName) }) &&
+		!slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Name == core.EffectsName })
+	if tells && f.pure != nil {
+		core.Fail(f.Pos, "effects", "%s says what it gives with a body, which does nothing outside of the program; say what is true of the result with ensure instead", f.Name)
 	}
-	if f.pure == nil && (acts || f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled })) {
+	if f.pure == nil && (tells || f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled })) {
 		p.src.contracts = append(p.src.contracts, f)
 		return
 	}
@@ -1694,7 +1699,7 @@ func (p *parser) stmt() []*core.Stmt {
 	switch {
 	case p.takesApart():
 		return p.takeApart()
-	case p.ghost && p.is(core.ActsName) && after == "+=":
+	case p.ghost && p.is(core.EffectsName) && after == "+=":
 		p.system(t.pos)
 		s.Kind, s.Ghost, s.Place = core.Assign, true, p.expr()
 		p.next()

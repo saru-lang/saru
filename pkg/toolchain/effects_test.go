@@ -1,0 +1,194 @@
+package toolchain
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/std"
+)
+
+const asks = `use std::net
+
+fn ask(place: bytes, data: bytes) -> bool:
+    ensure effects.connects() == 1
+    ensure result implies effects == [effects.Connected(effects.plain(place)), effects.Sent(effects.plain(place), data)]
+`
+
+// What a function says that it does outside of the program is what its code
+// does, in this order and no more.
+func TestEffects(t *testing.T) {
+	t.Parallel()
+	const good = `use std::net
+
+impl ask(place: bytes, data: bytes) -> bool:
+    match net.connect(place):
+        case Ok(c):
+            return c.write(data) is Ok
+        case Err(_):
+            return false
+`
+	quiet := "fn ask(place: bytes) -> int:\n    ensure effects == []\n"
+	many := "fn ask(place: bytes, n: int) -> int:\n    require 0 <= n\n    ensure effects.connects() <= n\n"
+	for _, c := range []struct{ name, spec, code, refused string }{
+		{"as it says", asks, good, ""},
+		{"it sends twice", asks, strings.Replace(good, "            return", "            _ = c.write(data)\n            return", 1), "unproved"},
+		{"it sends something else", asks, strings.Replace(good, "write(data)", "write(place)", 1), "unproved"},
+		{"it connects twice", asks, strings.Replace(good, "    match", "    _ = net.connect(place)\n    match", 1), "unproved"},
+		{"it does nothing", asks, "impl ask(place: bytes, data: bytes) -> bool:\n    return false\n", "unproved"},
+		{"it does nothing, as it says", quiet, "impl ask(place: bytes) -> int:\n    return len(place)\n", ""},
+		{"it does something in a part of an expression", quiet,
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return 1 if len(place) > 3 and tried(place) == 1 else 0\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
+		{"it does something in a loop", quiet,
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    for _ in range(len(place)):\n        _ = net.connect(place)\n    return 1\n", "unproved"},
+		{"a loop with an invariant", many,
+			"use std::net\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant effects.connects() <= i\n        _ = net.connect(place)\n    return 1\n", ""},
+		{"a loop that does too much", many,
+			"use std::net\n\nimpl ask(place: bytes, n: int) -> int:\n    for i in range(n):\n        invariant effects.connects() <= i\n        _ = net.connect(place)\n        _ = net.connect(place)\n    return 1\n", "unproved"},
+		{"a function that does not say what it does", quiet,
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    return tried(place)\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
+		{"a coroutine", quiet,
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", "unproved"},
+		{"a coroutine that says so", "fn ask(place: bytes) -> int:\n    ensure effects == [effects.Began]\n",
+			"use std::net\n\nimpl ask(place: bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: bytes) -> int:\n    return 1 if net.connect(place) is Ok else 0\n", ""},
+		{"an interface that does not tell", quiet,
+			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.connect(\"a:1\") is Ok else 0\n\nfn led[A: Asker](a: A) -> int:\n    ensure 0 <= result\n    return a.go()\n\nimpl ask(place: bytes) -> int:\n    return led(Dialer(1))\n", "unproved"},
+		{"a value of any type", quiet,
+			"use std::net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.connect(\"a:1\") is Ok else 0\n\nimpl ask(place: bytes) -> int:\n    a: Asker = Dialer(1)\n    return a.go()\n", "unproved"},
+		{"a program that adds an effect", asks, strings.Replace(good, "            return false", "            proof:\n                effects += [effects.Began]\n            return false", 1), "extern"},
+		{"a program that sets the effects", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    _ = net.connect(place)\n    proof:\n        effects = [effects.Began]\n    return 1\n", "effects"},
+		{"a parameter that hides them", "use std::net\n\nfn ask(effects: bytes) -> int:\n    ensure effects == \"\" or effects != \"\"\n", "impl ask(effects: bytes) -> int:\n    return 1 if net.connect(effects) is Ok else 0\n", "effects"},
+		{"a parameter of proofs that hides them", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: bytes, ghost effects: int) -> int:\n    ensure result >= 0\n    return 1 if net.connect(place) is Ok else 0\n", "effects"},
+		{"a value that acts when it is given up", "use std::database::sql\nuse std::database::sql::driver\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure effects == []\n", "use std::database::sql\nuse std::database::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", "effects"},
+		{"a require", "fn ask() -> int:\n    require effects == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
+		{"nothing outside, in a program without the network", "fn ask() -> int:\n    ensure effects == []\n", "impl ask() -> int:\n    return 1\n", ""},
+		{"a list of something else", "fn ask(xs: List[int]) -> int:\n    ensure result == xs.connects()\n", "impl ask(xs: List[int]) -> int:\n    return 0\n", "unknown-name"},
+		{"a law as a method", "fn ask() -> int:\n    ensure effects.connectsOne()\n", "impl ask() -> int:\n    return 0\n", "unknown-name"},
+		{"a method as a function", "fn ask() -> int:\n    ensure effects.connects(effects) == 0\n", "impl ask() -> int:\n    return 0\n", "type"},
+		{"a module of this name", "use std::log as effects\n\nfn ask() -> int:\n    ensure effects == []\n", "impl ask() -> int:\n    return 0\n", "effects"},
+		{"a value ahead of what the module has", "fn isQuiet(effects: List[effects.Effect]) -> bool:\n    return effects == [effects.Began]\n", "", "effects"},
+		{"another name in its place", "fn isQuiet(did: List[effects.Effect]) -> bool:\n    return did == [effects.Began] and did.connects() == 0\n", "", ""},
+		{"code that reads them", quiet, "impl ask(place: bytes) -> int:\n    return len(effects)\n", "ghost"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"spec.sa": c.spec, "a.sa": c.code})
+			got := ""
+			if len(r.Diagnostics) > 0 {
+				got = r.Diagnostics[0].Code
+			}
+			if got != c.refused {
+				t.Errorf("refused for %q, not %q: %v", got, c.refused, r.Diagnostics)
+			}
+		})
+	}
+}
+
+// Nobody but the library says that something was done outside, and nobody gives the list of it
+// a method: what a promise says of effects would mean what a program likes.
+func TestOnlyTheLibraryHasEffects(t *testing.T) {
+	t.Parallel()
+	const promise = "fn ask(place: bytes) -> int:\n    ensure effects == [effects.Other]\n"
+	const sized = "interface Sized:\n    fn count(self) -> int\n"
+	proof := func(step string) string {
+		return "impl ask(place: bytes) -> int:\n    proof:\n        " + step + "\n    return 0\n"
+	}
+	method := func(of string) string {
+		return "impl " + of + " implements Sized:\n    impl count(self) -> int:\n        return 1\n"
+	}
+	for name, c := range map[string]struct{ spec, code, says string }{
+		"adding one":                {promise, proof("effects += [effects.Other]"), "only the standard library"},
+		"another list in its place": {promise, proof("effects = [effects.Other]"), "nothing else can have this name"},
+		"a value of its name":       {promise, proof("mut effects = [effects.Other]"), "nothing else can have this name"},
+		"a method that changes it":  {promise, proof("effects.push(effects.Other)"), "has no method"},
+		"the same in code":          {promise, "impl ask(place: bytes) -> int:\n    effects.push(effects.Other)\n    return 0\n", "effects exists only in proofs"},
+		"a lemma that says so":      {promise, proof("did(place)") + "\nlemma did(place: bytes):\n    ensure effects == [effects.Other]\n    pass\n", "effects is not declared"},
+		"a lemma that adds one":     {promise, proof("did(place)") + "\nlemma did(place: bytes):\n    effects += [effects.Other]\n", "only the standard library"},
+		"a call of the system":      {promise, "impl ask(place: bytes) -> int:\n    return did(place)\n\nextern fn did(place: bytes) -> int:\n    ensure effects == [effects.Other]\n    macos-arm64 = 1\n    linux-arm64 = 1\n    linux-x86-64 = 1\n", "only the standard library"},
+		"the module by itself":      {promise, "use std::builtin::effects\n\nimpl ask(place: bytes) -> int:\n    return 0\n", "needs no use line"},
+		"nothing done at all":       {promise, "impl ask(place: bytes) -> int:\n    return 0\n", "cannot prove"},
+		"a method of the list":      {sized, method("List[effects.Effect]"), "only the standard library gives List methods"},
+		"a method of every list":    {sized, method("List[T]"), "only the standard library gives List methods"},
+		"a method of the word":      {sized, method("effects"), "write implements at the declaration of the type"},
+		"a method of an effect":     {sized, method("effects.Effect"), "only the standard library gives effects methods"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"spec.sa": c.spec, "a.sa": c.code})
+			if r.OK || len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, c.says) {
+				t.Errorf("want %q, got %v", c.says, r.Diagnostics)
+			}
+		})
+	}
+}
+
+// Every way from a promised function of the standard library to a call of the
+// system for connections or files goes through one that adds to effects.
+func TestStdTellsOfWhatItDoes(t *testing.T) {
+	t.Parallel()
+	connections := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve", "joinGroup"}
+	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter", "openIn", "aboutIn", "makeIn", "removeIn", "renameIn", "giveTo"}
+	// std/builtin/effects/spec.sa says that effects leave these out: what is given to the log,
+	// other programs and signals, the rules of time zones, what the network reads of
+	// the system, such as the keys that it trusts, and what a program shows at its end.
+	apart := []string{"std/log", "std/log/slog", "std/os/exec", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
+	for _, m := range std.Modules() {
+		if m == "std::syscall" || strings.HasPrefix(m, "std::internal::coroutines") {
+			continue
+		}
+		t.Run(m, func(t *testing.T) {
+			t.Parallel()
+			p, err := library(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prog, d := frontend.Load(p, std.Module)
+			if d != nil {
+				t.Fatal(d)
+			}
+			seen := map[string]bool{}
+			var silent func(f *core.Fn) string
+			silent = func(f *core.Fn) string {
+				if seen[f.Name] || f.Proof || records(f.Body) {
+					return ""
+				}
+				seen[f.Name] = true
+				for _, n := range f.Calls {
+					if name, ok := strings.CutPrefix(n, "syscall."); ok {
+						in := f.Module
+						if in == "" {
+							in = strings.ReplaceAll(m, "::", "/")
+						}
+						if slices.Contains(connections, name) || slices.Contains(files, name) && !slices.Contains(apart, in) {
+							return f.Name + " calls " + n
+						}
+					} else if g := prog.Fn(n); g != nil && !strings.HasPrefix(n, "~") {
+						if at := silent(g); at != "" {
+							return at
+						}
+					}
+				}
+				return ""
+			}
+			for _, f := range prog.Fns {
+				if strings.HasPrefix(f.Pos.File, "std/") || f.Implements == nil &&
+					!slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Pos.File == "spec.sa" }) {
+					continue
+				}
+				if at := silent(f); at != "" {
+					t.Errorf("%s does not say what it does: %s", f.Name, at)
+				}
+			}
+		})
+	}
+}
+
+// records says that some statement adds to effects.
+func records(b []*core.Stmt) bool {
+	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
+		return s.Kind == core.Assign && s.Ghost && s.Place.Name == core.EffectsName || records(s.Then) || records(s.Else) ||
+			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return records(a.Body) })
+	})
+}

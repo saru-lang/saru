@@ -80,6 +80,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 		core.Fail(e.Pos, "type", "%s is an interface, so its methods are all that its values have", t)
 	}
 	if d == nil {
+		c.aheadOfHome(e)
 		core.Fail(e.Pos, "type", "%s has no fields", t)
 	}
 	if !d.Struct {

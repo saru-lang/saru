@@ -995,8 +995,8 @@ func (c *checker) declare(pos core.Pos, name string, b *binding) {
 	if c.scope[name] != nil {
 		core.Fail(pos, "duplicate", "%s is already in scope", strings.TrimPrefix(name, ".from"))
 	}
-	if c.actsHere(name) {
-		core.Fail(pos, "acts", "acts is what a function does outside of the program, so nothing else can have this name")
+	if c.effectsHere(name) {
+		core.Fail(pos, "effects", "effects is what a function does outside of the program, so nothing else can have this name")
 	}
 	b.id = c.unique(name)
 	c.scope[name] = b
@@ -1573,11 +1573,14 @@ func (c *checker) lookup(e *core.Expr) *binding {
 		return &binding{id: "result", typ: c.result}
 	}
 	b := c.scope[e.Name]
-	if b == nil && c.actsHere(e.Name) {
-		return &binding{id: core.ActsName, typ: c.actsType(e.Pos), ghost: true, mut: true}
+	if b == nil && c.effectsHere(e.Name) {
+		return &binding{id: core.EffectsName, typ: c.effectsType(e.Pos), ghost: true, mut: true}
 	}
 	if b == nil && e.Name == unwanted {
 		core.Fail(e.Pos, "unknown-name", "%s stands for a value that nothing reads; give the value a name", unwanted)
+	}
+	if b == nil && e.Name == formerEffects {
+		core.Fail(e.Pos, "unknown-name", "%s is not declared; for what a call did outside of the program, it is effects now, and saru fmt changes it by itself", e.Name)
 	}
 	if b == nil {
 		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)

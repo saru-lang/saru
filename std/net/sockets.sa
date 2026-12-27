@@ -1,6 +1,5 @@
 use std::errors
 use std::net::ip
-use std::outside
 use std::syscall
 use std::time
 
@@ -21,7 +20,7 @@ pub impl Listener:
 
     pub impl accept(self) -> Result[Connection, errors.Problem]:
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         while true:
             if syscall.await(self.id, 0, 0, self.id) == 2:
                 return Err(errors.Closed)
@@ -30,7 +29,7 @@ pub impl Listener:
             if socket != syscall.later:
                 syscall.leftOver(self.id, 0)
                 if socket >= 0:
-                    return Ok(Connection.of(socket, outside.plain("")))
+                    return Ok(Connection.of(socket, effects.plain("")))
                 if socket != syscall.disturbed:
                     if syscall.await(self.id, 0, 1, self.id) == 2:
                         return Err(errors.Closed)  # it was shut down just now
@@ -39,7 +38,7 @@ pub impl Listener:
     pub impl receive(self) -> Option[Connection]:
         mut pause = 5 * time.millisecond
         while true:
-            invariant all(a is outside.Other for a in acts)
+            invariant all(a is effects.Other for a in effects)
             match self.accept():
                 case Ok(c):
                     return Some(c)
@@ -51,7 +50,7 @@ pub impl Listener:
 
     pub impl stop(self):
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         syscall.stop(self.id)
 
     pub impl address(self) -> Address:
@@ -81,22 +80,22 @@ pub impl Connection:
     id: int
     readBy: int
     writeBy: int
-    pub ghost to: outside.Line
+    pub ghost to: effects.Line
 
     invariant 0 <= self.readBy and 0 <= self.writeBy
 
     pub impl read(self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, -1)
         proof:
-            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
-            outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
+            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
     pub impl readUnlessStopped(self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, l.number())
         proof:
-            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
-            outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
+            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
     # What read does, for those who say themselves what this means.
@@ -116,13 +115,13 @@ pub impl Connection:
             assert into == old(into) + data
             if len(data) > 0:
                 assert into != old(into)
-                acts += [outside.Came(self.to, data)]
+                effects += [effects.Came(self.to, data)]
             if not open:
                 if more is Err:
-                    acts += [outside.Failed(self.to)]
+                    effects += [effects.Failed(self.to)]
                 else:
-                    acts += [outside.Ended(self.to)]
-            assert len(data) == 0 or acts[0] is outside.Came
+                    effects += [effects.Ended(self.to)]
+            assert len(data) == 0 or effects[0] is effects.Came
         return open
 
     # What arrived does, for those who say themselves what this means. The result is
@@ -145,14 +144,14 @@ pub impl Connection:
         mut data: bytes = []
         n = pull(self.id, mut data, syscall.most, self.readBy, -1)
         proof:
-            acts += outside.heard(self.to, data, n < 0)
+            effects += effects.heard(self.to, data, n < 0)
         return Some(data) if n > 0 else None
 
     pub impl write(self, data: view bytes) -> Result[Void, errors.Problem]:
         done = self.put(data)
         proof:
-            acts += outside.said(self.to, data, done is Err)
-            outside.aboutSaid(self.to, data, done is Err)
+            effects += effects.said(self.to, data, done is Err)
+            effects.aboutSaid(self.to, data, done is Err)
         return done
 
     # What write does, for those who say themselves what this means.
@@ -204,7 +203,7 @@ pub impl Connection:
 
     pub impl closeWriting(self) -> Result[Void, errors.Problem]:
         proof:
-            acts += [outside.Quit(self.to)]
+            effects += [effects.Quit(self.to)]
         return self.quit()
 
     fn quit(self) -> Result[Void, errors.Problem]:
@@ -225,21 +224,21 @@ pub impl Connection:
     proof gaveNone(self):
         pass
 
-    proof gaveMore(self, was: Connection, now: Connection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        outside.joinedOn(self.to, a, b)
-        outside.joinedBytes(a, b)
+    proof gaveMore(self, was: Connection, now: Connection, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
+        effects.joinedOn(self.to, a, b)
+        effects.joinedBytes(a, b)
 
-    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
-        outside.joinedBytes(a, b)
+    proof overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
+        effects.joinedBytes(a, b)
 
     proof tookNone(self):
         pass
 
-    proof tookMore(self, was: Connection, now: Connection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        outside.joinedOn(self.to, a, b)
-        outside.joinedBytes(a, b)
+    proof tookMore(self, was: Connection, now: Connection, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
+        effects.joinedOn(self.to, a, b)
+        effects.joinedBytes(a, b)
 
-    fn of(id: int, ghost to: outside.Line) -> Connection:
+    fn of(id: int, ghost to: effects.Line) -> Connection:
         ensure result.to == to
         return Connection(id, 0, 0, to)
 
@@ -251,7 +250,7 @@ pub impl Connection:
             address = self.to.address
         made = greeted(self, by)
         proof:
-            acts += outside.greeted(address, "", made is Err)
+            effects += effects.greeted(address, "", made is Err)
         return made
 
     pub impl startTls(take self, host: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
@@ -262,7 +261,7 @@ pub impl Connection:
             address = self.to.address
         made = greeting(self, host, by)
         proof:
-            acts += outside.greeted(address, host, made is Err)
+            effects += effects.greeted(address, host, made is Err)
         return made
 
 # Waits for input and adds it to into. Only then it makes room, so that a
@@ -304,7 +303,7 @@ pub impl DatagramSocket:
 
     pub impl receive(self, mut into: bytes) -> Result[Address, errors.Problem]:
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         mut place: bytes = []
         while true:
             invariant into == old(into)
@@ -337,19 +336,19 @@ pub impl DatagramSocket:
 
     pub impl joinGroup(self, group: bytes) -> Result[Void, errors.Problem]:
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         return errors.toVoid(syscall.joinGroup(self.id, group, true))
 
     pub impl leaveGroup(self, group: bytes) -> Result[Void, errors.Problem]:
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         return errors.toVoid(syscall.joinGroup(self.id, group, false))
 
     # place is empty where the socket knows the other side.
     fn post(self, data: view bytes, place: bytes) -> Result[Void, errors.Problem]:
-        ensure (result is Ok or result.why.isPossible()) and acts == [outside.Other]
+        ensure (result is Ok or result.why.isPossible()) and effects == [effects.Other]
         proof:
-            acts += [outside.Other]
+            effects += [effects.Other]
         while true:
             syscall.attend(self.id, 1)
             mut n = 0
@@ -384,10 +383,10 @@ pub impl listen(address: bytes) -> Result[Listener, errors.Problem]:
     return Ok(Listener.of(id, []))
 
 fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
-    ensure acts == [outside.Other]
+    ensure effects == [effects.Other]
     ensure result is Ok or result.why.isPossible()
     proof:
-        acts += [outside.Other]
+        effects += [effects.Other]
     match parted(address):
         case Some(a):
             anywhere: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -444,23 +443,23 @@ fn placesOf(host: bytes, none: bytes) -> List[bytes]:
 pub impl connect(address: bytes) -> Result[Connection, errors.Problem]:
     made = firstOf("", address, None)
     proof:
-        acts += outside.connected(outside.plain(address), made is Err)
+        effects += effects.connected(effects.plain(address), made is Err)
     return made
 
 pub impl connectWithin(address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     made = firstOf("", address, Some(limit))
     proof:
-        acts += outside.connected(outside.plain(address), made is Err)
+        effects += effects.connected(effects.plain(address), made is Err)
     return made
 
 pub impl connectFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     made = reachFrom(local, address, limit)
     proof:
-        acts += outside.connected(outside.plain(address), made is Err)
+        effects += effects.connected(effects.plain(address), made is Err)
     return made
 
 fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == outside.plain(address) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     match parted(local):
         case Some(a):
             here: bytes = [127, 0, 0, 1]
@@ -476,7 +475,7 @@ fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Conne
 # they share the limit. Without one, each has the usual time. from is the
 # place on this side, or "" for any.
 fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == outside.plain(address) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     match parted(address):
         case Some(a):
             here: bytes = [127, 0, 0, 1]
@@ -493,7 +492,7 @@ fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[
                     share = left // (len(places) - i)
                 if len(places[i]) == 4 or len(places[i]) == 16:
                     place = syscall.place(places[i], a.port)
-                    match reachPlace(from, place, share, outside.plain(address)):
+                    match reachPlace(from, place, share, effects.plain(address)):
                         case Ok(c):
                             return Ok(c)
                         case Err(why):
@@ -505,7 +504,7 @@ fn firstOf(from: bytes, address: bytes, limit: Option[time.Duration]) -> Result[
 # Connects to a place within so much time. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: outside.Line) -> Result[Connection, errors.Problem]:
+fn reachPlace(from: bytes, place: bytes, limit: time.Duration, ghost to: effects.Line) -> Result[Connection, errors.Problem]:
     require len(place) > 0
     ensure result.value.to == to if result is Ok else result.why.isPossible()
     until = ticksAfter(limit)
@@ -533,7 +532,7 @@ pub impl openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Pro
 
 pub impl connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     proof:
-        acts += [outside.Other]
+        effects += [effects.Other]
     match parted(address):
         case Some(a):
             here: bytes = [127, 0, 0, 1]
@@ -553,7 +552,7 @@ pub impl connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.
 
 pub impl connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors.Problem]:
     proof:
-        acts += [outside.Other]
+        effects += [effects.Other]
     if not isPath(path):
         return Err(errors.Invalid)
     id = try errors.toResult(syscall.dialAt("", syscall.placeOfFile(path), true))
@@ -561,7 +560,7 @@ pub impl connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors
 
 pub impl listenUnix(path: bytes) -> Result[Listener, errors.Problem]:
     proof:
-        acts += [outside.Other]
+        effects += [effects.Other]
     if not isPath(path):
         return Err(errors.Invalid)
     syscall.manyFiles()
@@ -580,12 +579,12 @@ fn isPath(path: bytes) -> bool:
 pub impl connectUnix(path: bytes) -> Result[Connection, errors.Problem]:
     made = reachFile(path)
     proof:
-        acts += outside.connected(outside.plain(path), made is Err)
+        effects += effects.connected(effects.plain(path), made is Err)
     return made
 
 fn reachFile(path: bytes) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == outside.plain(path) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.plain(path) if result is Ok else result.why.isPossible()
     if not isPath(path):
         return Err(errors.Invalid)
     place = syscall.placeOfFile(path)
-    return reachPlace("", place, dialTime, outside.plain(path))
+    return reachPlace("", place, dialTime, effects.plain(path))

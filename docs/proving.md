@@ -91,7 +91,7 @@ What is left is to change `spec.sa`, and that is the file a person reviews.
 
 ## What a promise can speak of
 
-Promises are not only about calculations. A function can promise what it does outside of the program, as a list of its acts on files and the network. The HTTP client in [std/net/http](../std/net/http/spec.sa) promises never to repeat a call that changes something when the connection breaks before an answer, since the server may have done it already. A `POST` that places an order is not sent twice, and code that would do so in some rare case is refused.
+Promises are not only about calculations. A function can promise what it does outside of the program, as a list of its effects on files and the network. The HTTP client in [std/net/http](../std/net/http/spec.sa) promises never to repeat a call that changes something when the connection breaks before an answer, since the server may have done it already. A `POST` that places an order is not sent twice, and code that would do so in some rare case is refused.
 
 A program with a window can promise how its state follows from what a person does: that undo gives back what was there, or that closing with unsaved work asks first. What the window looks like is for people to judge.
 

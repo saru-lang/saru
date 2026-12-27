@@ -52,6 +52,18 @@ func TestRenewed(t *testing.T) {
 			"use std::strconv\nuse std::map\n\nimpl f(s: bytes) -> string:\n    n = strconv.parseInt(s, 16)\n    if strconv.isNumber(s) and n == Err(strconv.TooLarge):\n        return strconv.formatInt(n + 1, 16) + strconv.quote(s)\n    map.putGives(m, 1, 2, 3, 0)\n    e = map.Entry(1, strconv.formatFloat(x))\n",
 			"\nimpl f(s: bytes) -> string:\n    n = int.parse(s, 16)\n    if int.areDigits(s) and n == Err(int.TooLarge):\n        return (n + 1).format(16) + s.quote()\n    Map.putGives(m, 1, 2, 3, 0)\n    e = Map.Entry(1, x.text())\n",
 		},
+		"what a call did outside": {
+			"use std::net\nuse std::outside\n\nfn ask(place: bytes) -> bool:\n    ensure outside.connects(acts) == 1 and outside.isOn(outside.plain(place), acts[1:])\n    ensure acts == [outside.Connected(outside.plain(place))] or t.acts == acts\n",
+			"use std::net\n\nfn ask(place: bytes) -> bool:\n    ensure effects.connects() == 1 and effects[1:].isOn(effects.plain(place))\n    ensure effects == [effects.Connected(effects.plain(place))] or t.acts == effects\n",
+		},
+		"acts without the module": {
+			"fn f():\n    ensure acts == []\n",
+			"fn f():\n    ensure effects == []\n",
+		},
+		"a name of the program": {
+			"impl f(n: int) -> int:\n    acts = n + 1\n    return acts\n",
+			"impl f(n: int) -> int:\n    acts = n + 1\n    return acts\n",
+		},
 		"another module of that name": {
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",

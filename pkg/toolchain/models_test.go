@@ -371,16 +371,16 @@ impl kept(s: bytes) -> bytes:
             pass
     proof:
         middle = w
-        before = acts
+        before = effects
     match w.flush():
         case Err(_):
             return "x".clone()
         case Ok:
             pass
     proof:
-        w.tookMore(begun, middle, before, s, acts[len(before):], "")
+        w.tookMore(begun, middle, before, s, effects[len(before):], "")
         assert s + "" == s
-        assert w.hasTaken(begun, before + acts[len(before):], s)
+        assert w.hasTaken(begun, before + effects[len(before):], s)
         assert w.passed[len(begun.passed):] == w.passed
         assert begun.held + s == s
         assert w.passed + w.held == w.passed

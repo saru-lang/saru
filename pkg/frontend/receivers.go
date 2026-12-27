@@ -133,7 +133,7 @@ func (c *checker) homeAhead(t *core.Type, name string) *core.Def {
 	case isString(t):
 		word = stringType + "." + name
 	case t.IsSeq():
-		for _, of := range []string{bytesWord, listWord} {
+		for _, of := range []string{core.EffectsName, bytesWord, listWord} {
 			if m, o := c.atHomeOf(of, name); o != nil && word == "" {
 				word = m.full(name)
 			}

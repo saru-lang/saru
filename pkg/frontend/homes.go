@@ -37,6 +37,8 @@ var homes = map[string][]string{
 	"int":     {formatPath},
 	"f64":     {"std/builtin/f64"},
 	"bool":    {"std/builtin/bool"},
+	// To promises, what a function did outside is a list of what this module describes.
+	core.EffectsName: {effectsPath},
 	// The module that declares the two has what goes with every program. These have the
 	// tables of Unicode.
 	stringType: {"std/builtin/string/letters"},
@@ -123,7 +125,7 @@ func (m *module) needsHomes(lib Library) {
 	}
 	for _, parts := range homes {
 		for _, path := range parts {
-			if m.is(path) {
+			if m.is(path) || path == effectsPath { // which the word itself asks for
 				continue
 			}
 			for line := range strings.Lines(lib(path)[path+"/"+specFile]) {
@@ -200,6 +202,8 @@ func (o *offer) method(word string) bool {
 		return isBytes(t) || t.Name == bytesWord
 	} else if word == listWord {
 		return t.IsSeq()
+	} else if word == core.EffectsName {
+		return t.IsSeq() && t.Elem.Kind == core.Named && t.Elem.Name == effectType
 	} else {
 		return slices.Contains(homesOf(t), word) || t.Name == word
 	}
@@ -211,6 +215,8 @@ func homesOf(t *core.Type) []string {
 	switch {
 	case isBytes(t):
 		return []string{bytesWord, listWord}
+	case t.IsSeq() && t.Elem.Kind == core.Named && t.Elem.Name == core.EffectsName+"."+effectType:
+		return []string{core.EffectsName, listWord}
 	case t.IsSeq():
 		return []string{listWord}
 	case t.IsInt():
@@ -244,6 +250,7 @@ func (c *checker) atHome(e *core.Expr, t *core.Type, code bool) string {
 			if o.law {
 				what = "a law"
 			}
+			c.aheadOfHome(e)
 			core.Fail(e.Pos, "unknown-name", "%s is %s of %s and no method: write %s.%s(...)", e.Name, what, word, word, e.Name)
 		}
 		if code {
@@ -261,7 +268,9 @@ func (c *checker) ofHome(e *core.Expr, word string) (string, bool) {
 	if o == nil {
 		return word + "." + e.Name, c.homeWith(word, e.Name) != nil
 	}
-	if o.method(word) {
+	if o.method(word) && word == core.EffectsName {
+		return "", false // it is called on the list, which has this name
+	} else if o.method(word) {
 		core.Fail(e.Pos, "syntax", "%s is a method: write x.%s(...) for %s.%s(x, ...)", e.Name, e.Name, word, e.Name)
 	}
 	return word + "." + e.Name, true
@@ -377,6 +386,9 @@ func (c *checker) apartAtHome(word string, m *module, name string, o *offer) {
 	}
 	if _, own := c.atHomeOf(bytesWord, name); (own != nil || c.lentBy(bytesWord+"."+name, m)) && c.reaches(o, m) {
 		twice("bytes, which is a List[u8],")
+	}
+	if own, _ := c.atHomeOf(core.EffectsName, name); own != nil {
+		twice("the list of effects")
 	}
 	if (tableMeans[name] || c.lentBy(mapType+"."+name, m)) && c.isAnyList(o) {
 		twice("a Map, which promises see as the list of its entries,")

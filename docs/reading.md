@@ -40,7 +40,7 @@ It reads as a definition: what was earned is the sum of the totals of all orders
 | `Ok(x)`, `Err(why)` | it worked and gave x; it failed, and why |
 | `Some(x)`, `None` | there is one; there is none |
 | `x is Err` | which of the cases x is |
-| `acts` | what the call did with files and the network, in order |
+| `effects` | what the call did with files and the network, in order |
 | `invariant` in a `type` | what is true of each value of the type at any time |
 | `pub` | other modules can use it |
 | `decreases` | why a definition that uses itself comes to an end; you can skip it |
@@ -63,7 +63,7 @@ A wrong promise is easier to see than a missing one, and the compiler can tell y
 2. **Is there a law for what you care about most?** Ask for the sentence you would say to a colleague: nobody goes into debt, nothing is sold twice, undo gives back what was there. The shop has `law booksAlwaysAgree` for its own.
 3. **What happens when it fails?** Each kind of failure should have a name, and the promise should say that nothing has changed then.
 4. **What does `require` keep out?** Each one moves work to the caller. At the edge of the program, where input comes from people or the network, there should hardly be any.
-5. **What does it do outside?** A function that writes files or calls a server should speak of `acts`. Without that it may do it twice, or not at all.
+5. **What does it do outside?** A function that writes files or calls a server should speak of `effects`. Without that it may do it twice, or not at all.
 6. **What is in `main`?** Often no promise covers it. It should be short, with all that matters in functions that have one.
 
 If you cannot read a promise, do not approve it. Ask the agent to say it more simply, or to split it into laws of one line. That a person can read it is what `spec.sa` is for.

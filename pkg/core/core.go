@@ -643,7 +643,7 @@ type Fn struct {
 }
 
 // Acting says what is known of whether a function does something outside of the
-// program, of what outside.Act names.
+// program, as effects.Effect tells.
 type Acting uint8
 
 const (
@@ -652,9 +652,9 @@ const (
 	DoesAct
 )
 
-// ActsName is what promises and proofs call the list of all that a call did
+// EffectsName is what promises and proofs call the list of all that a call did
 // outside of the program.
-const ActsName = "acts"
+const EffectsName = "effects"
 
 // Reads says that e reads the variable with this name.
 func (e *Expr) Reads(name string) bool {
@@ -720,9 +720,9 @@ type Program struct {
 	Specs []*Spec
 	Fns   []*Fn
 
-	// Act is the type of the list of what a function did outside of the program,
+	// Effects is the type of the list of what a function did outside of the program,
 	// or nil if no code at hand speaks of it.
-	Act *Type
+	Effects *Type
 	// Main is what the system calls, if this is a program.
 	Main *Fn
 	// Bits is ahead of the names of the defs of std::math::bits, which say what

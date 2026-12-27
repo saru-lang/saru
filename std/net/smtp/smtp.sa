@@ -3,7 +3,6 @@ use std::errors
 use std::net
 use std::net::mail
 use std::net::header
-use std::outside
 use std::time
 
 const most = 65536  # how long a reply may be
@@ -42,23 +41,23 @@ pub impl Client:
     pub impl startTls(mut self) -> Result[Void, Problem]:
         _ = try self.ask("STARTTLS\r\n", 2)
         proof:
-            asked = acts
+            asked = effects
         # What came before the keys could be from anybody.
         if len(self.rest) > 0:
             self.link = Shut
             return Err(Lost(errors.Malformed))
         safe = self.encrypt()
         proof:
-            outside.joined(asked, acts[len(asked):])
-            agreed = acts
+            effects.joined(asked, effects[len(asked):])
+            agreed = effects
         try safe
         proof:
-            assert any(a is outside.Greeted and a.host == self.host for a in acts):
-                hasGreeted(self.host, asked, acts[len(asked):])
+            assert any(a is effects.Greeted and a.host == self.host for a in effects):
+                hasGreeted(self.host, asked, effects[len(asked):])
         done = self.greet()
         proof:
-            outside.joined(agreed, acts[len(agreed):])
-            hasGreeted(self.host, agreed, acts[len(agreed):])
+            effects.joined(agreed, effects[len(agreed):])
+            hasGreeted(self.host, agreed, effects[len(agreed):])
         return done
 
     pub impl login(mut self, name: bytes, password: bytes) -> Result[Void, Problem]:
@@ -79,7 +78,7 @@ pub impl Client:
             return Err(Lost(errors.Invalid))
         moved = self.transfer(from, to, wide, message)
         proof:
-            before = acts
+            before = effects
         match moved:
             case Ok:
                 return Ok
@@ -88,8 +87,8 @@ pub impl Client:
                     case Refused(_, _):
                         _ = self.ask(resetCommand, 2)
                         proof:
-                            outside.joined(before, acts[len(before):])
-                            outside.joinedSent(before, acts[len(before):])
+                            effects.joined(before, effects[len(before):])
+                            effects.joinedSent(before, effects[len(before):])
                     case Lost(_):
                         pass
                 return Err(why.clone())
@@ -97,11 +96,11 @@ pub impl Client:
     pub impl close(mut self) -> Result[Void, Problem]:
         answer = self.ask("QUIT\r\n", 2)
         proof:
-            before = acts
+            before = effects
         self.disconnect()
         proof:
-            outside.joined(before, acts[len(before):])
-            outside.joinedSent(before, acts[len(before):])
+            effects.joined(before, effects[len(before):])
+            effects.joinedSent(before, effects[len(before):])
         match answer:
             case Ok(_):
                 return Ok
@@ -111,43 +110,43 @@ pub impl Client:
     # One mail from its start to its end.
     fn transfer(mut self, from: string, to: List[string], wide: bool, message: bytes) -> Result[Void, Problem]:
         require wide == isUnicodeNeeded(from, to)
-        ensure self == old(self) and outside.connects(acts) == 0
-        ensure self.secret implies outside.isSecret(acts)
-        ensure result is Err or outside.sent(acts) == mailOf(from, to, message)
-        ensure outside.sent(acts) == mailOf(from, to, message)[:len(outside.sent(acts))]
-        ensure self.open implies outside.sent(acts) != []
+        ensure self == old(self) and effects.connects() == 0
+        ensure self.secret implies effects.isSecret()
+        ensure result is Err or effects.sent() == mailOf(from, to, message)
+        ensure effects.sent() == mailOf(from, to, message)[:len(effects.sent())]
+        ensure self.open implies effects.sent() != []
         proof:
             whole = mailOf(from, to, message)
         _ = try self.ask(sender(from, wide), 2)
         for i, x in to:
-            invariant self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
+            invariant self == old(self) and self.name == old(self).name and effects.connects() == 0
             invariant isKept(self.secret, self.link)
-            invariant (self.secret implies outside.isSecret(acts)) and self.open
-            invariant outside.sent(acts) == whole[:i + 1]
+            invariant (self.secret implies effects.isSecret()) and self.open
+            invariant effects.sent() == whole[:i + 1]
             proof:
-                before = acts
+                before = effects
             named = self.ask(receiver(x), 2)
             proof:
-                outside.joined(before, acts[len(before):])
-                outside.joinedSent(before, acts[len(before):])
+                effects.joined(before, effects[len(before):])
+                effects.joinedSent(before, effects[len(before):])
                 assert whole[i + 1] == receiver(to[i])
                 assert whole[:i + 2] == whole[:i + 1] + [whole[i + 1]]
             _ = try named
         proof:
-            before = acts
+            before = effects
         go = self.ask("DATA\r\n", 3)
         proof:
-            outside.joined(before, acts[len(before):])
-            outside.joinedSent(before, acts[len(before):])
+            effects.joined(before, effects[len(before):])
+            effects.joinedSent(before, effects[len(before):])
             assert whole[len(to) + 1] == "DATA\r\n"
             assert whole[:len(to) + 2] == whole[:len(to) + 1] + [whole[len(to) + 1]]
-            begunNow = acts
+            begunNow = effects
         _ = try go
         sent = self.ask(encodeMessage(message), 2)
         proof:
-            outside.joined(begunNow, acts[len(begunNow):])
-            outside.joinedSent(begunNow, acts[len(begunNow):])
-            assert outside.sent(begunNow) == whole[:len(to) + 2]
+            effects.joined(begunNow, effects[len(begunNow):])
+            effects.joinedSent(begunNow, effects[len(begunNow):])
+            assert begunNow.sent() == whole[:len(to) + 2]
             endsWithDot(message)
             assert len(whole) == len(to) + 3 and whole[len(to) + 2] == encodeMessage(message)
             assert whole == whole[:len(to) + 2] + [whole[len(to) + 2]]
@@ -156,12 +155,12 @@ pub impl Client:
 
     # Says hello and learns what the server offers.
     fn greet(mut self) -> Result[Void, Problem]:
-        ensure self == old(self).with(can = self.can) and outside.connects(acts) == 0
-        ensure self.secret implies outside.isSecret(acts)
+        ensure self == old(self).with(can = self.can) and effects.connects() == 0
+        ensure self.secret implies effects.isSecret()
         self.can = []
         heard = self.ask(hello(self.name), 2)
         proof:
-            before = acts
+            before = effects
         match heard:
             case Ok(reply):
                 for i in range(1, len(reply.lines)):
@@ -173,8 +172,8 @@ pub impl Client:
                     case Refused(_, _):
                         plain = self.ask(oldHello(self.name), 2)
                         proof:
-                            outside.joined(before, acts[len(before):])
-                            outside.joinedSent(before, acts[len(before):])
+                            effects.joined(before, effects[len(before):])
+                            effects.joinedSent(before, effects[len(before):])
                         match plain:
                             case Ok(_):
                                 return Ok
@@ -186,14 +185,14 @@ pub impl Client:
     # Goes on with TLS over the plain connection.
     fn encrypt(mut self) -> Result[Void, Problem]:
         ensure self.limit == old(self).limit and self.host == old(self).host and (result is Err or self.secret and self.open)
-        ensure outside.connects(acts) == 0 and outside.sent(acts) == [] and outside.isSecret(acts)
-        ensure result is Err or any(a is outside.Greeted and a.host == self.host for a in acts)
+        ensure effects.connects() == 0 and effects.sent() == [] and effects.isSecret()
+        ensure result is Err or any(a is effects.Greeted and a.host == self.host for a in effects)
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
                 made = conn.startTls(self.host, [])
                 proof:
-                    assert acts[0] is outside.Greeted and acts[0].host == self.host
+                    assert effects[0] is effects.Greeted and effects[0].host == self.host
                 match take made:
                     case Ok(safe):
                         self.link = Safe(safe)
@@ -211,10 +210,10 @@ pub impl Client:
     # digit of the code that says yes.
     fn ask(mut self, command: bytes, want: int) -> Result[header.Reply, Problem]:
         require 2 <= want <= 3
-        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
-        ensure outside.sent(acts) == ([command] if command != "" and self.open else [])
+        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure effects.sent() == ([command] if command != "" and self.open else [])
         ensure result is Err or self.open or command == ""
-        ensure self.secret implies outside.isSecret(acts)
+        ensure self.secret implies effects.isSecret()
         self.wait()
         if len(command) > 0:
             match self.put(command):
@@ -223,11 +222,11 @@ pub impl Client:
                 case Err(why):
                     return Err(Lost(why))
         while true:
-            invariant self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
+            invariant self == old(self) and self.name == old(self).name and effects.connects() == 0
             invariant isKept(self.secret, self.link)
-            invariant outside.sent(acts) == ([command] if command != "" and self.open else [])
+            invariant effects.sent() == ([command] if command != "" and self.open else [])
             invariant self.open or command == ""
-            invariant self.secret implies outside.isSecret(acts)
+            invariant self.secret implies effects.isSecret()
             match header.decodeReply(self.rest, 0):
                 case Ok(reply):
                     self.rest = self.rest[reply.next:].clone()
@@ -240,11 +239,11 @@ pub impl Client:
             if len(self.rest) >= most:
                 return Err(Lost(errors.TooLong))
             proof:
-                before = acts
+                before = effects
             came = self.more()
             proof:
-                outside.joined(before, acts[len(before):])
-                outside.joinedSent(before, acts[len(before):])
+                effects.joined(before, effects[len(before):])
+                effects.joinedSent(before, effects[len(before):])
             match came:
                 case Ok(n):
                     if n == 0:
@@ -254,7 +253,7 @@ pub impl Client:
 
     # No step may take longer than the limit.
     fn wait(mut self):
-        ensure self == old(self) and self.name == old(self).name and self.rest == old(self).rest and acts == []
+        ensure self == old(self) and self.name == old(self).name and self.rest == old(self).rest and effects == []
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
@@ -269,23 +268,23 @@ pub impl Client:
                 pass
 
     fn put(mut self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
-        ensure outside.sent(acts) == ([data] if self.open else []) and (result is Err or self.open)
-        ensure self.secret implies outside.isSecret(acts)
+        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure effects.sent() == ([data] if self.open else []) and (result is Err or self.open)
+        ensure self.secret implies effects.isSecret()
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
                 c = conn
                 done = c.write(data)
                 proof:
-                    outside.aboutSaid(c.to, data, done is Err)
+                    effects.aboutSaid(c.to, data, done is Err)
                 self.link = Plain(c)
                 return done
             case Safe(safe):
                 mut s = safe
                 done = s.write(data)
                 proof:
-                    outside.aboutSaid(s.to, data, done is Err)
+                    effects.aboutSaid(s.to, data, done is Err)
                 self.link = Safe(s)
                 return done
             case Shut:
@@ -293,8 +292,8 @@ pub impl Client:
 
     # Adds what comes next to rest.
     fn more(mut self) -> Result[int, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and outside.connects(acts) == 0
-        ensure outside.sent(acts) == [] and outside.isSecret(acts)
+        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure effects.sent() == [] and effects.isSecret()
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
@@ -303,7 +302,7 @@ pub impl Client:
                     had = self.rest
                 came = c.read(mut self.rest, piece)
                 proof:
-                    outside.aboutHeard(c.to, self.rest[len(had):], came is Err)
+                    effects.aboutHeard(c.to, self.rest[len(had):], came is Err)
                 self.link = Plain(c)
                 return came
             case Safe(safe):
@@ -312,15 +311,15 @@ pub impl Client:
                     had = self.rest
                 came = s.read(mut self.rest, piece)
                 proof:
-                    outside.aboutHeard(s.to, self.rest[len(had):], came is Err)
+                    effects.aboutHeard(s.to, self.rest[len(had):], came is Err)
                 self.link = Safe(s)
                 return came
             case Shut:
                 return Err(errors.Closed)
 
     fn disconnect(mut self):
-        ensure self == old(self).with(open = false) and outside.connects(acts) == 0
-        ensure outside.sent(acts) == [] and outside.isSecret(acts)
+        ensure self == old(self).with(open = false) and effects.connects() == 0
+        ensure effects.sent() == [] and effects.isSecret()
         link = self.link.replace(Shut)
         match take link:
             case Plain(_):
@@ -355,17 +354,17 @@ pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Cl
     match net.connect(address):
         case Ok(conn):
             proof:
-                dialed = acts
-                outside.connectsOne(acts[0])
+                dialed = effects
+                effects.connectsOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
             ready = c.ask("", 2)
             proof:
-                outside.joined(dialed, acts[len(dialed):])
-                asked = acts
+                effects.joined(dialed, effects[len(dialed):])
+                asked = effects
             _ = try ready
             told = c.greet()
             proof:
-                outside.joined(asked, acts[len(asked):])
+                effects.joined(asked, effects[len(asked):])
             try told
             return Ok(c)
         case Err(why):
@@ -376,29 +375,29 @@ pub impl connectSecure(address: bytes, name: bytes, limit: time.Duration) -> Res
     match net.connect(address):
         case Ok(conn):
             proof:
-                dialed = acts
-                outside.connectsOne(acts[0])
+                dialed = effects
+                effects.connectsOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
             c.wait()
             safe = c.encrypt()
             proof:
-                outside.joined(dialed, acts[len(dialed):])
-                outside.joinedSent(dialed, acts[len(dialed):])
-                hasGreeted(host, dialed, acts[len(dialed):])
-                agreed = acts
+                effects.joined(dialed, effects[len(dialed):])
+                effects.joinedSent(dialed, effects[len(dialed):])
+                hasGreeted(host, dialed, effects[len(dialed):])
+                agreed = effects
             try safe
             ready = c.ask("", 2)
             proof:
-                outside.joined(agreed, acts[len(agreed):])
-                outside.joinedSent(agreed, acts[len(agreed):])
-                hasGreeted(host, agreed, acts[len(agreed):])
-                asked = acts
+                effects.joined(agreed, effects[len(agreed):])
+                effects.joinedSent(agreed, effects[len(agreed):])
+                hasGreeted(host, agreed, effects[len(agreed):])
+                asked = effects
             _ = try ready
             told = c.greet()
             proof:
-                outside.joined(asked, acts[len(asked):])
-                outside.joinedSent(asked, acts[len(asked):])
-                hasGreeted(host, asked, acts[len(asked):])
+                effects.joined(asked, effects[len(asked):])
+                effects.joinedSent(asked, effects[len(asked):])
+                hasGreeted(host, asked, effects[len(asked):])
             try told
             return Ok(c)
         case Err(why):
@@ -523,9 +522,9 @@ proof eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: b
     assert c[:len(c) - 2] == "AUTH PLAIN " + code
     assert header.isText(a[:len(a) - 2]) and header.isText(b[:len(b) - 2]) and header.isText(c[:len(c) - 2])
 
-lemma hasGreeted(host: bytes, a: List[outside.Act], b: List[outside.Act]):
-    ensure any(c is outside.Greeted and c.host == host for c in a + b)
-        == (any(c is outside.Greeted and c.host == host for c in a) or any(c is outside.Greeted and c.host == host for c in b))
+lemma hasGreeted(host: bytes, a: List[effects.Effect], b: List[effects.Effect]):
+    ensure any(c is effects.Greeted and c.host == host for c in a + b)
+        == (any(c is effects.Greeted and c.host == host for c in a) or any(c is effects.Greeted and c.host == host for c in b))
 
 lemma endsWithDot(message: bytes):
     ensure encodeMessage(message) != ""

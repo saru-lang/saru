@@ -19,15 +19,14 @@ use std::encoding::json
 use std::encoding::json::jsontext
 use std::errors
 use std::io
-use std::outside
 
 # Gives few bytes at a time, as a slow connection does.
 type Drops(data: bytes, at: int, most: int) implements io.Reader:
-    fn hasGiven(self, was: Drops, did: List[outside.Act], got: bytes) -> bool:
+    fn hasGiven(self, was: Drops, did: List[effects.Effect], got: bytes) -> bool:
         return self.with(at = was.at) == was and did == [] and self.at == was.at + len(got)
             and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
 
-    fn isOver(self, did: List[outside.Act]) -> bool:
+    fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.at < 0 or self.at >= len(self.data) or self.most <= 0
 
 impl Drops:
@@ -48,10 +47,10 @@ impl Drops:
     proof gaveNone(self):
         pass
 
-    proof gaveMore(self, was: Drops, now: Drops, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+    proof gaveMore(self, was: Drops, now: Drops, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
         pass
 
-    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+    proof overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
         pass
 
 fn copy(s: bytes, most: int, whole: bool) -> bytes:

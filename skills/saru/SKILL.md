@@ -126,7 +126,7 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
     ensure total(both) == total(a) + total(b)
 ```
 
-Whatever a promise allows, some code will do, so it has to exclude each result that would be wrong. The same goes for what a function does outside of the program: [acts](references/programs.md#what-a-call-did-outside) tells how often a connection was opened and what was sent.
+Whatever a promise allows, some code will do, so it has to exclude each result that would be wrong. The same goes for what a function does outside of the program: [effects](references/programs.md#what-a-call-did-outside) tells how often a connection was opened and what was sent.
 
 - Types are `int`, `f64`, `bool`, `string`, `char`, `bytes`, `List[T]` and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
@@ -386,4 +386,4 @@ fn shorter(a: bytes, b: bytes) -> view bytes from a, b:
 | `saru perf DIR ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add PACKAGE` | Lets the package in the current directory use another one. This, `remove`, `update` and `pkg deps` are described in [programs.md](references/programs.md#packages) |
 
-The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `acts`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it.
+The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `effects`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it.
