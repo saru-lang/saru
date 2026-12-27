@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -221,10 +222,50 @@ func (c *checker) beside(e, other *core.Expr) *core.Type {
 			return t // [".." for ...] + names
 		}
 	}
+	if other.Type != nil { // it was checked ahead
+		if numbers(other.Type) {
+			return other.Type
+		}
+		return nil
+	}
 	if t, bad := c.attempt(duplicate(other), false); bad == nil && numbers(t) {
 		return t
 	}
 	return nil
+}
+
+// hasNameless says that a nameless function stands somewhere in e.
+func hasNameless(e *core.Expr) (found bool) {
+	visit(e, func(x *core.Expr) { found = found || x.Kind == core.Lambda })
+	return found
+}
+
+// ahead checks an expression of a promise before it is known what is wanted of it. It
+// gives nil, and leaves no trace, if that has to be known. A mistake within a nameless
+// function is one whatever is wanted.
+func (c *checker) ahead(e *core.Expr) (out *core.Expr) {
+	save, scope, taken, live := *c, maps.Clone(c.scope), maps.Clone(c.taken), maps.Clone(c.live)
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		out = c.raw(duplicate(e))
+	}()
+	if bad != nil {
+		visit(e, func(x *core.Expr) {
+			if x.Kind == core.Lambda {
+				visit(x.Arms[0].Result, func(x *core.Expr) {
+					if x.Pos == bad.Pos {
+						panic(bad)
+					}
+				})
+			}
+		})
+		work := c.queue
+		*c = save
+		c.scope, c.taken, c.live, c.queue = scope, taken, live, work
+		return nil
+	}
+	return out
 }
 
 // taken gives a text for the list of its numbers, or such a list for a text. This

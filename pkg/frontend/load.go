@@ -1037,19 +1037,23 @@ func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 	})
 }
 
+// ofCode stands ahead of the name of a function where the name of a def may stand as
+// well, since the two can have one name.
+const ofCode = "fn "
+
 // origin remembers which declaration a function or a def came from.
 func (c *checker) origin(name string, decl any, instance bool) {
 	c.source[name] = decl
 	if !instance {
-		c.generic[decl] = name
+		c.generic[decl] = strings.TrimPrefix(name, ofCode)
 	}
 }
 
 // around refuses a circle that closes only for particular types. That calls
 // lead to smaller cases is shown for generic code as it stands, where a method
 // that an interface promises is no part of any circle. One that chooses by the
-// type of a value may be, for terms.go shows that this ends.
-func (c *checker) around(pos core.Pos, name string, instance bool, group map[string]int, calls map[string][]string) {
+// type of a value may be, for terms.go shows that this ends. of is ofCode for functions.
+func (c *checker) around(pos core.Pos, of, name string, instance bool, group map[string]int, calls map[string][]string) {
 	if !instance || c.chosen != nil {
 		return
 	}
@@ -1057,14 +1061,14 @@ func (c *checker) around(pos core.Pos, name string, instance bool, group map[str
 	if chooses(name) {
 		return
 	}
-	plain := c.generic[c.source[name]]
+	plain := c.generic[c.source[of+name]]
 	for _, n := range calls[name] {
 		if g, ok := group[n]; !ok || g != group[name] {
 			continue
 		}
 		found := false
 		for _, m := range calls[plain] {
-			if m == n || c.source[m] == c.source[n] && !chooses(m) && !chooses(n) {
+			if m == n || c.source[of+m] == c.source[of+n] && !chooses(m) && !chooses(n) {
 				found = true
 				if group[m] != group[plain] {
 					found = false
@@ -1193,31 +1197,39 @@ func (c *checker) sortDefs() {
 	if c.together(group) {
 		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	}
-	c.smallerDefs(group)
-	c.nested(group)
 	c.unproved(group)
+	names := make([]string, len(c.prog.Defs))
+	for i, d := range c.prog.Defs {
+		names[i] = d.Name
+	}
+	in := given(names, circles{order: order, group: group, calls: c.calls}, c.lentDefs(), func(of, name string) {
+		c.prog.Type(of).Lends, c.prog.Def(name).Lent = name, true
+	})
+	order, group = in.order, in.group
+	c.smallerDefs(in)
+	c.nested(in)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
 		d := c.prog.Defs[i]
 		d.Group = group[d.Name]
 		sorted[at] = d
 		c.tried(func() {
-			for _, n := range c.promised[d.Name] {
+			for _, n := range in.made(c.promised[d.Name]) {
 				// While a group is proved, its defs are names of which nothing is
 				// known, so a list may say that it holds what they give.
 				if group[n] == group[d.Name] && c.over[d.Name] == "" {
 					core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
 				}
 			}
-			for _, n := range c.required[d.Name] {
+			for _, n := range in.made(c.required[d.Name]) {
 				if d.Requires != nil && group[n] == group[d.Name] {
 					core.Fail(d.Requires[0].Pos, "termination", "the require of %s cannot use %s, which depends on it", d.Name, n)
 				}
 			}
-			if c.around(d.Pos, d.Name, d.Instance, group, c.calls); d.Constant {
-				fromItself(d.Pos, d.Name, group, c.calls)
+			if c.around(d.Pos, "", d.Name, d.Instance, group, in.calls); d.Constant {
+				fromItself(d.Pos, d.Name, group, in.calls)
 			}
-			recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases },
+			recursion(d.Pos, d.Name, d.Decreases, group, in.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases },
 				func() string { return c.shrinks(d.Name, d.Params, group, d.Body, nil) })
 		})
 	}
@@ -1229,16 +1241,23 @@ func (c *checker) sortFns() {
 	for _, f := range c.prog.Fns {
 		calls[f.Name] = c.calls["fn "+f.Name]
 	}
-	_, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
-	c.smallerFns(group, calls)
+	order, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
+	names := make([]string, len(c.prog.Fns))
+	for i, f := range c.prog.Fns {
+		names[i] = f.Name
+	}
+	in := given(names, circles{order: order, group: group, calls: calls}, c.lentFns(), func(of, name string) {
+		c.prog.Type(of).Lends, c.prog.Fn(name).Lent = name, true
+	})
+	c.smallerFns(in.group, in.calls)
 	for _, f := range c.prog.Fns {
-		f.Group, f.Calls = group[f.Name], calls[f.Name]
+		f.Group, f.Calls = in.group[f.Name], calledOnly(calls[f.Name])
 		c.tried(func() {
-			if c.around(f.Pos, f.Name, f.Instance, group, calls); f.Constant {
-				fromItself(f.Pos, f.Name, group, calls)
+			if c.around(f.Pos, ofCode, f.Name, f.Instance, in.group, in.calls); f.Constant {
+				fromItself(f.Pos, f.Name, in.group, in.calls)
 			}
-			recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases },
-				func() string { return c.shrinks(f.Name, f.Params, group, nil, f.Body) })
+			recursion(f.Pos, f.Name, f.Decreases, in.group, in.calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases },
+				func() string { return c.shrinks(f.Name, f.Params, in.group, nil, f.Body) })
 		})
 	}
 	for _, w := range c.waiting {

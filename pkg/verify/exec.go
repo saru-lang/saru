@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"math"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -204,8 +205,35 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		st.assume(between(0, math.MaxInt64, out))
 	case core.Make:
 		g.finished(st, e.Pos, out, e.Type)
+		g.lend(st, e, out)
 	}
 	return out
+}
+
+// lend shows that the calls within a nameless function that is made here get smaller,
+// if it leads back to the function at hand. All else about it is shown once, apart.
+func (g *gen) lend(st *state, e *core.Expr, self *kernel.Term) {
+	f := g.prog.Fn(g.prog.Type(e.Type.Name).Lends)
+	if f == nil || f.Group != g.fn.Group || g.fn.Lent && !g.making {
+		return
+	}
+	side := st.fork()
+	side.env = env{}
+	if did := st.env[core.EffectsName]; did != nil {
+		side.env[core.EffectsName] = did
+	}
+	for i, p := range f.Params {
+		v := self
+		if i > 0 {
+			v = g.fresh(p.Name, sortOf(p.Type))
+		}
+		side.env[p.Name], side.env["old "+p.Name] = v, v
+		g.learn(side, v, p.Type, g.stored)
+	}
+	fn, entry, returns, making := g.fn, g.entry, g.returns, g.making
+	g.fn, g.entry, g.making = f, maps.Clone(side.env), true
+	g.block(f.Body, side, func(*state) {})
+	g.fn, g.entry, g.returns, g.making = fn, entry, returns, making
 }
 
 // finished shows that what always holds of a type is true of v.
@@ -395,9 +423,12 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		g.prove(st, e.Pos, fmt.Sprintf("%s (%s)", c.what, c.pos), c.f)
 		st.assume(c.f)
 	}
-	if f.Group == g.fn.Group && f.Decreases != nil {
+	if f.Group == g.fn.Group && f.Decreases != nil && (g.making || !g.fn.Lent) {
 		next := g.meanings(f.Decreases, in)
+		making := g.making
+		g.making = false
 		g.prove(st, e.Pos, "the recursion of "+f.Name+" ends", smaller(next, g.rank))
+		g.making = making
 	}
 	for _, p := range f.Params {
 		if p.Mode != core.MutRef {

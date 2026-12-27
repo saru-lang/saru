@@ -219,7 +219,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if (t.lazy || c.sparing(t.mod)) && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
-	c.origin(name, t, f.Instance)
+	c.origin(ofCode+name, t, f.Instance)
 	if t.Self != "" {
 		f.Self = t.mod.full(t.Self)
 		if of := c.types[f.Self+stored]; of.twins() && !t.Proof {

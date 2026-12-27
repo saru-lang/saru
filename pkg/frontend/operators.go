@@ -400,6 +400,12 @@ func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, bot
 	}
 	if want == nil && len(e.Args) > 1 {
 		if want = c.follows(e.Args[0], e.Args[1], false); want == nil && e.Kind == core.Add {
+			if handmade(e.Args[0]) && !handmade(e.Args[1]) && hasNameless(e.Args[1]) {
+				// Read twice, it would double the work with each function in another.
+				if x := c.ahead(e.Args[1]); x != nil {
+					e.Args[1], both = x, true
+				}
+			}
 			want = c.beside(e.Args[0], e.Args[1])
 		}
 	}
@@ -412,7 +418,9 @@ func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, bot
 	}
 	t := is(e.Args[0])
 	if turns := e.Kind == core.Add || e.Kind == core.Mul; turns && (t.IsInt() || t.Kind == core.Float) {
-		e.Args[1], both = c.raw(e.Args[1]), true
+		if !both {
+			e.Args[1], both = c.raw(e.Args[1]), true
+		}
 		if !c.swapped(e, is(e.Args[1])) {
 			return nil, both
 		}

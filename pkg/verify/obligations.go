@@ -279,7 +279,17 @@ func (g *gen) defs(ds []*core.Def) {
 		rank := g.meanings(d.Decreases, params)
 		within := g.within(d, params)
 		outside := kernel.App(d.Name+" outside of its require", def.Sort, def.Params...)
-		def.Body = g.term(d.Body, params, within, func(e *core.Expr, guard, args []*kernel.Term) {
+		var met seen
+		met = func(e *core.Expr, guard, args []*kernel.Term) {
+			if d.Lent {
+				return
+			}
+			if e.Kind == core.Make {
+				if to := g.lends(e.Type); to != nil && to.Group == d.Group {
+					g.term(to.Body, g.whichever(to, kernel.Con(sortOf(e.Type), e.Variant, args...)), guard, met)
+				}
+				return
+			}
 			to := g.prog.Def(e.Name)
 			if to.Group != d.Group {
 				return
@@ -314,7 +324,8 @@ func (g *gen) defs(ds []*core.Def) {
 				call := kernel.App(to.Name, sortOf(to.Result), args...)
 				learned = append(learned, lesson{guard, promise(to, at, call)})
 			}
-		})
+		}
+		def.Body = g.term(d.Body, params, within, met)
 		if len(within) > 0 {
 			def.Body = choose(kernel.And(within...), def.Body, outside)
 		}
@@ -409,7 +420,14 @@ func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
 	if d.Body == nil {
 		return of, false
 	}
-	g.term(d.Body, params, nil, func(e *core.Expr, _, args []*kernel.Term) {
+	var met seen
+	met = func(e *core.Expr, _, args []*kernel.Term) {
+		if e.Kind == core.Make {
+			if to := g.lends(e.Type); to != nil && to.Group == d.Group {
+				g.term(to.Body, g.whichever(to, kernel.Con(sortOf(e.Type), e.Variant, args...)), nil, met)
+			}
+			return
+		}
 		to := g.prog.Def(e.Name)
 		if to.Group != d.Group {
 			return
@@ -427,8 +445,29 @@ func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
 				leans = leans || by != nil && by.Partial
 			})
 		}
-	})
+	}
+	g.term(d.Body, params, nil, met)
 	return of, leans
+}
+
+// lends gives the def of a nameless function in a circle, which is measured where one of
+// the type t is made.
+func (g *gen) lends(t *core.Type) *core.Def {
+	if of := g.prog.Type(t.Name); of != nil && of.Lends != "" {
+		return g.prog.Def(of.Lends)
+	}
+	return nil
+}
+
+// whichever gives a nameless function its value, and any others for its parameters.
+func (g *gen) whichever(d *core.Def, self *kernel.Term) env {
+	out := env{}
+	for i, p := range d.Params {
+		if out[p.Name] = self; i > 0 {
+			out[p.Name] = g.fresh(p.Name, sortOf(p.Type))
+		}
+	}
+	return out
 }
 
 // sound says that what always holds of the types of the parameters does. A check
