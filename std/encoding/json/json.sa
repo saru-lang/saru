@@ -11,8 +11,8 @@ pub impl Value = Null
         | String(value: string)
         | Array(items: List[Value])
         | Object(members: List[Member]):
-    pub impl fromBool(b: bool) -> Value:
-        return Bool(b)
+    pub impl fromBool(isTrue: bool) -> Value:
+        return Bool(isTrue)
 
     pub impl fromInt(n: int) -> Value:
         return Number(n.format(10))
@@ -112,6 +112,39 @@ pub impl Value = Null
         match self:
             case Object(members): return Some(members[0].value) if len(members) == 1 else None
             case _: return None
+
+    pub impl fromNull() -> Value:
+        return Null
+
+    pub impl fromNumber(digits: bytes) -> Value:
+        match string.from(digits.clone()):
+            case Some(text): return Number(text)
+            case None: return Null
+
+    pub impl newArray() -> Value:
+        return Array([])
+
+    pub impl newObject() -> Value:
+        return Object([])
+
+    pub impl withItem(move self, move item: Value) -> Value:
+        match move self:
+            case Array(items):
+                mut more = items
+                more.push(item)
+                return Array(more)
+            case other: return other
+
+    pub impl withMember(move self, move name: string, move value: Value) -> Value:
+        match move self:
+            case Object(members):
+                mut more = members
+                more.push(Member(name, value))
+                return Object(more)
+            case other: return other
+
+    pub impl finished(move self) -> Value:
+        return self
 
     pub impl toJson(self) -> Value:
         return self.clone()
@@ -586,7 +619,7 @@ fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
     while left > 0:
         invariant 0 <= at <= len(s)
         decreases left
-        match valueAt(s, at, deepest):
+        match valueAs[Value](s, at, deepest):
             case Ok(found): at = afterSpaces(s, found.end)
             case Err(_): return None
         if byteAt(s, at) != Some(','):
@@ -596,38 +629,50 @@ fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
     at = afterSpaces(s, at)
     return Some(at) if at < len(s) and s[at] != ']' else None
 
-# Where the value of the last member with a name of the object at a place begins.
-fn fieldFrom(s: bytes, start: int, name: bytes) -> Option[int]:
-    require 0 <= start <= len(s)
-    ensure result is None or 0 <= result.value <= len(s)
-    if byteAt(s, start) != Some('{'):
-        return None
-    mut found: Option[int] = None
-    mut at = start + 1
-    while true:
-        invariant 0 <= at <= len(s) and (found is None or 0 <= found.value <= len(s))
-        decreases len(s) - at
-        quote = afterSpaces(s, at)
-        if byteAt(s, quote) != Some('"'):
-            return found
-        match readText(s, quote + 1):
-            case Err(_): return found
-            case Ok(q):
-                colon = afterSpaces(s, q.end)
-                if byteAt(s, colon) != Some(':'):
-                    return found
-                value = afterSpaces(s, colon + 1)
-                if value >= len(s):
-                    return found
-                if q.value.bytes == name:
-                    found = Some(value)
-                match valueAt(s, value, deepest):
-                    case Err(_): return found
-                    case Ok(v):
-                        after = afterSpaces(s, v.end)
-                        if byteAt(s, after) != Some(','):
-                            return found
-                        at = after + 1
+fn valueAs[T: Parsed](text: bytes, start: int, depth: int) -> Result[Read[T], SyntaxError]:
+    require 0 <= start <= len(text)
+    ensure result == allParsed[T](valueAt(text, start, depth))
+    ensure result is Err or start < result.value.end <= len(text)
+    decreases len(text) - start, 1
+    at = afterSpaces(text, start)
+    if at >= len(text):
+        return Err(SyntaxError(at))
+    begin = text[at]
+    if begin == '"':
+        match try readText(text, at + 1):
+            case Said(value, end):
+                return Ok(Read(T.fromString(value), end))
+    if begin == '[':
+        if depth <= 0:
+            return Err(SyntaxError(at))
+        first = afterSpaces(text, at + 1)
+        if byteAt(text, first) == Some(']'):
+            proof:
+                assert itemsParsed[T]([], 0) == T.newArray()
+            return Ok(Read(T.newArray().finished(), first + 1))
+        return readItems[T](text, at + 1, depth - 1)
+    if begin == '{':
+        if depth <= 0:
+            return Err(SyntaxError(at))
+        first = afterSpaces(text, at + 1)
+        if byteAt(text, first) == Some('}'):
+            proof:
+                assert membersParsed[T]([], 0) == T.newObject()
+            return Ok(Read(T.newObject().finished(), first + 1))
+        return readMembers[T](text, at + 1, depth - 1)
+    if begin == 'n':
+        return wordAs(text, at, "null", T.fromNull())
+    if begin == 't':
+        return wordAs(text, at, "true", T.fromBool(true))
+    if begin == 'f':
+        return wordAs(text, at, "false", T.fromBool(false))
+    match afterNumber(text, at):
+        case Some(end):
+            proof:
+                numberIsText(text, at)
+            return Ok(Read(T.fromNumber(text[at:end]), end))
+        case None:
+            return Err(SyntaxError(at))
 
 # The text whose first quote is ahead of a place. Going through it tells whether it is
 # ASCII, and only one that is not is looked at again.
@@ -759,6 +804,222 @@ lemma quotedPlain(s: bytes, at: int, done: bytes):
     ensure quoted(s, at, done) == quoted(s, at + 1, done + [s[at]])
     assert byteAt(s, at) == Some(s[at])
 
+fn readItems[T: Parsed](text: bytes, at: int, depth: int) -> Result[Read[T], SyntaxError]:
+    require 0 <= at and at <= len(text) and 0 <= depth
+    ensure result == allParsed[T](itemsAt(text, at, depth, []))
+    ensure result is Err or at < result.value.end <= len(text)
+    decreases len(text) - at, 2
+    proof:
+        mut done: List[Value] = []
+    mut out = T.newArray()
+    mut from = at
+    while true:
+        invariant at <= from and from <= len(text)
+        invariant itemsAt(text, at, depth, []) == itemsAt(text, from, depth, done)
+        invariant out == itemsParsed[T](done, len(done))
+        decreases len(text) - from
+        proof:
+            before = done
+            found = valueAt(text, from, depth)
+        match try valueAs[T](text, from, depth):
+            case Read(value, end):
+                next = afterSpaces(text, end)
+                sign = byteAt(text, next)
+                proof:
+                    done = before + [found.value.value]
+                    oneMoreItem[T](before, found.value.value)
+                if sign == Some(','):
+                    out = out.withItem(value)
+                    from = next + 1
+                elif sign == Some(']'):
+                    assert itemsAt(text, from, depth, before) == Ok(Found(Array(done), next + 1))
+                    whole = out.withItem(value)
+                    assert whole == itemsParsed[T](done, len(done))
+                    assert parsed[T](Array(done)) == whole.finished()
+                    return Ok(Read(whole.finished(), next + 1))
+                else:
+                    assert itemsAt(text, from, depth, before) == Err(SyntaxError(next))
+                    return Err(SyntaxError(next))
+
+lemma oneMoreItem[T: Parsed](items: List[Value], item: Value):
+    ensure itemsParsed[T](items + [item], len(items) + 1)
+        == itemsParsed[T](items, len(items)).withItem(parsed[T](item))
+    sameItems[T](items, items + [item], len(items))
+
+lemma sameItems[T: Parsed](a: List[Value], b: List[Value], n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[i] == b[i] for i in range(n))
+    ensure itemsParsed[T](a, n) == itemsParsed[T](b, n)
+    decreases n
+    if n > 0:
+        sameItems[T](a, b, n - 1)
+
+fn readMembers[T: Parsed](text: bytes, start: int, depth: int) -> Result[Read[T], SyntaxError]:
+    require 0 <= start and start <= len(text) and 0 <= depth
+    ensure result == allParsed[T](membersAt(text, start, depth, []))
+    ensure result is Err or start < result.value.end <= len(text)
+    decreases len(text) - start, 2
+    proof:
+        mut done: List[Member] = []
+    mut out = T.newObject()
+    mut from = start
+    while true:
+        invariant start <= from and from <= len(text)
+        invariant membersAt(text, start, depth, []) == membersAt(text, from, depth, done)
+        invariant out == membersParsed[T](done, len(done))
+        decreases len(text) - from
+        at = afterSpaces(text, from)
+        if byteAt(text, at) != Some('"'):
+            return Err(SyntaxError(at))
+        match try readText(text, at + 1):
+            case Said(name, quote):
+                colon = afterSpaces(text, quote)
+                if byteAt(text, colon) != Some(':'):
+                    return Err(SyntaxError(colon))
+                proof:
+                    before = done
+                    found = valueAt(text, colon + 1, depth)
+                match try valueAs[T](text, colon + 1, depth):
+                    case Read(value, end):
+                        next = afterSpaces(text, end)
+                        sign = byteAt(text, next)
+                        proof:
+                            m = Member(name, found.value.value)
+                            done = before + [m]
+                            oneMoreMember[T](before, m)
+                        if sign == Some(','):
+                            out = out.withMember(name, value)
+                            from = next + 1
+                        elif sign == Some('}'):
+                            assert membersAt(text, from, depth, before)
+                                == Ok(Found(Object(done), next + 1))
+                            whole = out.withMember(name, value)
+                            assert whole == membersParsed[T](done, len(done))
+                            assert parsed[T](Object(done)) == whole.finished()
+                            return Ok(Read(whole.finished(), next + 1))
+                        else:
+                            assert membersAt(text, from, depth, before) == Err(SyntaxError(next))
+                            return Err(SyntaxError(next))
+
+lemma oneMoreMember[T: Parsed](members: List[Member], member: Member):
+    ensure membersParsed[T](members + [member], len(members) + 1)
+        == membersParsed[T](members, len(members)).withMember(member.name, parsed[T](member.value))
+    sameMembers[T](members, members + [member], len(members))
+
+lemma sameMembers[T: Parsed](a: List[Member], b: List[Member], n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[i] == b[i] for i in range(n))
+    ensure membersParsed[T](a, n) == membersParsed[T](b, n)
+    decreases n
+    if n > 0:
+        sameMembers[T](a, b, n - 1)
+
+fn wordAs[T](text: bytes, at: int, name: bytes, move value: T) -> Result[Read[T], SyntaxError]:
+    require 0 <= at <= len(text)
+    ensure result
+        == (
+            Ok(Read(value, at + len(name)))
+                if text[at:at + len(name)] == name
+                else Err(SyntaxError(at))
+        )
+    if len(text) - at < len(name):
+        return Err(SyntaxError(at))
+    if text[at:at + len(name)] != name:
+        return Err(SyntaxError(at))
+    return Ok(Read(value, at + len(name)))
+
+lemma numberIsText(s: bytes, at: int):
+    require 0 <= at <= len(s) and afterNumber(s, at) is Some
+    ensure string.isText(s[at:afterNumber(s, at).value])
+    numberIs(s, at)
+    digits = s[at:afterNumber(s, at).value]
+    assert all(0 <= digits[k] < 0x80 for k in range(len(digits))):
+        assert digits[k] == s[at + k]
+        assert isNumberChar(s[at + k])
+    string.asciiIsText(digits)
+
+lemma numberIs(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    require afterNumber(s, at) is Some
+    ensure at < afterNumber(s, at).value <= len(s)
+    ensure all(isNumberChar(s[k]) for k in range(at, afterNumber(s, at).value))
+    start = at + 1 if byteAt(s, at) == Some('-') else at
+    afterIntegerLe(s, start)
+    whole = afterInteger(s, start).value
+    if byteAt(s, start) != Some('0'):
+        digitsAre(s, start)
+    afterFractionLe(s, whole)
+    if byteAt(s, whole) == Some('.'):
+        digitsAre(s, whole + 1)
+    part = afterFraction(s, whole).value
+    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
+        from = part + 2
+            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
+            else part + 1
+        digitsAre(s, from)
+
+lemma afterIntegerLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterInteger(s, at) is None
+        or (at < afterInteger(s, at).value and afterInteger(s, at).value <= len(s))
+    if byteAt(s, at) == Some('0'):
+        pass
+    else:
+        afterDigitsLe(s, at)
+
+lemma afterDigitsLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure at <= afterDigits(s, at) and afterDigits(s, at) <= len(s)
+    decreases len(s) - at
+    pass
+
+lemma digitsAre(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    ensure at <= afterDigits(s, at) <= len(s)
+    ensure all(isNumberChar(s[k]) for k in range(at, afterDigits(s, at)))
+    decreases len(s) - at
+    pass
+
+lemma afterFractionLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterFraction(s, at) is None
+        or (at <= afterFraction(s, at).value and afterFraction(s, at).value <= len(s))
+    if byteAt(s, at) != Some('.'):
+        pass
+    else:
+        afterDigitsLe(s, at + 1)
+
+# Where the value of the last member with a name of the object at a place begins.
+fn fieldFrom(s: bytes, start: int, name: bytes) -> Option[int]:
+    require 0 <= start <= len(s)
+    ensure result is None or 0 <= result.value <= len(s)
+    if byteAt(s, start) != Some('{'):
+        return None
+    mut found: Option[int] = None
+    mut at = start + 1
+    while true:
+        invariant 0 <= at <= len(s) and (found is None or 0 <= found.value <= len(s))
+        decreases len(s) - at
+        quote = afterSpaces(s, at)
+        if byteAt(s, quote) != Some('"'):
+            return found
+        match readText(s, quote + 1):
+            case Err(_): return found
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if byteAt(s, colon) != Some(':'):
+                    return found
+                value = afterSpaces(s, colon + 1)
+                if value >= len(s):
+                    return found
+                if q.value.bytes == name:
+                    found = Some(value)
+                match valueAs[Value](s, value, deepest):
+                    case Err(_): return found
+                    case Ok(v):
+                        after = afterSpaces(s, v.end)
+                        if byteAt(s, after) != Some(','):
+                            return found
+                        at = after + 1
+
 impl byteAt(s: bytes, i: int) -> Option[int]:
     if 0 <= i and i < len(s):
         return Some(s[i])
@@ -868,182 +1129,12 @@ impl utf8(c: int) -> bytes:
     out.push(b3)
     return out
 
-impl word(s: bytes, at: int, name: bytes, move value: Value) -> Result[Found, SyntaxError]:
-    if len(s) - at < len(name):
-        return Err(SyntaxError(at))
-    if s[at:at + len(name)] != name:
-        return Err(SyntaxError(at))
-    return Ok(Found(value, at + len(name)))
-
-impl valueAt(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
-    decreases len(s) - start, 1
-    at = afterSpaces(s, start)
-    if at >= len(s):
-        return Err(SyntaxError(at))
-    c = s[at]
-    if c == 'n':
-        r = word(s, at, "null", Null)
-        return r
-    if c == 't':
-        r = word(s, at, "true", Bool(true))
-        return r
-    if c == 'f':
-        r = word(s, at, "false", Bool(false))
-        return r
-    if c == '"':
-        match try readText(s, at + 1):
-            case Said(value, end):
-                return Ok(Found(String(value), end))
-    if c == '[':
-        if depth <= 0:
-            return Err(SyntaxError(at))
-        first = afterSpaces(s, at + 1)
-        if byteAt(s, first) == Some(']'):
-            return Ok(Found(Array([]), first + 1))
-        r = readItems(s, at + 1, depth - 1)
-        return r
-    if c == '{':
-        if depth <= 0:
-            return Err(SyntaxError(at))
-        first = afterSpaces(s, at + 1)
-        if byteAt(s, first) == Some('}'):
-            return Ok(Found(Object([]), first + 1))
-        r = readMembers(s, at + 1, depth - 1)
-        return r
-    match afterNumber(s, at):
-        case Some(end):
-            proof:
-                numberIsText(s, at)
-            return Ok(Found(Number(string.fromValid(s[at:end].clone())), end))
-        case None:
-            return Err(SyntaxError(at))
-
-fn readItems(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
-    require 0 <= at and at <= len(s) and 0 <= depth
-    ensure result == itemsAt(s, at, depth, [])
-    decreases len(s) - at, 2
-    mut out: List[Value] = []
-    mut from = at
-    while true:
-        invariant at <= from and from <= len(s)
-        invariant itemsAt(s, at, depth, []) == itemsAt(s, from, depth, out)
-        decreases len(s) - from
-        match try valueAt(s, from, depth):
-            case Found(value, end):
-                next = afterSpaces(s, end)
-                c = byteAt(s, next)
-                if c == Some(','):
-                    out.push(value)
-                    from = next + 1
-                elif c == Some(']'):
-                    out.push(value)
-                    return Ok(Found(Array(out), next + 1))
-                else:
-                    return Err(SyntaxError(next))
-
-fn readMembers(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
-    require 0 <= start and start <= len(s) and 0 <= depth
-    ensure result == membersAt(s, start, depth, [])
-    decreases len(s) - start, 2
-    mut out: List[Member] = []
-    mut from = start
-    while true:
-        invariant start <= from and from <= len(s)
-        invariant membersAt(s, start, depth, []) == membersAt(s, from, depth, out)
-        decreases len(s) - from
-        at = afterSpaces(s, from)
-        if byteAt(s, at) != Some('"'):
-            return Err(SyntaxError(at))
-        match try readText(s, at + 1):
-            case Said(name, quote):
-                colon = afterSpaces(s, quote)
-                if byteAt(s, colon) != Some(':'):
-                    return Err(SyntaxError(colon))
-                match try valueAt(s, colon + 1, depth):
-                    case Found(value, end):
-                        next = afterSpaces(s, end)
-                        c = byteAt(s, next)
-                        proof:
-                            before = out
-                        m = Member(name, value)
-                        if c == Some(','):
-                            out.push(m)
-                            from = next + 1
-                        elif c == Some('}'):
-                            out.push(m)
-                            return Ok(Found(Object(out), next + 1))
-                        else:
-                            assert membersAt(s, from, depth, before) == Err(SyntaxError(next))
-                            return Err(SyntaxError(next))
-
-lemma numberIsText(s: bytes, at: int):
-    require 0 <= at <= len(s) and afterNumber(s, at) is Some
-    ensure string.isText(s[at:afterNumber(s, at).value])
-    numberIs(s, at)
-    digits = s[at:afterNumber(s, at).value]
-    assert all(0 <= digits[k] < 0x80 for k in range(len(digits))):
-        assert digits[k] == s[at + k]
-        assert isNumberChar(s[at + k])
-    string.asciiIsText(digits)
-
-lemma numberIs(s: bytes, at: int):
-    require 0 <= at <= len(s)
-    require afterNumber(s, at) is Some
-    ensure at < afterNumber(s, at).value <= len(s)
-    ensure all(isNumberChar(s[k]) for k in range(at, afterNumber(s, at).value))
-    start = at + 1 if byteAt(s, at) == Some('-') else at
-    afterIntegerLe(s, start)
-    whole = afterInteger(s, start).value
-    if byteAt(s, start) != Some('0'):
-        digitsAre(s, start)
-    afterFractionLe(s, whole)
-    if byteAt(s, whole) == Some('.'):
-        digitsAre(s, whole + 1)
-    part = afterFraction(s, whole).value
-    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
-        from = part + 2
-            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
-            else part + 1
-        digitsAre(s, from)
-
-lemma afterIntegerLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure afterInteger(s, at) is None
-        or (at < afterInteger(s, at).value and afterInteger(s, at).value <= len(s))
-    if byteAt(s, at) == Some('0'):
-        pass
-    else:
-        afterDigitsLe(s, at)
-
-lemma afterDigitsLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure at <= afterDigits(s, at) and afterDigits(s, at) <= len(s)
-    decreases len(s) - at
-    pass
-
-lemma digitsAre(s: bytes, at: int):
-    require 0 <= at <= len(s)
-    ensure at <= afterDigits(s, at) <= len(s)
-    ensure all(isNumberChar(s[k]) for k in range(at, afterDigits(s, at)))
-    decreases len(s) - at
-    pass
-
-lemma afterFractionLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure afterFraction(s, at) is None
-        or (at <= afterFraction(s, at).value and afterFraction(s, at).value <= len(s))
-    if byteAt(s, at) != Some('.'):
-        pass
-    else:
-        afterDigitsLe(s, at + 1)
-
 pub impl parse(s: bytes) -> Result[Value, SyntaxError]:
-    match try valueAt(s, 0, deepest):
-        case Found(value, end):
-            rest = afterSpaces(s, end)
-            if rest >= len(s):
-                return Ok(value)
-            return Err(SyntaxError(rest))
+    proof:
+        readIsValid(s)
+        if parse(s) is Ok:
+            itIsParsed(parse(s).value)
+    return parseAs[Value](s)
 
 proof readIsValid(s: bytes):
     valueIsValid(s, 0, deepest)
@@ -1134,6 +1225,8 @@ lemma membersAreValid(s: bytes, start: int, depth: int, done: List[Member]):
                                 membersAreValid(s, next + 1, depth, more)
                             elif depth >= 0:
                                 assert Object(more).isValid(depth + 1)
+                                assert membersAt(s, start, depth, done) is Err
+                                    or membersAt(s, start, depth, done).value.value == Object(more)
                         case Err(_):
                             pass
             case Err(_):
@@ -1844,30 +1937,7 @@ lemma quotedChar(s: bytes, at: int, c: int, done: bytes):
         assert byteAt(s, at) == Some('\\') and byteAt(s, at + 1) == Some('t')
         return
     if c < ' ':
-        hexLetterDigit(c // 16)
-        hexLetterDigit(c % 16)
-        assert 0 <= c // 16 and c // 16 < 16
-        assert 0 <= c % 16 and c % 16 < 16
-        hi = hex.digit(c // 16)
-        lo = hex.digit(c % 16)
-        assert inString(c) == "\\u00" + [hi, lo]
-        assert len(inString(c)) == 6
-        assert inString(c)[0] == '\\'
-        assert inString(c)[1] == 'u'
-        assert inString(c)[2] == '0'
-        assert inString(c)[3] == '0'
-        assert inString(c)[4] == hi
-        assert inString(c)[5] == lo
-        sliceCharAt(s, at, inString(c), 0, '\\')
-        sliceCharAt(s, at, inString(c), 1, 'u')
-        sliceCharAt(s, at, inString(c), 2, '0')
-        sliceCharAt(s, at, inString(c), 3, '0')
-        sliceCharAt(s, at, inString(c), 4, hi)
-        sliceCharAt(s, at, inString(c), 5, lo)
-        assert byteAt(s, at) == Some('\\') and byteAt(s, at + 1) == Some('u')
-        assert byteAt(s, at + 2) == Some('0') and byteAt(s, at + 3) == Some('0')
-        assert byteAt(s, at + 4) == Some(hi)
-        assert piece(s, at) == Some(Piece([c], 6))
+        quotedCode(s, at, c)
         return
     assert c >= ' '
     assert inString(c) == [c]
@@ -1882,6 +1952,38 @@ lemma sliceCharAt(s: bytes, at: int, lit: bytes, k: int, ch: int):
     require lit[k] == ch
     ensure s[at + k] == ch
     pass
+
+lemma quotedCode(s: bytes, at: int, c: int):
+    require 0 <= at and at + len(inString(c)) <= len(s)
+    require 0 <= c < ' ' and c != 10 and c != 13 and c != 9
+    require s[at:at + len(inString(c))] == inString(c)
+    ensure len(inString(c)) == 6 and piece(s, at) == Some(Piece([c], 6))
+    hexLetterDigit(c // 16)
+    hexLetterDigit(c % 16)
+    assert 0 <= c // 16 and c // 16 < 16
+    assert 0 <= c % 16 and c % 16 < 16
+    hi = hex.digit(c // 16)
+    lo = hex.digit(c % 16)
+    assert inString(c) == "\\u00" + [hi, lo]
+    assert len(inString(c)) == 6
+    assert inString(c)[0] == '\\'
+    assert inString(c)[1] == 'u'
+    assert inString(c)[2] == '0'
+    assert inString(c)[3] == '0'
+    assert inString(c)[4] == hi
+    assert inString(c)[5] == lo
+    sliceCharAt(s, at, inString(c), 0, '\\')
+    sliceCharAt(s, at, inString(c), 1, 'u')
+    sliceCharAt(s, at, inString(c), 2, '0')
+    sliceCharAt(s, at, inString(c), 3, '0')
+    sliceCharAt(s, at, inString(c), 4, hi)
+    sliceCharAt(s, at, inString(c), 5, lo)
+    assert byteAt(s, at) == Some('\\') and byteAt(s, at + 1) == Some('u')
+    assert byteAt(s, at + 2) == Some('0') and byteAt(s, at + 3) == Some('0')
+    assert byteAt(s, at + 4) == Some(hi) and byteAt(s, at + 5) == Some(lo)
+    assert unit(s, at + 2) == Some(c)
+    assert escaped(s, at) == Some(Piece([c], 6))
+    assert piece(s, at) == Some(Piece([c], 6))
 
 lemma hexLetterDigit(n: int):
     require 0 <= n and n < 16
@@ -2514,6 +2616,59 @@ lemma textHead(value: bytes):
     ensure quotes(value)[0] == '"'
     pass
 
+lemma itIsParsed(value: Value):
+    require value.hasValidNumbers()
+    ensure parsed[Value](value) == value
+    decreases size(value), 0
+    match value:
+        case Array(items):
+            itemsAreParsed(items, len(items))
+            assert items[:len(items)] == items
+        case Object(members):
+            membersAreParsed(members, len(members))
+            assert members[:len(members)] == members
+        case Number(digits):
+            numberIsText(digits, 0)
+            assert digits.bytes[0:len(digits.bytes)] == digits.bytes
+        case _:
+            pass
+
+lemma itemsAreParsed(items: List[Value], n: int):
+    require 0 <= n <= len(items) and all(x.hasValidNumbers() for x in items)
+    ensure itemsParsed[Value](items, n) == Array(items[:n])
+    decreases size(items), n
+    if n == 0:
+        assert items[:0] == []
+    else:
+        itemsAreParsed(items, n - 1)
+        itIsParsed(items[n - 1])
+        assert items[:n - 1] + [items[n - 1]] == items[:n]
+
+lemma membersAreParsed(members: List[Member], n: int):
+    require 0 <= n <= len(members) and all(m.value.hasValidNumbers() for m in members)
+    ensure membersParsed[Value](members, n) == Object(members[:n])
+    decreases size(members), n
+    if n == 0:
+        assert members[:0] == []
+    else:
+        membersAreParsed(members, n - 1)
+        itIsParsed(members[n - 1].value)
+        assert members[:n - 1] + [members[n - 1]] == members[:n]
+
+pub impl parseAs[T: Parsed](text: bytes) -> Result[T, SyntaxError]:
+    match try valueAs[T](text, 0, deepest):
+        case Read(value, end):
+            rest = afterSpaces(text, end)
+            if rest >= len(text):
+                return Ok(value)
+            return Err(SyntaxError(rest))
+
+pub impl readAs[T: Parsed](text: bytes, start: int) -> Result[Read[T], SyntaxError]:
+    return valueAs[T](text, start, deepest)
+
+proof valueIsParsed(v: Value):
+    itIsParsed(v)
+
 impl lastNamed(members: List[Member], name: bytes, n: int) -> Option[view Value] from members:
     if n > len(members):
         return None
@@ -2801,3 +2956,15 @@ lemma membersGiveObject(s: bytes, start: int, depth: int, done: List[Member]):
                             pass
             case Err(_):
                 pass
+
+pub impl isNumber(digits: bytes) -> bool:
+    return afterNumber(digits, 0) == Some(len(digits))
+
+proof numberIsRead(digits: bytes):
+    numberIsText(digits, 0)
+    assert digits[0:len(digits)] == digits
+    numberIs(digits, 0)
+    assert isNumberChar(digits[0])
+    assert afterSpaces(digits, 0) == 0
+    numberStep(digits, 0, deepest)
+    assert numberAt(digits, 0) == Ok(Found(Number(string.fromValid(digits)), len(digits)))

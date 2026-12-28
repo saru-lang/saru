@@ -17,12 +17,12 @@ type Value = Null
         | Number(digits: string)
         | String(value: string)
         | Array(items: List[Value])
-        | Object(members: List[Member]) implements Coded:
+        | Object(members: List[Member]) implements Coded, Parsed:
     # What follows makes values of the types that a program declares, as Coded has
     # them, and takes them apart.
 
-    fn fromBool(b: bool) -> Value:
-        return Bool(b)
+    fn fromBool(isTrue: bool) -> Value:
+        return Bool(isTrue)
 
     fn fromInt(n: int) -> Value:
         return Number(n.format(10))
@@ -107,6 +107,27 @@ type Value = Null
         match self:
             case Object(members): return Some(members[0].value) if len(members) == 1 else None
             case _: return None
+
+    fn fromNull() -> Value:
+        return Null
+
+    fn fromNumber(digits: bytes) -> Value:
+        return Number(string.fromValid(digits)) if string.isText(digits) else Null
+
+    fn newArray() -> Value:
+        return Array([])
+
+    fn newObject() -> Value:
+        return Object([])
+
+    fn withItem(self, item: Value) -> Value:
+        return Array(self.items + [item]) if self is Array else self
+
+    fn withMember(self, name: string, value: Value) -> Value:
+        return Object(self.members + [Member(name, value)]) if self is Object else self
+
+    fn finished(self) -> Value:
+        return self
 
     # A value stands for itself, so a field can hold any JSON.
 
@@ -298,6 +319,17 @@ pub interface Coded by Value:
         require self.isKeptInJson()
         ensure Self.fromJson(self.toJson()) == Ok(self)
 
+pub interface Parsed:
+    fn fromNull() -> Self
+    fn fromBool(isTrue: bool) -> Self
+    fn fromNumber(digits: bytes) -> Self
+    fn fromString(move s: string) -> Self
+    fn newArray() -> Self
+    fn newObject() -> Self
+    fn withItem(move self, move item: Self) -> Self
+    fn withMember(move self, move name: string, move value: Self) -> Self
+    fn finished(move self) -> Self
+
 # Why a text gives no value of a type. at is the place in the text, and what says
 # at which field that is.
 pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
@@ -318,6 +350,8 @@ type Quoted(value: bytes, end: int)
 # Values
 
 type Found(value: Value, end: int)
+
+pub type Read[T](value: T, end: int)
 
 # The types of the language and those of std::time are Coded too, for what is no field.
 # An Option is null if it is None.
@@ -499,12 +533,12 @@ fn afterSpaces(s: bytes, at: int) -> end: int:
 fn afterDigits(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     require 0 <= at and at <= len(s)
-    ensure end >= at
+    ensure at <= end <= len(s)
     return afterDigits(s, at + 1) if at < len(s) and bytes.isDigit(s[at]) else at
 
 fn afterInteger(s: bytes, at: int) -> end: Option[int]:
     require 0 <= at and at <= len(s)
-    ensure end is None or end.value > at
+    ensure end is None or at < end.value <= len(s)
     if byteAt(s, at) == Some('0'):
         return Some(at + 1)
     end = afterDigits(s, at)
@@ -512,7 +546,7 @@ fn afterInteger(s: bytes, at: int) -> end: Option[int]:
 
 fn afterFraction(s: bytes, at: int) -> end: Option[int]:
     require 0 <= at and at <= len(s)
-    ensure end is None or end.value >= at
+    ensure end is None or at <= end.value <= len(s)
     if byteAt(s, at) != Some('.'):
         return Some(at)
     end = afterDigits(s, at + 1)
@@ -520,7 +554,7 @@ fn afterFraction(s: bytes, at: int) -> end: Option[int]:
 
 fn afterExponent(s: bytes, at: int) -> end: Option[int]:
     require 0 <= at and at <= len(s)
-    ensure end is None or end.value >= at
+    ensure end is None or at <= end.value <= len(s)
     if byteAt(s, at) != Some('e') and byteAt(s, at) != Some('E'):
         return Some(at)
     start = at + 2 if byteAt(s, at + 1) == Some('+') or byteAt(s, at + 1) == Some('-') else at + 1
@@ -529,7 +563,7 @@ fn afterExponent(s: bytes, at: int) -> end: Option[int]:
 
 fn afterNumber(s: bytes, at: int) -> end: Option[int]:
     require 0 <= at and at <= len(s)
-    ensure end is None or end.value > at
+    ensure end is None or at < end.value <= len(s)
     whole = try afterInteger(s, at + 1 if byteAt(s, at) == Some('-') else at)
     return afterExponent(s, try afterFraction(s, whole))
 
@@ -556,17 +590,27 @@ fn utf8(c: int) -> bytes:
         return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
     return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
 
-fn word(s: bytes, at: int, name: bytes, value: Value) -> f: Result[Found, SyntaxError]:
-    require 0 <= at and at <= len(s)
-    ensure len(name) == 0 or f is Err or f.value.end > at
-    return Ok(Found(value, at + len(name)))
-        if s[at:at + len(name)] == name
-        else Err(SyntaxError(at))
+# A text is one value with nothing but spaces around it.
+fn parse(s: bytes) -> Result[Value, SyntaxError]:
+    found = try valueAt(s, 0, deepest)
+    rest = afterSpaces(s, found.end)
+    return Ok(found.value) if rest >= len(s) else Err(SyntaxError(rest))
+
+pub law readIsValid(s: bytes) for parse:
+    ensure parse(s) is Err or parse(s).value.isValid(deepest) and parse(s).value.hasValidNumbers()
+
+pub law textIsRead(v: Value):
+    require v.isValid(deepest)
+    ensure parse(v.text()) == Ok(v)
+
+pub law formatIsRead(v: Value, indent: string):
+    require v.isValid(deepest) and all(c == ' ' or c == '\t' for c in indent.bytes)
+    ensure parse(v.format(indent)) == Ok(v)
 
 fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 1
     require 0 <= start and start <= len(s)
-    ensure r is Err or r.value.end > start
+    ensure r is Err or start < r.value.end <= len(s)
     at = afterSpaces(s, start)
     if at >= len(s):
         return Err(SyntaxError(at))
@@ -601,10 +645,17 @@ fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
         case None:
             return Err(SyntaxError(at))
 
+fn word(s: bytes, at: int, name: bytes, value: Value) -> f: Result[Found, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure len(name) == 0 or f is Err or at < f.value.end <= len(s)
+    return Ok(Found(value, at + len(name)))
+        if s[at:at + len(name)] == name
+        else Err(SyntaxError(at))
+
 # The rest of a string from at on, with its closing quote.
 fn quoted(s: bytes, at: int, done: bytes) -> q: Result[Quoted, SyntaxError]:
     decreases len(s) - at
-    ensure q is Err or q.value.end > at
+    ensure q is Err or at < q.value.end <= len(s)
     if at < 0 or at >= len(s):
         return Err(SyntaxError(at))
     if s[at] == '"':
@@ -656,7 +707,7 @@ fn escaped(s: bytes, at: int) -> p: Option[Piece]:
 fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - at, 2
     require 0 <= at and at <= len(s)
-    ensure r is Err or r.value.end > at
+    ensure r is Err or at < r.value.end <= len(s)
     if at < 0 or at > len(s):
         return Err(SyntaxError(at))
     item = try valueAt(s, at, depth)
@@ -670,7 +721,7 @@ fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found,
 fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 2
     require 0 <= start and start <= len(s)
-    ensure r is Err or r.value.end > start
+    ensure r is Err or start < r.value.end <= len(s)
     if start < 0 or start > len(s):
         return Err(SyntaxError(start))
     at = afterSpaces(s, start)
@@ -689,22 +740,51 @@ fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[
         if byteAt(s, next) == Some('}')
         else Err(SyntaxError(next))
 
-# A text is one value with nothing but spaces around it.
-fn parse(s: bytes) -> Result[Value, SyntaxError]:
-    found = try valueAt(s, 0, deepest)
-    rest = afterSpaces(s, found.end)
-    return Ok(found.value) if rest >= len(s) else Err(SyntaxError(rest))
+fn parseAs[T: Parsed](text: bytes) -> Result[T, SyntaxError]:
+    v = try parse(text)
+    return Ok(parsed[T](v))
 
-pub law readIsValid(s: bytes) for parse:
-    ensure parse(s) is Err or parse(s).value.isValid(deepest) and parse(s).value.hasValidNumbers()
+fn readAs[T: Parsed](text: bytes, start: int) -> Result[Read[T], SyntaxError]:
+    require 0 <= start <= len(text)
+    ensure result is Err or start < result.value.end <= len(text)
+    return allParsed[T](valueAt(text, start, deepest))
 
-pub law textIsRead(v: Value):
-    require v.isValid(deepest)
-    ensure parse(v.text()) == Ok(v)
+fn allParsed[T: Parsed](found: Result[Found, SyntaxError]) -> Result[Read[T], SyntaxError]:
+    f = try found
+    return Ok(Read(parsed[T](f.value), f.end))
 
-pub law formatIsRead(v: Value, indent: string):
-    require v.isValid(deepest) and all(c == ' ' or c == '\t' for c in indent.bytes)
-    ensure parse(v.format(indent)) == Ok(v)
+pub fn parsed[T: Parsed](v: Value) -> T:
+    decreases size(v), 0
+    match v:
+        case Null:
+            return T.fromNull()
+        case Bool(value):
+            return T.fromBool(value)
+        case Number(digits):
+            return T.fromNumber(digits)
+        case String(value):
+            return T.fromString(value)
+        case Array(items):
+            return itemsParsed[T](items, len(items)).finished()
+        case Object(members):
+            return membersParsed[T](members, len(members)).finished()
+
+pub law valueIsParsed(v: Value):
+    require v.hasValidNumbers()
+    ensure parsed[Value](v) == v
+
+pub fn itemsParsed[T: Parsed](items: List[Value], n: int) -> T:
+    decreases size(items), n
+    if n <= 0 or n > len(items):
+        return T.newArray()
+    return itemsParsed[T](items, n - 1).withItem(parsed[T](items[n - 1]))
+
+pub fn membersParsed[T: Parsed](members: List[Member], n: int) -> T:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return T.newObject()
+    m = members[n - 1]
+    return membersParsed[T](members, n - 1).withMember(m.name, parsed[T](m.value))
 
 fn lastNamed(members: List[Member], name: bytes, n: int) -> Option[Value]:
     decreases n
@@ -829,3 +909,10 @@ fn isNumberChar(c: int) -> bool:
 pub law numberChars(digits: string):
     require parse(digits) == Ok(Number(digits))
     ensure len(digits.bytes) > 0 and all(isNumberChar(c) for c in digits.bytes)
+
+fn isNumber(digits: bytes) -> bool:
+    return afterNumber(digits, 0) == Some(len(digits))
+
+pub law numberIsRead(digits: bytes):
+    require isNumber(digits)
+    ensure string.isText(digits) and parse(digits) == Ok(Number(string.fromValid(digits)))

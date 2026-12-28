@@ -44,6 +44,7 @@ fn load(path: bytes) -> Result[Config, string]:
 - `json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole.
 - `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
 - `json.parse(text)` gives a `json.Value` for a text whose form is not known: `Null`, `Bool`, `Number`, `String`, `Array` or `Object`. `v.member("name")` gives an `Option`.
+- A type of the program that holds any JSON, such as the values of a query language, `implements json.Parsed`: it says what `null`, a number or an array without items is, and what one is with an item more. `json.parseAs[T](text)` then makes it straight from the text, in less time and memory than a `json.Value` that is turned into it, and promises `json.parsed[T](v)` for the `v` that `json.parse(text)` gives. `json.readAs[T](text, start)` reads one value of several and says where it ends.
 
 `saru check` refuses a type with a field that the format cannot hold, and names it: an `Option` of an `Option`, a `u64`, a ghost field, an `impl` with `represents`. The type can then have methods of its own: all that the interface asks for, and a `proof` of its law.
 
