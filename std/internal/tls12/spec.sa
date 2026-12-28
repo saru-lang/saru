@@ -1,0 +1,207 @@
+use std::crypto::x509
+use std::encoding::binary
+use std::encoding::hex
+use std::internal::groups
+use std::internal::suites
+
+pub const masterWidth = 48
+
+pub type Way(suite: suites.Suite, isRsa: bool):
+    fn fits(self, key: x509.PublicKey) -> bool:
+        match key:
+            case Rsa(_): return self.isRsa
+            case Ec(_, _): return not self.isRsa
+            case Ed(_): return not self.isRsa
+            case Other: return false
+
+pub type Half(key: bytes, nonce: bytes)
+
+pub type Keys(client: Half, server: Half)
+
+pub type Exchange(group: groups.Group, public: bytes)
+
+fn numbered(n: int) -> Option[Way]:
+    match n:
+        case 0xc02b: return Some(Way(suites.Aes128, false))
+        case 0xc02c: return Some(Way(suites.Aes256, false))
+        case 0xcca9: return Some(Way(suites.ChaCha, false))
+        case 0xc02f: return Some(Way(suites.Aes128, true))
+        case 0xc030: return Some(Way(suites.Aes256, true))
+        case 0xcca8: return Some(Way(suites.ChaCha, true))
+        case _: return None
+
+fn prf(suite: suites.Suite, secret: bytes, label: bytes, seed: bytes, length: int) -> bytes:
+    require 0 <= length <= 1000
+    width = suites.width(suite)
+    return stretched(suite, secret, label + seed, (length + width - 1) // width)[:length]
+
+pub law shape(suite: suites.Suite, secret: bytes, label: bytes, seed: bytes, length: int):
+    require 0 <= length <= 1000
+    ensure len(prf(suite, secret, label, seed, length)) == length
+        and all(0 <= b < 256 for b in prf(suite, secret, label, seed, length))
+
+fn stretched(suite: suites.Suite, secret: bytes, seed: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return stretched(suite, secret, seed, n - 1)
+        + suites.code(suite, secret, chain(suite, secret, seed, n) + seed)
+
+fn chain(suite: suites.Suite, secret: bytes, seed: bytes, n: int) -> bytes:
+    decreases n
+    return seed if n <= 0 else suites.code(suite, secret, chain(suite, secret, seed, n - 1))
+
+fn master(suite: suites.Suite, shared: bytes, client: bytes, server: bytes) -> bytes:
+    return prf(suite, shared, "master secret", client + server, masterWidth)
+
+fn extendedMaster(suite: suites.Suite, shared: bytes, seen: bytes) -> bytes:
+    return prf(suite, shared, "extended master secret", seen, masterWidth)
+
+pub law givesTheExamplesOfNistForRfc7627():
+    ensure extendedMaster(
+        suites.Aes128,
+        hex.decode(
+            "75bf0f2b5c2058813c4bf66eae416c57cc05b7f7d631bc2400fe4372b2271c8d94947b0e380387d3b4dac40f269deb9d"
+        ).value,
+        hex.decode("15d4a2221a31ebd09626e539a1e136811bbd039353019dec59948b3c1865bcd8").value
+    )
+        == hex.decode(
+            "4ec38663d2cefe30eda0f30957649953a5437d37cdbc409408da44f30bd8d9f280e07ee55233afa69e1c90d8a24239e3"
+        ).value
+    ensure extendedMaster(
+        suites.Aes256,
+        hex.decode(
+            "fd4d86f4df8b6a9128094e17342f52f27980824041f37979e4629e1bea18efa2f21a92d697c631840969aa47c3e0bfa0"
+        ).value,
+        hex.decode(
+            "68703b041bd72d01cead43ce6f47f52bf3f08313b059f0e554dbe66384a44cb001c828b7ce49fb5c015024cc3cb4d1fa"
+        ).value
+    )
+        == hex.decode(
+            "9896d185855afe89b7e8aca2fa2e9afcd506001ae4cd8053c04fcc0130d538c5adeada744f14debb8de08f8d64081218"
+        ).value
+
+fn block(suite: suites.Suite, master: bytes, client: bytes, server: bytes, length: int) -> bytes:
+    require 0 <= length <= 1000
+    return prf(suite, master, "key expansion", server + client, length)
+
+pub law givesTheExamplesOfNistForSha256():
+    first = hex.decode(
+        "f8938ecc9edebc5030c0c6a441e213cd24e6f770a50dda07876f8d55da062bcadb386b411fd4fe4313a604fce6c17fbc"
+    ).value
+    key = hex.decode(
+        "202c88c00f84a17a20027079604787461176455539e705be730890602c289a5001e34eeb3a043e5d52a65e66125188bf"
+    ).value
+    ensure master(
+        suites.Aes128,
+        first,
+        hex.decode("36c129d01a3200894b9179faac589d9835d58775f9b5ea3587cb8fd0364cae8c").value,
+        hex.decode("f6c9575ed7ddd73e1f7d16eca115415812a43c2b747daaaae043abfb50053fce").value
+    )
+        == key
+    ensure block(
+        suites.Aes128,
+        key,
+        hex.decode("62e1fd91f23f558a605f28478c58cf72637b89784d959df7e946d3f07bd1b616").value,
+        hex.decode("ae6c806f8ad4d80784549dff28a4b58fd837681a51d928c3e30ee5ff14f39868").value,
+        64
+    )
+        == hex.decode(
+            "d06139889fffac1e3a71865f504aa5d0d2a2e89506c6f2279b670c3e1b74f531016a2530c51a3a0f7e1d6590d0f0566b2f387f8d11fd4f731cdd572d2eae927f"
+        ).value
+
+pub law givesTheExamplesOfNistForSha384():
+    first = hex.decode(
+        "a5e2642633f5b8c81ad3fe0c2fe3a8e5ef806b06121dd10df4bb0fe857bfdcf522558e05d2682c9a80c741a3aab1716f"
+    ).value
+    key = hex.decode(
+        "b4d49bfa87747fe815457bc3da15073d6ac73389e703079a3503c09e14bd559a5b3c7c601c7365f6ea8c68d3d9596827"
+    ).value
+    ensure master(
+        suites.Aes256,
+        first,
+        hex.decode("abe4bf5527429ac8eb13574d2709e8012bd1a113c6d3b1d3aa2c3840518778ac").value,
+        hex.decode("cb6e0b3eb02976b6466dfa9651c2919414f1648fd3a7838d02153e5bd39535b6").value
+    )
+        == key
+    ensure block(
+        suites.Aes256,
+        key,
+        hex.decode("954b5fe1849c2ede177438261f099a2fcd884d001b9fe1de754364b1f6a6dd8e").value,
+        hex.decode("1b1c8568344a65c30828e7483c0e353e2c68641c9551efae6927d9cd627a107c").value,
+        64
+    )
+        == hex.decode(
+            "10fd89ef689c7ef033387b8a8f3e5e8e7c11f680f6bdd71fbac3246a73e98d45d03185dde686e6b2369e4503e9dc5a6d2cee3e2bf2fa3f41d3de57dff3e197c8"
+        ).value
+
+fn keys(suite: suites.Suite, master: bytes, client: bytes, server: bytes) -> Keys:
+    n = suites.keyWidth(suite)
+    m = saltWidth(suite)
+    whole = block(suite, master, client, server, 2 * n + 2 * m)
+    filling: bytes = [0 for i in range(12 - m)]
+    return Keys(
+        Half(whole[:n], whole[2 * n:2 * n + m] + filling),
+        Half(whole[n:2 * n], whole[2 * n + m:] + filling)
+    )
+
+pub law keysFit(suite: suites.Suite, master: bytes, client: bytes, server: bytes):
+    k = keys(suite, master, client, server)
+    ensure len(k.client.key) == suites.keyWidth(suite)
+        and len(k.server.key) == suites.keyWidth(suite)
+        and len(k.client.nonce) == 12
+        and len(k.server.nonce) == 12
+        and all(0 <= b < 256 for b in k.client.nonce)
+        and all(0 <= b < 256 for b in k.server.nonce)
+
+fn saltWidth(suite: suites.Suite) -> int:
+    return 12 if suite is ChaCha else 4
+
+fn finish(suite: suites.Suite, master: bytes, label: bytes, seen: bytes) -> bytes:
+    return [20, 0, 0, 12] + prf(suite, master, label, suites.hashed(suite, seen), 12)
+
+fn decodeExchange(message: bytes) -> Option[Exchange]:
+    require len(message) < 0x1000000
+    if len(message) < 8 or message[0] != 12 or message[4] != 3 or 8 + message[7] > len(message):
+        return None
+    group = try groups.numbered(binary.readBig(message, 5, 2))
+    return Some(Exchange(group, message[8:8 + message[7]])) if group is not Mixed else None
+
+fn isProved(message: bytes, client: bytes, server: bytes, key: x509.PublicKey) -> bool:
+    require 8 <= len(message) < 0x1000000
+    end = 8 + message[7]
+    return 8 <= end
+        and end + 4 <= len(message)
+        and binary.readBig(message, end + 2, 2) == len(message) - end - 4
+        and isSigned(
+            key,
+            binary.readBig(message, end, 2),
+            client + server + message[4:end],
+            message[end + 4:]
+        )
+
+fn isSigned(key: x509.PublicKey, scheme: int, data: bytes, signature: bytes) -> bool:
+    match scheme:
+        case 0x0403: return x509.isSignedAs(data, x509.ByEc(32), signature, key)
+        case 0x0503: return x509.isSignedAs(data, x509.ByEc(48), signature, key)
+        case 0x0603: return x509.isSignedAs(data, x509.ByEc(64), signature, key)
+        case 0x0401: return x509.isSignedAs(data, x509.ByRsa(32), signature, key)
+        case 0x0501: return x509.isSignedAs(data, x509.ByRsa(48), signature, key)
+        case 0x0601: return x509.isSignedAs(data, x509.ByRsa(64), signature, key)
+        case 0x0804: return key is Rsa and key.verify(data, signature)
+        case 0x0807: return key is Ed and key.verify(data, signature)
+        case _: return false
+
+fn answer(public: bytes) -> bytes:
+    require len(public) < 256
+    return [16] + binary.toBig(len(public) + 1, 3) + [len(public)] + public
+
+fn certificates(message: bytes, at: int) -> List[bytes]:
+    decreases len(message) - at
+    require 0 <= at <= len(message) <= 0x100000000
+    if at < 0 or at + 3 > len(message):
+        return []
+    end = at + 3 + binary.readBig(message, at, 3)
+    if end < at + 3 or end > len(message):
+        return []
+    return [message[at + 3:end]] + certificates(message, end)

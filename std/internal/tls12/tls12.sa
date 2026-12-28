@@ -1,0 +1,131 @@
+use std::crypto::x509
+use std::encoding::binary
+use std::internal::groups
+use std::internal::suites
+
+impl Way:
+    pub impl fits(self, key: x509.PublicKey) -> bool
+
+pub impl numbered(n: int) -> Option[Way]
+
+pub impl prf(suite: suites.Suite, secret: bytes, label: bytes, seed: bytes, length: int) -> bytes:
+    width = suites.width(suite)
+    count = (length + width - 1) // width
+    mut start = label.clone()
+    start.append(seed)
+    mut link = start.clone()
+    mut out: bytes = []
+    out.reserve(count * width)
+    for i in range(count):
+        invariant link == chain(suite, secret, start, i)
+        invariant out == stretched(suite, secret, start, i)
+        link = suites.code(suite, secret, link)
+        mut data = link.clone()
+        data.append(start)
+        out.append(suites.code(suite, secret, data))
+    proof:
+        stretchedShape(suite, secret, start, count)
+    return out[:length].clone()
+
+proof shape(suite: suites.Suite, secret: bytes, label: bytes, seed: bytes, length: int):
+    width = suites.width(suite)
+    stretchedShape(suite, secret, label + seed, (length + width - 1) // width)
+
+lemma stretchedShape(suite: suites.Suite, secret: bytes, seed: bytes, n: int):
+    require 0 <= n
+    ensure len(stretched(suite, secret, seed, n)) == n * suites.width(suite)
+    ensure all(0 <= b < 256 for b in stretched(suite, secret, seed, n))
+    decreases n
+    if n > 0:
+        stretchedShape(suite, secret, seed, n - 1)
+        suites.shape(suite, secret, chain(suite, secret, seed, n) + seed, 0)
+
+pub impl master(suite: suites.Suite, shared: bytes, client: bytes, server: bytes) -> bytes:
+    mut seed = client.clone()
+    seed.append(server)
+    return prf(suite, shared, "master secret", seed, masterWidth)
+
+pub impl extendedMaster(suite: suites.Suite, shared: bytes, seen: bytes) -> bytes
+
+proof givesTheExamplesOfNistForRfc7627():
+    pass
+
+impl block(suite: suites.Suite, master: bytes, client: bytes, server: bytes, length: int) -> bytes:
+    mut seed = server.clone()
+    seed.append(client)
+    return prf(suite, master, "key expansion", seed, length)
+
+proof givesTheExamplesOfNistForSha256():
+    pass
+
+proof givesTheExamplesOfNistForSha384():
+    pass
+
+pub impl keys(suite: suites.Suite, master: bytes, client: bytes, server: bytes) -> Keys:
+    n = suites.keyWidth(suite)
+    m = saltWidth(suite)
+    whole = block(suite, master, client, server, 2 * n + 2 * m)
+    proof:
+        shape(suite, master, "key expansion", server + client, 2 * n + 2 * m)
+    return Keys(
+        Half(whole[:n].clone(), filled(whole[2 * n:2 * n + m])),
+        Half(whole[n:2 * n].clone(), filled(whole[2 * n + m:]))
+    )
+
+proof keysFit(suite: suites.Suite, master: bytes, client: bytes, server: bytes):
+    n = suites.keyWidth(suite)
+    shape(suite, master, "key expansion", server + client, 2 * n + 2 * saltWidth(suite))
+
+fn filled(salt: bytes) -> bytes:
+    require len(salt) <= 12
+    ensure result == salt + [0 for i in range(12 - len(salt))]
+    mut out = salt.clone()
+    for i in range(12 - len(salt)):
+        invariant out == salt + [0 for k in range(i)]
+        out.push(0)
+    return out
+
+pub impl finish(suite: suites.Suite, master: bytes, label: bytes, seen: bytes) -> bytes:
+    mut out: bytes = [20, 0, 0, 12]
+    out.append(prf(suite, master, label, suites.hashed(suite, seen), 12))
+    return out
+
+pub impl decodeExchange(message: bytes) -> Option[Exchange]:
+    if len(message) < 8 or message[0] != 12 or message[4] != 3 or 8 + message[7] > len(message):
+        return None
+    group = try groups.numbered(binary.readBig(message, 5, 2))
+    if group is Mixed:
+        return None
+    return Some(Exchange(group, message[8:8 + message[7]].clone()))
+
+pub impl isProved(message: bytes, client: bytes, server: bytes, key: x509.PublicKey) -> bool:
+    end = 8 + message[7]
+    if end < 8
+            or end + 4 > len(message)
+            or binary.readBig(message, end + 2, 2) != len(message) - end - 4:
+        return false
+    mut data = client.clone()
+    data.append(server)
+    data.append(message[4:end])
+    return isSigned(key, binary.readBig(message, end, 2), data, message[end + 4:])
+
+pub impl answer(public: bytes) -> bytes:
+    mut out: bytes = [16]
+    out.append(binary.toBig64(len(public) + 1, 3))
+    out.push(len(public))
+    out.append(public)
+    return out
+
+pub impl certificates(message: bytes, at: int) -> List[bytes]:
+    mut out: List[bytes] = []
+    mut i = at
+    while 0 <= i and i + 3 <= len(message):
+        invariant 0 <= i <= len(message)
+            and out + certificates(message, i) == certificates(message, at)
+        decreases len(message) - i
+        end = i + 3 + binary.readBig(message, i, 3)
+        if end < i + 3 or end > len(message):
+            break
+        out.push(message[i + 3:end].clone())
+        i = end
+    return out
