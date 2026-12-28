@@ -474,7 +474,7 @@ func TestHTTP2FromGo(t *testing.T) {
 	site.StartTLS()
 	defer site.Close()
 	_, port, _ := net.SplitHostPort(site.Listener.Addr().String())
-	address := "https://localhost:" + port
+	address := "https://127.0.0.1:" + port
 	body := bytes.Repeat([]byte("0123456789"), 200_000)
 	dir := t.TempDir()
 	in, sent := filepath.Join(dir, "in"), filepath.Join(dir, "sent")
@@ -490,7 +490,7 @@ func TestHTTP2FromGo(t *testing.T) {
 			if way != "" {
 				t.Setenv("HTTPS_PROXY", way+"://who:a%3Ab%20c!@"+through(t, way == "socks5", &used, &lock))
 				t.Setenv("NO_PROXY", "example.com")
-				calls = strings.ReplaceAll(calls, "localhost", "site.example")
+				calls = strings.ReplaceAll(calls, "127.0.0.1", "site.example")
 			}
 			if err := os.WriteFile(in, []byte(calls), 0o600); err != nil {
 				t.Fatal(err)

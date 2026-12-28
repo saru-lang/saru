@@ -249,7 +249,7 @@ func TestAcquainted(t *testing.T) {
 				}
 			}()
 			address := filepath.Join(t.TempDir(), "address")
-			if err := os.WriteFile(address, []byte("localhost:"+strings.TrimPrefix(l.Addr().String(), "127.0.0.1:")), 0o600); err != nil {
+			if err := os.WriteFile(address, []byte(l.Addr().String()), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			got, err := output(t, client, address, roots, write(name+".pem", "CERTIFICATE", guest.Certificate[0]), keyFile(name+".key", guest))
