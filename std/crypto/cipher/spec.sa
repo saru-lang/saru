@@ -1,0 +1,83 @@
+use std::crypto::aes
+use std::crypto::cipher::protocols
+
+pub const largest = 0xffffff00
+
+# What cannot be promised yet: nobody without the key reads a message or makes one that decrypts.
+# This is XAES-256-GCM of c2sp.org/XAES-256-GCM, and Go reads it with filippo.io/xaes256gcm. Two of
+# 2**80 messages have the same nonce with a chance of 1 in 2**32, so nobody has to count them.
+type Key(secret: bytes):
+    invariant len(self.secret) == 32
+
+    fn toBytes(self) -> bytes:
+        return self.secret
+
+    fn encrypt(self, data: bytes, open: bytes = "") -> bytes:
+        require len(data) <= largest and len(open) <= largest
+        ensure len(effects) == 1
+            and effects[0] is effects.RandomRead
+            and len(effects[0].data) == 24
+            and result == encryptedWith(self.secret, effects[0].data, data, open)
+
+    fn decrypt(self, message: bytes, open: bytes = "") -> Option[bytes]:
+        require len(open) <= largest
+        if not 40 <= len(message) <= largest + 40:
+            return None
+        nonce = message[:24]
+        return protocols.decryptGcm(
+            aes.Key(derived(self.secret, nonce)), nonce[12:], open, message[24:]
+        )
+
+fn encryptedWith(secret: bytes, nonce: bytes, data: bytes, open: bytes) -> bytes:
+    require len(secret) == 32 and len(nonce) == 24
+    require len(data) <= largest and len(open) <= largest
+    return nonce + protocols.encryptGcm(aes.Key(derived(secret, nonce)), nonce[12:], open, data)
+
+pub law comesBack(key: Key, nonce: bytes, data: bytes, open: bytes):
+    require len(nonce) == 24 and len(data) <= largest and len(open) <= largest
+    ensure key.decrypt(encryptedWith(key.secret, nonce, data, open), open) == Some(data)
+
+pub law givesTheExamplesOfXaes256Gcm():
+    ensure encryptedWith(
+        "\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
+        "ABCDEFGHIJKLMNOPQRSTUVWX",
+        "XAES-256-GCM",
+        ""
+    )
+        == "ABCDEFGHIJKLMNOPQRSTUVWX"
+            + "\xce\x54\x6e\xf6\x3c\x9c\xc6\x07\x65\x92\x36\x09\xb3\x3a\x9a\x19\x74\xe9\x6e\x52\xda\xf2\xfc\xf7\x07\x5e\x22\x71"
+    ensure encryptedWith(
+        "\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03",
+        "ABCDEFGHIJKLMNOPQRSTUVWX",
+        "XAES-256-GCM",
+        "c2sp.org/XAES-256-GCM"
+    )
+        == "ABCDEFGHIJKLMNOPQRSTUVWX"
+            + "\x98\x6e\xc1\x83\x25\x93\xdf\x54\x43\xa1\x79\x43\x7f\xd0\x83\xbf\x3f\xdb\x41\xab\xd7\x40\xa2\x1f\x71\xeb\x76\x9d"
+
+fn derived(secret: bytes, nonce: bytes) -> bytes:
+    require len(secret) == 32 and len(nonce) == 24
+    ensure len(result) == 32
+    mask = doubled(aes.block(secret, [0 for i in range(16)]))
+    return aes.block(secret, mixed([0, 1, 0x58, 0] + nonce[:12], mask))
+        + aes.block(secret, mixed([0, 2, 0x58, 0] + nonce[:12], mask))
+
+fn newKey() -> Key:
+    ensure len(effects) == 1
+        and effects[0] is effects.RandomRead
+        and len(effects[0].data) == 32
+        and result == Key(effects[0].data)
+
+fn key(kept: bytes) -> Option[Key]:
+    return Some(Key(kept)) if len(kept) == 32 else None
+
+fn doubled(block: bytes) -> bytes:
+    require len(block) == 16
+    ensure len(result) == 16
+    return [block[i] * 2 % 256 + block[i + 1] // 128 for i in range(15)]
+        + [block[15] * 2 % 256 ^ (0x87 if block[0] >= 128 else 0)]
+
+fn mixed(block: bytes, mask: bytes) -> bytes:
+    require len(block) == 16 and len(mask) == 16
+    ensure len(result) == 16
+    return [block[i] ^ mask[i] for i in range(16)]

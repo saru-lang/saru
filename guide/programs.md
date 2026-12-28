@@ -104,6 +104,47 @@ fn inBerlin(at: time.Time) -> Option[string]:
 - A `time.Moment` is what clocks and calendars show at a place: `t.toMoment(2 * time.hour)`, and `m.toTime()` back. `time.Date` has an order and a text such as `2026-12-23`.
 - The layouts of `m.format(layout)` and `time.parse(text, layout)` are those of C and Python, as `%Y-%m-%d`, and `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. `2006-01-02` and `YYYY-MM-DD` are written `%Y-%m-%d`, a percent sign is `%%`, and the law `time.piecesOfALayout` shows every piece. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
 
+## Secrets
+
+What a program keeps of a password is `password.newHash(word)`, and never the password. `password.verify(word, kept)` says whether somebody who signs in knows it. What has to be read again is encrypted with a key:
+
+```python spec.sa
+use std::crypto::cipher
+use std::crypto::password
+
+type Account(name: string, kept: string):
+    fn hasPassword(self, word: bytes) -> bool:
+        return password.verify(word, self.kept.bytes)
+
+fn newAccount(name: string, word: bytes) -> Account:
+    ensure result.name == name and result.hasPassword(word)
+
+fn readNote(key: cipher.Key, note: bytes) -> Option[bytes]:
+    return key.decrypt(note)
+```
+
+```python accounts.sa
+use std::crypto::cipher
+use std::crypto::password
+
+pub impl Account:
+    pub name: string
+    pub kept: string
+
+    pub impl hasPassword(self, word: bytes) -> bool:
+        return password.verify(word, self.kept)
+
+pub impl newAccount(name: string, word: bytes) -> Account:
+    return Account(name.clone(), password.newHash(word))
+
+pub impl readNote(key: cipher.Key, note: bytes) -> Option[bytes]:
+    return key.decrypt(note)
+```
+
+- `key = cipher.newKey()` is new each time. Keep `key.toBytes()` where only the program can read it, not beside what it encrypts, and `cipher.key(kept)` gives the key again.
+- `key.encrypt(data)` gives a message that `key.decrypt(message)` reads. It is `None` if anything was changed, or another key was used. A second argument is not hidden, but has to be the same for both, such as the name of whom the note belongs to.
+- To send something to whoever has a public key, use `std::crypto::hpke`. The modules `cipher::protocols` and `cipher::legacy` are for formats that others have set.
+
 ## What a call did outside
 
 In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. A line of the log is what was written to its file, the standard error being file 2. For datagrams, signals and a few more, `effects.Unspecified` says only that something was done. What a value does when it is given up stands where that happens, at the end of a function or on an early way out of it: `disk.Closed` for a file, `effects.ConnectionClosed(address)` for a connection. `saru doc effects` lists what it knows:

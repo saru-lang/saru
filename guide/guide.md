@@ -377,7 +377,7 @@ with these lines it passes:
 | `performance` | you write an `impl`, or decide that a function needs none |
 | `numbers` | code uses floats, bits or stored sizes such as `u8` |
 | `coroutines` | something runs beside the rest, waits, or is shared |
-| `programs` | you write a command with options, use files, time, a log or another package, publish one, or promise what a function does outside of the program |
+| `programs` | you write a command with options, use files, time, a log or another package, keep passwords, encrypt something, publish a package, or promise what a function does outside of the program |
 | `testing` | a program is there and somebody will use it, or a test fails |
 | `http` | you write a server, a web application or a client for HTTP |
 | `grammar` | you want to know every form that a file can take |
