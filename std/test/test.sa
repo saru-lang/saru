@@ -24,10 +24,11 @@ impl Started:
             if pause < 5 * time.millisecond:
                 pause = pause + pause
 
-    fn ended(self, status: int) -> Ended:
-        if status in [4, 5, 7]:
-            report("ended", "", "", f"{status}", "")
-        return Ended(taken(self.output), taken(self.errors), status)
+    fn ended(self, status: int, place: bytes) -> Ended:
+        complaints = taken(self.errors)
+        if status in [4, 5, 7, 9]:
+            report("ended", place, "", f"{status}", complaints)
+        return Ended(taken(self.output), complaints, status)
 
 fn numberOf(status: process.ExitStatus) -> int:
     match status:
@@ -35,6 +36,11 @@ fn numberOf(status: process.ExitStatus) -> int:
             return code
         case Signal(number):
             return 128 + number if 0 < number < 128 else 255
+
+fn taken(path: bytes) -> bytes:
+    text = fs.read(path)
+    _ = fs.remove(path)
+    return text.value.clone() if text is Ok else ""
 
 fn report(kind: bytes, place: bytes, what: bytes, came: bytes, due: bytes):
     parts = [kind, place, what, came, due]
@@ -45,11 +51,6 @@ fn report(kind: bytes, place: bytes, what: bytes, came: bytes, due: bytes):
         line.append(part)
     _ = fs.append(f"{directory()}/report", line)
 
-fn taken(path: bytes) -> bytes:
-    text = fs.read(path)
-    _ = fs.remove(path)
-    return text.value.clone() if text is Ok else ""
-
 impl Server:
     pub impl stop(mut self) -> Ended:
         _ = self.started.child.signal(15)
@@ -57,7 +58,7 @@ impl Server:
         if status is None:
             _ = self.started.child.signal(9)
             status = self.started.statusWithin(5 * time.second)
-        return self.started.ended(status.value if status is Some else 137)
+        return self.started.ended(status.value if status is Some else 137, "")
 
 pub impl run(
     args: List[bytes],
@@ -71,8 +72,8 @@ pub impl run(
     status = started.statusWithin(limit)
     if status is None:
         _ = started.child.signal(9)
-        fail(place, f"{called(program)} was not done after {limit}", started.ended(137))
-    return started.ended(status.value)
+        fail(place, f"{called(program)} was not done after {limit}", started.ended(137, place))
+    return started.ended(status.value, place)
 
 fn begun(
     args: List[bytes], input: bytes, environment: List[bytes], program: bytes, place: bytes
@@ -154,13 +155,13 @@ pub impl serve(args: List[bytes], environment: List[bytes], program: bytes, plac
             fail(
                 place,
                 f"{called(program)} ended with {status.value} and accepted no connection",
-                started.ended(status.value)
+                started.ended(status.value, place)
             )
         if time.monotonic() - begin > 10 * time.second:
             fail(
                 place,
                 f"{called(program)} accepts no connection at {at} after {10 * time.second}",
-                started.ended(137)
+                started.ended(137, place)
             )
 
 fn isOpen(part: bytes) -> bool:

@@ -125,6 +125,22 @@ func (c *Compiler) quit(label string, code int) {
 	c.System(SysExit)
 }
 
+// LeftMemory is what a program that checks its memory says on the standard error when some of
+// it is left at the end. No program can do that by a mistake of its own.
+const LeftMemory = "memory is left that nothing frees\n"
+
+// quitSaying is a quit that says why on the standard error. It uses neither the stack nor the
+// heap.
+func (c *Compiler) quitSaying(label string, code int, why string) {
+	c.Label(label)
+	c.Load(0, 2)
+	c.Adr(1, c.Data(why))
+	c.Load(2, uint64(len(why)))
+	c.System(SysWrite)
+	c.Load(0, uint64(code))
+	c.System(SysExit)
+}
+
 func (c *Compiler) runtime() {
 	for _, part := range []struct {
 		name string
@@ -168,7 +184,7 @@ func (c *Compiler) runtime() {
 	}
 	c.Cbnz(1, "leak")
 	c.Ret()
-	c.quit("leak", ExitLeak)
+	c.quitSaying("leak", ExitLeak, LeftMemory)
 	c.Label("exit")
 	c.System(SysExit)
 }

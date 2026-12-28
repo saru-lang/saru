@@ -321,7 +321,7 @@ func built(dir, name string) (exe string, wrong *Result, err error) {
 		r.below(name)
 		return "", r, nil
 	}
-	code, err := executable(r.program, f, native.Options{Target: Host()})
+	code, err := executable(r.program, f, native.Options{Target: Host(), CheckMemory: true})
 	if err != nil {
 		return "", nil, err
 	}
@@ -509,6 +509,9 @@ func (o *Outcome) read(report []byte) {
 			o.Lacks = parts[2]
 		case "ended":
 			last = parts[3]
+			if last == strconv.Itoa(native.ExitLeak) && strings.HasSuffix(parts[4], native.LeftMemory) {
+				o.Failures = append(o.Failures, Failure{Place: at, Why: "the program left memory at its end that nothing frees; this is a mistake of Saru, so please report it"})
+			}
 		}
 	}
 }
@@ -520,6 +523,8 @@ func meaning(status string) string {
 		return ", as it does when the memory runs out"
 	case "5":
 		return ", as it does when the stack runs out"
+	case "9":
+		return ", as it does when memory is left at its end"
 	case "7":
 		return ", as it does when every coroutine waits for another"
 	}
