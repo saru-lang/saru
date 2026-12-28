@@ -146,6 +146,12 @@ func (c *checker) listedText(e *core.Expr, want *core.Type, machine bool) *core.
 	return text
 }
 
+// notListed refuses a value where a list is asked for.
+func notListed(e *core.Expr) {
+	noPositions(e.Pos, e.Type, "positions")
+	core.Fail(e.Pos, "type", "expected a list, found %s", e.Type)
+}
+
 // follows gives the type of a literal that stands beside another value, or nil.
 func (c *checker) follows(e, other *core.Expr, machine bool) *core.Type {
 	switch {

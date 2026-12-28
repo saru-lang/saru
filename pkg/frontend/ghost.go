@@ -160,8 +160,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	list := func(i int, want *core.Type) *core.Type {
 		sub(i, want)
 		if !e.Args[i].Type.IsSeq() {
-			noPositions(e.Args[i].Pos, e.Args[i].Type, "positions")
-			core.Fail(e.Args[i].Pos, "type", "expected a list, found %s", e.Args[i].Type)
+			notListed(e.Args[i])
 		}
 		return e.Args[i].Type
 	}

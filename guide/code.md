@@ -7,6 +7,7 @@ What the first page says is not repeated here.
 Promises and code share them, and they mean the same in both.
 
 - `+ - * // %`, the bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `xs[i]`, `xs[a:b]`, `[a, b]`, `len(xs)`. `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison.
+- `byte in ",;"` says whether a byte is one of those of a text. Of a `string` with a name it is `byte in name.bytes`.
 - Only in promises and proofs: `sum(f(x) for x in xs if p(x))`, `xs + ys` for lists, `set(xs, i, v)`, `old(p)`, `result`, `size(x)`, and `all(p(n) for n in int)` over every whole number.
 - `p implies q` is `not p or q`. It binds less than `or` and reads from the right, so `p implies q implies r` needs both `p` and `q` for `r`.
 - Numbers may be written `1_000_000`, `0xff`, `0b101` and, to the base 8, `0o644`. A byte in a text is `"\xff"`.
