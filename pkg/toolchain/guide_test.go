@@ -207,7 +207,7 @@ func checkedTests(t *testing.T, files map[string]string) *Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, _, err := checkTests(dir, root, hasMain(dir))
+	r, err := checkTests(dir, root, hasMain(dir))
 	if err != nil {
 		t.Fatal(err)
 	}

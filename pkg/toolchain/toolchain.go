@@ -597,7 +597,17 @@ func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.M
 // proved gives a function of a package, or where it begins if it is a program, and nil
 // unless every obligation of the package is proved.
 func proved(dir, fn string) (*Result, *core.Fn, error) {
-	r, err := CheckWith(dir, Options{Entry: fn})
+	root, own, err := packageIn(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return provedIn(root, own, fn)
+}
+
+// provedIn does so for a package that was read already. own says that it is a module that saru
+// carries.
+func provedIn(root *frontend.Package, own bool, fn string) (*Result, *core.Fn, error) {
+	r, err := checkPackage(root, own, Options{Entry: fn})
 	if err != nil || !r.OK {
 		return r, nil, err
 	}

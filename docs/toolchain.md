@@ -28,7 +28,7 @@ A package from elsewhere is proved again on the machine that uses it. It is held
 
 ## The cache
 
-Proofs and the programs of `saru run` are kept in one place for all packages and worktrees, so a second worktree proves only what differs and takes no room of its own. That place is `saru` in the cache directory of the user, such as `~/Library/Caches` or `~/.cache`, or what `SARU_CACHE` names. A proof counts only for the version of the prover that found it, since another one may take more steps, so the first check after an update of saru proves all of a package again. What nobody has used for 30 days is removed. All of it can be deleted at any time, and costs only the time to prove again.
+Proofs and the programs of `saru run` and `saru test` are kept in one place for all packages and worktrees, so a second worktree proves only what differs and takes no room of its own. That place is `saru` in the cache directory of the user, such as `~/Library/Caches` or `~/.cache`, or what `SARU_CACHE` names. A proof counts only for the version of the prover that found it, since another one may take more steps, so the first check after an update of saru proves all of a package again. `saru test` takes a program or the tests as they were built if all is the same that they were made from: their sources, those of every package that they need, and saru with its library. So a second run only runs the tests. What nobody has used for 30 days is removed. All of it can be deleted at any time, and costs only the time to prove again.
 
 ## The processors
 

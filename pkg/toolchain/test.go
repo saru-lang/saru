@@ -96,43 +96,55 @@ func Test(dir string, o TestOptions) (*Tested, error) {
 	if err != nil {
 		return nil, err
 	}
+	making, err := newMaker()
+	if err != nil {
+		return nil, err
+	}
+	refused := func(r *Result) *Tested { return &Tested{Tests: []*Outcome{}, Refused: r} }
+	isProgram := hasMain(dir)
+	type answer struct {
+		exe   string
+		wrong *Result
+		err   error
+	}
+	build := func(name string) (a answer) {
+		a.exe, a.wrong, a.err = making.program(dir, name)
+		return a
+	}
+	// The tests of a program start that, so it is made while they are looked at. Whether there
+	// is a test of some name, and what that starts, shows only then.
+	ahead := isProgram && o.Only == ""
+	own := make(chan answer, 1)
+	if ahead {
+		go func() { own <- build(".") }()
+	}
+	exe, tests, wrong, err := making.tests(dir, root, isProgram)
+	if err != nil {
+		return nil, err
+	}
+	if wrong != nil { // which says no less if the program is refused as well
+		return refused(wrong), nil
+	}
+	tests = slices.DeleteFunc(tests, func(t frontend.Test) bool { return o.Only != "" && t.Name != o.Only })
+	if len(tests) == 0 {
+		return nil, fmt.Errorf("there is no test named %s", o.Only)
+	}
 	base, err := os.MkdirTemp("", "saru-test")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(base)
-	refused := func(r *Result) *Tested { return &Tested{Tests: []*Outcome{}, Refused: r} }
-	// The tests of a program start that, so it is made while they are looked at.
-	isProgram := hasMain(dir)
-	type made struct {
-		exe   string
-		wrong *Result
-		err   error
+	var programs []string
+	for _, t := range tests {
+		programs = append(programs, t.Programs...)
 	}
-	own := make(chan made, 1)
-	if isProgram {
-		go func() {
-			exe, wrong, err := built(dir, ".")
-			own <- made{exe, wrong, err}
-		}()
-	}
-	r, programs, err := checkTests(dir, root, isProgram)
-	if err != nil {
-		return nil, err
-	}
-	if !r.OK { // which says no less if the program is refused as well
-		return refused(r), nil
-	}
-	tests := slices.DeleteFunc(slices.Clone(root.Named), func(t frontend.Test) bool { return o.Only != "" && t.Name != o.Only })
-	if len(tests) == 0 {
-		return nil, fmt.Errorf("there is no test named %s", o.Only)
-	}
-	for _, name := range programs {
-		var m made
-		if name == "." {
+	slices.Sort(programs)
+	for _, name := range slices.Compact(programs) {
+		var m answer
+		if ahead {
 			m = <-own
 		} else {
-			m.exe, m.wrong, m.err = built(dir, name)
+			m = build(name)
 		}
 		if m.err == nil && m.wrong == nil {
 			m.err = offer(base, name, m.exe)
@@ -144,35 +156,54 @@ func Test(dir string, o TestOptions) (*Tested, error) {
 			return refused(m.wrong), nil
 		}
 	}
-	code, err := executable(r.program, r.program.Main, native.Options{Target: Host()})
-	if err != nil {
-		return nil, err
-	}
-	exe, err := keep(frontend.TestsDir, code)
-	if err != nil {
-		return nil, err
-	}
 	return runTests(exe, base, tests, o)
 }
 
-// checkTests proves the tests, and gives the programs that they start.
-func checkTests(dir string, root *frontend.Package, isProgram bool) (*Result, []string, error) {
+// tests proves the tests and gives the program that they are, or what is wrong with them.
+func (m *maker) tests(dir string, root *frontend.Package, isProgram bool) (exe string, tests []frontend.Test, wrong *Result, err error) {
+	how := native.Options{Target: Host()}
+	key := m.key(root, how, frontend.TestsDir, fmt.Sprint(isProgram))
+	have, ok, err := m.kept(key)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	// Which programs there are does not show in the key, and one that is gone is refused.
+	gone := func(name string) bool { return !hasMain(filepath.Join(dir, name)) }
+	if ok && !slices.ContainsFunc(have.Tests, func(t frontend.Test) bool { return slices.ContainsFunc(t.Programs, gone) }) {
+		return m.path(have), have.Tests, nil, nil
+	}
+	r, err := checkTests(dir, root, isProgram)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if !r.OK {
+		return "", nil, r, nil
+	}
+	code, err := executable(r.program, r.program.Main, how)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if exe, err = keep(frontend.TestsDir, code); err != nil {
+		return "", nil, nil, err
+	}
+	return exe, root.Named, nil, m.keep(key, made{filepath.Base(exe), root.Named})
+}
+
+// checkTests proves the tests, and finds the programs that each of them starts.
+func checkTests(dir string, root *frontend.Package, isProgram bool) (*Result, error) {
 	r, err := checkPackage(root, false, Options{})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var programs []string
 	if r.program != nil {
 		var wrong []*core.Diagnostic
 		root.Named, wrong = apartFromHelpers(r.program, root.Named)
-		var more []*core.Diagnostic
-		programs, more = startedBy(dir, r.program, root.Named, isProgram)
-		wrong = append(wrong, more...)
+		wrong = append(wrong, startedBy(dir, r.program, root.Named, isProgram)...)
 		r.Diagnostics = append(r.Diagnostics, wrong...)
 		r.OK = r.OK && len(wrong) == 0
 	}
 	r.below(frontend.TestsDir)
-	return r, programs, nil
+	return r, nil
 }
 
 // below says of the places in r that their files are in a directory.
@@ -193,9 +224,9 @@ func (r *Result) below(dir string) {
 	}
 }
 
-// startedBy gives the programs that the tests start, and says what is wrong with those that
-// start none, or none that can be told ahead.
-func startedBy(dir string, prog *core.Program, tests []frontend.Test, isProgram bool) (programs []string, wrong []*core.Diagnostic) {
+// startedBy finds the programs that each of the tests starts, and says what is wrong with those
+// that start none, or none that can be told ahead.
+func startedBy(dir string, prog *core.Program, tests []frontend.Test, isProgram bool) (wrong []*core.Diagnostic) {
 	refuse := func(at core.Pos, format string, args ...any) {
 		wrong = append(wrong, &core.Diagnostic{Pos: at, Code: "test", Message: fmt.Sprintf(format, args...)})
 	}
@@ -203,6 +234,7 @@ func startedBy(dir string, prog *core.Program, tests []frontend.Test, isProgram 
 		f := prog.Fn(name)
 		return f != nil && f.Module == "std/test" && (strings.HasSuffix(name, ".run") || strings.HasSuffix(name, ".serve"))
 	}
+	programs := map[string][]string{} // by the function that starts them
 	for _, f := range prog.Fns {
 		if core.Foreign(f.Pos.File) {
 			continue
@@ -224,17 +256,24 @@ func startedBy(dir string, prog *core.Program, tests []frontend.Test, isProgram 
 				refuse(e.Pos, "the tests of a library start what is in its examples/, and %s is not there", name)
 			case !isProgram && !hasMain(filepath.Join(dir, name)):
 				refuse(e.Pos, "%s has no %s, so it is no program", name, frontend.EntryFile)
-			case !slices.Contains(programs, name):
-				programs = append(programs, name)
+			default:
+				programs[f.Name] = append(programs[f.Name], name)
 			}
 		})
 	}
-	for _, t := range tests {
-		if !reaches(prog, t.Name, starts, map[string]bool{}) {
+	for i, t := range tests {
+		starting := false
+		for name := range reachedFrom(prog, t.Name) {
+			starting = starting || starts(name)
+			tests[i].Programs = append(tests[i].Programs, programs[name]...)
+		}
+		slices.Sort(tests[i].Programs)
+		tests[i].Programs = slices.Compact(tests[i].Programs)
+		if !starting {
 			refuse(t.Pos, "%s starts no program with test.run or test.serve; what a function gives is a law, so write it in spec.sa", t.Name)
 		}
 	}
-	return programs, wrong
+	return wrong
 }
 
 // apartFromHelpers gives those of some functions without parameters and results that no other
@@ -251,22 +290,13 @@ func apartFromHelpers(prog *core.Program, named []frontend.Test) (tests []fronte
 			}
 		}
 	}
-	reached, seen := map[core.Pos]bool{}, map[string]bool{}
-	var reach func(name string)
-	reach = func(name string) {
-		f := prog.Fn(name)
-		if f == nil || seen[name] {
-			return
-		}
-		seen[name], reached[f.Pos] = true, true
-		for _, n := range f.Calls {
-			reach(n)
-		}
-	}
+	reached := map[core.Pos]bool{}
 	for _, t := range named {
 		if !called[t.Pos] {
 			tests = append(tests, t)
-			reach(t.Name)
+			for name := range reachedFrom(prog, t.Name) {
+				reached[prog.Fn(name).Pos] = true
+			}
 		}
 	}
 	for _, f := range prog.Fns {
@@ -285,16 +315,22 @@ func hasMain(dir string) bool {
 	return ok && err == nil
 }
 
-func reaches(prog *core.Program, name string, starts func(string) bool, seen map[string]bool) bool {
-	if starts(name) {
-		return true
+// reachedFrom gives a function and all that it calls, be it through others.
+func reachedFrom(prog *core.Program, name string) map[string]bool {
+	seen := map[string]bool{}
+	var reach func(name string)
+	reach = func(name string) {
+		f := prog.Fn(name)
+		if f == nil || seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, n := range f.Calls {
+			reach(n)
+		}
 	}
-	f := prog.Fn(name)
-	if f == nil || seen[name] {
-		return false
-	}
-	seen[name] = true
-	return slices.ContainsFunc(f.Calls, func(n string) bool { return reaches(prog, n, starts, seen) })
+	reach(name)
+	return seen
 }
 
 // textOf gives a text that is written out, or that a constant has.
@@ -356,10 +392,20 @@ func callsIn(b []*core.Stmt, visit func(*core.Expr)) {
 	}
 }
 
-// built makes a program that tests start, and gives its place in the cache, or what is wrong
-// with it.
-func built(dir, name string) (exe string, wrong *Result, err error) {
-	r, f, err := proved(filepath.Join(dir, name), frontend.EntryName)
+// program proves and builds a program that tests start, and gives its place in the cache, or
+// what is wrong with it.
+func (m *maker) program(dir, name string) (exe string, wrong *Result, err error) {
+	at := filepath.Join(dir, name)
+	root, err := packages.Load(at)
+	if err != nil {
+		return "", nil, err
+	}
+	how := native.Options{Target: Host(), CheckMemory: true}
+	key := m.key(root, how)
+	if have, ok, err := m.kept(key); err != nil || ok {
+		return m.path(have), nil, err
+	}
+	r, f, err := provedIn(root, false, frontend.EntryName)
 	if err != nil {
 		return "", nil, err
 	}
@@ -367,12 +413,14 @@ func built(dir, name string) (exe string, wrong *Result, err error) {
 		r.below(name)
 		return "", r, nil
 	}
-	code, err := executable(r.program, f, native.Options{Target: Host(), CheckMemory: true})
+	code, err := executable(r.program, f, how)
 	if err != nil {
 		return "", nil, err
 	}
-	exe, err = keep(path.Base(nameBelow(name)), code)
-	return exe, nil, err
+	if exe, err = keep(path.Base(nameBelow(name)), code); err != nil {
+		return "", nil, err
+	}
+	return exe, nil, m.keep(key, made{Program: filepath.Base(exe)})
 }
 
 // nameBelow gives the path of a program below programsDir.

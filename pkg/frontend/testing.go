@@ -25,6 +25,8 @@ const (
 type Test struct {
 	Name string
 	Pos  core.Pos
+	// Programs has those that it starts, once somebody has looked.
+	Programs []string
 }
 
 // placed gives the place of a call for the parameter of std::test that stands for it, and nil

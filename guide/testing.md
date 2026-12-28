@@ -124,7 +124,8 @@ failed   pricesAreAdded  0.01 s
 1 passed, 1 failed, 0 skipped
 ```
 
-- `--only pricesAreAdded` runs one test. `--json` gives the whole texts, of which a line shows what is around the first difference.
+- `--only pricesAreAdded` runs one test and builds only what that starts. `--json` gives the whole texts, of which a line shows what is around the first difference.
 - `--strict` fails for a test that is skipped too. Use it in CI, where all that the tests need is there.
 - The programs are built as with `--check-memory`: freed memory is overwritten, so that a use of it shows, and a program that leaves memory at its end fails the test.
+- What has not changed since the last time is not built again, so only the tests take time.
 - A test ends after a minute and has failed then. Split one that takes longer.
