@@ -859,8 +859,15 @@ func (b *builder) hoist() {
 			}
 			certain := !slices.ContainsFunc(leaving, func(y *Block) bool { return !x.dominates(y) })
 			x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool {
-				if v.ordered() || v.Op == Load && (!certain || !outside(v.Mem)) || slices.ContainsFunc(v.Args, func(a *Value) bool { return !outside(a) }) {
+				if v.ordered() || v.Op == Load && !certain || slices.ContainsFunc(v.Args, func(a *Value) bool { return !outside(a) }) {
 					return false
+				}
+				if v.Op == Load && !outside(v.Mem) {
+					mem := l.steady(v, before)
+					if mem == nil {
+						return false
+					}
+					v.Mem = mem
 				}
 				v.Block = before
 				before.Values = append(before.Values, v)
