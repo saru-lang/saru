@@ -157,7 +157,7 @@ impl writeAll[W: io.Writer](mut out: W, parts: List[bytes]) -> Result[Void, erro
 ```
 
 - `old(out)` is never the value of one round before. A name in a `proof:` block keeps that, as `before` and `did` do here, and costs nothing in the program.
-- `tookNone` and `tookMore` are laws of `io.Writer`. A proof calls the laws of an interface by name, since `check` does not look for them: one for no data, and one that joins what was written before with what is new. `io.Reader` has `gaveNone` and `gaveMore` for reading.
+- `tookNone` and `tookMore` are laws of `io.Writer`. A proof calls the laws of an interface by name, since `check` uses none by itself: one for no data, and one that joins what was written before with what is new. `check` proposes these calls, with the names that they need, for a loop that has none of them, so write the loop first and take the edit. An interface of your own gets the same if its laws say what holds after one more step. `io.Reader` has `gaveNone` and `gaveMore` for reading.
 
 ## When a claim fails without a counterexample
 

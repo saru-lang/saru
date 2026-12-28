@@ -27,3 +27,29 @@ func TestMatches(t *testing.T) {
 		}
 	}
 }
+
+// Lists that follow each other in one take fewer words together.
+func TestListsThatFollowEachOther(t *testing.T) {
+	for text, want := range map[string]string{
+		"did + effects[len(did):len(done)]":                         "done",
+		"did + effects[len(did):]":                                  "effects",
+		"effects[len(did):len(done)] + effects[len(done):]":         "effects[len(did):]",
+		"did + effects[len(did):len(done)] + effects[len(done):]":   "effects",
+		"a + effects[len(did):]":                                    "a + effects[len(did):]",
+		"{out 1} + x[len({out 1}):len({out 0})] + x[len({out 0}):]": "x",
+		"a + b": "a + b",
+	} {
+		if got := whole(text); got != want {
+			t.Errorf("%s: %s and not %s", text, got, want)
+		}
+	}
+}
+
+func TestExpressionsFilledIn(t *testing.T) {
+	at := map[string]string{"x": "b + c", "y": "n - 1"}
+	for text, want := range map[string]string{"x": "b + c", "a + x": "a + b + c", "a + y": "a + (n - 1)", "x * 2": "(b + c) * 2", "f(x.y)": "f((b + c).y)", "x[1:]": "(b + c)[1:]"} {
+		if got := filled(text, at); got != want {
+			t.Errorf("%s: %s and not %s", text, got, want)
+		}
+	}
+}

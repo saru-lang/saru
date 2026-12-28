@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -191,9 +192,9 @@ const (
 func (r *Result) propose(root *frontend.Package, tries *verify.Tries) {
 	unread := r.program == nil
 	all := r.declared*toRead + r.loaded*(toLoad+toState)
-	try := func(files map[string]string, among func(core.Pos) bool, whole bool) advice.Answer {
+	try := func(files map[string]string, among func(core.Pos) bool, whole, lenient bool) advice.Answer {
 		now := *root
-		now.Files = files
+		now.Files, now.Lenient = files, lenient
 		o := Options{again: true, among: among, long: unread}
 		if !whole {
 			o.part, o.tries = true, tries
@@ -215,7 +216,8 @@ func (r *Result) propose(root *frontend.Package, tries *verify.Tries) {
 		return out
 	}
 	r.Enough = advice.Propose(root.Files, r.Diagnostics, advice.Checker{
-		Try: try, Few: r.declared*toRead + fewest*(toLoad+toStateFew),
+		Source: func(file string) string { return sourceOf(root, file) },
+		Try:    try, Few: r.declared*toRead + fewest*(toLoad+toStateFew),
 		Whole: r.declared*toRead + r.loaded*(toLoad+toStateFew), All: all,
 	})
 }
@@ -301,6 +303,15 @@ func writtenFor(root *frontend.Package, wrong []*core.Diagnostic, now string) (o
 	return out
 }
 
+// sourceOf gives the text of a file of a package, or of one that it needs or of the standard
+// library, or "".
+func sourceOf(root *frontend.Package, file string) string {
+	if p := owner(root, file); p != nil {
+		return p.Files[strings.TrimPrefix(file, p.Name+"/")]
+	}
+	return std.Module(path.Dir(file))[file]
+}
+
 // owner gives the package that a file belongs to, or nil if it is one of the
 // standard library.
 func owner(root *frontend.Package, file string) *frontend.Package {
@@ -352,6 +363,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	}
 	r.Took.Loading = time.Since(start)
 	r.program, r.loaded = prog, len(prog.Fns)
+	r.Diagnostics = append(r.Diagnostics, root.Unread...)
 	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)

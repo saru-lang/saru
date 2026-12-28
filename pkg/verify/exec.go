@@ -453,6 +453,9 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		g.prove(st, e.Pos, "the recursion of "+f.Name+" ends"+g.asLarge(append(slices.Clip(g.fn.Params), f.Params...), next), smaller(next, g.rank))
 		g.making = making
 	}
+	if g.anyType && !g.ghost && len(spots) > 0 {
+		st.calls = &earlier{st.calls, e.Pos, maps.Clone(st.env)}
+	}
 	for i, p := range f.Params {
 		if p.Mode != core.MutRef {
 			continue

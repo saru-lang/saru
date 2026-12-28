@@ -44,6 +44,10 @@ type Obligation struct {
 	nth  int
 	// places is that of gen.
 	places map[string]string
+	// now has the variables at the place of a claim that an interface has the words for, and
+	// calls the ones ahead of it.
+	now   env
+	calls *earlier
 	// tooMany says that this stands for all claims of the function, whose facts alone
 	// are more than its search may take.
 	tooMany bool
@@ -65,6 +69,11 @@ type state struct {
 	// splits is how many other ways through the function lead here, each with a
 	// state of its own.
 	splits int
+	// calls has those that changed a variable, on the way here.
+	calls *earlier
+	// counted is what the number of a round was that the program goes on to the next one of,
+	// where no program text comes after it.
+	counted env
 }
 
 func (s *state) fork() *state {
@@ -72,7 +81,7 @@ func (s *state) fork() *state {
 	for k, v := range s.env {
 		at[k] = v
 	}
-	return &state{at, slices.Clip(s.hyps), slices.Clip(s.lasting), maps.Clone(s.due), s.splits}
+	return &state{at, slices.Clip(s.hyps), slices.Clip(s.lasting), maps.Clone(s.due), s.splits, s.calls, s.counted}
 }
 
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }
@@ -148,6 +157,8 @@ type gen struct {
 	ghost bool
 	name  string
 	entry env
+	// anyType says that the function at hand is given values of any type.
+	anyType bool
 	// places has what the program calls a value that a call left in a parameter.
 	places map[string]string
 	rank   []*kernel.Term
@@ -223,7 +234,12 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			whole(h)
 		}
 	}
-	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, lasting: st.lasting, Env: g.env, places: g.places})
+	o := &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, lasting: st.lasting, Env: g.env, places: g.places}
+	if g.anyType && len(g.promised(goal)) > 0 {
+		o.now, o.calls = maps.Clone(st.env), st.calls
+		maps.Copy(o.now, st.counted)
+	}
+	g.out = append(g.out, o)
 }
 
 // open says whether a goal is about places in lists that are not given: whole

@@ -23,9 +23,9 @@ func (a *adviser) ideas(t trouble) []idea {
 	case t.Code == "unread" && t.by == nil:
 		return a.keeps(s, in, t)
 	case t.Code == "unproved" || t.Code == "too-much":
-		out := slices.Concat(a.keeps(s, in, t), a.requires(s, in, t), a.calls(s, in, t))
+		out := slices.Concat(a.steps(t), a.keeps(s, in, t), a.requires(s, in, t), a.calls(s, in, t))
 		if g, ok := signed(in[0].head); ok && t.Measure != "" && len(clauses(s, in[0], "decreases")) == 0 {
-			out = append([]idea{{file: s.name, line: in[0].body, text: pad(in[0]) + "decreases " + t.Measure, of: s.name + in[0].head}}, out...)
+			out = append([]idea{{places: ahead(s.name, in[0].body, pad(in[0])+"decreases "+t.Measure), of: s.name + in[0].head}}, out...)
 		} else if ok && g.kind == "lemma" && len(clauses(s, in[0], "decreases")) == 0 {
 			out = append(a.ends(s, in[:1], t), out...) // it may take an induction
 		}
@@ -33,6 +33,9 @@ func (a *adviser) ideas(t trouble) []idea {
 	}
 	return nil
 }
+
+// ahead is text ahead of one line.
+func ahead(file string, line int, text string) []place { return []place{{file, line, text, false}} }
 
 func pad(p piece) string { return strings.Repeat(" ", p.indent+4) }
 
@@ -46,7 +49,7 @@ var (
 func (a *adviser) ends(s *source, in []piece, t trouble) (out []idea) {
 	p := in[len(in)-1]
 	put := func(text string) {
-		out = append(out, idea{file: s.name, line: p.body, text: pad(p) + "decreases " + text, of: s.name + p.head})
+		out = append(out, idea{places: ahead(s.name, p.body, pad(p)+"decreases "+text), of: s.name + p.head})
 	}
 	if cond, ok := strings.CutPrefix(p.head, "while "); ok {
 		var body strings.Builder
@@ -252,7 +255,7 @@ func (a *adviser) keeps(s *source, in []piece, t trouble) (out []idea) {
 			i := unused([]string{"i", "at", "place"}, code)
 			if p.body == p.from+1 && i != "" { // only with a place can it say what is done
 				head := strings.Repeat(" ", p.indent) + "for " + i + ", " + m[1] + " in " + m[2] + ":"
-				out = append(out, idea{file: s.name, line: p.from, text: head, instead: true})
+				out = append(out, idea{places: []place{{s.name, p.from, head, true}}})
 				list = []string{"", i, m[1], m[2]}
 			}
 		}
@@ -266,7 +269,7 @@ func (a *adviser) keeps(s *source, in []piece, t trouble) (out []idea) {
 		put := func(says string) {
 			if says != "" && !slices.Contains(seen, says) {
 				seen = append(seen, says)
-				out = append(out, idea{file: s.name, line: p.body, text: pad(p) + "invariant " + says})
+				out = append(out, idea{places: ahead(s.name, p.body, pad(p)+"invariant "+says)})
 			}
 		}
 		if goal != "" && slices.ContainsFunc(vars, func(v string) bool { return names(goal, v) }) {
@@ -317,6 +320,16 @@ func (a *adviser) keeps(s *source, in []piece, t trouble) (out []idea) {
 			}
 		}
 		for _, says := range a.answers(s, in[0], g) {
+			// What is promised unless it goes wrong is true of what is done so far.
+			if ways := split(says, " or "); a.laws && len(ways) > 1 {
+				ways = slices.DeleteFunc(ways, func(way string) bool { return names(way, "result") })
+				if way := strings.Join(ways, " or "); slices.ContainsFunc(g.params, func(p param) bool { return p.mode == "mut" && strings.Contains(code, p.name+".") && names(way, p.name) }) {
+					if end != "" && index != "" && index != "_" {
+						way = strings.ReplaceAll(way, end, index)
+					}
+					put(way)
+				}
+			}
 			for _, m := range regexp.MustCompile(`(?m)^ *return (.+)$`).FindAllStringSubmatch(code, -1) {
 				if x := replaced(says, "result", m[1]); slices.ContainsFunc(vars, func(v string) bool { return names(m[1], v) }) {
 					put(soFar(x))
@@ -458,7 +471,7 @@ func (a *adviser) requires(s *source, in []piece, t trouble) (out []idea) {
 	}
 	own := strings.Contains(t.Message, "a promise of ") // to ask for that itself would say nothing
 	put := func(says string) {
-		out = append(out, idea{file: s.name, line: in[0].body, text: pad(in[0]) + "require " + says})
+		out = append(out, idea{places: ahead(s.name, in[0].body, pad(in[0])+"require "+says)})
 	}
 	free := func(says string) bool {
 		return !slices.ContainsFunc(word.FindAllString(says, -1), func(w string) bool {
@@ -714,7 +727,7 @@ func (a *adviser) calls(s *source, in []piece, t trouble) (out []idea) {
 		if !proof {
 			text = lead + "proof:\n" + lead + "    " + call
 		}
-		out = append(out, idea{file: s.name, line: line, text: text})
+		out = append(out, idea{places: ahead(s.name, line, text)})
 	}
 	return out
 }
@@ -743,7 +756,7 @@ func (a *adviser) proofs(s *source, in []piece, t trouble) (out []idea) {
 	head := regexp.MustCompile(`^(pub )?law `).ReplaceAllString(strings.Join(s.lines[in[0].from:in[0].body], "\n"), "proof ")
 	put := func(body string) {
 		end := len(a.source(file).lines)
-		out = append(out, idea{file: file, line: end, text: "\n" + head + "\n    " + body, of: "proof " + g.name})
+		out = append(out, idea{places: ahead(file, end, "\n"+head+"\n    "+body), of: "proof " + g.name})
 	}
 	put("pass")
 	for _, call := range a.uses(file, g.name, strings.Join(clauses(s, in[0], "ensure"), " "), g.params) {
