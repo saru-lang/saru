@@ -55,15 +55,13 @@ use std::internal::field25519
 use std::math::bits
 """
 
-HELPERS = """# p is the base point n times, in the only way to write it that has z == 1.
-fn isEntry(p: Point, n: int) -> bool:
+HELPERS = """fn isEntry(p: Point, n: int) -> bool:
     return onC(p) and sameP(p, few(n, base()))
 
 fn isShort(p: Point) -> bool:
     m = field25519.prime
     return 0 <= p.x < m and 0 <= p.y < m and p.z == 1 and p.t == p.x * p.y % m
 
-# Field a holds the base point 1 * 256**r times, and field h 8 * 256**r times.
 fn isRow(row: Row, r: int) -> bool:
     return (
         isEntry(asPoint(row.a), 1 * bits.two(8 * r)) and
@@ -85,7 +83,6 @@ lemma nextEntry(p: Point, a: Point, b: Point, m: int, n: int):
     sumOfCurve(a, b)
     isEntryBySame(p, sumOf(a, b), m + n)
 
-# Row r + 1 begins with 256 times the first entry of row r.
 lemma nextRow(p: Point, a: Point, r: int):
     require r >= 0 and isEntry(a, 1 * bits.two(8 * r))
     require isShort(p) and sameP(p, sixteen(sixteen(a)))
