@@ -352,7 +352,7 @@ use std::fs
 impl sizeOf(paths: List[bytes]) -> Result[int, errors.Problem]:
     mut most = 0
     for path in paths:
-        invariant effects.areFileAccesses()
+        invariant effects.connectCount() == 0
         data = try fs.read(path)
         most = max(most, len(data))
     return Ok(most)

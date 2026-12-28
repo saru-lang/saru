@@ -130,7 +130,7 @@ func TestLawsForBuiltInFunctionsAreLoaded(t *testing.T) {
 			}
 		}
 	}
-	if found < 14 {
+	if found < 13 {
 		t.Errorf("only %d laws were found", found)
 	}
 }

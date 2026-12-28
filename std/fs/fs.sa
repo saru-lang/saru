@@ -17,9 +17,11 @@ pub impl read(path: bytes) -> Result[bytes, errors.Problem]:
         proof:
             effects.stepsOfOne(disk.Failed(path, opened.why))
             effects += [effects.FileAccessed(disk.Failed(path, opened.why))]
+            effects.filesConnectNothing(effects)
         return Err(opened.why)
     got = readFrom(path, opened.value.file, disk.ReadOnly)
     proof:
+        effects.filesConnectNothing(effects)
         if got is Ok:
             did = effects.steps()
             effects.onlyFileAccesses(effects)
@@ -65,6 +67,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
     if found is Err:
         proof:
             sparesAll(disk.placeOfLinks(path, first), data, permissions, first)
+            effects.filesConnectNothing(effects)
         return Err(found.why)
     place: view bytes = found.value.place
     if found.value.was is NoFile:
@@ -76,6 +79,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
             assert all(s is not disk.SymlinkRead for s in rest)
             disk.linksJoined(path, first, rest)
             disk.feedsAfter(place, permissions, data, done is Ok, first, rest)
+            effects.filesConnectNothing(effects)
         return done
     kept: Option[int] = match found.value.was:
         case Old(before): Some(before)
@@ -87,6 +91,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
         disk.linksJoined(path, first, rest)
         disk.seenJoined(place, first, rest)
         renewedAfter(place, data, kept, permissions, done is Ok, first, rest)
+        effects.filesConnectNothing(effects)
     return done
 
 fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
@@ -260,30 +265,21 @@ lemma writingAfter(
     )
     first: disk.Step = disk.Opened(path, how, file)
     before = [effects.FileAccessed(first)]
-    poured = did[:len(did) - 1]
-    last = [effects.FileAccessed(disk.Closed(file))]
     effects.stepsOfOne(first)
     effects.stepsOfOne(disk.Written(file, data))
+    poured = did[:len(did) - 1]
+    last = [effects.FileAccessed(disk.Closed(file))]
     effects.stepsOfOne(disk.Closed(file))
-    assert did == poured + last
     effects.stepsJoined(poured, last)
+    assert did.steps() == poured.steps() + [disk.Closed(file)]
     effects.stepsJoined(before, did)
-    writingSteps(path, how, file, data, done, poured.steps())
-    assert (before + did).steps() == [first] + (poured.steps() + [disk.Closed(file)])
-
-lemma writingSteps(
-    path: bytes, how: disk.OpenMode, file: int, data: bytes, done: bool, poured: List[disk.Step]
-):
-    require poured == [disk.Written(file, data)] if done else disk.isStopped(file, data, poured)
-    ensure disk.isWriting(
-        path, how, data, done, [disk.Opened(path, how, file)] + (poured + [disk.Closed(file)])
-    )
-    first: disk.Step = disk.Opened(path, how, file)
-    rest = poured + [disk.Closed(file)]
-    steps = [first] + rest
-    assert steps[1:] == rest and steps[0] == first
-    if not done:
-        assert steps[1:3] == poured
+    steps = (before + did).steps()
+    assert steps == [first] + did.steps()
+    assert steps[1:] == did.steps() and steps[0] == first
+    if done:
+        assert did.steps() == [disk.Written(file, data), disk.Closed(file)]
+    else:
+        assert steps[1:3] == poured.steps()
         assert len(steps) == 4
 
 lemma writingOnly(name: bytes, how: disk.OpenMode, data: bytes, done: bool, steps: List[disk.Step]):
@@ -841,7 +837,10 @@ lemma renewedAfter(
         assert disk.isSparing(place, whole)
 
 pub impl append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
-    return writeTo(path, disk.Append, data)
+    done = writeTo(path, disk.Append, data)
+    proof:
+        effects.filesConnectNothing(effects)
+    return done
 
 pub impl remove(path: bytes) -> Result[Void, errors.Problem]:
     done = cleared(path)
