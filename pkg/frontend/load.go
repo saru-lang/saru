@@ -839,16 +839,16 @@ func (c *checker) lemmasNear(first *module, order []*module) {
 			asked[f.Module] = asked[f.Module] || f.Instance && !f.Proof && !f.Extern
 		}
 		for _, m := range order {
-			if m.atHome() {
-				continue // what it says without type arguments is used by name
-			}
 			c.at = context{mod: m}
 			for _, t := range m.specs {
-				if t.about != nil && c.prog.Def(instanceName(m.full(t.about.text), c.anyTypes(t.params, c.at))) != nil {
+				if t.about != nil && !(m.atHome() && len(t.params) > 0) && c.prog.Def(instanceName(m.full(t.about.text), c.anyTypes(t.params, c.at))) != nil {
 					if f := m.proofOf(t.Name); f != nil {
 						c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
 					}
 				}
+			}
+			if m.atHome() {
+				continue // the laws for types are there already, and any other is used by name
 			}
 			for _, f := range m.fns {
 				if !f.Proof || f.Self != "" || f.Missing || len(f.params) > 0 && !m.shown {
