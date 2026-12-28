@@ -393,6 +393,12 @@ func (s *search) define(k known, try maker) *result {
 		}
 		return s.slice(k, try)
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
+		if s.written && inFull(t) { // to go from one element to the next would take too long
+			if n := kernel.Len(t); s.fact(n) != nil {
+				return give(kernel.Compute, n, k.gen)
+			}
+			return nil
+		}
 		return give(kernel.ListLen, t, k.gen)
 	case kernel.OpCon:
 		if r := give(kernel.ConFacts, t, k.gen); r != nil || len(t.Free()) > 0 {

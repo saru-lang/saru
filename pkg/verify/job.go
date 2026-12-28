@@ -870,7 +870,7 @@ func (j *job) with(what widening) error {
 // widened proves what was found and then the claims with it. It says no if what was
 // found does not hold, or if it is not enough although it was before.
 func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
-	ways := []search{atOnce, fromGoal, soon, helpedSoon, ofLists, helpedOfLists, knowing(briefly)}
+	ways := []search{byRules, atOnce, fromGoal, soon, helpedSoon, ofLists, helpedOfLists, knowing(briefly)}
 	if what == bySmaller {
 		ways = append(ways, rest, helped, knowing(atOnce), knowing(fromGoal), knowing(soon), knowing(helpedSoon), knowing(ofLists), knowing(helpedOfLists), knowing(rest), knowing(helped))
 	}
