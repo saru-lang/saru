@@ -17,8 +17,17 @@ pub impl read(path: bytes) -> Result[bytes, errors.Problem]:
         proof:
             effects.stepsOfOne(disk.Failed(path, opened.why))
             effects += [effects.FileAccessed(disk.Failed(path, opened.why))]
+            effects.filesConnectNothing(effects)
         return Err(opened.why)
-    return readFrom(path, opened.value.file, disk.ReadOnly)
+    got = readFrom(path, opened.value.file, disk.ReadOnly)
+    proof:
+        effects.filesConnectNothing(effects)
+        if got is Ok:
+            did = effects.steps()
+            effects.onlyFileAccesses(effects)
+            assert len(effects) == 3 and len(did) == 3
+            assert all(effects[i] == effects.FileAccessed(did[i]) for i in range(3))
+    return got
 
 fn readFrom(path: bytes, id: int, ghost how: disk.OpenMode) -> Result[bytes, errors.Problem]:
     require how is disk.ReadOnly or how is disk.ReadWithoutWaiting
@@ -58,6 +67,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
     if found is Err:
         proof:
             sparesAll(disk.placeOfLinks(path, first), data, permissions, first)
+            effects.filesConnectNothing(effects)
         return Err(found.why)
     place: view bytes = found.value.place
     if found.value.was is NoFile:
@@ -69,6 +79,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
             assert all(s is not disk.SymlinkRead for s in rest)
             disk.linksJoined(path, first, rest)
             disk.feedsAfter(place, permissions, data, done is Ok, first, rest)
+            effects.filesConnectNothing(effects)
         return done
     kept: Option[int] = match found.value.was:
         case Old(before): Some(before)
@@ -80,6 +91,7 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
         disk.linksJoined(path, first, rest)
         disk.seenJoined(place, first, rest)
         renewedAfter(place, data, kept, permissions, done is Ok, first, rest)
+        effects.filesConnectNothing(effects)
     return done
 
 fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
@@ -825,7 +837,10 @@ lemma renewedAfter(
         assert disk.isSparing(place, whole)
 
 pub impl append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
-    return writeTo(path, disk.Append, data)
+    done = writeTo(path, disk.Append, data)
+    proof:
+        effects.filesConnectNothing(effects)
+    return done
 
 pub impl remove(path: bytes) -> Result[Void, errors.Problem]:
     done = cleared(path)

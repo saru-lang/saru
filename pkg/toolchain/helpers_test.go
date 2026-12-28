@@ -331,3 +331,48 @@ func TestLawsOfOtherModules(t *testing.T) {
 		})
 	}
 }
+
+// The laws for a function of a built-in type are known without a call or a use line, so a plain
+// program that reads a file can promise that it connects to nothing.
+func TestLawsForBuiltInFunctions(t *testing.T) {
+	t.Parallel()
+	for name, files := range map[string]map[string]string{
+		"text": {"a.sa": `lemma noBlankAhead(data: bytes):
+    require data.trim(" ") != ""
+    ensure data.trim(" ")[0] != ' '
+    pass
+`},
+		"files": {"spec.sa": `use std::errors
+
+fn sizeOf(paths: List[bytes]) -> Result[int, errors.Problem]:
+    ensure effects.connectCount() == 0
+`, "a.sa": `use std::errors
+use std::fs
+
+impl sizeOf(paths: List[bytes]) -> Result[int, errors.Problem]:
+    mut most = 0
+    for path in paths:
+        invariant effects.connectCount() == 0
+        data = try fs.read(path)
+        most = max(most, len(data))
+    return Ok(most)
+`},
+		"one file": {"spec.sa": `use std::errors
+
+fn load(path: bytes) -> Result[bytes, errors.Problem]:
+    ensure result is Err or effects.hasOnlyRead(path, result.value)
+`, "a.sa": `use std::errors
+use std::fs
+
+impl load(path: bytes) -> Result[bytes, errors.Problem]:
+    return fs.read(path)
+`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if r := check(t, files); len(r.Diagnostics) > 0 {
+				t.Error(r.Diagnostics)
+			}
+		})
+	}
+}

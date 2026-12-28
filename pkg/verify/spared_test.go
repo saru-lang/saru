@@ -2,6 +2,7 @@ package verify
 
 import (
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -79,5 +80,57 @@ func TestASmallProgramLoadsLittle(t *testing.T) {
 	}
 	if n := len(Obligations(prog, true)); n > 60 {
 		t.Errorf("a program with only a string has %d claims", n)
+	}
+}
+
+var lawFor = regexp.MustCompile(`(?m)^(?:pub )?law (\w+)(\[.*?\])?\(([^)]*(?:\([^)]*\)[^)]*)*)\) for (\w+):`)
+
+// What a law says of a function of a built-in type is known in every program that calls the
+// function, whether it has type parameters or not.
+func TestLawsForBuiltInFunctionsAreLoaded(t *testing.T) {
+	t.Parallel()
+	inside := map[string]string{"isPlace": "only string itself can name it"}
+	spec := func(module string) string {
+		for name, text := range std.Module(module) {
+			if path.Base(name) == "spec.sa" {
+				return text
+			}
+		}
+		return ""
+	}
+	found := 0
+	for _, m := range std.Modules() {
+		m := strings.ReplaceAll(m, "::", "/")
+		if frontend.TypeAt(m) == "" {
+			continue
+		}
+		for _, l := range lawFor.FindAllStringSubmatch(spec(m), -1) {
+			law, generics, about := l[1], l[2], l[4]
+			params := strings.ReplaceAll(l[3], "effects: List[Effect]", "did: List[effects.Effect]")
+			if found++; inside[about] != "" {
+				continue
+			}
+			var args []string
+			for _, p := range regexp.MustCompile(`(\w+): `).FindAllStringSubmatch(params, -1) {
+				args = append(args, p[1])
+			}
+			call := args[0] + "." + about + "(" + strings.Join(args[1:], ", ") + ")"
+			text := "lemma asks" + generics + "(" + params + "):\n    ensure " + call + " == " + call + "\n    pass\n"
+			prog, d := frontend.Load(&frontend.Package{Shown: true, Files: map[string]string{"a.sa": text}}, std.Module)
+			if d != nil {
+				t.Errorf("%s: %v\n%s", law, d, text)
+				continue
+			}
+			known := false
+			(&gen{prog: prog, stdProved: true}).about(func(s *core.Spec, by *core.Fn) {
+				known = known || by.Module == m && strings.Contains(s.Name, law)
+			})
+			if !known {
+				t.Errorf("%s of %s is not known where %s is called", law, m, about)
+			}
+		}
+	}
+	if found < 13 {
+		t.Errorf("only %d laws were found", found)
 	}
 }
