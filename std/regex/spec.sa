@@ -1,20 +1,11 @@
-# Regular expressions with the syntax of RE2 and Go. Of all places where one fits
-# a text, the first counts, and there the way that its parts prefer: "a*" takes
-# as much as it can, "a*?" as little, and "a|b" tries a first. The time grows
-# with the length of the text and with that of the expression, and never faster.
-# A part that is repeated without limit ends with the first time that it takes
-# nothing, as in Perl.
-
 use std::internal::building
 use std::internal::patterns
 use std::internal::ways
 
-const largest = 0x100000000  # of the texts to search
+const largest = 0x100000000
 
 pub type Span(start: int, end: int)
 
-# Where the expression fits. The first group is the whole, and None stands for a
-# group that had no part in it.
 pub type Match(groups: List[Option[Span]]):
     fn text(self, s: string, group: int) -> Option[string]:
         if group < 0 or group >= len(self.groups) or self.groups[group] is None:
@@ -24,11 +15,11 @@ pub type Match(groups: List[Option[Span]]):
             return None
         return string.from(s.bytes[span.start:span.end])
 
-# An expression that is ready to be used on many texts.
+# What cannot be promised yet: the time grows with the length of the text and with that of the
+# expression, and never faster.
 type Pattern(text: bytes):
     invariant isReady(self.text)
 
-    # The names of the groups, "" for those without. The first is the whole.
     fn names(self) -> List[string]:
         return [string.fromValid(name) for name in patterns.parse(self.text).value.names]
 
@@ -48,8 +39,6 @@ type Pattern(text: bytes):
         require len(s) <= largest
         return allFrom(patterns.parse(self.text).value, s, 0, -1)
 
-    # With new in the place of each match, where "$1" stands for a group. A match in a
-    # text begins and ends between characters, so what this gives is one too.
     fn replace(self, s: string, new: string) -> string:
         require len(s.bytes) <= largest
         found = self.findAll(s)
@@ -59,15 +48,12 @@ type Pattern(text: bytes):
                 + s.bytes[rest:]
         )
 
-    # With what change gives for a match in its place. change gets the text of
-    # each group, or "" for one that had no part in it, and the first is the whole.
     fn replaceBy(self, s: string, change: fn(List[string]) -> string) -> string:
         require len(s.bytes) <= largest
         found = self.findAll(s)
         rest = spanOf(found[len(found) - 1]).end if len(found) > 0 else 0
         return string.fromValid(changedFirst(s, found, len(found), change) + s.bytes[rest:])
 
-    # The parts of s between the matches.
     fn split(self, s: string) -> List[string]:
         require len(s.bytes) <= largest
         found = self.findAll(s)
@@ -77,47 +63,52 @@ type Pattern(text: bytes):
         end = spanOf(found[len(found) - 1])
         return parts + ([string.fromValid(s.bytes[end.end:])] if end.start != len(s.bytes) else [])
 
+pub law takesTheFirstWay():
+    ensure Pattern("a+").replace("caab", "<$0>") == "c<aa>b"
+    ensure Pattern("a+?").replace("caab", "<$0>") == "c<a><a>b"
+    ensure Pattern("(a|ab)(c|bcd)").replace("abcd", "$2-${1}") == "bcd-a"
+    ensure Pattern(",").split("a,,b") == ["a", "", "b"]
+
 fn isReady(text: bytes) -> bool:
     p = patterns.parse(text)
     return p is Ok and building.isShort(p.value)
 
-# The best way from i on, or from the next character after it, and so on.
-fn firstFrom(p: patterns.Pattern, s: bytes, i: int) -> Option[ways.Point]:
+fn firstFrom(parsed: patterns.Pattern, s: bytes, i: int) -> Option[ways.Point]:
     decreases len(s) - i
     if i < 0 or i > len(s):
         return None
-    begun = ways.Point(i, [-1 for k in range(2 * len(p.names))])
-    ends = ways.after(patterns.Group(0, p.nodes), s, begun)
+    begun = ways.Point(i, [-1 for k in range(2 * len(parsed.names))])
+    ends = ways.after(patterns.Group(0, parsed.nodes), s, begun)
     if len(ends) > 0:
         return Some(ends[0])
-    return None if i == len(s) else firstFrom(p, s, i + s.charAt(i).size)
+    return None if i == len(s) else firstFrom(parsed, s, i + s.charAt(i).size)
 
-fn matchOf(p: ways.Point) -> Match:
+fn matchOf(point: ways.Point) -> Match:
     return Match(
         [
-            Some(Span(p.marks[2 * k], p.marks[2 * k + 1]))
-                if p.marks[2 * k] >= 0 and p.marks[2 * k + 1] >= 0
+            Some(Span(point.marks[2 * k], point.marks[2 * k + 1]))
+                if point.marks[2 * k] >= 0 and point.marks[2 * k + 1] >= 0
                 else None
-            for k in range(len(p.marks) // 2)
+            for k in range(len(point.marks) // 2)
         ]
     )
 
-# All places from i on that have nothing in common. One that takes nothing does
-# not count right where the last one ended.
-fn allFrom(p: patterns.Pattern, s: bytes, i: int, ended: int) -> List[Match]:
+fn allFrom(parsed: patterns.Pattern, s: bytes, i: int, ended: int) -> List[Match]:
     decreases len(s) - i
-    found = firstFrom(p, s, i)
+    found = firstFrom(parsed, s, i)
     if i < 0 or found is None:
         return []
-    m = matchOf(found.value)
-    at = spanOf(m)
+    first = matchOf(found.value)
+    at = spanOf(first)
     if at.end > i:
-        return ([] if at.start == at.end == ended else [m]) + allFrom(p, s, at.end, at.end)
+        return ([] if at.start == at.end == ended else [first]) + allFrom(parsed, s, at.end, at.end)
     next = i + s.charAt(i).size if i < len(s) else i + 1
-    return ([] if at.start == ended else [m]) + allFrom(p, s, next, at.end)
+    return ([] if at.start == ended else [first]) + allFrom(parsed, s, next, at.end)
 
-fn spanOf(m: Match) -> Span:
-    return m.groups[0].value if len(m.groups) > 0 and m.groups[0] is Some else Span(0, 0)
+fn spanOf(found: Match) -> Span:
+    return found.groups[0].value
+        if len(found.groups) > 0 and found.groups[0] is Some
+        else Span(0, 0)
 
 fn replacedFirst(s: bytes, found: List[Match], n: int, new: bytes, names: List[bytes]) -> bytes:
     decreases n
@@ -129,23 +120,23 @@ fn replacedFirst(s: bytes, found: List[Match], n: int, new: bytes, names: List[b
         + s[from:spanOf(m).start]
         + filledFrom(new, 0, s, m, names)
 
-fn filledFrom(t: bytes, i: int, s: bytes, m: Match, names: List[bytes]) -> bytes:
-    decreases len(t) - i
-    if i < 0 or i >= len(t):
+fn filledFrom(new: bytes, i: int, s: bytes, found: Match, names: List[bytes]) -> bytes:
+    decreases len(new) - i
+    if i < 0 or i >= len(new):
         return ""
-    if t[i] != '$':
-        return [t[i]] + filledFrom(t, i + 1, s, m, names)
-    if i + 1 < len(t) and t[i + 1] == '$':
-        return "$" + filledFrom(t, i + 2, s, m, names)
-    inBraces = i + 1 < len(t) and t[i + 1] == '{'
+    if new[i] != '$':
+        return [new[i]] + filledFrom(new, i + 1, s, found, names)
+    if i + 1 < len(new) and new[i + 1] == '$':
+        return "$" + filledFrom(new, i + 2, s, found, names)
+    inBraces = i + 1 < len(new) and new[i + 1] == '{'
     start = i + 2 if inBraces else i + 1
-    stop = nameStop(t, start)
-    if stop == start or inBraces and (stop >= len(t) or t[stop] != '}'):
-        return "$" + filledFrom(t, i + 1, s, m, names)
-    name = t[start:stop]
-    k = numberOf(name, len(name))
-    group = groupText(s, m, k) if k >= 0 else namedText(s, m, names, name, 0)
-    return group + filledFrom(t, stop + 1 if inBraces else stop, s, m, names)
+    stop = nameStop(new, start)
+    if stop == start or inBraces and (stop >= len(new) or new[stop] != '}'):
+        return "$" + filledFrom(new, i + 1, s, found, names)
+    name = new[start:stop]
+    number = numberOf(name, len(name))
+    group = groupText(s, found, number) if number >= 0 else namedText(s, found, names, name, 0)
+    return group + filledFrom(new, stop + 1 if inBraces else stop, s, found, names)
 
 fn numberOf(name: bytes, n: int) -> int:
     decreases n
@@ -156,19 +147,18 @@ fn numberOf(name: bytes, n: int) -> int:
         if '0' <= name[n - 1] <= '9' and 0 <= before < 100000000
         else -1
 
-fn groupText(s: bytes, m: Match, k: int) -> bytes:
-    if k < 0 or k >= len(m.groups) or m.groups[k] is None:
+fn groupText(s: bytes, found: Match, group: int) -> bytes:
+    if group < 0 or group >= len(found.groups) or found.groups[group] is None:
         return ""
-    return s[m.groups[k].value.start:m.groups[k].value.end]
+    return s[found.groups[group].value.start:found.groups[group].value.end]
 
-# The first group of that name that took part, from group k on.
-fn namedText(s: bytes, m: Match, names: List[bytes], name: bytes, k: int) -> bytes:
+fn namedText(s: bytes, found: Match, names: List[bytes], name: bytes, k: int) -> bytes:
     decreases len(names) - k
-    if k < 0 or k >= len(names) or k >= len(m.groups):
+    if k < 0 or k >= len(names) or k >= len(found.groups):
         return ""
-    if names[k] == name and m.groups[k] is Some:
-        return groupText(s, m, k)
-    return namedText(s, m, names, name, k + 1)
+    if names[k] == name and found.groups[k] is Some:
+        return groupText(s, found, k)
+    return namedText(s, found, names, name, k + 1)
 
 fn changedFirst(s: bytes, found: List[Match], n: int, change: fn(List[string]) -> string) -> bytes:
     decreases n
@@ -180,11 +170,9 @@ fn changedFirst(s: bytes, found: List[Match], n: int, change: fn(List[string]) -
         + s[from:spanOf(m).start]
         + change(textsOf(s, m)).bytes
 
-fn textsOf(s: bytes, m: Match) -> List[string]:
-    return [string.fromValid(groupText(s, m, k)) for k in range(len(m.groups))]
+fn textsOf(s: bytes, found: Match) -> List[string]:
+    return [string.fromValid(groupText(s, found, k)) for k in range(len(found.groups))]
 
-# What stands between the first n places and after the last of them. One that
-# takes nothing at the start divides nothing.
 fn between(s: bytes, found: List[Match], n: int) -> List[string]:
     decreases n
     if n <= 0 or n > len(found):
@@ -195,16 +183,13 @@ fn between(s: bytes, found: List[Match], n: int) -> List[string]:
 
 pub type Problem = Malformed(at: int) | TooLong
 
-fn nameStop(t: bytes, i: int) -> stop: int:
-    decreases len(t) - i
+fn nameStop(text: bytes, i: int) -> stop: int:
+    decreases len(text) - i
     ensure i <= stop
-    return nameStop(t, i + 1) if 0 <= i < len(t) and isNameChar(t[i]) else i
+    return nameStop(text, i + 1) if 0 <= i < len(text) and isNameChar(text[i]) else i
 
-# Texts with the groups of a place in them: "$1" or "${1}" for a number, and
-# "$name" or "${name}" for a name. "$$" stands for "$".
-
-fn isNameChar(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_'
+fn isNameChar(code: int) -> bool:
+    return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9' or code == '_'
 
 fn compile(text: bytes) -> Result[Pattern, Problem]:
     match patterns.parse(text):
@@ -224,7 +209,6 @@ pub law groupsAreTexts(pattern: Pattern, s: string, group: int):
     ensure pattern.find(s).value.text(s, group) is Some
         or pattern.find(s).value.groups[group] is None
 
-# An expression that fits only s itself.
 fn escape(s: string) -> string:
     return string.fromValid(quotedFirst(s, len(s.bytes)))
 
@@ -234,5 +218,5 @@ fn quotedFirst(s: bytes, n: int) -> bytes:
         return ""
     return quotedFirst(s, n - 1) + (['\\', s[n - 1]] if isSpecial(s[n - 1]) else [s[n - 1]])
 
-fn isSpecial(c: int) -> bool:
-    return c in "\\.+*?()|[]{}^$"
+fn isSpecial(code: int) -> bool:
+    return code in "\\.+*?()|[]{}^$"

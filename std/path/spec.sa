@@ -1,20 +1,12 @@
-# Paths with "/" between their parts.
-
-# Patterns for names, such as "*.txt". "*" stands for any text and "?" for any
-# character, but never for "/". "[a-z_]" stands for one of these characters, and
-# "[^a-z]" for any other. After "\" a character stands for itself.
-
 type Span(first: int, last: int)
 
 type Part = Any | One | Exactly(byte: int) | OneOf(spans: List[Span], others: bool)
 
-# The spans from i up to "]", of which there must be one, and what comes after.
 type Spans(spans: List[Span], end: int)
 
 fn isAbsolute(path: bytes) -> bool:
     return len(path) > 0 and path[0] == '/'
 
-# The shortest path that leads to the same place, as far as the text can tell.
 fn clean(path: bytes) -> bytes:
     rooted = isAbsolute(path)
     parts = path.split("/")
@@ -23,7 +15,6 @@ fn clean(path: bytes) -> bytes:
         return "/" + way
     return "." if way == "" else way
 
-# A clean path has no bytes but those it came from, "/" and ".".
 pub law cleanKeepsBytes(path: bytes):
     ensure all(c in path or c == '/' or c == '.' for c in clean(path))
 
@@ -31,8 +22,6 @@ pub law rootedCleanParts(s: bytes):
     way = clean("/" + s)[1:]
     ensure way == "" or all(p != "" and p != "." and p != ".." for p in way.split("/"))
 
-# Goes along the parts: "." and nothing lead nowhere, and ".." leads back, if
-# there is something to go back from.
 fn walked(parts: List[bytes], rooted: bool, n: int) -> List[bytes]:
     decreases n
     if n <= 0:
@@ -47,7 +36,6 @@ fn walked(parts: List[bytes], rooted: bool, n: int) -> List[bytes]:
         return done[:len(done) - 1]
     return done if rooted else done + [".."]
 
-# One path after the other. If b is empty, it is a, and the other way round.
 fn join(a: bytes, b: bytes) -> bytes:
     if a == "" and b == "":
         return ""
@@ -57,7 +45,6 @@ fn join(a: bytes, b: bytes) -> bytes:
         return clean(a)
     return clean(a + "/" + b)
 
-# Where the last part of the first n bytes begins.
 fn lastPart(path: bytes, n: int) -> r: int:
     decreases n
     require 0 <= n <= len(path)
@@ -66,14 +53,12 @@ fn lastPart(path: bytes, n: int) -> r: int:
         return n
     return lastPart(path, n - 1)
 
-# The last part, as "b.txt" of "/a/b.txt".
 fn fileName(path: bytes) -> bytes:
     if path == "":
         return "."
     n = bare(path, len(path))
     return "/" if n == 0 else path[lastPart(path, n):n]
 
-# Without the "/" at its end.
 fn bare(path: bytes, n: int) -> r: int:
     decreases n
     require 0 <= n <= len(path)
@@ -82,11 +67,9 @@ fn bare(path: bytes, n: int) -> r: int:
         return n
     return bare(path, n - 1)
 
-# All but the last part, as "/a" of "/a/b.txt".
 fn directory(path: bytes) -> bytes:
     return clean(path[:lastPart(path, len(path))])
 
-# What the name ends with, as ".txt" of "/a/b.txt".
 fn extension(path: bytes) -> bytes:
     match dot(path, len(path)):
         case Some(at):
@@ -94,7 +77,11 @@ fn extension(path: bytes) -> bytes:
         case None:
             return ""
 
-# Where the last "." of the last part is.
+pub law looksAtNames():
+    ensure clean("/a/./b//../c/") == "/a/c" and clean("../a/..") == ".."
+    ensure fileName("/a/b.txt") == "b.txt" and extension("/a/b.txt") == ".txt"
+    ensure directory("/a/b.txt") == "/a"
+
 fn dot(path: bytes, n: int) -> r: Option[int]:
     decreases n
     require 0 <= n <= len(path)
@@ -103,9 +90,6 @@ fn dot(path: bytes, n: int) -> r: Option[int]:
         return None
     return Some(n - 1) if path[n - 1] == '.' else dot(path, n - 1)
 
-# The way from one place to another, as "../c" from "/a/b" to "/a/c". None if
-# the paths alone do not tell it, because only one of them begins at "/" or
-# because the way back leads through a place whose name nobody knows.
 fn relative(base: bytes, path: bytes) -> Option[bytes]:
     from = placeOf(base)
     to = placeOf(path)
@@ -119,12 +103,14 @@ pub law relLeadsThere(base: bytes, path: bytes, way: bytes):
     require relative(base, path) == Some(way)
     ensure clean(base + "/" + way) == clean(path) or base == ""
 
-# The parts of the shortest way to a place.
+pub law findsTheWay():
+    ensure relative("/a/b", "/a/c") == Some("../c")
+    ensure relative("a", "/a") is None and relative("../a", "b") is None
+
 fn placeOf(path: bytes) -> List[bytes]:
     parts = path.split("/")
     return walked(parts, isAbsolute(path), len(parts))
 
-# How many parts two ways begin with that are the same, from the nth on.
 fn alike(a: List[bytes], b: List[bytes], n: int) -> r: int:
     decreases len(a) - n
     require 0 <= n
@@ -174,7 +160,6 @@ fn spansFrom(s: bytes, i: int, done: List[Span]) -> r: Option[Spans]:
         s, at + 1 + last.value.size, done + [Span(first.value.value, last.value.value)]
     )
 
-# The character at i within brackets, and how many bytes it takes.
 fn member(s: bytes, i: int) -> Option[bytes.Decoded]:
     require 0 <= i
     if i >= len(s) or s[i] == '-' or s[i] == ']':
@@ -187,12 +172,14 @@ fn member(s: bytes, i: int) -> Option[bytes.Decoded]:
         if c == bytes.Decoded(bytes.replacement, 1)
         else Some(bytes.Decoded(c.value, at + c.size - i))
 
-# Whether the pattern stands for the whole name.
 fn matches(pattern: bytes, name: bytes) -> bool:
     require isPattern(pattern)
     return fits(partsFrom(pattern, 0).value, 0, name, 0)
 
-# Whether the parts from k on are the name from i on.
+pub law patternsStandForNames():
+    ensure matches("*.txt", "a.txt") and not matches("*.txt", "a/b.txt")
+    ensure matches("[a-c_]?", "b1") and not matches("[^a-c]", "b") and matches("\\*", "*")
+
 fn fits(parts: List[Part], k: int, name: bytes, i: int) -> bool:
     decreases len(parts) - k, len(name) - i
     require 0 <= k and 0 <= i
@@ -204,14 +191,13 @@ fn fits(parts: List[Part], k: int, name: bytes, i: int) -> bool:
     n = taken(parts[k], name, i)
     return n > 0 and fits(parts, k + 1, name, i + n)
 
-# How much of the name at i a part that is not Any takes, or 0 if it does not fit.
-fn taken(p: Part, name: bytes, i: int) -> n: int:
+fn taken(part: Part, name: bytes, i: int) -> n: int:
     require 0 <= i
     ensure 0 <= n
     if i >= len(name):
         return 0
     c = name.charAt(i)
-    match p:
+    match part:
         case Any:
             return 0
         case One:
