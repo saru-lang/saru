@@ -117,6 +117,17 @@ var steps = map[string]struct{ right, from, to string }{
     assert all(2 * xs[i] >= 2 for i in range(len(xs))):
         assert xs[i] >= 1
 `, "2 * xs[i] >= 2", "2 * xs[i] >= 3"},
+	"for each number that is only compared": {`lemma f(xs: List[int], from: int, to: int, day: int):
+    require from <= day < to
+    require all(all(x < d or x > d + 1 for x in xs) for d in range(from, to))
+    ensure all(x < day or x > day + 1 for x in xs)
+    pass
+`, "day < to", "day <= to"},
+	"any": {`lemma f(xs: List[int], day: int, i: int):
+    require 0 <= i < len(xs) and day <= xs[i] <= day + 1
+    ensure any(any(x == d or x == d + 1 for x in xs) for d in range(day, day + 70))
+    pass
+`, "day + 1\n", "day + 71\n"},
 	"for each of a few": {`lemma f(s: bytes, at: int):
     require 0 <= at < len(s) and not isStop(s[at])
     ensure wordEnd(s, at) == wordEnd(s, at + 1)

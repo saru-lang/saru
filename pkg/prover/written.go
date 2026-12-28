@@ -145,7 +145,11 @@ func (s *search) speaks(f *kernel.Term) {
 	has(f, func(t *kernel.Term) bool {
 		if key := t.Key(); t.Sort != kernel.Bool && t.Closed() && !s.native[key] {
 			s.native[key] = true
-			s.undo = append(s.undo, func() { delete(s.native, key) })
+			was := s.numbers
+			if t.Sort == kernel.Int {
+				s.numbers = append(was[:len(was):len(was)], known{t: t})
+			}
+			s.undo = append(s.undo, func() { delete(s.native, key); s.numbers = was })
 		}
 		return false
 	})
@@ -297,6 +301,51 @@ func (s *search) each(all *kernel.Term, _ []known) (out []known) {
 	return out
 }
 
+// named gives the numbers that something speaks of for a claim about all numbers that only
+// compares these, as in all(x < d for d in range(n)): no call and no list tells which are meant.
+// Hundreds may be known, so it takes one of those that are equal, and only where what is said of it
+// leaves one case at most.
+func (s *search) named(all *kernel.Term, _ []known) (out []known) {
+	i, says := all.Args[0], all.Args[1]
+	if i.Sort != kernel.Int || has(says, func(t *kernel.Term) bool {
+		return (t.Op == kernel.OpAt || t.Op == kernel.OpApp || t.Op == kernel.OpSlice) && t.Free()[i.Name]
+	}) {
+		return nil
+	}
+	seen := map[int]bool{}
+	for _, k := range s.numbers {
+		if s.tooLong() {
+			return nil
+		}
+		if same := s.eq.find(k.t); !seen[same] {
+			seen[same] = true
+			if s.oneOpen(s.either(says.Subst(map[string]*kernel.Term{i.Name: k.t}))) {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// oneOpen says that all of some truths but one at most are ruled out, and none is known.
+func (s *search) oneOpen(cases []*kernel.Term) bool {
+	if slices.ContainsFunc(cases, func(c *kernel.Term) bool {
+		_, is := s.byKey[c.Key()]
+		return is || c.Op == kernel.OpTrue
+	}) {
+		return false
+	}
+	open := 0
+	for _, c := range cases {
+		if !s.refuted(c) {
+			if open++; open == 2 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // nextPlace takes the next number for which the claim has to be shown apart, where it is about
 // each of a few.
 func (s *search) nextPlace() *kernel.Step {
@@ -348,22 +397,7 @@ func (s *search) isLeftOver(id int) bool {
 	if s.closed[id] {
 		return false
 	}
-	cases := s.cases(s.scope[id])
-	if slices.ContainsFunc(cases, func(c *kernel.Term) bool {
-		_, is := s.byKey[c.Key()]
-		return is || c.Op == kernel.OpTrue
-	}) {
-		return false
-	}
-	open := 0
-	for _, c := range cases {
-		if !s.refuted(c) {
-			if open++; open == 2 {
-				return false
-			}
-		}
-	}
-	return true
+	return s.oneOpen(s.cases(s.scope[id]))
 }
 
 // claims notes what a part of the claim is put together from.
