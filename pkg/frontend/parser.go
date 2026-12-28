@@ -181,6 +181,8 @@ type interfaceDecl struct {
 
 // module is one namespace: what a directory of source files declares.
 type module struct {
+	// without has the functions of which only what they promise counts, see Others.
+	without    map[core.Pos]int
 	pkg        *Package // nil for the standard library
 	path       string   // "" for the package at hand
 	prefix     string   // what its names begin with in the whole program

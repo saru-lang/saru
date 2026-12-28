@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,7 +10,7 @@ import (
 )
 
 // Whoever has several mistakes sees all of them at once, and none that only follows from
-// another one. Nothing is proved of such a package.
+// another one.
 //
 // [spec: proving/all-mistakes-at-once]
 func TestAllMistakesAtOnce(t *testing.T) {
@@ -93,8 +94,8 @@ fn two(n: int) -> int:
 			if !slices.Equal(got, c.want) {
 				t.Errorf("found %q, not %q: %v", got, c.want, r.Diagnostics)
 			}
-			if r.OK || r.Proved > 0 {
-				t.Errorf("%d claims were proved of what has mistakes", r.Proved)
+			if r.OK {
+				t.Error("what has mistakes was found right")
 			}
 		})
 	}
@@ -153,4 +154,38 @@ type Age(years: int) implements json.Coded:
     proof jsonComesBack(self):
         pass
 `
+}
+
+// One mistake costs the function that has it and those that need more of that than its promise.
+// What is wrong elsewhere is found in the same run, and nothing takes a proof from what is missing.
+func TestTheOthersAreProved(t *testing.T) {
+	const right = "lemma right(n: int):\n    ensure n + n == 2 * n\n    pass\n"
+	const wrong = "lemma wrong(n: int):\n    ensure n + n == 3 * n\n    pass\n"
+	for name, c := range map[string]struct {
+		files  map[string]string
+		proves bool
+		want   []string
+	}{
+		"in a body":              {map[string]string{"a.sa": "fn f(n: int) -> int:\n    return n + x\n" + right + wrong}, true, []string{"a.sa:2: unknown-name", "a.sa:6: unproved"}},
+		"in the text":            {map[string]string{"a.sa": "fn f(n: int) -> int:\n    return n + )\n" + right + wrong}, true, []string{"a.sa:2: syntax", "a.sa:6: unproved"}},
+		"in the first line":      {map[string]string{"a.sa": "fn f(n: int -> int:\n    return n\n" + right + wrong}, true, []string{"a.sa:1: syntax", "a.sa:6: unproved"}},
+		"in a promise":           {map[string]string{"a.sa": "lemma f(n: int):\n    ensure n == x\n    pass\nlemma g(n: int):\n    ensure n == n\n    f(n)\n" + right + wrong}, true, []string{"a.sa:2: unknown-name", "a.sa:10: unproved"}},
+		"in what others call":    {map[string]string{"a.sa": "fn f(n: int) -> int:\n    return n + x\nlemma g(n: int):\n    ensure f(n) == n + 1\n    pass\n" + right + wrong}, true, []string{"a.sa:2: unknown-name", "a.sa:9: unproved"}},
+		"what is promised holds": {map[string]string{"spec.sa": "fn f(n: int) -> r: int:\n    require 0 <= n < 9\n    ensure r > n\n", "a.sa": "impl f(n: int) -> int:\n    return x\nfn g(n: int) -> r: int:\n    require 0 <= n < 9\n    ensure r > n\n    return f(n)\nfn h(n: int) -> r: int:\n    require 0 <= n < 9\n    ensure r > n + 1\n    return f(n)\n"}, true, []string{"a.sa:2: unknown-name", "a.sa:10: unproved"}},
+		"in a type":              {map[string]string{"a.sa": "type T(n: Unknown)\n" + right + wrong}, false, []string{"a.sa:1: unknown-type"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, c.files)
+			var got []string
+			for _, d := range r.Diagnostics {
+				got = append(got, fmt.Sprintf("%s:%d: %s", d.Pos.File, d.Pos.Line, d.Code))
+			}
+			slices.Sort(got)
+			slices.Sort(c.want)
+			if r.OK || !slices.Equal(got, c.want) || r.Proved > 0 != c.proves {
+				t.Errorf("found %q, not %q, with %d proved: %v", got, c.want, r.Proved, r.Diagnostics)
+			}
+		})
+	}
 }
