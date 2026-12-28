@@ -1,9 +1,16 @@
 use std::fs::disk
+use std::time
 
-# What cannot be promised yet: all that a program does outside. The list tells of connections, and
-# of files as far as std::fs has done it. It leaves out other programs and what they are told,
-# signals, the clock, what is given to the log, and what the library reads of the system for itself,
-# such as the certificates that it trusts.
+# What cannot be promised yet: all that a program does outside. The list leaves out:
+#
+# - what a value does that is given up, such as closing its file
+# - what windows, sound and the graphics processor do
+# - what the library asks the system for itself, which std::internal::own does: the clock for
+#   deadlines, pauses, the age of cookies, the lines of syslog, and how long certificates and tickets
+#   are valid; chance for the keys of TLS, for WebSocket, for the numbers of questions to DNS and
+#   for the names of temporary files
+# - what runs a program beside its functions: chance for the hash of a Map or a Set, memory, threads,
+#   the clock of the coroutines, and the message at its end
 pub type Peer(address: bytes, isSecure: bool, host: bytes, protocol: bytes)
 
 # What cannot be promised yet: how much of the data of Sent went out if ConnectionFailed comes next,
@@ -18,6 +25,11 @@ pub type Effect = ConnectStarted(peer: Peer)
     | CoroutineStarted
     | Unspecified(action: string)
     | FileAccessed(step: disk.Step)
+    | ClockRead(time: time.Time)
+    | MonotonicClockRead(elapsed: time.Duration)
+    | RandomRead(data: bytes)
+    | VariableRead(name: bytes, value: Option[bytes])
+    | EnvironmentRead(variables: List[bytes])
 
 pub fn plain(address: bytes) -> Peer:
     return Peer(address, false, "", "")
@@ -151,6 +163,20 @@ pub fn startingTls(address: bytes, host: bytes, hasIdentity: bool, failed: bool)
 
 pub fn connecting(peer: Peer, failed: bool) -> List[Effect]:
     return [ConnectStarted(peer)] + ([ConnectionFailed(peer)] if failed else [])
+
+pub fn changes(effects: List[Effect]) -> List[Effect]:
+    return [
+        a
+        for a in effects
+        if a is not ClockRead
+            and a is not MonotonicClockRead
+            and a is not RandomRead
+            and a is not VariableRead
+            and a is not EnvironmentRead
+    ]
+
+pub law changesJoined(a: List[Effect], b: List[Effect]):
+    ensure changes(a + b) == changes(a) + changes(b)
 
 pub fn steps(effects: List[Effect]) -> List[disk.Step]:
     return [a.step for a in effects if a is FileAccessed]

@@ -115,18 +115,20 @@ pub impl Proxy:
 
     fn passed(self, request: http.ClientRequest) -> http.Response:
         require request.isValid()
-        ensure result.isSafe() and http.isOneRequest(request, effects)
-        ensure http.hasReceivedHttp2(effects)
-            or http.responseIn(request.method, effects) is http.Whole
-                and result == toResponse(http.responseIn(request.method, effects).response)
-            or (result == failure(502) or result == failure(504))
-                and (
-                    http.hasGoodResponse(request, effects, self.most)
-                        implies not 100
-                            <= http.responseIn(request.method, effects).response.status
-                            < 1000
-                )
-        mut c = self.taken()
+        ensure result.isSafe() and isAnswer(request, effects, self.most, result)
+        client = self.taken()
+        proof:
+            before = effects
+            assert before == []
+        response = self.passedWith(client, request)
+        proof:
+            assert effects == effects[len(before):]
+        return response
+
+    fn passedWith(self, move client: http.Client, request: http.ClientRequest) -> http.Response:
+        require request.isValid() and isPlain(client)
+        ensure result.isSafe() and isAnswer(request, effects, self.most, result)
+        mut c = client
         match move fetched(mut c, request, self.most):
             case Ok(response):
                 c.clearCookies()
@@ -190,6 +192,24 @@ lemma joinedIsClean(base: bytes, path: bytes):
         assert joined(base, path) == base[:len(base) - 1] + path
     else:
         assert joined(base, path) == base + path
+
+fn isAnswer(
+    request: http.ClientRequest, did: List[effects.Effect], most: int, response: http.Response
+) -> bool:
+    received = http.responseIn(request.method, did)
+    return http.isOneRequest(request, did)
+        and (
+            http.hasReceivedHttp2(did)
+                or received is http.Whole and response == toResponse(received.response)
+                or (response == failure(502) or response == failure(504))
+                    and (
+                        http.hasGoodResponse(request, did, most)
+                            implies not 100 <= received.response.status < 1000
+                    )
+        )
+
+fn isPlain(c: http.Client) -> bool:
+    return c.mostRedirects == 0 and c.proxy is Direct and c.jar.cookies == []
 
 fn fetched(
     mut c: http.Client, request: http.ClientRequest, most: int
@@ -265,9 +285,6 @@ lemma goesOn(
     ensure b.isSingle(request, jar, open) and b.allEffects() == a.allEffects() + did
     effects.joined(a.reading, did)
     http.requestsJoined(a.reading, did)
-
-fn isPlain(c: http.Client) -> bool:
-    return c.mostRedirects == 0 and c.proxy is Direct and c.jar.cookies == []
 
 type Idle(client: http.Client):
     invariant isPlain(self.client)

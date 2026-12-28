@@ -803,15 +803,18 @@ func (c *checker) unlike(m *module, t *core.Type) bool {
 // do no more than compute a value from others that they can use.
 func (c *checker) definable(mods []*module) {
 	is := map[*fnDecl]bool{}
-	given := map[string]bool{} // methods that some declared type has
+	given := map[string][]*module{} // whose types or interfaces have a method of the name
 	for _, m := range mods {
 		for _, d := range m.interfaces {
 			for _, f := range d.defs {
-				given[f.Name] = true
+				given[f.Name] = append(given[f.Name], m)
 			}
 		}
 		for _, f := range m.fns {
-			given[f.Name[strings.LastIndexByte(f.Name, '.')+1:]] = f.Self != ""
+			if f.Self != "" {
+				name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+				given[name] = append(given[name], m)
+			}
 			is[f] = f.pure != nil && !f.carries && f.implements == nil && !f.Extern
 		}
 	}
@@ -858,11 +861,19 @@ func (c *checker) definable(mods []*module) {
 		return f != nil && (is[f] || c.defs[of.name+"."+e.Name] != nil)
 	}
 	met := map[*module]map[*module]bool{}
-	meets := func(m *module, name string) bool {
-		if len(opaque[name]) > 0 && met[m] == nil {
+	meets := func(m *module, of []*module) bool {
+		if len(of) > 0 && met[m] == nil {
 			met[m] = m.meets()
 		}
-		return slices.ContainsFunc(opaque[name], func(of *module) bool { return met[m][of] })
+		return slices.ContainsFunc(of, func(of *module) bool { return met[m][of] })
+	}
+	// What sends, receives or reads an Atomic is code. A type may have a method of that name.
+	talksHere := func(m *module, in receivers, e *core.Expr) bool {
+		if !talks[e.Name] && !atomically[e.Name] {
+			return false
+		}
+		t := c.typeAhead(m, in, e.Args[0]).typ
+		return t != nil && t.Kind == core.Named && (t.Name == senderType || t.Name == receiverType || t.Name == atomicType) || !meets(m, given[e.Name])
 	}
 	var plain func(m *module, in receivers, e *core.Expr) bool
 	plain = func(m *module, in receivers, e *core.Expr) bool {
@@ -891,7 +902,7 @@ func (c *checker) definable(mods []*module) {
 				}
 			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
 				break // promises take it for the value itself
-			} else if builtins[e.Name] && !ofString(e) || meets(m, e.Name) && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || atomically[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] && !ofString(e) || meets(m, opaque[e.Name]) && !known(m, in, e) || asked[e.Name] || talksHere(m, in, e) || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

@@ -105,7 +105,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 
 ## What a call did outside
 
-In an `ensure`, `effects` is the list of what the call did over the network and with files, in order. It does not tell of other programs, the clock, chance, the environment, the log, or what is closed when a value is given up, so `effects == []` does not say that a call does nothing. `saru doc effects` lists what it knows:
+In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. For the log, other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. What is closed when a value is given up is not in the list yet. `saru doc effects` lists what it knows:
 
 ```python spec.sa
 use std::net
@@ -131,6 +131,8 @@ impl ask(place: bytes, data: bytes) -> bool:
 ```
 
 - `effects.ConnectStarted` and `effects.TlsStarted` stand in the list also when it failed, with `effects.ConnectionFailed` behind them. Behind `a is effects.Sent and`, `a.peer` is to whom, and `a.data` what.
+- `effects.changes() == []` says that a function changes nothing outside, and it may read the clock, draw chance or ask for a variable. `effects == []` excludes these too.
+- A result can be promised from what came from outside: `ensure len(effects) == 1 and effects[0] is effects.ClockRead and result == greetingAt(effects[0].time)`.
 - What a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
 - A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.CoroutineStarted`, and what it does is not in the list.
 - A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`.
