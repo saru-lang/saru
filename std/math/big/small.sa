@@ -10,8 +10,8 @@ type Rests(a: u64, b: u64, c: u64, d: u64)
 fn divisor(d: u64) -> Divisor:
     require 0 < d
     ensure result.d == d
-    s = bits.leadingZeros64(d)
-    shift = s if s < 64 else 0
+    zeros = bits.leadingZeros64(d)
+    shift = zeros if zeros < 64 else 0
     top = (d << shift) % word
     rest = 0xffffffffffffffff - top
     more: u64 = bits.div64(rest, 0xffffffffffffffff, top).quotient if rest < top else 0
@@ -37,24 +37,34 @@ fn divSmall(mut xs: List[u64], by: Divisor) -> r: u64:
             == (worthOf(xs, n) - worthOf(xs, i)) * d + rest * place(i)
         decreases i
         i -= 1
-        x = xs[i]
-        s = digitOf(rest, x, by.d, by.shift, by.top, by.more)
-        q = s.quotient
-        t = s.rest
+        limb = xs[i]
+        step = digitOf(rest, limb, by.d, by.shift, by.top, by.more)
+        quotient = step.quotient
+        quotients = step.rest
         proof:
             before = xs
             owed = rest
-        xs[i] = q
-        rest = t
+        xs[i] = quotient
+        rest = quotients
         proof:
-            setValue(before, xs, i, q, n)
-            setValue(before, xs, i, q, i + 1)
+            setValue(before, xs, i, quotient, n)
+            setValue(before, xs, i, quotient, i + 1)
             sameValue(before, xs, i)
-            oneMore(was, i, x)
-            oneMore(before, i, x)
-            oneMore(xs, i, q)
+            oneMore(was, i, limb)
+            oneMore(before, i, limb)
+            oneMore(xs, i, quotient)
             nextPlace(i)
-            smallStep(place(i), place(i + 1), x, q, d, owed, t, worthOf(before, n), worthOf(xs, n))
+            smallStep(
+                place(i),
+                place(i + 1),
+                limb,
+                quotient,
+                d,
+                owed,
+                quotients,
+                worthOf(before, n),
+                worthOf(xs, n)
+            )
     trim(mut xs)
     return rest
 
@@ -71,11 +81,11 @@ fn digitOf(rest: u64, x: u64, d: u64, s: int, top: u64, more: u64) -> Digit:
     high = r1 > sum
     q2 = (q1 - 1) % word if high else q1
     r2 = (r1 + top) % word if high else r1
-    q = (q2 + 1) % word if r2 >= top else q2
-    r = (r2 - top if r2 >= top else r2) >> s
-    back = mulStep(q, d, r, 0)
-    if r < d and back.lo == x and back.hi == rest:
-        return Digit(q, r)
+    quotient = (q2 + 1) % word if r2 >= top else q2
+    remainder = (r2 - top if r2 >= top else r2) >> s
+    back = mulStep(quotient, d, remainder, 0)
+    if remainder < d and back.lo == x and back.hi == rest:
+        return Digit(quotient, remainder)
     slow = bits.div64(rest, x, d)
     return Digit(slow.quotient, slow.rest)
 
@@ -101,32 +111,32 @@ fn divFour(mut xs: List[u64], by: Divisor) -> r: Rests:
     n = len(xs)
     mut a: u64 = 0
     mut b: u64 = 0
-    mut c: u64 = 0
-    mut d: u64 = 0
+    mut third: u64 = 0
+    mut fourth: u64 = 0
     mut i = n
     while i > 0:
         invariant 0 <= i <= n and len(xs) == n and all(xs[j] == was[j] for j in range(i))
-        invariant a < by.d and b < by.d and c < by.d and d < by.d
+        invariant a < by.d and b < by.d and third < by.d and fourth < by.d
         invariant worthOf(was, n) - worthOf(was, i)
-            == (worthOf(xs, n) - worthOf(xs, i)) * E + together(a, b, c, d, D) * place(i)
+            == (worthOf(xs, n) - worthOf(xs, i)) * E + together(a, b, third, fourth, D) * place(i)
         decreases i
         i -= 1
-        x = xs[i]
-        one = digitOf(a, x, by.d, by.shift, by.top, by.more)
+        limb = xs[i]
+        one = digitOf(a, limb, by.d, by.shift, by.top, by.more)
         two = digitOf(b, one.quotient, by.d, by.shift, by.top, by.more)
-        three = digitOf(c, two.quotient, by.d, by.shift, by.top, by.more)
-        four = digitOf(d, three.quotient, by.d, by.shift, by.top, by.more)
+        three = digitOf(third, two.quotient, by.d, by.shift, by.top, by.more)
+        four = digitOf(fourth, three.quotient, by.d, by.shift, by.top, by.more)
         proof:
             before = xs
-            owed = together(a, b, c, d, D)
+            owed = together(a, b, third, fourth, D)
             now = together(one.rest, two.rest, three.rest, four.rest, D)
             q = four.quotient
             fourStep(
                 a,
                 b,
-                c,
-                d,
-                x,
+                third,
+                fourth,
+                limb,
                 one.quotient,
                 two.quotient,
                 three.quotient,
@@ -137,25 +147,25 @@ fn divFour(mut xs: List[u64], by: Divisor) -> r: Rests:
                 four.rest,
                 D
             )
-            assert q * E + now == owed * word + x
+            assert q * E + now == owed * word + limb
         xs[i] = four.quotient
         a = one.rest
         b = two.rest
-        c = three.rest
-        d = four.rest
+        third = three.rest
+        fourth = four.rest
         proof:
             setValue(before, xs, i, q, n)
             setValue(before, xs, i, q, i + 1)
             sameValue(before, xs, i)
-            oneMore(was, i, x)
-            oneMore(before, i, x)
+            oneMore(was, i, limb)
+            oneMore(before, i, limb)
             oneMore(xs, i, q)
             nextPlace(i)
             smallStep(
-                place(i), place(i + 1), x, q, E, owed, now, worthOf(before, n), worthOf(xs, n)
+                place(i), place(i + 1), limb, q, E, owed, now, worthOf(before, n), worthOf(xs, n)
             )
     trim(mut xs)
-    return Rests(a, b, c, d)
+    return Rests(a, b, third, fourth)
 
 fn together(a: int, b: int, c: int, d: int, by: int) -> int:
     return a + by * (b + by * (c + by * d))
