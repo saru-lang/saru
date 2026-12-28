@@ -425,7 +425,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		if x := c.hasIn(e); x != nil {
 			return c.fit(c.value(x, nil), want)
 		}
-		e = c.goesOver(e, want)
+		if e.Move {
+			return c.fit(c.takesInto(e, want), want)
+		}
+		e = c.goesOver(e, want, false)
 	case core.Total:
 		core.Fail(e.Pos, "ghost", "sum adds numbers without bound, so it belongs in promises and proofs; code adds them in a loop, where each step has to fit")
 	case core.Format:
@@ -634,7 +637,7 @@ func (c *checker) test(e *core.Expr) {
 }
 
 // builtins are the methods that values have by themselves.
-var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "truncate": true, "reserve": true, "clone": true, "replace": true, "swap": true}
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "truncate": true, "reserve": true, "clone": true, "replace": true, "swap": true, core.Turned: true, core.Taken: true}
 
 // everyValue has the methods that values of all types have, and how many
 // arguments these take, the value itself among them.
@@ -1015,7 +1018,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	args := 1
 	e.Type = nothing
 	switch e.Name {
-	case "push", "append", "truncate", "reserve", "replace":
+	case "push", "append", "truncate", "reserve", "replace", core.Taken:
 		args = 2
 	case "swap":
 		args = 3
@@ -1041,6 +1044,8 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
 	case "pop":
 		e.Type = t.Elem
+	case core.Taken:
+		e.Type, e.Args[1] = t.Elem, c.value(e.Args[1], word64)
 	case "replace":
 		if t.Kind == core.Slice && c.byID(core.Root(r).Name).mode == core.MutRef {
 			core.Fail(e.Pos, "reference", "a mut view cannot be replaced")

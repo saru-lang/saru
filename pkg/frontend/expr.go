@@ -657,7 +657,18 @@ func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 	e := node(k, pos)
 	e.Name = p.fresh().text
 	p.expect("in")
+	if at := p.peek(); p.accept("move") {
+		if k != core.Each {
+			core.Fail(at.pos, "syntax", "this only looks at the elements, so it has no use for move")
+		}
+		if p.spec || p.ghost {
+			core.Fail(at.pos, "syntax", "move is about memory, so it belongs in code that runs")
+		}
+		e.Move = true
+	}
 	switch {
+	case e.Move:
+		e.Args = []*core.Expr{p.or()}
 	case p.accept("int"):
 	case p.accept("range"):
 		e.Args = p.args()

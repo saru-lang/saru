@@ -600,14 +600,17 @@ type Stmt struct {
 	// Counts says that this goes on to the next element of a for loop, at the end of
 	// a round or ahead of a Continue. No program text has it, so where a round
 	// never comes there, it is left out.
-	Counts     bool
-	Pos        Pos
-	Name       string
-	Type       *Type
-	Place      *Expr
-	Expr       *Expr
-	Then       []*Stmt
-	Else       []*Stmt
+	Counts bool
+	Pos    Pos
+	Name   string
+	Type   *Type
+	Place  *Expr
+	Expr   *Expr
+	Then   []*Stmt
+	Else   []*Stmt
+	// Runs is what a program does in the place of a Let, if that is not to work out Expr,
+	// which only says what it gives.
+	Runs       []*Stmt
 	Arms       []*Arm
 	Invariants []*Expr
 	Decreases  []*Expr
@@ -1155,6 +1158,15 @@ func Fail(pos Pos, code, format string, args ...any) {
 	}
 	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
 }
+
+// Turned and Taken are what a loop does that takes the elements out of a list. To proofs the
+// list stays as it was, and Taken gives the element at a place. The program turns the list
+// around once, and takes the last element of what is left in each round. So what is left is a
+// list like any other, however the loop ends.
+const (
+	Turned = ".turned"
+	Taken  = ".taken"
+)
 
 // StringName names the type of a text.
 const StringName = "string"

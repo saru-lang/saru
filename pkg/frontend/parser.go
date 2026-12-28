@@ -1949,10 +1949,12 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 			core.Fail(names[3].pos, "syntax", "for gives three names at most: the place, the key and the value in a Map")
 		}
 		p.expect("in")
+		s.Move = p.accept("move")
 		return p.over(s, of, names...)
 	}
 	p.expect("in")
-	if !p.accept("range") {
+	s.Move = p.accept("move")
+	if s.Move || !p.accept("range") {
 		return p.over(s, of, i)
 	}
 	known := i
@@ -1971,7 +1973,7 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 		e.Name = name
 		return e
 	}
-	end := "." + i.text
+	end := ".until" + i.text // no other hidden name begins so, whatever the program calls i
 	from, to := ".from"+i.text, v(end)
 	s.Kind = core.While
 	s.Expr = node(core.Lt, i.pos, v(i.text), to)

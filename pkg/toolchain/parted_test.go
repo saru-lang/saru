@@ -407,7 +407,7 @@ func (p *parting) statement(depth int) {
 	path := have[p.Intn(len(have))]
 	root, part := splitPart(path)
 	kind, text := kindOfPart[part], strings.ReplaceAll(path, "/", ".")
-	switch k := p.Intn(16); {
+	switch k := p.Intn(18); {
 	case k < 4:
 		p.line(depth, "out.push(eat%s(%s))", kind, text)
 		p.take(path)
@@ -429,12 +429,25 @@ func (p *parting) statement(depth int) {
 	case k == 8 && depth < 4:
 		p.either(depth)
 	case k == 9 && depth < 4:
-		p.line(depth, "for at%d in range(%d):", p.names, 1+p.Intn(3))
+		taken := p.Intn(2) == 0 // from a list that the loop has for its own
+		if taken {
+			p.line(depth, "for at%d, w%d in move [rec(%d), rec(%d), rec(%d)]:", p.names, p.names+1, p.Intn(9), p.Intn(9), p.Intn(9))
+			if p.Intn(3) == 0 {
+				p.line(depth+1, "if len(xs) %% 3 == at%d:", p.names)
+				p.line(depth+2, []string{"break", "continue", "return out"}[p.Intn(3)])
+			}
+		} else {
+			p.line(depth, "for at%d in range(%d):", p.names, 1+p.Intn(3))
+		}
 		p.names++
 		v := fmt.Sprintf("v%d", p.names)
 		outer := p.live
 		p.live = map[string]bool{v: true}
-		p.line(depth+1, "mut %s = rec(at%d + %d)", v, p.names-1, p.Intn(5))
+		if taken {
+			p.line(depth+1, "mut %s = w%d", v, p.names)
+		} else {
+			p.line(depth+1, "mut %s = rec(at%d + %d)", v, p.names-1, p.Intn(5))
+		}
 		p.loops++
 		for range 1 + p.Intn(4) {
 			if p.live[v] || p.live[v+"/"] {
@@ -465,7 +478,16 @@ func (p *parting) statement(depth int) {
 	case k == 14:
 		p.line(depth, "out.push(given(%s, fn(v) = given(v, took%s)))", text, kind)
 		p.take(path)
-	case k == 15:
+	case k == 15 && kind == "List":
+		p.names++
+		p.line(depth, "x%d = [%s for v in move %s%s]", p.names, []string{"v", "[v.clone(), v]", "tookBytes(v)", "v.clone()"}[p.Intn(4)], text, []string{"", " if len(v) > 3", " if len(v) % 2 == 0"}[p.Intn(3)])
+		p.line(depth, "out.push(len(x%d))", p.names)
+		p.take(path)
+	case k == 16:
+		p.names++
+		p.line(depth, "x%d = [%s for v in move [rec(%d), rec(%d), rec(%d)]%s]", p.names, []string{"v", "tookRec(v)", "v.sub", "Some(v.note)", "tookSub(v.sub)"}[p.Intn(5)], p.Intn(9), p.Intn(9), p.Intn(9), []string{"", " if v.n > 3", " if v.more is Some"}[p.Intn(3)])
+		p.line(depth, "out.push(len(x%d))", p.names)
+	case k == 17:
 		p.line(depth, "if len(xs) == %d:", p.Intn(9))
 		p.line(depth+1, "return out")
 	default:

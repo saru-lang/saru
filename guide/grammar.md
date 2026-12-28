@@ -86,7 +86,7 @@ statement  = [ "mut" ] NAME [ ":" type ] "=" expr
            | "if" expr BLOCK(statement) { "elif" expr BLOCK(statement) } [ "else" BLOCK(statement) ]
            | "match" [ "move" ] expr BLOCK(case)
            | "while" expr BLOCK(loop)
-           | "for" NAME [ "," NAME [ "," NAME ] ] "in" ( expr | "range" "(" expr [ "," expr ] ")" ) BLOCK(loop)
+           | "for" NAME [ "," NAME [ "," NAME ] ] "in" ( [ "move" ] expr | "range" "(" expr [ "," expr ] ")" ) BLOCK(loop)
            | "return" [ expr ] | "break" | "continue" | "pass"
            | "assert" expr [ BLOCK(statement) ]
            | "proof" BLOCK(statement)
@@ -129,7 +129,7 @@ primary    = NUMBER | FLOAT | TEXT | FORMAT | CHAR | "true" | "false" | "(" expr
            | ( "all" | "any" | "sum" ) "(" expr each ")"
            | "len" "(" expr ")" | "old" "(" NAME ")" | "f64" [ "." NAME ] "(" LIST( expr ) ")"
            | "fn" "(" LIST( NAME ) ")" "=" expr
-each       = "for" NAME "in" ( expr | "range" "(" expr [ "," expr ] ")" | "int" ) [ "if" expr ]
+each       = "for" NAME "in" ( [ "move" ] expr | "range" "(" expr [ "," expr ] ")" | "int" ) [ "if" expr ]
 types      = "[" LIST( type ) "]"
 arguments  = "(" LIST( [ NAME "=" ] expr ) ")"
 try        = "try" expr [ "else" [ NAME ":" ] expr ]

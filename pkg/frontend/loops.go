@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -61,7 +62,18 @@ func (c *checker) loopOver(s *core.Stmt) {
 	if table != mapType && table != sortedType {
 		noTable(s.Arms[0])
 	}
+	if s.Move {
+		b := c.scope[s.Expr.Name]
+		switch {
+		case !of.IsSeq():
+			core.Fail(s.Expr.Pos, "type", "for … in move takes the elements out of a List that is one's own, and this is %s", t)
+		case t.Kind != core.Vec, s.Expr.Kind == core.Var && b != nil && b.typ.Kind != core.Vec:
+			core.Fail(s.Expr.Pos, "moved", "this list is only lent here, so a loop cannot take its elements; leave out move to look at them")
+		}
+	}
 	switch {
+	case s.Move:
+		c.takesAll(s)
 	case table != "":
 		c.overTable(s, table)
 	case of.IsSeq():
@@ -156,6 +168,40 @@ func (c *checker) overList(s *core.Stmt, t *core.Type) {
 	c.stmt(s)
 }
 
+// takesAll makes a loop that owns the elements of a list. Each round takes one, and
+// however the loop ends, what is left is freed as the list that it is.
+func (c *checker) takesAll(s *core.Stmt) {
+	c.taken[listed]++
+	n := fmt.Sprint(c.taken[listed])
+	pos, x := s.Expr.Pos, s.Arms[0]
+	list, i, end := listed+n, ".at"+n, ".end"+n
+	if len(x.Binds) == 2 && x.Binds[0] != unwanted {
+		i = x.Binds[0]
+	}
+	item := x.Binds[len(x.Binds)-1]
+	if item == unwanted {
+		item = ".item" + n
+	}
+	of := func(name string, args ...*core.Expr) *core.Expr {
+		e := node(core.Method, pos, append([]*core.Expr{variableAt(pos, list)}, args...)...)
+		e.Name = name
+		return e
+	}
+	let := func(name string, mut bool, t *core.Type, e *core.Expr) *core.Stmt {
+		return &core.Stmt{Kind: core.Let, Pos: x.Pos, Name: name, Mut: mut, Type: t, Expr: e}
+	}
+	word, from, loop := kind(core.I64), s.Expr, *s
+	loop.Move = false
+	loop.Then = append([]*core.Stmt{let(item, false, nil, of(core.Taken, variableAt(pos, i)))}, s.Then...)
+	*s = core.Stmt{Kind: core.Block, Pos: s.Pos}
+	c.places(&loop, i, end)
+	s.Then = []*core.Stmt{
+		let(list, true, nil, from), {Kind: core.Do, Pos: pos, Expr: of(core.Turned)},
+		let(i, true, word, number(pos, 0)), let(end, false, word, node(core.Len, pos, variableAt(pos, list))), &loop,
+	}
+	c.stmt(s)
+}
+
 // places makes s, a loop over what has places, a while in which the variable i goes
 // from 0 up to end.
 func (c *checker) places(s *core.Stmt, i, end string) {
@@ -193,7 +239,7 @@ func (c *checker) shows(e *core.Expr) *core.Expr {
 
 // each names the element at hand of what goes over a list, or the number of
 // what goes over a range, while run checks what is done with it.
-func (c *checker) each(e *core.Expr, t *core.Type, run func()) {
+func (c *checker) each(e *core.Expr, t *core.Type, owned bool, run func()) {
 	outer := c.scope
 	c.scope = maps.Clone(outer)
 	delete(c.scope, e.Name)
@@ -202,6 +248,10 @@ func (c *checker) each(e *core.Expr, t *core.Type, run func()) {
 	e.Name = c.scope[name].id
 	before := maps.Clone(c.live)
 	c.steady(e.Pos, run)
+	if owned {
+		maps.DeleteFunc(before, func(n string, _ bool) bool { return strings.Split(n, partOfIt)[0] == e.Name })
+		maps.DeleteFunc(c.live, func(n string, _ bool) bool { return strings.Split(n, partOfIt)[0] == e.Name })
+	}
 	if !maps.Equal(c.live, before) {
 		core.Fail(e.Pos, "moved", "this runs for each element, so it cannot move a value")
 	}
@@ -211,7 +261,9 @@ func (c *checker) each(e *core.Expr, t *core.Type, run func()) {
 // goesOver checks all, any or a list made with for in code that runs. Code
 // computes what a promise means that says the same, so nothing is left to prove
 // but that each step can be taken.
-func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
+//
+// If its elements are taken, each belongs to what is done with it.
+func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr {
 	bodies := 1
 	if e.Kind == core.Each && e.Index == core.Filtered {
 		bodies = 2
@@ -252,11 +304,14 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 		default:
 			of = t
 		}
+		if taken {
+			of = e.Args[0].Type.Elem
+		}
 	} else {
 		e.Args[0], e.Args[1] = c.value(e.Args[0], word64), c.value(e.Args[1], word64)
 	}
 	last := len(e.Args) - 1
-	c.each(e, of, func() {
+	c.each(e, of, taken, func() {
 		if e.Kind != core.Each {
 			e.Args[last] = c.value(e.Args[last], boolean)
 			e.Type = boolean
@@ -286,6 +341,44 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 	e.Means = append([]*core.Expr{whole}, means...)
 	return e
 }
+
+// takesInto makes a list from elements that it takes out of another one. The program does so
+// with a loop, and to proofs it is the list that looking at each would give.
+func (c *checker) takesInto(e *core.Expr, want *core.Type) *core.Expr {
+	pos := e.Pos
+	if k := e.Args[0].Kind; k != core.Var && k != core.Field && k != core.Index {
+		// Both ways to see it speak of one list. The name is new, since what was checked is not looked at again.
+		e.Args[0] = variableAt(pos, c.hoist(c.value(e.Args[0], nil)).Name)
+	}
+	says := duplicate(e)
+	says.Move = false
+	live, declared := maps.Clone(c.live), c.declared[:len(c.declared):len(c.declared)]
+	says = c.goesOver(says, want, true)
+	c.live, c.declared = live, declared // what the loop below moves is still there
+	c.taken[madeAnew]++
+	name := fmt.Sprint(madeAnew, c.taken[madeAnew])
+	c.declare(pos, name, &binding{typ: says.Type, mut: true})
+	id := c.scope[name].id
+	push := node(core.Method, pos, variableAt(pos, name), e.Args[len(e.Args)-1])
+	push.Name = "push"
+	loop := &core.Stmt{Kind: core.For, Pos: pos, Move: true, Expr: e.Args[0], Arms: []*core.Arm{{Pos: pos, Binds: []string{e.Name}}}, Then: []*core.Stmt{{Kind: core.Do, Pos: pos, Expr: push}}}
+	if e.Filters() {
+		loop.Then = []*core.Stmt{{Kind: core.If, Pos: pos, Expr: e.Args[1], Then: loop.Then}}
+	}
+	held := c.hoisted
+	c.hoisted = nil
+	c.stmt(loop)
+	c.hoisted = append(held, &core.Stmt{Kind: core.Let, Pos: pos, Name: id, Type: says.Type, Expr: says, Runs: append(append([]*core.Stmt{
+		{Kind: core.Let, Pos: pos, Mut: true, Name: id, Type: says.Type, Expr: &core.Expr{Kind: core.ListOf, Pos: pos, Type: says.Type}},
+	}, c.hoisted...), loop)})
+	c.scope[name].mut = false
+	out := &core.Expr{Kind: core.Var, Pos: pos, Name: id, Type: says.Type}
+	c.moves(out)
+	return out
+}
+
+// madeAnew begins the name of a list that is made in this way.
+const madeAnew = ".new"
 
 // eachMeans says what is done with one element, as a promise would.
 func (c *checker) eachMeans(e *core.Expr, id string, bodies int) (out []*core.Expr) {

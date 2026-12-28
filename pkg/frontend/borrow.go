@@ -721,6 +721,9 @@ func (t *tracker) stmt(s *core.Stmt) bool {
 	t.moves = nil
 	switch s.Kind {
 	case core.Let:
+		if s.Runs != nil {
+			return t.block(s.Runs)
+		}
 		delete(t.views, s.Name)
 		if !s.Later {
 			t.walk(s.Expr)

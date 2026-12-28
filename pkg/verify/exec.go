@@ -274,6 +274,13 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	}
 	p := g.place(st, e.Args[0].Args[0])
 	switch e.Name {
+	case core.Turned:
+		return nil
+	case core.Taken:
+		g.prove(st, e.Pos, "the index is in range", inRange(p.term, v))
+		out := kernel.At(p.term, v)
+		g.learn(st, out, e.Type, g.stored)
+		return out
 	case "append":
 		next := kernel.Concat(p.term, v)
 		if v.Op == kernel.OpPush && v.Args[0].Op == kernel.OpEmpty {

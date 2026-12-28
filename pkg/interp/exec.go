@@ -222,6 +222,10 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	}
 	p := m.look(e.Args[0].Args[0], at)
 	switch e.Name {
+	case core.Turned:
+		return &Value{}
+	case core.Taken:
+		return m.copied(p.Parts[v.I.Int64()])
 	case "append":
 		for _, x := range v.Parts {
 			p.Parts = append(p.Parts, m.copied(x))
