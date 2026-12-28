@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const takingSpec = `type V = Null | Array(items: List[V]) | Text(text: string)
+const takingSpec = `type V = Null | Array(items: List[V]) | Text(text: string) implements Clone
 
 type Box(amounts: Map[int, V])
 
@@ -176,7 +176,7 @@ func TestFunctionsThatTake(t *testing.T) {
 // What a function gets to own is gone for whoever gave it, and none gets to own what is lent.
 func TestFunctionsThatCannotTake(t *testing.T) {
 	t.Parallel()
-	const types = `type V(items: List[int])
+	const types = `type V(items: List[int]) implements Clone
 
 fn eat(move v: V) -> int:
     return len(v.items)

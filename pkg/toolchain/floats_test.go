@@ -26,7 +26,7 @@ fn signed(x: f64) -> int:
     word = f64.bits(x)
     low: int = word % 0x8000000000000000
     return low if word < 0x8000000000000000 else low - 0x7fffffffffffffff - 1
-type Pair(x: f64, tag: u8, y: f64)
+type Pair(x: f64, tag: u8, y: f64) implements Clone
 type Shape = Dot | Line(length: f64) | Box(w: f64, h: f64)
 fn less(a: f64, b: f64) -> bool:
     return a < b

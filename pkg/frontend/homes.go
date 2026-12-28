@@ -415,7 +415,7 @@ func (c *checker) reaches(o *offer, m *module) bool {
 func (c *checker) meetsBound(m *module, q typeParam, t *core.Type) bool {
 	bad := func() (bad *core.Diagnostic) {
 		defer core.Catch(&bad)
-		c.bounds(q.bound.pos, []typeParam{q}, []*core.Type{t}, context{m, nil})
+		c.bounds(q.bound.pos, []typeParam{q}, []*core.Type{t}, context{mod: m})
 		return nil
 	}()
 	return bad == nil

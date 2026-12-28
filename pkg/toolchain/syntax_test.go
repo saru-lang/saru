@@ -180,7 +180,7 @@ type Pot(coins: int):
 fn within(p: Pot) -> bool:
     ensure result == (1 <= p.coins <= 5)
     return p.holds(most = 5, low = 1)
-fn first[T](x: T, other: List[T]) -> int:
+fn first[T: Clone](x: T, other: List[T]) -> int:
     ensure result == len(other)
     _ = x.clone()
     return len(other)

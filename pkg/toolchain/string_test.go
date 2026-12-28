@@ -174,7 +174,7 @@ func TestWaysAroundStrings(t *testing.T) {
 		{"does not declare string.weight", "interface Sized:\n    fn weight(self) -> int\ntype A(n: int) implements Sized:\n    fn weight(self) -> int:\n        return self.n\nfn f(s: string) -> int:\n    return s.weight()\n"},
 		{"does not implement", "interface Sized:\n    fn weight(self) -> int\nfn g[T: Sized](x: T) -> int:\n    return x.weight()\nfn f(s: string) -> int:\n    return g(s)\n"},
 		{"expected fn(string) -> int", "type Kept(f: fn(string) -> int)\nfn h(b: bytes) -> int:\n    return len(b)\nfn f() -> Kept:\n    g: fn(bytes) -> int = h\n    return Kept(g)\n"},
-		{"expected fn(bytes) -> int", "type Kept(f: fn(bytes) -> int)\nfn f(k: Kept, g: List[fn(string) -> int]) -> Kept:\n    require len(g) > 0\n    return Kept(g[0].clone())\n"},
+		{"expected fn(bytes) -> int", "type Kept(f: fn(bytes) -> int)\nfn h(s: string) -> int:\n    return s.countBytes()\nfn f() -> Kept:\n    g: fn(string) -> int = h\n    return Kept(g)\n"},
 	})
 }
 

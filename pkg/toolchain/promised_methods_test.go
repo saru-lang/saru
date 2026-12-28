@@ -74,7 +74,7 @@ func TestMethodsGiveWhatTheyPromise(t *testing.T) {
 // the name of that method, where the declarations say which type it is called for.
 func TestMethodsWithTheNameOfAnother(t *testing.T) {
 	t.Parallel()
-	const spec = `pub type Page(number: int):
+	const spec = `pub type Page(number: int) implements Clone:
     fn title(self) -> int:
         return self.number % 10
 

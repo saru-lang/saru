@@ -115,7 +115,7 @@ fn told(x: int) -> r: int:
             return 1
         case Err(_):
             return 0
-fn first[T, E](r: Result[T, E], other: T) -> T:
+fn first[T: Clone, E](r: Result[T, E], other: T) -> T:
     match r:
         case Ok(value):
             return value.clone()
@@ -135,12 +135,12 @@ fn known(r: Row) -> Option[int]:
     require len(r.ages) == 3
     return Some(5 if try r.ages[2] > try r.ages[0] else 6)`,
 		"code of any type": `
-fn last[T](xs: List[T]) -> r: Option[T]:
+fn last[T: Clone](xs: List[T]) -> r: Option[T]:
     ensure r == (Some(xs[len(xs) - 1]) if len(xs) > 0 else None)
     if len(xs) == 0:
         return None
     return Some(xs[len(xs) - 1].clone())
-fn also[T, E](a: Result[T, E], n: int) -> r: Result[int, E]:
+fn also[T, E: Clone](a: Result[T, E], n: int) -> r: Result[int, E]:
     ensure a is Err or r == Ok(n)
     match a:
         case Ok(_):
@@ -345,7 +345,7 @@ fn f(x: int) -> Result[int, Problem]:
             return false`, "type", "write case Ok"},
 		{"an Ok without its value", "", `fn f(x: int) -> Result[int, Problem]:
     return Ok`, "type", "write Ok(...)"},
-		{"an Ok of any type without its value", "", `fn f[T](x: T) -> Result[T, Problem]:
+		{"an Ok of any type without its value", "", `fn f[T: Clone](x: T) -> Result[T, Problem]:
     return Ok`, "type", "write Ok(...)"},
 		{"a case of Ok without its value", "", `fn f(r: Result[int, Problem]) -> bool:
     match r:

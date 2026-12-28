@@ -43,6 +43,12 @@ type variantRef struct {
 type context struct {
 	mod  *module
 	args map[string]*core.Type
+	// params are those that args are for, of which some say Clone.
+	params []typeParam
+}
+
+func inside(m *module, params []typeParam, args []*core.Type) context {
+	return context{m, bindings(params, args), params}
 }
 
 // builtinTypes are the types that the language has by itself. Their methods
@@ -312,7 +318,7 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		}
 		defer func() { c.depth-- }()
 		var out *core.Type
-		c.in(context{d.mod, bindings(d.params, args)}, func() {
+		c.in(inside(d.mod, d.params, args), func() {
 			of := d.alias
 			if !machine {
 				of = meant(of)
@@ -398,6 +404,9 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		logic[i] = a.Logic()
 	}
 	logic = c.unmarkedOf(e, logic)
+	if machine {
+		c.clonesOf(pos, e.name, e.params, args)
+	}
 	if spec := instanceName(e.name, logic); spec != t.Name {
 		t.Spec = spec
 		c.instance(pos, e, logic, false)
@@ -420,23 +429,23 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		from = e.machine
 	}
 	d.Pos, d.Struct = from.Pos, from.Struct
-	c.bounds(pos, e.params, args, context{from.mod, nil})
+	c.bounds(pos, e.params, args, context{mod: from.mod})
 	kept := e.machine != nil
 	for _, a := range args {
 		kept = kept && !mathematical(a)
 	}
 	if kept {
-		c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+		c.in(inside(e.machine.mod, e.params, args), func() {
 			d.Machine = c.fields(e.machine, e.machine.Machine, true)
 		})
 	}
 	if e.logic != nil {
-		c.in(context{e.logic.mod, bindings(e.params, logic)}, func() {
+		c.in(inside(e.logic.mod, e.params, logic), func() {
 			d.Logic = c.fields(e.logic, e.logic.Logic, false)
 		})
 	}
 	if e.machine != nil {
-		c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+		c.in(inside(e.machine.mod, e.params, args), func() {
 			shape := c.fields(e.machine, e.machine.Machine, true)
 			for i := range shape {
 				for k := range shape[i].Fields {
@@ -474,7 +483,7 @@ func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args [
 	if c.grows {
 		return // there are hundreds, and the last of them has no fields
 	}
-	c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
+	c.in(inside(e.machine.mod, e.params, args), func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
 		c.owner = e.name
 		for _, x := range e.machine.Always {
@@ -551,7 +560,7 @@ func (c *checker) provides(t *core.Type) bool {
 func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at context) {
 	for i, p := range params {
 		if p.sig != nil {
-			in := context{at.mod, bindings(params[:i], args[:i])}
+			in := inside(at.mod, params[:i], args[:i])
 			s, want := c.function(args[i]), c.means(p.sig, in, true)
 			if s == nil || !c.serves(s, want) {
 				core.Fail(pos, "type", "expected %s, found %s", want, args[i])
@@ -576,14 +585,14 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 			} else if e := c.entry(arg); e != nil && e.machine != nil {
 				for _, n := range e.machine.implements {
 					ok := false
-					c.in(context{e.machine.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
+					c.in(context{mod: e.machine.mod}, func() { ok = c.interfaceOf(&n) == want })
 					if ok {
 						return
 					}
 				}
 			}
 			if d, inner := c.lends(arg, want); d != nil {
-				c.bounds(pos, d.params, inner, context{d.mod, nil})
+				c.bounds(pos, d.params, inner, context{mod: d.mod})
 				return
 			}
 			if !c.speaksOf(arg, want) {
@@ -650,7 +659,7 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 	out := make([]*core.Type, len(params))
 	for i, p := range params {
 		if p.sig != nil {
-			out[i] = c.anyFunction(p, context{at.mod, bindings(params[:i], out[:i])})
+			out[i] = c.anyFunction(p, inside(at.mod, params[:i], out[:i]))
 			continue
 		}
 		name := p.name
@@ -728,7 +737,7 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	if len(d.params) == 0 {
 		return nil
 	}
-	at := context{d.mod, nil}
+	at := context{mod: d.mod}
 	solved := map[string]*core.Type{}
 	for _, p := range d.params {
 		solved[p.name] = nil
@@ -794,6 +803,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			})
 		}
 		if out[i] = solved[p.name]; out[i] == nil {
+			if machine {
+				c.unowned(args)
+			}
 			if owned[e.Name] {
 				core.Fail(e.Pos, "type", "the type %s of %s is not known here; give the value a name with its type, as in x: Option[int] = None", p.name, e.Name)
 			}
@@ -824,6 +836,7 @@ func (c *checker) guess(e *core.Expr, machine bool) *core.Type {
 // shadow runs something that leaves no trace but the work it finds.
 func (c *checker) shadow(run func()) {
 	save := *c
+	c.shadowed = true
 	c.live = maps.Clone(c.live)
 	c.scope = maps.Clone(c.scope)
 	c.taken = maps.Clone(c.taken)

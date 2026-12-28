@@ -186,7 +186,7 @@ When the state must survive a restart, or laws are to speak of it, a type `imple
 ```python spec.sa
 use std::net::http
 
-type Counter(count: int):
+type Counter(count: int) implements Clone:
     invariant 0 <= self.count < 1_000_000
 
 fn act(counter: Counter, request: http.Request) -> http.Step[Counter]:

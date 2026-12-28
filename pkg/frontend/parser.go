@@ -54,6 +54,8 @@ type parser struct {
 type typeParam struct {
 	name  string
 	bound *token
+	// clone stands where the types have to say Clone, beside any interface.
+	clone *token
 	// sig is for a parameter of the declaration that is a function.
 	sig *signature
 }
@@ -70,7 +72,7 @@ type decl struct {
 }
 
 func (d decl) context(args []*core.Type) context {
-	at := context{d.mod, bindings(d.params, args)}
+	at := inside(d.mod, d.params, args)
 	maps.Copy(at.args, d.with)
 	if d.self != nil {
 		at.args[selfType] = d.self
@@ -82,6 +84,8 @@ type typeDecl struct {
 	decl
 	*core.TypeDecl
 	implements []token
+	// clone stands where it says that its values can be there twice.
+	clone *token
 	// alias is the type that this is another name for.
 	alias *core.Type
 	// spec says that the file with the promises declares it.
@@ -170,6 +174,8 @@ type interfaceDecl struct {
 	// by is the type from whose methods the compiler makes what the interface
 	// asks for.
 	by *token
+	// clone stands where it asks for Clone, as fn clone(self) -> Self.
+	clone *token
 }
 
 // module is one namespace: what a directory of source files declares.
@@ -555,17 +561,46 @@ func (p *parser) list(open, close string, item func()) {
 	p.out.close(p.at - 1)
 }
 
-// typeParams parses [T, U: Interface] after a name.
+// typeParams parses [T, U: Interface, V: Interface + Clone] after a name. A method has those of
+// its type. It can name one of them again to ask more of it, as in fn values[V: Clone](self),
+// and is there only for those types then.
 func (p *parser) typeParams() []typeParam {
-	out := p.owner[:len(p.owner):len(p.owner)]
+	out := slices.Clone(p.owner)
 	if !p.is("[") {
 		return out
 	}
 	p.list("[", "]", func() {
-		q := typeParam{name: p.fresh().text}
-		if p.accept(":") {
-			b := p.interfacePath()
-			q.bound = &b
+		name := p.fresh()
+		q := typeParam{name: name.text}
+		for more := p.accept(":"); more; more = p.accept("+") {
+			switch b := p.interfacePath(); {
+			case b.text == cloneWord && q.clone == nil:
+				q.clone = &b
+			case b.text != cloneWord && q.bound == nil:
+				q.bound = &b
+			case b.text == cloneWord || b.text == q.bound.text:
+				core.Fail(b.pos, "duplicate", "%s stands there twice", b.text)
+			default:
+				core.Fail(b.pos, "syntax", "a type parameter asks for one interface and for %s beside it; declare an interface with the functions of %s and %s", cloneWord, q.bound.text, b.text)
+			}
+		}
+		switch i := slices.IndexFunc(out, func(of typeParam) bool { return of.name == q.name }); {
+		case i < 0:
+		case i < len(p.owner) && q.clone == nil && q.bound == nil:
+			core.Fail(name.pos, "duplicate", "%[1]s is the %[1]s of %[2]s here already; a new type parameter of the method needs another name, and [%[1]s: %[3]s] asks more of this one", q.name, p.self.Name, cloneWord)
+		case i < len(p.owner):
+			if q.bound != nil && out[i].bound != nil && q.bound.text != out[i].bound.text {
+				core.Fail(q.bound.pos, "syntax", "%s says that %s implements %s, and a type parameter asks for one interface and for %s beside it", p.self.Name, q.name, out[i].bound.text, cloneWord)
+			}
+			if q.bound != nil {
+				out[i].bound = q.bound
+			}
+			if q.clone != nil {
+				out[i].clone = q.clone
+			}
+			return
+		default:
+			core.Fail(name.pos, "duplicate", "type parameter %s is declared twice", q.name)
 		}
 		out = append(out, q)
 	})
@@ -946,9 +981,12 @@ func (p *parser) implementing(d *typeDecl) {
 		if d.stores {
 			core.Fail(at.pos, "syntax", "write implements at the declaration of the type %s, which says what it offers", d.Name)
 		}
-		d.implements = append(d.implements, p.interfacePath())
-		for p.accept(",") {
-			d.implements = append(d.implements, p.interfacePath())
+		for more := true; more; more = p.accept(",") {
+			if t := p.interfacePath(); t.text == cloneWord {
+				d.clone = &t
+			} else {
+				d.implements = append(d.implements, t)
+			}
 		}
 	}
 }
@@ -956,7 +994,7 @@ func (p *parser) implementing(d *typeDecl) {
 func (p *parser) declareType() {
 	at := p.next()
 	d := &typeDecl{decl: decl{mod: p.src, pos: at.pos}, TypeDecl: &core.TypeDecl{Pos: at.pos}, spec: p.spec}
-	d.Name = p.fresh().text
+	d.Name = p.noClone(p.fresh())
 	d.params = p.typeParams()
 	var cases []core.Variant
 	if d.alias, cases = p.cases(d); d.alias != nil {
@@ -985,7 +1023,7 @@ func (p *parser) declareType() {
 	}
 	d.Machine = cases
 	if p.spec {
-		logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements, spec: true}
+		logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements, clone: d.clone, spec: true}
 		for _, v := range cases {
 			logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
 		}
@@ -1161,7 +1199,7 @@ func (p *parser) extend(at token, names []token) {
 // proofs as well, functions for proofs only, and laws.
 func (p *parser) interfaces() {
 	at := p.next()
-	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.fresh().text}
+	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.noClone(p.fresh())}
 	d.params = p.typeParams()
 	if p.is(byWord) {
 		p.next()
@@ -1180,6 +1218,10 @@ func (p *parser) interfaces() {
 			}
 			proof := p.is("ghost")
 			f := p.function()
+			if !proof && p.asksForClone(f) {
+				d.clone = &token{text: cloneWord, pos: f.Pos}
+				return
+			}
 			common(f)
 			if f.Name == dropping {
 				p.parting(f)

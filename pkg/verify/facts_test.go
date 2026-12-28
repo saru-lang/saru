@@ -19,13 +19,13 @@ import (
 // library, up to three deep, and some with conditions on what is shown and on what is not.
 const factTypes = `use std::collections::deque
 
-type Bar(n: int)
+type Bar(n: int) implements Clone
 
-type Own(has: Set[Bar])
+type Own(has: Set[Bar]) implements Clone
 
-type Few(numbers: List[int])
+type Few(numbers: List[int]) implements Clone
 
-type Low(n: int):
+type Low(n: int) implements Clone:
     invariant 10 <= self.n < 100
 
 type Deep(owns: Map[int, Own], rest: List[Own], low: Low)

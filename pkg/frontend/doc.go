@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -189,6 +190,9 @@ func (d *exports) mayDiffer(name string) bool {
 func (d *exports) shown(p *part, owner string) []string {
 	name := owner + p.name
 	out := slices.Clone(p.comment)
+	if p.asks != "" {
+		out = append(out, p.indented(p.asks)...)
+	}
 	switch {
 	case p.kind == "type":
 		out = append(out, p.head...)
@@ -200,6 +204,7 @@ func (d *exports) shown(p *part, owner string) []string {
 			if q.apart {
 				out = append(out, "")
 			}
+			q.asks = asksMore(p, q)
 			out = append(out, d.shown(q, name+".")...)
 		}
 		if len(p.inside) > 0 && len(out) == had {
@@ -242,6 +247,46 @@ func (d *exports) shown(p *part, owner string) []string {
 		head[last] += ":"
 	}
 	return slices.Concat(out, head, said, more)
+}
+
+// bracketed finds the type parameters in the head of a declaration, with what each asks for.
+var bracketed = regexp.MustCompile(`^\s*(?:pub )?(?:opaque )?(?:type|fn) \w+\[([^\]]*)\]`)
+
+// asksMore says for which types alone a type has a method, whose brackets ask more of a type
+// parameter of the type.
+func asksMore(of, method *part) string {
+	read := func(p *part) (names []string, asks map[string]string) {
+		asks = map[string]string{}
+		if m := bracketed.FindStringSubmatch(strings.Join(p.head, " ")); m != nil {
+			for q := range strings.SplitSeq(m[1], ",") {
+				name, more, _ := strings.Cut(q, ":")
+				name = strings.TrimSpace(name)
+				names, asks[name] = append(names, name), strings.TrimSpace(more)
+			}
+		}
+		return names, asks
+	}
+	_, has := read(of)
+	names, asks := read(method)
+	var out []string
+	for _, n := range names {
+		if _, own := has[n]; !own {
+			continue
+		}
+		var says []string
+		for q := range strings.SplitSeq(asks[n], "+") {
+			if q = strings.TrimSpace(q); q == cloneWord {
+				says = append(says, "can be copied")
+			} else {
+				says = append(says, "implements "+q)
+			}
+		}
+		out = append(out, n+" "+strings.Join(says, " and "))
+	}
+	if out == nil {
+		return ""
+	}
+	return "# It is there only where " + strings.Join(out, " and ") + "."
 }
 
 // withValues gives the parameters of an impl the values that the promise says for
@@ -380,6 +425,7 @@ type part struct {
 	all     []string // with the block
 	left    int      // how many lines of the declaration that it is in begin with it
 	inside  []*part
+	asks    string // for which types alone its type has it
 }
 
 // operates says that a method is there for an operator, which others can use

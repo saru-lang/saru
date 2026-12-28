@@ -71,7 +71,7 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 			fields = append(fields, fmt.Sprintf("f%d: %s", k, kind))
 			values = append(values, value)
 		}
-		fmt.Fprintf(&types, "type T%d = End%d(n: int) | More%d(%s)\n", i, i, i, strings.Join(fields, ", "))
+		fmt.Fprintf(&types, "type T%d = End%d(n: int) | More%d(%s) implements Clone\n", i, i, i, strings.Join(fields, ", "))
 		fmt.Fprintf(&makers, "fn madeT%d(deep: int, seed: int, back: bool) -> T%d:\n    decreases deep\n    if deep <= 0:\n        return End%d(seed %% 3)\n%s    return More%d(%s)\n\n", i, i, i, before.String(), i, strings.Join(values, ", "))
 		fmt.Fprintf(&run, "    all%d = [", i)
 		for seed := range 3 {

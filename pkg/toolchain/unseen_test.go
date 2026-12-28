@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const totalSpec = `type Total(ghost seen: List[int]):
+const totalSpec = `type Total(ghost seen: List[int]) implements Clone:
     fn sum(self) -> int:
         return add(self.seen)
 
@@ -222,7 +222,7 @@ impl run(x: int) -> int:
 // A type holds values that stand for others without a struct of its own.
 func TestPartsThatStandForOthers(t *testing.T) {
 	t.Parallel()
-	spec := `type Tally(ghost seen: List[int]):
+	spec := `type Tally(ghost seen: List[int]) implements Clone:
     fn new() -> Tally:
         ensure result.seen == []
 
@@ -236,7 +236,7 @@ func TestPartsThatStandForOthers(t *testing.T) {
 interface Named:
     fn name(self) -> int
 
-type State = Idle | Busy(work: Tally, id: int) | Ended(last: Option[Tally]) implements Named:
+type State = Idle | Busy(work: Tally, id: int) | Ended(last: Option[Tally]) implements Clone, Named:
     fn name(self) -> int:
         return self.id if self is Busy else 0
 
@@ -369,7 +369,7 @@ impl run(n: int) -> int:
 
 func TestListsOfValuesThatStandForOthers(t *testing.T) {
 	t.Parallel()
-	spec := `type Tally(ghost seen: List[int]):
+	spec := `type Tally(ghost seen: List[int]) implements Clone:
     fn new() -> Tally:
         ensure result.seen == []
 

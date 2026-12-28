@@ -59,7 +59,7 @@ impl ageOf(name: string) -> int:
     return ages.getOr(name, -1)
 impl small(n: int) -> bool:
     return n in {1, 2, 3}
-fn known[K](m: Map[K, int], k: K) -> bool:
+fn known[K: Clone](m: Map[K, int], k: K) -> bool:
     return k in m
 fn total(m: Map[int, int], s: Set[string]) -> int:
     return len(m) * 10 + len(s)

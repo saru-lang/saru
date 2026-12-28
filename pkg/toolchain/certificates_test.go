@@ -53,8 +53,8 @@ fn made(s: bytes) -> Option[bytes]:
     own = x509.Description(title, hosts, since, until, false)
     if not top.isValid() or not own.isValid():
         return None
-    by = x509.selfIssuer(top.name, root)
     rootKey = root.publicKey()
+    by = x509.selfIssuer(top.name, root)
     siteKey = site.publicKey()
     if not rootKey.isValid() or not siteKey.isValid() or not by.canSign():
         return None

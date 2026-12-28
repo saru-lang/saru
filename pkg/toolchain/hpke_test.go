@@ -96,10 +96,10 @@ impl f(s: bytes) -> bytes:
             add(mut out, r.export("context", 40))
         case None:
             return out
-    match its.newSender(part(s, 5), "info"):
+    match move its.newSender(part(s, 5), "info"):
         case Some(begun):
             add(mut out, begun.start)
-            mut w = begun.sender.clone()
+            mut w = begun.sender
             if w.count < 100:
                 one = w.encrypt("from Saru", "open")
                 add(mut out, one)

@@ -162,6 +162,7 @@ func notOfAtomic(e *core.Expr, t *core.Type) {
 func (c *checker) parted(at *core.Expr) {
 	if in := at.Args[0].Type; at.Kind == core.Field && in.Kind == core.Named && c.prog.Type(in.Name).Shared {
 		c.single(at.Pos, at.Type, "changed in a Shared, which copies it")
+		c.needsClone(at.Pos, at.Type, "changed in a Shared, which copies it")
 		at.Apart = true
 	}
 }

@@ -14,7 +14,7 @@ import (
 // Two maps with the same entries are equal, whatever tables they have beside these. A proof
 // has always taken them for that where code compares values of any type.
 const (
-	equalSpec = `type Held = Nothing | Holds(m: Map[int, int], s: Set[int]) | Both(many: List[Held])
+	equalSpec = `type Held = Nothing | Holds(m: Map[int, int], s: Set[int]) | Both(many: List[Held]) implements Clone
 
 fn alike[T](a: T, b: T) -> bool:
     return a == b
@@ -163,7 +163,7 @@ func madeAlike(seed int) (code, want string) {
 // values are compared.
 func TestNoNewsOfWhatIsHidden(t *testing.T) {
 	t.Parallel()
-	const spec = `type Two(n: int):
+	const spec = `type Two(n: int) implements Clone:
     fn of(n: int, extra: int) -> Two:
         ensure result.n == n
 `
@@ -225,7 +225,7 @@ fn place[T](xs: List[T], x: T) -> int:
 // types can be said of them.
 func TestWhatNoCodeForAllTypesCompares(t *testing.T) {
 	t.Parallel()
-	const spec = `type Sum(total: int):
+	const spec = `type Sum(total: int) implements Clone:
     fn of(a: int, b: int) -> Sum:
         require 0 <= a <= 100 and 0 <= b <= 100
         ensure result.total == a + b

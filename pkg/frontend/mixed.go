@@ -187,7 +187,7 @@ func (c *checker) stores(m *mixed, of *mixedCase, t *core.Type) *mixedCode {
 	k, name, at := len(m.codes), nameOf(t), &core.Expr{Pos: m.of.pos}
 	m.decl.Machine = append(m.decl.Machine, core.Variant{Name: name, Fields: []core.Param{{Name: "it", Type: t}}})
 	stored := variable(at, "it", t)
-	stored.Move = c.prog.Owns(t)
+	stored.Move = c.owns(t)
 	value := built(core.Make, at, m.t, stored)
 	value.Name, value.Variant = name, k
 	it := variable(at, "it", t.Logic())
@@ -406,7 +406,7 @@ func (c *checker) runsCase(m *mixed, f *mixedFn) {
 				a.Name, a.Variant = "it", k
 			}
 			switch {
-			case p.Ghost, p.Mode == core.Own && !c.prog.Owns(p.Type), p.Type.Kind == core.Slice && p.Mode != core.MutRef:
+			case p.Ghost, p.Mode == core.Own && !c.owns(p.Type), p.Type.Kind == core.Slice && p.Mode != core.MutRef:
 			case p.Mode == core.Own:
 				a.Move = true
 			default:

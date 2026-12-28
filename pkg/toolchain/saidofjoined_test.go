@@ -11,7 +11,7 @@ import (
 func TestWhatIsSaidOfJoinedLists(t *testing.T) {
 	t.Parallel()
 	const spec = `
-type Step = Opened(file: int) | Read(file: int, data: bytes) | Failed(why: int)
+type Step = Opened(file: int) | Read(file: int, data: bytes) | Failed(why: int) implements Clone
 
 fn areQuiet(steps: List[Step]) -> bool:
     return all(s is not Failed or s.why > 0 for s in steps)

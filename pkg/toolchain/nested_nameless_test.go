@@ -123,7 +123,7 @@ func TestEndlessCallsInsideNamelessFunctions(t *testing.T) {
 
 func TestNestedNamelessFunctionsRun(t *testing.T) {
 	t.Parallel()
-	got := numbered(t, `type Tree = Leaf(value: int) | Triple(a: Tree, b: Tree, c: Tree)
+	got := numbered(t, `type Tree = Leaf(value: int) | Triple(a: Tree, b: Tree, c: Tree) implements Clone
 
 fn values(tree: Tree) -> int:
     decreases size(tree)

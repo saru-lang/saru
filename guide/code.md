@@ -111,7 +111,7 @@ impl ranked(move scores: List[int]) -> List[int]:
 - `saru doc List` shows the methods. One that changes the list, as `sort` and `insert` do, stands alone on a variable, and gives the changed list on where the value has no name yet, as after `filter`. In promises it always gives the list as it is then: `ensure xs == old(xs).sort()`.
 - `xs.truncate(n)` leaves the first `n`, and `xs.swap(i, j)` changes the places of two. `xs.append(ys)` copies the elements of `ys`, faster than a loop, and `ys` may be a part of `xs`.
 - `for` also goes through a value whose type has a method `receive` that gives an `Option`, as a channel or a connection.
-- `==` compares values of any type, lists by their elements. No type can have a method `clone(self)` or `replace(self, x)` of its own.
+- `==` compares values of any type, lists by their elements. No type can have a method `clone(self)` or `replace(self, x)` of its own: it says `implements Clone`.
 - Laws go by the type, as `List.sortHas(xs, y)`, and so do those of `Map`, `Set`, `string` and `bytes`.
 
 ## Maps and sets
@@ -152,7 +152,7 @@ const colors = ["red", "green", "blue"]
 const squares: List[int] = [n * n for n in range(256)]
 const usual = Limits(10, 30 * day)
 
-type Limits(most: int, seconds: int)
+type Limits(most: int, seconds: int) implements Clone
 
 fn bounds(xs: List[int]) -> (low: int, high: int):
     require len(xs) > 0

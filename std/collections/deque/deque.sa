@@ -14,11 +14,11 @@ pub impl Deque[T]:
         slots.push(None)
         return Deque(slots, 0, 0)
 
-    pub impl from(items: List[T]) -> Deque[T]:
+    pub impl from(move items: List[T]) -> Deque[T]:
         mut out = Deque[T].new()
-        for i, item in items:
+        for i, item in move items:
             invariant out == items[:i]
-            out.pushBack(item.clone())
+            out.pushBack(item)
         return out
 
     pub impl len(self) -> int:
@@ -60,7 +60,7 @@ pub impl Deque[T]:
         proof:
             oldModel = self
         if self.size == len(self.slots):
-            self.slots = grown(self.slots, self.head, self.size)
+            grow(mut self.slots, self.head, self.size)
             self.head = 0
             assert self == oldModel
         assert self.size < len(self.slots)
@@ -107,7 +107,7 @@ pub impl Deque[T]:
         proof:
             oldModel = self
         if self.size == len(self.slots):
-            self.slots = grown(self.slots, self.head, self.size)
+            grow(mut self.slots, self.head, self.size)
             self.head = 0
             assert self == oldModel
         assert self.size < len(self.slots)
@@ -348,12 +348,14 @@ lemma indexAdd[T](a: List[T], b: List[T], i: int):
     ensure (a + b)[i] == (a[i] if i < len(a) else b[i - len(a)])
     pass
 
-fn grown[T](slots: List[Option[T]], head: int, size: int) -> List[Option[T]]:
+fn grow[T](mut slots: List[Option[T]], head: int, size: int):
     require len(slots) >= 1 and 0 <= head < len(slots) and 0 <= size <= len(slots)
     require all(ringSlot(slots, head, i) is Some for i in range(size))
-    ensure len(result) == 2 * len(slots)
-    ensure all(ringSlot(result, 0, i) is Some for i in range(size))
-    ensure ringValues(result, 0, size, 0) == ringValues(slots, head, size, 0)
+    ensure len(slots) == 2 * len(old(slots))
+    ensure all(ringSlot(slots, 0, i) is Some for i in range(size))
+    ensure ringValues(slots, 0, size, 0) == ringValues(old(slots), head, size, 0)
+    proof:
+        given = slots
     width = len(slots)
     mut out: List[Option[T]] = []
     out.reserve(2 * width)
@@ -362,7 +364,9 @@ fn grown[T](slots: List[Option[T]], head: int, size: int) -> List[Option[T]]:
         out.push(None)
     for i in range(size):
         invariant len(out) == 2 * width
-        invariant all(ringSlot(out, 0, k) == ringSlot(slots, head, k) for k in range(i))
+        invariant all(ringSlot(out, 0, k) == ringSlot(given, head, k) for k in range(i))
+        invariant len(slots) == width
+        invariant all(ringSlot(slots, head, k) == ringSlot(given, head, k) for k in range(i, size))
         mut pos = head + i
         if pos >= width:
             pos -= width
@@ -370,18 +374,28 @@ fn grown[T](slots: List[Option[T]], head: int, size: int) -> List[Option[T]]:
             advanceFits(head, width, i)
         assert pos == advance(head, width, i)
         assert ringSlot(slots, head, i) == slots[pos]
-        match slots[pos].clone():
+        proof:
+            left = slots
+        match move slots[pos].replace(None):
             case None:
                 assert false
             case Some(value):
-                assert slots[pos] == Some(value) and ringSlot(slots, head, i) == Some(value)
+                assert left[pos] == Some(value) and ringSlot(given, head, i) == Some(value)
+                assert all(
+                    ringSlot(slots, head, k) == ringSlot(given, head, k) for k in range(i + 1, size)
+                ):
+                    advanceFits(head, width, k)
+                    if advance(head, width, k) == pos:
+                        advanceSame(head, width, k, i)
+                        assert false
+                    assert ringSlot(left, head, k) == ringSlot(given, head, k)
                 proof:
                     advanceFits(0, 2 * width, i)
                     assert ringSlot(out, 0, i) == out[i]
                     before = out
                 _ = out[i].replace(Some(value))
                 assert out == set(before, i, Some(value))
-                assert all(ringSlot(out, 0, k) == ringSlot(slots, head, k) for k in range(i + 1)):
+                assert all(ringSlot(out, 0, k) == ringSlot(given, head, k) for k in range(i + 1)):
                     advanceFits(0, 2 * width, k)
                     assert advance(0, 2 * width, k) == k
                     if k < i:
@@ -389,12 +403,12 @@ fn grown[T](slots: List[Option[T]], head: int, size: int) -> List[Option[T]]:
                         assert out[k] == before[k]
                     else:
                         assert k == i and out[i] == Some(value)
-    assert all(ringSlot(out, 0, k) == ringSlot(slots, head, k) for k in range(size))
+    assert all(ringSlot(out, 0, k) == ringSlot(given, head, k) for k in range(size))
     assert all(ringSlot(out, 0, i) is Some for i in range(size)):
-        assert ringSlot(slots, head, i) is Some
+        assert ringSlot(given, head, i) is Some
     proof:
-        ringValuesEq(out, 0, slots, head, size, 0)
-    return out
+        ringValuesEq(out, 0, given, head, size, 0)
+    slots = out
 
 lemma advanceSame(at: int, n: int, i: int, j: int):
     require n > 0 and 0 <= at < n and 0 <= i < n and 0 <= j < n

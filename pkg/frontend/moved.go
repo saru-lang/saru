@@ -22,7 +22,7 @@ const partOfIt = core.PartOf
 func (c *checker) route(e *core.Expr) string {
 	switch e.Kind {
 	case core.Var:
-		if b := c.byID(e.Name); b != nil && b.mode == core.Own && !b.ghost && c.prog.Owns(b.typ) {
+		if b := c.byID(e.Name); b != nil && b.mode == core.Own && !b.ghost && c.owns(b.typ) {
 			return b.id
 		}
 	case core.Field:
@@ -53,11 +53,18 @@ func (c *checker) entire(e *core.Expr, how string) {
 			return
 		case !c.live[path+partOfIt]:
 			if at.Kind == core.Var {
+				if c.onlyMoves(at.Pos, at.Type, asText(at)+" "+how) {
+					c.live[path] = true
+					return
+				}
 				core.Fail(at.Pos, "moved", "%s %s", asText(at), how)
 			}
 		case below == nil:
 			core.Fail(at.Pos, "moved", "a part of %s %s, so only its other fields can be used", asText(at), how)
-		case c.prog.Owns(below.Type):
+		case c.owns(below.Type):
+			if c.onlyMoves(below.Pos, below.Type, asText(below)+" "+how) {
+				return
+			}
 			core.Fail(below.Pos, "moved", "%s %s", asText(below), how)
 		default:
 			return
@@ -73,6 +80,9 @@ func (c *checker) entire(e *core.Expr, how string) {
 func (c *checker) movesPart(e *core.Expr) {
 	path := c.route(e)
 	if path == "" {
+		if c.onlyMoves(e.Pos, e.Type, asText(e)+" would be copied here") {
+			return
+		}
 		c.notMoved(e)
 	}
 	switch b := c.byID(core.Root(e).Name); {
@@ -113,7 +123,7 @@ func (c *checker) movesPart(e *core.Expr) {
 // ownFields lists those fields of a record that own memory.
 func (c *checker) ownFields(t *core.Type) (out []core.Param) {
 	for _, f := range c.prog.Type(t.Name).Machine[0].Fields {
-		if !f.Ghost && f.Mode != core.Ref && c.prog.Owns(f.Type) {
+		if !f.Ghost && f.Mode != core.Ref && c.owns(f.Type) {
 			out = append(out, f)
 		}
 	}
@@ -218,7 +228,7 @@ func (c *checker) renewed(e *core.Expr) *core.Expr {
 		c.visible(e, of, f)
 		at := slices.IndexFunc(e.Arms, func(a *core.Arm) bool { return a.Name == f.Name })
 		if at < 0 {
-			moves = moves || !f.Ghost && f.Mode != core.Ref && c.prog.Owns(f.Type)
+			moves = moves || !f.Ghost && f.Mode != core.Ref && c.owns(f.Type)
 			continue
 		}
 		x := e.Arms[at].Result
@@ -253,7 +263,7 @@ func (c *checker) renewed(e *core.Expr) *core.Expr {
 			continue
 		}
 		c.entire(keep, "was moved")
-		if f.Mode == core.Ref || !c.prog.Owns(f.Type) {
+		if f.Mode == core.Ref || !c.owns(f.Type) {
 			continue
 		}
 		if b := (*binding)(nil); c.route(keep) == "" || c.byID(core.Root(keep).Name).bound {

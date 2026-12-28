@@ -10,7 +10,7 @@ import (
 // A goal reads as the program would say it, and speaks of the values at its place.
 func TestGoalsReadLikeTheProgram(t *testing.T) {
 	t.Parallel()
-	const types = `type Slot(from: int, to: int)
+	const types = `type Slot(from: int, to: int) implements Clone
 
 fn isBusy(xs: List[Slot], minute: int) -> bool:
     return any(x.from <= minute < x.to for x in xs)

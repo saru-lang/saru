@@ -10,14 +10,14 @@ import (
 
 // A Row is a list that many can own. To proofs it is that list.
 const (
-	rowSpec = `type Row = List[int]:
+	rowSpec = `type Row = List[int] implements Clone:
     fn of(xs: List[int]) -> Row:
         ensure result == xs
 
     fn list(self) -> List[int]:
         ensure result == self
 
-type Cell = No | Yes(row: Row)
+type Cell = No | Yes(row: Row) implements Clone
 
 `
 	rowCode = `impl Row:
@@ -114,7 +114,7 @@ func stored(fields, stands, list string) string {
 
 func TestTypesThatOnlyWrap(t *testing.T) {
 	t.Parallel()
-	const some = "type Row = List[int]:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Yes(row: Row)\n\n"
+	const some = "type Row = List[int] implements Clone:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Yes(row: Row) implements Clone\n\n"
 	const deeper = "fn isDeeper[T](s: Shared[T]) -> bool:\n    return size(s) > size(s.value)\n\n"
 	const smaller = "lemma smaller[T](s: Shared[T]):\n    ensure size(s.value) < size(s)\n    pass\n\n"
 	for name, c := range map[string]struct{ spec, impl, code, says string }{
@@ -122,7 +122,7 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 
 		// Each of these stands for less than it stores, or for something else.
 		"a second field":     {some + sameSpec, stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + sameCode, "", ""},
-		"for each of a list": {"type Row = List[int]:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Few | Yes(row: Row)\n\nfn flag(isSo: bool) -> Cell:\n    return Few if isSo else No\n\nfn like(xs: List[Cell], x: Cell) -> List[Cell]:\n    ensure len(result) == len(xs)\n", stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + "impl like(xs: List[Cell], x: Cell) -> List[Cell]:\n    return [flag(y == x) for y in xs]\n", "", ""},
+		"for each of a list": {"type Row = List[int] implements Clone:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Few | Yes(row: Row) implements Clone\n\nfn flag(isSo: bool) -> Cell:\n    return Few if isSo else No\n\nfn like(xs: List[Cell], x: Cell) -> List[Cell]:\n    ensure len(result) == len(xs)\n", stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + "impl like(xs: List[Cell], x: Cell) -> List[Cell]:\n    return [flag(y == x) for y in xs]\n", "", ""},
 		"a part of it":       {some + sameSpec, stored("    s: List[int]\n", "self.s[:min(len(self.s), 1)]", "self.s[:min(len(self.s), 1)].clone()") + sameCode, "unproved", "the result equals spec same"},
 		"nothing of it":      {some + sameSpec, stored("    s: List[int]\n", "[7]", "[7]") + sameCode, "unproved", "the result equals spec same"},
 		"turned round":       {some, stored("    s: List[int]\n", "self.s.reverse()", "self.s.clone()"), "unproved", "a promise of Row"},
@@ -135,14 +135,14 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"and the start of it":          {meantSpec + "fn one(xs: List[Value]) -> int:\n    ensure result == 1\n", meantItems + "impl one(xs: List[Value]) -> int:\n    if len(xs) == 2:\n        assert [x for x in xs[:1]] == xs[:1]\n        return 1\n    return 1\n", "", ""},
 		"the start of a list of lists": {meantSpec + "fn one(xs: List[List[Value]]) -> int:\n    ensure result == 1\n", meantItems + "impl one(xs: List[List[Value]]) -> int:\n    if len(xs) == 2:\n        assert [x for x in xs[:1]] == xs\n        return 2\n    return 1\n", "unproved", "the assertion holds"},
 		"only the start is meant":      {meantSpec, strings.Replace(meantItems, "represents self.shared.value", "represents [x for x in self.shared.value[:min(1, len(self.shared.value))]]", 1), "unproved", "a promise of Items"},
-		"without its first link":       {"type Chain = End | Link(n: int, next: Chain)\n\ntype Rest = Chain:\n    fn got(self) -> Chain:\n        ensure result == self\n\ntype Hold = No | Yes(rest: Rest)\n", "impl Rest:\n    from: Shared[Chain]\n\n    represents self.from.value.next\n\n    impl got(self) -> Chain:\n        return self.from.value.clone()\n", "unproved", "a promise of Rest"},
-		"a part of each is meant":      {"type Value = Null | More(items: Items, inner: Option[Value])\n\ntype Items = List[Value]:\n    fn list(self) -> List[Value]:\n        ensure result == self\n", "impl Items:\n    s: Shared[List[Value]]\n\n    represents [x if x is Null else Null for x in self.s.value]\n\n    impl list(self) -> List[Value]:\n        return self.s.value.clone()\n", "unproved", "a promise of Items"},
+		"without its first link":       {"type Chain = End | Link(n: int, next: Chain) implements Clone\n\ntype Rest = Chain implements Clone:\n    fn got(self) -> Chain:\n        ensure result == self\n\ntype Hold = No | Yes(rest: Rest)\n", "impl Rest:\n    from: Shared[Chain]\n\n    represents self.from.value.next\n\n    impl got(self) -> Chain:\n        return self.from.value.clone()\n", "unproved", "a promise of Rest"},
+		"a part of each is meant":      {"type Value = Null | More(items: Items, inner: Option[Value]) implements Clone\n\ntype Items = List[Value] implements Clone:\n    fn list(self) -> List[Value]:\n        ensure result == self\n", "impl Items:\n    s: Shared[List[Value]]\n\n    represents [x if x is Null else Null for x in self.s.value]\n\n    impl list(self) -> List[Value]:\n        return self.s.value.clone()\n", "unproved", "a promise of Items"},
 
 		"and what is equal there":      {meantSpec + alikeSpec, strings.Replace(meantItems, "represents self.shared.value", "represents [x for x in self.shared.value[:min(1, len(self.shared.value))]]", 1) + alikeCode, "unproved", "the result equals spec alike"},
 		"what is within each is meant": {innerSpecs + alikeSpec, "impl Items:\n    s: Shared[List[Value]]\n\n    represents [x.inner for x in self.s.value]\n\n" + alikeCode, "", ""},
 
 		// It has no operator that its list has not, and two of them are two types.
-		"an order of its own": {strings.Replace(rowSpec, "List[int]:\n", "List[int] implements Ordered:\n    fn before(self, b: Row) -> bool:\n        ensure result == (len(self) > len(b))\n\n", 1), rowCode, "missing-method", "fn before"},
+		"an order of its own": {strings.Replace(rowSpec, "List[int] implements Clone:\n", "List[int] implements Clone, Ordered:\n    fn before(self, b: Row) -> bool:\n        ensure result == (len(self) > len(b))\n\n", 1), rowCode, "missing-method", "fn before"},
 		"two that are alike":  {rowSpec + strings.ReplaceAll(rowSpec[:strings.Index(rowSpec, "type Cell")], "Row", "Col") + "fn both(r: Row, c: Col) -> bool:\n    return r == c\n", rowCode + strings.ReplaceAll(rowCode, "Row", "Col") + "impl both(r: Row, c: Col) -> bool:\n    return r == c\n", "type", "cannot compare"},
 		"one for the other":   {rowSpec + strings.ReplaceAll(rowSpec[:strings.Index(rowSpec, "type Cell")], "Row", "Col") + "fn cell(c: Col) -> Cell:\n    ensure true\n", rowCode + strings.ReplaceAll(rowCode, "Row", "Col") + "impl cell(c: Col) -> Cell:\n    return Yes(c.clone())\n", "type", "expected Row, found Col"},
 
@@ -169,7 +169,7 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"itself":              {"type Loop(next: Loop)\n", "", "type", "always contains another"},
 		"itself in a Shared":  {"type Loop(next: Shared[Loop])\n", "", "type", "always contains another"},
 		"each other":          {"type A(next: Shared[B])\ntype B(next: Shared[A])\n", "", "type", "always contains another"},
-		"a list of itself":    {"type Row = List[Row]:\n    fn list(self) -> List[Row]:\n        ensure result == self\n", "impl Row:\n    s: Shared[List[Row]]\n\n    represents self.s.value\n\n    impl list(self) -> view List[Row]:\n        return self.s.value\n", "", "endless"},
+		"a list of itself":    {"type Row = List[Row] implements Clone:\n    fn list(self) -> List[Row]:\n        ensure result == self\n", "impl Row:\n    s: Shared[List[Row]]\n\n    represents self.s.value\n\n    impl list(self) -> view List[Row]:\n        return self.s.value\n", "", "endless"},
 		"itself in an Option": {rowSpec + "type Loop(next: Shared[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    if a.next.value is Some:\n        return end(a.next.value.value, c)\n    return true\n", "", ""},
 		"and what is wrong":   {rowSpec + "type Loop(next: Shared[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    return end(a, c)\n", "unproved", "the recursion of end ends"},
 	} {
@@ -199,18 +199,18 @@ func TestWhatOnlyWrapsRuns(t *testing.T) {
     fn weight(self) -> int:
         ensure result >= 0
 
-type Nums = List[f64]:
+type Nums = List[f64] implements Clone:
     fn of(xs: List[f64]) -> Nums:
         ensure result == xs
 
-type Held = Nothing | Holds(nums: Nums)
+type Held = Nothing | Holds(nums: Nums) implements Clone
 
 fn floats(nan: f64) -> List[bool]:
     return [Holds([nan]) == Holds([nan]), Holds([0.0]) == Holds([-0.0]), Shared.new(nan) == Shared.new(nan), nan == nan]
 
 fn run(n: int) -> bytes:
     ensure true
-`, "type Row = List[int]:\n", "type Row = List[int] implements Weighed:\n    fn weight(self) -> int:\n        ensure result == len(self) + 100\n\n", 1)
+`, "type Row = List[int] implements Clone:\n", "type Row = List[int] implements Clone, Weighed:\n    fn weight(self) -> int:\n        ensure result == len(self) + 100\n\n", 1)
 	code := strings.Replace(rowCode, "    impl list", "    impl weight(self) -> int:\n        return len(self.s.value) + 100\n\n    impl list", 1) + `impl Nums:
     s: Shared[List[f64]]
 

@@ -183,6 +183,41 @@ impl Length:
 
 A type that `implements Written` says with `fn text(self) -> string` how `f"paid {money}"` writes it.
 
+## What can be copied
+
+A value has one owner, unless its type says `implements Clone`:
+
+```python spec.sa
+type Config(name: string, port: int) implements Clone
+
+type Ticket(code: string)
+
+fn both[T: Clone](x: T) -> List[T]:
+    ensure result == [x, x]
+
+fn redeem(ticket: Ticket) -> int:
+    ensure result == ticket.code.countBytes()
+```
+
+```python copies.sa
+impl both[T: Clone](x: T) -> List[T]:
+    return [x.clone(), x.clone()]
+
+impl redeem(move ticket: Ticket) -> int:
+    return ticket.code.countBytes()
+```
+
+- The compiler writes the code, so no `fn clone` follows. Each field has to be of a type that can be copied too, and `check` names one that is not.
+- `ticket.clone()` is refused, so a `Ticket` is used once by a function that takes it with `move`. Leave the line out for whatever does harm when it is there twice, such as a key, and say it for plain values. `check` names all types of the package that lack it, with the line to write.
+- `[T: Clone]` stands in `spec.sa` and at the `impl`. `[T: Ordered + Clone]` asks for an interface as well.
+- The name of a parameter of its type in the brackets of a method is that parameter, and asks more of it for this method alone, as `fn all[T: Clone](self) -> List[T]` of a `type Pool[T]`.
+- An interface asks for it with `fn clone(self) -> Self` among its functions. A type then writes `implements Clone` and the interface.
+- The keys of a `Map` and the values of a `Set` can always be copied.
+- With the line, a type that holds only numbers, as `type Point(x: int, y: int) implements Clone`, is copied where it is used again, without `clone()`. A type whose cases have no fields, as `type Color = Red | Blue`, needs no line for that.
+- A value that is known by its interface alone, as a `Discount` below, cannot be copied, and neither can a function that is kept.
+- `clone()` of a `Shared` makes one more owner of the same value, whatever is in it. A change of `s.value` copies what others own as well, so the type has to say `Clone`.
+- Promises and proofs can use a value as often as they like.
+
 ## Values of different types in one place
 
 The name of an interface is also a type, whose values are those of every type that implements it:
@@ -195,7 +230,7 @@ type HalfPrice(least: int) implements Discount:
     fn apply(self, price: int) -> int:
         return price // 2 if 0 <= self.least <= price else price
 
-type Voucher(worth: int) implements Discount:
+type Voucher(worth: int) implements Clone, Discount:
     fn apply(self, price: int) -> int:
         return price - self.worth if 0 <= self.worth <= price else price
 

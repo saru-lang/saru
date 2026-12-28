@@ -316,8 +316,8 @@ type random struct {
 // matches, loops over lists and bytes, loops of a few rounds, and words.
 func randomProgram(r *rand.Rand) string {
 	g := &random{Rand: r}
-	g.WriteString(`type Point(x: int, y: int, on: bool)
-type Size(n: int, m: int) implements Ordered, Minus, Negative, Plus, Times:
+	g.WriteString(`type Point(x: int, y: int, on: bool) implements Clone
+type Size(n: int, m: int) implements Clone, Ordered, Minus, Negative, Plus, Times:
     fn plus(self, b: Size) -> Size:
         return Size((self.n + b.n) % 1001, self.m + b.m)
     fn plus(self, p: Point) -> Point:
@@ -336,9 +336,9 @@ type Size(n: int, m: int) implements Ordered, Minus, Negative, Plus, Times:
         pass
     proof decides(self, b: Size):
         pass
-type Item(n: int, keys: List[int], more: List[int])
-type Cell(s: string, of: Option[bytes], k: Option[int])
-type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
+type Item(n: int, keys: List[int], more: List[int]) implements Clone
+type Cell(s: string, of: Option[bytes], k: Option[int]) implements Clone
+type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int]) implements Clone
 type Turn = fn(int) -> int
 const table = [3, 1, 4, 1, 5, 926, 535, -8]
 const words: List[bytes] = ["key", "", "desc", "a constant that is a little longer than the others"]
@@ -349,7 +349,7 @@ fn moved(n: int, by: int = 3, of: List[int] = table, s: Shape = Line(1, 2)) -> i
     return (n + by + len(of) + (s.a if s is Line else 0)) % 1001
 interface Scene:
     fn seen(self, n: int) -> int
-type Leaf(n: int) implements Scene:
+type Leaf(n: int) implements Clone, Scene:
     fn seen(self, n: int) -> int:
         return (self.n - n) % 1001
 type Lit(run: Turn, keys: List[int]) implements Scene:
@@ -641,7 +641,7 @@ func (g *random) show(depth int, v variable) {
 	case "Scene":
 		g.line(depth, "out.push("+v.name+".seen("+fmt.Sprint(g.Intn(9))+"))")
 		all := g.fresh()
-		g.line(depth, all+": List[Scene] = ["+v.name+".clone(), "+g.value("Scene", 1)+"]")
+		g.line(depth, all+": List[Scene] = ["+g.value("Scene", 0)+", "+g.value("Scene", 1)+"]")
 		g.line(depth, "out.push(seenLast("+all+", "+fmt.Sprint(g.Intn(9))+"))")
 	case "Point":
 		g.line(depth, "out.push("+v.name+".x - "+v.name+".y)")
@@ -1581,9 +1581,9 @@ func (g *random) value(kind string, depth int) string {
 		case "Shape":
 			return fmt.Sprintf("shapes[%d].clone()", g.Intn(5))
 		case "Turn":
-			return fmt.Sprintf("turns[%d].clone()", g.Intn(2))
+			return fmt.Sprintf("fn(n) = turns[%d](n)", g.Intn(2))
 		case "Scene":
-			return fmt.Sprintf("scenes[%d].clone()", g.Intn(2))
+			return fmt.Sprintf("Leaf(scenes[%d].seen(%d))", g.Intn(2), g.Intn(9))
 		}
 	}
 	old, ok := g.some(kind, false)
@@ -1640,7 +1640,7 @@ func (g *random) value(kind string, depth int) string {
 		}
 		return "Point(" + strings.Join(g.several([]string{"int", "int", "bool"}), ", ") + ")"
 	}
-	if ok {
+	if ok && kind != "Turn" && kind != "Scene" {
 		return old.name + ".clone()"
 	}
 	switch kind {

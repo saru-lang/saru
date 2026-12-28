@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	partChain = "type Chain = End | Link(part: Rec, n: int)\n"
-	partRec   = "type Rec(note: bytes, sub: Sub, chain: Chain, more: Option[bytes], n: int)\n"
+	partChain = "type Chain = End | Link(part: Rec, n: int) implements Clone\n"
+	partRec   = "type Rec(note: bytes, sub: Sub, chain: Chain, more: Option[bytes], n: int) implements Clone\n"
 )
 
-const randomParts = `type Sub(a: bytes, b: List[bytes], k: int)
+const randomParts = `type Sub(a: bytes, b: List[bytes], k: int) implements Clone
 fn text(n: int) -> bytes:
     mut out: bytes = []
     for i in range(n % 7 + 1 if n > 0 else 1):
@@ -101,7 +101,7 @@ fn both(a: Option[bytes], b: Chain, n: int) -> int:
         case _: return 300
 `
 
-const partedTypes = `type Sub(a: bytes, b: List[bytes])
+const partedTypes = `type Sub(a: bytes, b: List[bytes]) implements Clone
 type Pair(one: bytes, two: bytes, sub: Sub, n: int)
 type Deep(next: Hole, note: bytes)
 type Hole = Empty | Full(of: Deep)
@@ -213,7 +213,7 @@ fn f(n: int) -> int:
 	})
 }
 
-const partedRuns = partedTypes + `type Options(names: List[bytes], out: bytes, size: int, isOn: bool):
+const partedRuns = partedTypes + `type Options(names: List[bytes], out: bytes, size: int, isOn: bool) implements Clone:
     invariant 0 <= self.size <= 1000
 type Numbers(a: int, isOn: bool)
 type Two(left: Way, n: int)

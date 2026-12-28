@@ -7,7 +7,7 @@ import (
 )
 
 const cells = `
-type C(a: int, xs: List[int])
+type C(a: int, xs: List[int]) implements Clone
 
 fn w(c: C) -> int:
     ensure result >= 1
@@ -218,19 +218,17 @@ lemma last(a: List[int], b: List[int], i: int):
 func TestClonesInProofs(t *testing.T) {
 	t.Parallel()
 	const spec = `
-type C(a: int, xs: List[int])
+type C(a: int, xs: List[int]) implements Clone
 
-type Rep(xs: List[int])
+type Rep(xs: List[int]) implements Clone
 
-type Handler(run: fn(int) -> int)
-
-type Named(clone: fn() -> int)
+type Named(clone: int) implements Clone
 
 fn words(cs: List[C]) -> List[List[int]]:
     return [c.xs.clone() for c in cs]
 
-law copies(cs: List[C], r: Rep, h: Handler):
-    ensure cs.clone() == cs and r.clone() == r and h.clone() == h
+law copies(cs: List[C], r: Rep, named: Named):
+    ensure cs.clone() == cs and r.clone() == r and named.clone() == named
     ensure words(cs.clone()) == [c.xs for c in cs]
 
 fn go(n: int) -> int:
@@ -245,7 +243,7 @@ impl Rep:
     invariant 0 <= self.n <= len(self.data)
     represents Rep(self.data[:self.n])
 
-proof copies(cs: List[C], r: Rep, h: Handler):
+proof copies(cs: List[C], r: Rep, named: Named):
     pass
 
 fn lasts(cs: List[C]) -> List[int]:
@@ -258,7 +256,7 @@ lemma lastsAre(cs: List[C]):
 fn both(r: Rep) -> Rep:
     return r.clone()
 
-fn one[T](x: T) -> T:
+fn one[T: Clone](x: T) -> T:
     return x.clone()
 
 lemma anyType[T](x: T, xs: List[T], c: Shared[C], r: Rep):
@@ -276,7 +274,7 @@ impl go(n: int) -> int:
     cs = [C(n, [n]), C(1, [4, n])]
     v = one(cs[1].xs[1:2])
     assert v == cs[1].xs.clone()[1:]
-    named = sameName(Named(fn() = 7))
+    named = sameName(Named(7))
     assert named.clone() == named
     out, inbox = Channel[int].new(1)
     other = again(out)
@@ -301,11 +299,11 @@ impl go(n: int) -> int:
 		"another value":        {"lemma l(cs: List[C], ds: List[C]):\n    ensure cs.clone() == ds", "unproved", ""},
 		"a clone of its own":   {"type Own(n: int)\nimpl Own:\n    n: int\n    fn clone(self) -> Own:\n        return Own(self.n + 1)", "duplicate", "by itself"},
 		"a replace of its own": {"type Own(n: int)\nimpl Own:\n    n: int\n    fn replace(mut self, x: Own) -> Own:\n        self.n = x.n\n        return Own(7)", "duplicate", "by itself"},
-		"one that is asked":    {"interface Two:\n    fn clone(self) -> Self", "duplicate", "by itself"},
+		"one that is asked":    {"interface Two:\n    fn clone(self) -> int", "duplicate", "by itself"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ds := check(t, map[string]string{"spec.sa": "type C(a: int, xs: List[int])\n", "a.sa": c.code + "\n"}).Diagnostics
+			ds := check(t, map[string]string{"spec.sa": "type C(a: int, xs: List[int]) implements Clone\n", "a.sa": c.code + "\n"}).Diagnostics
 			if len(ds) == 0 || ds[0].Code != c.kind || !strings.Contains(ds[0].Message, c.says) {
 				t.Errorf("got %v, want %s: %s", ds, c.kind, c.says)
 			}

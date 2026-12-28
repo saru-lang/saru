@@ -152,7 +152,7 @@ The number in `Channel[T].new(n)` is how many messages may lie in it. With 0, a 
 `Shared.new(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`:
 
 ```python settings.sa
-type Settings(names: List[bytes], most: int)
+type Settings(names: List[bytes], most: int) implements Clone
 
 type Job(id: int)
 

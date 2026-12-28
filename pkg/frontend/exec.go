@@ -347,7 +347,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.knowing(factsOf(e.Args[0], e.Kind == core.And), func() {
 			c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
 		})
-		if !maps.Equal(c.live, before) {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(before)), func(name string) bool { return !c.live[name] }) {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
 		e.Type = boolean
@@ -360,11 +360,15 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			want = lentText(want)
 		}
 		c.steady(e.Pos, func() {
+			before := maps.Clone(c.live)
 			c.knowing(factsOf(e.Args[0], true), func() { e.Args[1] = c.value(e.Args[1], want) })
+			first := c.live
+			c.live = before
 			if t := e.Args[1].Type; c.prog.Owns(t) {
 				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
 			}
 			c.knowing(factsOf(e.Args[0], false), func() { e.Args[2] = c.value(e.Args[2], want) })
+			maps.DeleteFunc(c.live, func(name string, _ bool) bool { return !first[name] })
 		})
 		a, b := e.Args[1].Type, e.Args[2].Type
 		switch e.Type = a; {
@@ -475,10 +479,13 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 // moves takes a value that owns memory out of the place e, which has to be a variable
 // that owns it.
 func (c *checker) moves(e *core.Expr) {
-	if !c.prog.Owns(e.Type) {
+	if !c.owns(e.Type) {
 		return
 	}
 	if e.Kind == core.Shown {
+		if c.onlyMoves(e.Pos, e.Type, "this is a view, so it cannot be moved") {
+			return
+		}
 		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write .clone() behind it to copy the value")
 	}
 	if e.Kind != core.Var {
@@ -487,6 +494,12 @@ func (c *checker) moves(e *core.Expr) {
 	}
 	b := c.byID(e.Name)
 	if b.mode != core.Own || b.bound {
+		if c.onlyMoves(e.Pos, e.Type, plain(e.Name)+" is borrowed, so it cannot be moved") {
+			return
+		}
+		if of := b.declared(); c.clones(of, map[string]bool{}) != nil {
+			core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved, and a %s has one owner; take it with move %s", plain(e.Name), of.Shown(), plain(e.Name))
+		}
 		core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
 	}
 	if b.frozen {
@@ -1054,6 +1067,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "append":
 		still(e.Pos, t)
 		c.single(e.Pos, t.Elem, "copied")
+		c.needsClone(e.Pos, t.Elem, "copied")
 		if a := e.Args[1]; a.Kind == core.ListOf && len(a.Args) > 0 {
 			// The elements go straight to their places.
 			e.Args[1] = c.value(a, &core.Type{Kind: core.Vec, Elem: t.Elem})
@@ -1077,6 +1091,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "clone":
 		still(e.Pos, t)
 		c.single(e.Pos, t, "copied")
+		c.needsClone(e.Pos, t, "copied")
 		// What a view shows is copied to a list. For a T of generic code, the copy
 		// is a T, also where that is a view.
 		if e.Type = t; t.Kind == core.Slice && !c.unknown(t) {

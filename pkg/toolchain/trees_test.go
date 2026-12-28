@@ -51,7 +51,7 @@ impl f(n: int) -> int:
     if seen.len() != 1000:
         return -1
     return good
-`, `type Key = Number(n: int) | Name(s: bytes) | Pair(a: bytes, b: bytes) | Several(parts: List[Key]) | Nested(of: Key)
+`, `type Key = Number(n: int) | Name(s: bytes) | Pair(a: bytes, b: bytes) | Several(parts: List[Key]) | Nested(of: Key) implements Clone
 
 fn f(n: int) -> int:
     ensure true

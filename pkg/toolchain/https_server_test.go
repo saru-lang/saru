@@ -28,7 +28,7 @@ import (
 // safeSite is the server of site with TLS, and gives its files a name on the
 // command line.
 const safeSite = `
-fn runSafely(by: tls.Config) -> int:
+fn runSafely(move by: tls.Config) -> int:
     require by.isValid()
     match net.listen("127.0.0.1:0"):
         case Ok(l):

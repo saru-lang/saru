@@ -74,6 +74,8 @@ interface Number:
     ghost fn value(self) -> int
     ghost fn most(self) -> int
 
+    fn clone(self) -> Self
+
     law alike(self, b: Self):
         ensure self.most() == b.most()
 
@@ -83,7 +85,7 @@ interface Number:
     fn isZero(self) -> bool:
         ensure result == (self.value() == 0)
 
-type Small(n: int) implements Number:
+type Small(n: int) implements Clone, Number:
     invariant 0 <= self.n < 100
 
     fn value(self) -> int:
