@@ -37,7 +37,7 @@ pub impl Listener:
             if socket != syscall.later:
                 syscall.leftOver(self.id, 0)
                 if socket >= 0:
-                    return Ok(Connection.of(socket, effects.plain("")))
+                    return Ok(Connection.of(Socket(socket), effects.plain("")))
                 if socket != syscall.disturbed:
                     if syscall.await(self.id, 0, 1, self.id) == 2:
                         return Err(errors.Closed)
@@ -74,6 +74,9 @@ pub impl Listener:
         return self.id
 
     fn drop(self):
+        ensure effects == [effects.Unspecified("close listener")]
+        proof:
+            effects += [effects.Unspecified("close listener")]
         _ = syscall.hangUp(self.id)
         if len(self.path) > 0:
             match syscall.ended(self.path):
@@ -87,10 +90,12 @@ fn addrOf(place: bytes) -> Address:
     return Address(ip.fromBytes(syscall.addressIn(place)), syscall.portIn(place))
 
 pub impl Connection:
-    id: int
+    socket: Socket
     readBy: int
     writeBy: int
-    pub ghost to: effects.Peer
+    ghost to: effects.Peer
+
+    represents Connection(self.socket.id, self.readBy, self.writeBy, self.to)
 
     invariant 0 <= self.readBy and 0 <= self.writeBy
 
@@ -122,7 +127,7 @@ pub impl Connection:
 
     pub impl receive(self) -> Option[bytes]:
         mut data: bytes = []
-        n = pull(self.id, mut data, syscall.most, self.readBy, -1)
+        n = pull(self.socket.id, mut data, syscall.most, self.readBy, -1)
         proof:
             effects += effects.receiving(self.to, data, n < 0)
         return Some(data) if n > 0 else None
@@ -149,11 +154,11 @@ pub impl Connection:
         self.writeBy = self.readBy
 
     pub impl tryClone(self) -> Result[Connection, errors.Problem]:
-        copy = syscall.duplicate(self.id)
+        copy = syscall.duplicate(self.socket.id)
         proof:
             effects += [effects.Unspecified("duplicate handle")]
         id = try errors.toResult(copy)
-        return Ok(Connection(id, self.readBy, self.writeBy, self.to))
+        return Ok(Connection(Socket(id), self.readBy, self.writeBy, self.to))
 
     pub impl underlying(self) -> Result[Connection, errors.Problem]:
         return self.tryClone()
@@ -171,13 +176,13 @@ pub impl Connection:
         pass
 
     pub impl localAddress(self) -> Address:
-        place = syscall.placeAt(self.id, false)
+        place = syscall.placeAt(self.socket.id, false)
         proof:
             effects += [effects.Unspecified("read address")]
         return addrOf(place)
 
     pub impl remoteAddress(self) -> Address:
-        place = syscall.placeAt(self.id, true)
+        place = syscall.placeAt(self.socket.id, true)
         proof:
             effects += [effects.Unspecified("read address")]
         return addrOf(place)
@@ -187,8 +192,11 @@ pub impl Connection:
             address = self.to.address
         made = greeted(self, by)
         proof:
-            effects += effects.startingTls(address, "", true, made is Err)
-        return made
+            effects += [effects.TlsStarted(address, "", true)]
+            if made is Err:
+                effects += [effects.ConnectionFailed(effects.secret(address, "", ""))]
+        agreed = try made
+        return Ok(agreed.over(self, ""))
 
     pub impl startTlsWith(
         move self, host: bytes, by: ClientTls
@@ -198,8 +206,11 @@ pub impl Connection:
             hasIdentity = by.identity is Some
         made = greeting(self, host, by)
         proof:
-            effects += effects.startingTls(address, host, hasIdentity, made is Err)
-        return made
+            effects += [effects.TlsStarted(address, host, hasIdentity)]
+            if made is Err:
+                effects += [effects.ConnectionFailed(effects.secret(address, host, ""))]
+        agreed = try made
+        return Ok(agreed.over(self, host))
 
     pub impl startTls(
         move self, host: bytes, protocols: List[bytes]
@@ -211,14 +222,14 @@ pub impl Connection:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        n = pull(self.id, mut into, most, self.readBy, listener)
+        n = pull(self.socket.id, mut into, most, self.readBy, listener)
         return errors.toResult(n)
 
     fn gathered(self, mut into: bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into)
         for _ in range(16):
             invariant into[:len(old(into))] == old(into)
-            if not syscall.ready(self.id, 0, 0):
+            if not syscall.ready(self.socket.id, 0, 0):
                 return Ok(true)
             match self.obtain(mut into, syscall.most, -1):
                 case Ok(n):
@@ -230,28 +241,11 @@ pub impl Connection:
 
     fn put(self, data: view bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        mut done = 0
-        while true:
-            invariant 0 <= done <= len(data)
-            if done == len(data):
-                break
-            if syscall.await(self.id, 1, self.writeBy, -1) != 1:
-                return Err(errors.TimedOut)
-            syscall.attend(self.id, 1)
-            n = syscall.send(self.id, data[done:])
-            if n >= 0:
-                done += n
-                if done == len(data):
-                    syscall.leftOver(self.id, 1)
-            elif n == syscall.disturbed:
-                syscall.leftOver(self.id, 1)
-            elif n != syscall.later:
-                return Err(errors.fromNumber(-n))
-        return Ok
+        return self.socket.put(data, self.writeBy)
 
     fn quit(self) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        return errors.toVoid(syscall.endSending(self.id))
+        return errors.toVoid(syscall.endSending(self.socket.id))
 
     proof gaveNone(self):
         pass
@@ -286,12 +280,14 @@ pub impl Connection:
         effects.joinedOn(self.to, a, b)
         effects.joinedBytes(a, b)
 
-    fn of(id: int, ghost to: effects.Peer) -> Connection:
-        ensure result.to == to
-        return Connection(id, 0, 0, to)
+    fn of(move socket: Socket, ghost to: effects.Peer) -> Connection:
+        ensure result.to == to and effects == []
+        return Connection(socket, 0, 0, to)
 
     fn drop(self):
-        _ = syscall.hangUp(self.id)
+        ensure effects == [effects.ConnectionClosed(self.to.address)]
+        proof:
+            effects += [effects.ConnectionClosed(self.to.address)]
 
 fn there(peer: effects.Peer, data: bytes, isOpen: bool, failed: bool) -> List[effects.Effect]:
     came = [effects.Received(peer, data)] if data != "" else []
@@ -424,6 +420,39 @@ pub impl DatagramSocket:
         return DatagramSocket(id, 0)
 
     fn drop(self):
+        ensure effects == [effects.Unspecified("close datagram socket")]
+        _ = syscall.hangUp(self.id)
+        proof:
+            effects += [effects.Unspecified("close datagram socket")]
+
+type Socket(id: int)
+
+impl Socket:
+    id: int
+
+    fn put(self, data: view bytes, until: int) -> Result[Void, errors.Problem]:
+        require 0 <= until
+        ensure result is Ok or result.why.isPossible()
+        mut done = 0
+        while true:
+            invariant 0 <= done <= len(data)
+            if done == len(data):
+                break
+            if syscall.await(self.id, 1, until, -1) != 1:
+                return Err(errors.TimedOut)
+            syscall.attend(self.id, 1)
+            n = syscall.send(self.id, data[done:])
+            if n >= 0:
+                done += n
+                if done == len(data):
+                    syscall.leftOver(self.id, 1)
+            elif n == syscall.disturbed:
+                syscall.leftOver(self.id, 1)
+            elif n != syscall.later:
+                return errors.toVoid(n)
+        return Ok
+
+    fn drop(self):
         _ = syscall.hangUp(self.id)
 
 type Target(host: bytes, port: int)
@@ -497,12 +526,12 @@ pub impl connect(address: bytes) -> Result[Connection, errors.Problem]:
     made = firstOf("", address, None)
     proof:
         effects += effects.connecting(effects.plain(address), made is Err)
-    return made
+    return Ok(Connection.of(try made, effects.plain(address)))
 
 fn firstOf(
     from: bytes, address: bytes, limit: Option[time.Duration]
-) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
+) -> Result[Socket, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
     match parted(address):
         case Some(a):
             places = placesOf(a.host)
@@ -517,25 +546,23 @@ fn firstOf(
                         return Err(errors.TimedOut)
                     share = left // (len(places) - i)
                 place = syscall.place(places[i].octets, a.port)
-                match reachPlace(from, place, share, effects.plain(address)):
-                    case Ok(c):
-                        return Ok(c)
+                match reachPlace(from, place, share):
+                    case Ok(socket):
+                        return Ok(socket)
                     case Err(why):
                         last = why
             return Err(last)
         case None:
             return Err(errors.Invalid)
 
-fn reachPlace(
-    from: bytes, place: bytes, limit: time.Duration, ghost to: effects.Peer
-) -> Result[Connection, errors.Problem]:
+fn reachPlace(from: bytes, place: bytes, limit: time.Duration) -> Result[Socket, errors.Problem]:
     require len(place) > 0
-    ensure result.value.to == to if result is Ok else result.why.isPossible()
+    ensure result is Ok or result.why.isPossible()
     until = ticksAfter(limit)
     for _ in range(3):
         id = syscall.dialAt(from, place, false)
         if id >= 0:
-            c = Connection.of(id, to)
+            socket = Socket(id)
             syscall.attend(id, 1)
             if syscall.await(id, 1, until, -1) == 0:
                 return Err(errors.TimedOut)
@@ -543,7 +570,7 @@ fn reachPlace(
             here = syscall.placeAt(id, false)
             there = syscall.placeAt(id, true)
             if failed == 0 and (here != there or syscall.portIn(here) == 0):
-                return Ok(c)
+                return Ok(socket)
             if failed != 0 and failed != noPlace:
                 return Err(errors.fromNumber(-failed))
         elif id != noPlace:
@@ -554,7 +581,7 @@ pub impl connectWithin(address: bytes, limit: time.Duration) -> Result[Connectio
     made = firstOf("", address, Some(limit))
     proof:
         effects += effects.connecting(effects.plain(address), made is Err)
-    return made
+    return Ok(Connection.of(try made, effects.plain(address)))
 
 pub impl connectFrom(
     local: bytes, address: bytes, limit: time.Duration
@@ -562,12 +589,10 @@ pub impl connectFrom(
     made = reachFrom(local, address, limit)
     proof:
         effects += effects.connecting(effects.plain(address), made is Err)
-    return made
+    return Ok(Connection.of(try made, effects.plain(address)))
 
-fn reachFrom(
-    local: bytes, address: bytes, limit: time.Duration
-) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
+fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Socket, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
     match parted(local):
         case Some(a):
             places = placesOf(a.host)
@@ -628,11 +653,11 @@ pub impl connectUnix(path: bytes) -> Result[Connection, errors.Problem]:
     made = reachFile(path)
     proof:
         effects += effects.connecting(effects.plain(path), made is Err)
-    return made
+    return Ok(Connection.of(try made, effects.plain(path)))
 
-fn reachFile(path: bytes) -> Result[Connection, errors.Problem]:
-    ensure result.value.to == effects.plain(path) if result is Ok else result.why.isPossible()
+fn reachFile(path: bytes) -> Result[Socket, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
     if not isPath(path):
         return Err(errors.Invalid)
     place = syscall.placeOfFile(path)
-    return reachPlace("", place, dialTime, effects.plain(path))
+    return reachPlace("", place, dialTime)

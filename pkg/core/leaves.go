@@ -18,7 +18,7 @@ const GivenUp = "drop as a whole"
 // given up. Of one that stands for any type, nobody knows.
 func (p *Program) Leaves(t *Type) bool {
 	switch {
-	case t == nil || t.IsView():
+	case t == nil || t.IsView() || t.Kind == Sender: // the last Receiver gives up what still lies in a channel
 		return false
 	case t.Kind == Named:
 		return p.types[t.Name].Leaves || slices.ContainsFunc(t.Args, p.Leaves)
@@ -66,15 +66,17 @@ func (p *Program) GivesUp(f *Fn, s *Stmt) []*Type {
 	return out
 }
 
-// Empties gives the type of the values that a call of a builtin gives up, or nil. The
-// ends of channels and an Atomic may do so with any call but one for a further one.
+// Empties gives the type of the values that a call of a builtin may give up, or nil. What
+// is sent goes if nobody takes it, and a message that is received belongs to who asked. An
+// Atomic may give one up with any call but one for a further Atomic.
 func (e *Expr) Empties() *Type {
 	if e.Kind != Builtin || len(e.Args) == 0 {
 		return nil
 	}
 	switch t := e.Args[0].Type; {
 	case t == nil:
-	case t.Kind == Vec && (e.Name == "clear" || e.Name == "truncate"), (t.IsEnd() || t.Kind == Atomic) && e.Name != "clone":
+	case t.Kind == Vec && (e.Name == "clear" || e.Name == "truncate"), t.Kind == Sender && e.Name == "send",
+		t.Kind == Receiver && e.Name == "close", t.Kind == Atomic && e.Name != "clone":
 		return t.Elem
 	}
 	return nil

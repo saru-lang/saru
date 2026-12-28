@@ -1,4 +1,117 @@
+proof nothingIsSentElsewhere(site: Site, done: List[effects.Effect]):
+    pass
+
 proof requestsJoined(first: List[effects.Effect], second: List[effects.Effect]):
+    pass
+
+lemma closesAnywhere(site: Site, done: List[effects.Effect]):
+    require done.hasOnlyClosed()
+    ensure areAt(site, done) and hasIdentityOnlyFor(site, done)
+    assert all(isAt(site, effect) or closesIdleElsewhere(site, effect) for effect in done)
+
+lemma closesOne(line: effects.Peer, first: List[effects.Effect], second: List[effects.Effect]):
+    require second == [] or second == [effects.ConnectionClosed(line.address)]
+    ensure second.hasOnlyClosed() and second.isOnlyWith(line)
+    ensure (first + second).isOnlyWith(line) == first.isOnlyWith(line)
+    ensure (first + second).connectCount() == first.connectCount()
+    ensure requestsIn(first + second) == requestsIn(first)
+    ensure (first + second).hasSent() == first.hasSent()
+        and (first + second).hasReceived() == first.hasReceived()
+    ensure hasFoundStale(first) implies hasFoundStale(first + second)
+    closes(first, second)
+    effectsJoin(first, second)
+    effects.joinedOn(line, first, second)
+
+lemma closes(first: List[effects.Effect], second: List[effects.Effect]):
+    require second.hasOnlyClosed()
+    ensure (first + second).connectCount() == first.connectCount()
+        and (first + second).hasLost() == first.hasLost()
+        and (first + second).hasSent() == first.hasSent()
+        and (first + second).hasReceived() == first.hasReceived()
+        and (first + second).tlsCount() == first.tlsCount()
+    ensure requestsIn(first + second) == requestsIn(first)
+        and requestsIn(second) == []
+        and receivedIn(first + second) == receivedIn(first)
+        and hasReceivedHttp2(first + second) == hasReceivedHttp2(first)
+        and isEnded(first + second) == isEnded(first)
+    effects.aboutClosed(second)
+    effectsJoin(first, second)
+    effects.tlsCountJoined(first, second)
+    requestsNeedSending(second)
+    receivedJoins(first, second)
+    silentReceivesNothing(second)
+    assert not hasReceivedHttp2(second)
+
+lemma requestsNeedSending(done: List[effects.Effect]):
+    require not done.hasSent()
+    ensure requestsIn(done) == []
+    decreases len(done)
+    if len(done) > 0:
+        before = done[:len(done) - 1]
+        last = done[len(done) - 1]
+        assert done == before + [last]
+        effects.joined(before, [last])
+        requestsNeedSending(before)
+        requestsOf(last)
+        requestsJoined(before, [last])
+
+lemma requestsOf(effect: effects.Effect):
+    ensure requestsIn([effect])
+        == ([effect.data] if effect is effects.Sent and effect.peer.protocol != "h2" else [])
+    none: List[effects.Effect] = []
+    requestsJoined(none, [effect])
+    assert none + [effect] == [effect] and requestsIn(none) == []
+
+lemma receivedJoins(first: List[effects.Effect], second: List[effects.Effect]):
+    require requestsIn(second) == []
+    ensure receivedIn(first + second) == receivedIn(first) + receivedIn(second)
+    decreases len(second)
+    if len(second) == 0:
+        assert first + second == first
+    else:
+        before = second[:len(second) - 1]
+        last = second[len(second) - 1]
+        assert second == before + [last]
+        requestsJoined(before, [last])
+        requestsOf(last)
+        receivedJoins(first, before)
+        lastEffect(first + before, last)
+        lastEffect(before, last)
+        assert first + second == first + before + [last]
+
+lemma lastEffect(before: List[effects.Effect], last: effects.Effect):
+    ensure isRepeated(before + [last])
+        == (
+            isRepeated(before)
+                or last is effects.ConnectStarted and before.hasSent() and not before.hasReceived()
+        )
+    ensure hasNeedlessConnection(before + [last])
+        == (
+            hasNeedlessConnection(before)
+                or last is effects.ConnectStarted and not hasFoundStale(before)
+        )
+    ensure requestsOnLast(before + [last])
+        == (
+            0
+                if last is effects.ConnectStarted
+                else requestsOnLast(before)
+                    + (1 if last is effects.Sent and last.peer.protocol != "h2" else 0)
+        )
+    ensure hasSharedConnection(before + [last])
+        == (hasSharedConnection(before) or requestsOnLast(before + [last]) > 1)
+    ensure receivedIn(before + [last])
+        == (
+            ""
+                if last is effects.Sent and last.peer.protocol != "h2"
+                else receivedIn(before) + (last.data if last is effects.Received else "")
+        )
+    whole = before + [last]
+    assert whole[:len(whole) - 1] == before and whole[len(whole) - 1] == last
+
+lemma silentReceivesNothing(done: List[effects.Effect]):
+    require not done.hasReceived()
+    ensure receivedIn(done) == ""
+    decreases len(done)
     pass
 
 lemma effectsJoin(first: List[effects.Effect], second: List[effects.Effect]):
@@ -10,13 +123,11 @@ lemma effectsJoin(first: List[effects.Effect], second: List[effects.Effect]):
     ensure requestsIn(first + second) == requestsIn(first) + requestsIn(second)
     ensure hasFoundStale(first) or second.hasLost() or hasReceivedHttp2(second)
         implies hasFoundStale(first + second)
-    ensure isEnded(first + second) == (isEnded(first) if second == [] else isEnded(second))
+    ensure isEnded(first + second)
+        == (isEnded(first) if second.hasOnlyClosed() else isEnded(second))
     effects.joined(first, second)
     http2Joined(first, second)
-    if second == []:
-        assert first + second == first
-    else:
-        assert (first + second)[len(first + second) - 1] == second[len(second) - 1]
+    endsJoin(first, second)
 
 lemma http2Joined(first: List[effects.Effect], second: List[effects.Effect]):
     ensure hasReceivedHttp2(first + second) == (hasReceivedHttp2(first) or hasReceivedHttp2(second))
@@ -25,6 +136,35 @@ lemma http2Joined(first: List[effects.Effect], second: List[effects.Effect]):
         assert all(both[i] == first[i] for i in range(len(first)))
     assert hasReceivedHttp2(second) implies hasReceivedHttp2(both):
         assert all(both[len(first) + i] == second[i] for i in range(len(second)))
+
+lemma endsJoin(first: List[effects.Effect], second: List[effects.Effect]):
+    ensure isEnded(first + second)
+        == (isEnded(first) if second.hasOnlyClosed() else isEnded(second))
+    told = withoutClosed(second)
+    onlyClosedIsNothing(second)
+    assert withoutClosed(first + second) == withoutClosed(first) + told
+    if told == []:
+        assert withoutClosed(first) + told == withoutClosed(first)
+    else:
+        whole = withoutClosed(first) + told
+        assert whole[len(whole) - 1] == told[len(told) - 1]
+
+lemma onlyClosedIsNothing(done: List[effects.Effect]):
+    ensure done.hasOnlyClosed() == (withoutClosed(done) == [])
+    decreases len(done)
+    if len(done) > 0:
+        before = done[:len(done) - 1]
+        last = done[len(done) - 1]
+        assert done == before + [last]
+        onlyClosedIsNothing(before)
+
+lemma isHeard(done: List[effects.Effect]):
+    require done.hasLost() or hasReceivedHttp2(done) or isEnded(done)
+    ensure not done.hasOnlyClosed()
+    onlyClosedIsNothing(done)
+    if done.hasOnlyClosed():
+        effects.aboutClosed(done)
+        assert not hasReceivedHttp2(done)
 
 lemma greetsNobodyOn(line: effects.Peer, done: List[effects.Effect]):
     require done.isOnlyWith(line)
@@ -60,14 +200,6 @@ lemma identityJoins(site: Site, first: List[effects.Effect], second: List[effect
     assert hasIdentityOnlyFor(site, both) implies hasIdentityOnlyFor(site, second):
         assert all(both[len(first) + i] == second[i] for i in range(len(second)))
 
-lemma sitesJoin(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
-    ensure areAt(site, first + second) == (areAt(site, first) and areAt(site, second))
-    both = first + second
-    assert areAt(site, both) implies areAt(site, first):
-        assert all(both[i] == first[i] for i in range(len(first)))
-    assert areAt(site, both) implies areAt(site, second):
-        assert all(both[len(first) + i] == second[i] for i in range(len(second)))
-
 lemma opensNone(done: List[effects.Effect]):
     require done.connectCount() == 0
     ensure not isRepeated(done) and not hasNeedlessConnection(done)
@@ -92,35 +224,6 @@ lemma staysOn(first: List[effects.Effect], second: List[effects.Effect]):
         lastEffect(first + before, last)
         assert first + second == first + before + [last]
 
-lemma lastEffect(before: List[effects.Effect], last: effects.Effect):
-    ensure isRepeated(before + [last])
-        == (
-            isRepeated(before)
-                or last is effects.ConnectStarted and before.hasSent() and not before.hasReceived()
-        )
-    ensure hasNeedlessConnection(before + [last])
-        == (
-            hasNeedlessConnection(before)
-                or last is effects.ConnectStarted and not hasFoundStale(before)
-        )
-    ensure requestsOnLast(before + [last])
-        == (
-            0
-                if last is effects.ConnectStarted
-                else requestsOnLast(before)
-                    + (1 if last is effects.Sent and last.peer.protocol != "h2" else 0)
-        )
-    ensure hasSharedConnection(before + [last])
-        == (hasSharedConnection(before) or requestsOnLast(before + [last]) > 1)
-    ensure receivedIn(before + [last])
-        == (
-            ""
-                if last is effects.Sent and last.peer.protocol != "h2"
-                else receivedIn(before) + (last.data if last is effects.Received else "")
-        )
-    whole = before + [last]
-    assert whole[:len(whole) - 1] == before and whole[len(whole) - 1] == last
-
 lemma opensAnother(first: List[effects.Effect], second: List[effects.Effect]):
     require isDialing(second)
     ensure (first.hasSent() implies first.hasReceived())
@@ -139,6 +242,32 @@ lemma opensAnother(first: List[effects.Effect], second: List[effects.Effect]):
 lemma lineIsAt(line: effects.Peer, site: Site, done: List[effects.Effect]):
     require isTo(line, site) and done.isOnlyWith(line)
     ensure areAt(site, done)
+    decreases len(done)
+    if len(done) > 0:
+        before = done[:len(done) - 1]
+        last = done[len(done) - 1]
+        assert done == before + [last]
+        effects.joinedOn(line, before, [last])
+        lineIsAt(line, site, before)
+        isAtItself(line, site, last)
+        sitesJoin(site, before, [last])
+
+lemma isAtItself(line: effects.Peer, site: Site, effect: effects.Effect):
+    require isTo(line, site) and [effect].isOnlyWith(line)
+    ensure areAt(site, [effect])
+    match effect:
+        case ConnectionClosed(address):
+            assert address == line.address and line.address == site.address()
+        case _:
+            pass
+
+lemma sitesJoin(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
+    ensure areAt(site, first + second) == (areAt(site, first) and areAt(site, second))
+    both = first + second
+    assert areAt(site, both) implies areAt(site, first):
+        assert all(both[i] == first[i] for i in range(len(first)))
+    assert areAt(site, both) implies areAt(site, second):
+        assert all(both[len(first) + i] == second[i] for i in range(len(second)))
 
 lemma sharingNeedsTwo(done: List[effects.Effect]):
     ensure 0 <= requestsOnLast(done) <= len(requestsIn(done))
@@ -152,13 +281,6 @@ lemma sharingNeedsTwo(done: List[effects.Effect]):
         requestsJoined(before, [last])
         requestsOf(last)
         lastEffect(before, last)
-
-lemma requestsOf(effect: effects.Effect):
-    ensure requestsIn([effect])
-        == ([effect.data] if effect is effects.Sent and effect.peer.protocol != "h2" else [])
-    none: List[effects.Effect] = []
-    requestsJoined(none, [effect])
-    assert none + [effect] == [effect] and requestsIn(none) == []
 
 lemma sendsNoMore(first: List[effects.Effect], second: List[effects.Effect]):
     require requestsIn(second) == []
@@ -206,23 +328,6 @@ lemma receivesOnlyHttp2(line: effects.Peer, done: List[effects.Effect]):
     require done.isOnlyWith(line) and line.protocol == "h2"
     ensure done.hasReceived() == hasReceivedHttp2(done)
 
-lemma receivedJoins(first: List[effects.Effect], second: List[effects.Effect]):
-    require requestsIn(second) == []
-    ensure receivedIn(first + second) == receivedIn(first) + receivedIn(second)
-    decreases len(second)
-    if len(second) == 0:
-        assert first + second == first
-    else:
-        before = second[:len(second) - 1]
-        last = second[len(second) - 1]
-        assert second == before + [last]
-        requestsJoined(before, [last])
-        requestsOf(last)
-        receivedJoins(first, before)
-        lastEffect(first + before, last)
-        lastEffect(before, last)
-        assert first + second == first + before + [last]
-
 lemma receivedAnew(first: List[effects.Effect], second: List[effects.Effect]):
     require requestsIn(second) != []
     ensure receivedIn(first + second) == receivedIn(second)
@@ -238,6 +343,23 @@ lemma receivedAnew(first: List[effects.Effect], second: List[effects.Effect]):
     if not (last is effects.Sent and last.peer.protocol != "h2"):
         receivedAnew(first, before)
 
+lemma aboutRead(line: effects.Peer, received: bytes, hasFailed: bool, done: List[effects.Effect]):
+    require isSaid(effects.receiving(line, received, hasFailed), line, done)
+    ensure done.connectCount() == 0 and not done.hasSent() and done.isOnlyWith(line)
+    ensure requestsIn(done) == [] and receivedIn(done) == received
+    ensure done.hasReceived() == (received != "")
+    ensure done.hasLost() == (hasFailed or received == "")
+    ensure hasReceivedHttp2(done) == (received != "" and line.protocol == "h2")
+    ensure isEnded(done) == (received == "" and not hasFailed)
+    said = effects.receiving(line, received, hasFailed)
+    last = [effects.ConnectionClosed(line.address)]
+    aboutReading(line, received, hasFailed)
+    closes(said, last)
+    effects.joinedOn(line, said, last)
+
+fn isSaid(said: List[effects.Effect], line: effects.Peer, done: List[effects.Effect]) -> bool:
+    return done == said or done == said + [effects.ConnectionClosed(line.address)]
+
 lemma aboutReading(line: effects.Peer, received: bytes, hasFailed: bool):
     ensure effects.receiving(line, received, hasFailed).connectCount() == 0
         and not effects.receiving(line, received, hasFailed).hasSent()
@@ -251,6 +373,14 @@ lemma aboutReading(line: effects.Peer, received: bytes, hasFailed: bool):
     ensure isEnded(effects.receiving(line, received, hasFailed))
         == (received == "" and not hasFailed)
     done = effects.receiving(line, received, hasFailed)
+    closesNothing(done)
+    assert isEnded(done) == (len(done) > 0 and done[len(done) - 1] is effects.ReceiveEnded)
+    if hasFailed:
+        assert done[len(done) - 1] == effects.ConnectionFailed(line)
+    elif received == "":
+        assert done == [effects.ReceiveEnded(line)]
+    else:
+        assert done == [effects.Received(line, received)]
     effects.aboutReceiving(line, received, hasFailed)
     requestsNeedSending(done)
     none: List[effects.Effect] = []
@@ -263,24 +393,27 @@ lemma aboutReading(line: effects.Peer, received: bytes, hasFailed: bool):
     else:
         silentReceivesNothing(done)
 
-lemma requestsNeedSending(done: List[effects.Effect]):
-    require not done.hasSent()
-    ensure requestsIn(done) == []
+lemma closesNothing(done: List[effects.Effect]):
+    require all(effect is not effects.ConnectionClosed for effect in done)
+    ensure withoutClosed(done) == done
     decreases len(done)
     if len(done) > 0:
         before = done[:len(done) - 1]
         last = done[len(done) - 1]
         assert done == before + [last]
-        effects.joined(before, [last])
-        requestsNeedSending(before)
-        requestsOf(last)
-        requestsJoined(before, [last])
+        closesNothing(before)
 
-lemma silentReceivesNothing(done: List[effects.Effect]):
-    require not done.hasReceived()
-    ensure receivedIn(done) == ""
-    decreases len(done)
-    pass
+lemma aboutWritten(line: effects.Peer, data: bytes, hasFailed: bool, done: List[effects.Effect]):
+    require isSaid(effects.sending(line, data, hasFailed), line, done)
+    ensure done.connectCount() == 0 and done.hasSent() and done.isOnlyWith(line)
+    ensure not done.hasReceived() and done.hasLost() == hasFailed
+    ensure requestsIn(done) == ([data] if line.protocol != "h2" else [])
+    ensure not hasReceivedHttp2(done) and receivedIn(done) == ""
+    said = effects.sending(line, data, hasFailed)
+    last = [effects.ConnectionClosed(line.address)]
+    aboutWriting(line, data, hasFailed)
+    closes(said, last)
+    effects.joinedOn(line, said, last)
 
 lemma aboutWriting(line: effects.Peer, data: bytes, hasFailed: bool):
     ensure effects.sending(line, data, hasFailed).connectCount() == 0

@@ -204,6 +204,66 @@ fn isImpossible(proxy: Proxy, message: RequestMessage, why: errors.Problem) -> b
     return why is errors.Invalid and proxy is not Direct
         or why is errors.TooLong and not h2.areShort(message.toHeaders("https"))
 
+lemma connectsAfter(
+    proxy: Proxy,
+    site: Site,
+    hasWaiting: bool,
+    looked: List[effects.Effect],
+    dialed: List[effects.Effect],
+    connected: Result[SiteConnection, errors.Problem]
+):
+    require isConnecting(proxy, site, false, false, dialed, connected)
+    require hasFoundStale(looked) if hasWaiting else looked == []
+    require looked.connectCount() == 0
+        and requestsIn(looked) == []
+        and (looked.hasSent() implies looked.hasReceived())
+        and hasIdentityOnlyFor(site, looked)
+        and (proxy is Direct implies areAt(site, looked))
+    ensure isConnecting(proxy, site, true, hasWaiting, looked + dialed, connected)
+    done = looked + dialed
+    opensNone(looked)
+    effectsJoin(looked, dialed)
+    opensAnother(looked, dialed)
+    sitesJoin(site, looked, dialed)
+    identityJoins(site, looked, dialed)
+    if not hasWaiting:
+        assert done == dialed
+    assert opensAtMostOne(done, hasWaiting)
+    assert connected is Ok implies isReady(proxy, site, true, done, connected.value)
+    assert connected is Err implies isUnreachable(proxy, done, connected.why)
+
+lemma throughProxy(
+    connection: SiteConnection,
+    message: RequestMessage,
+    hasProxy: bool,
+    mayHaveProxy: bool,
+    done: List[effects.Effect],
+    outcome: Attempt
+):
+    require isExchange(connection, message, hasProxy, done, outcome)
+        and (hasProxy implies mayHaveProxy)
+    ensure isExchange(connection, message, mayHaveProxy, done, outcome)
+
+lemma leavesAfter(
+    connection: SiteConnection,
+    message: RequestMessage,
+    hasProxy: bool,
+    done: List[effects.Effect],
+    more: List[effects.Effect],
+    outcome: Attempt
+):
+    require isExchange(connection, message, hasProxy, done, outcome)
+    require more == [] or more == [effects.ConnectionClosed(connection.line.address)]
+    ensure isExchange(connection, message, hasProxy, done + more, outcome)
+    closesOne(connection.line, done, more)
+    closes(done, more)
+    assert requestsIn(done + more) == requestsIn(done)
+        and receivedIn(done + more) == receivedIn(done)
+    assert (done + more).hasLost() == done.hasLost()
+        and (done + more).hasReceived() == done.hasReceived()
+    assert outcome is Retry implies isUseless(connection, message, done + more)
+    assert outcome is Failed implies hasBroken(connection, message, done + more, outcome.why)
+
 lemma failsToConnect(
     proxy: Proxy,
     message: RequestMessage,

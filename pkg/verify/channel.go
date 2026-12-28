@@ -29,8 +29,9 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		return same
 	}
 	at := 1
+	var sent *kernel.Term
 	if end.Type.Kind == core.Sender {
-		g.run(st, e.Args[1])
+		sent = g.run(st, e.Args[1])
 		at++
 	}
 	if len(e.Args) > at {
@@ -47,6 +48,9 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		}
 	}
 	st.assume(kernel.Or(ways...))
+	if t := end.Type.Elem; sent != nil && g.prog.Leaves(t) { // what does not go out is given up
+		g.perhaps(st, kernel.Not(hasTag(out, 0)), func(side *state) { g.gone(side, t, sent, nil) })
+	}
 	return out
 }
 

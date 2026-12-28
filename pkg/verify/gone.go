@@ -29,16 +29,33 @@ func (g *gen) left(st *state, names []string) {
 }
 
 // gone adds what is done when v is given up: by its drop, and then for its parts in
-// their order. Nothing is known where the number of parts is not, as with a list, or their
-// type. The types in within are those that v is a part of.
+// their order. Nothing is known where the number of parts is not, as with a list that may
+// have some, or their type. The types in within are those that v is a part of.
 func (g *gen) gone(st *state, t *core.Type, v *kernel.Term, within []string) {
 	if g.ghost || !g.canTell(g.fn) || !asksForEffects(g.fn) || !g.prog.Leaves(t) {
 		return
 	}
 	d := g.prog.Type(t.Name)
-	if f := g.prog.Fn(t.Name + "." + core.GivenUp); d != nil && d.Opaque && f != nil && v != nil {
+	if f := g.prog.Fn(t.Name + "." + core.GivenUp); f != nil && v != nil {
 		// Those that implement the interface rest on their own drop, so within one it says nothing.
-		g.leaving(st, f, v, v, !g.prog.InDrop(g.fn))
+		knows := g.fn != f && !g.prog.InDrop(g.fn)
+		if d.Opaque {
+			g.leaving(st, f, v, v, knows)
+			return
+		}
+		if knows && !slices.Contains(within, t.Name) {
+			g.asPromised(st, f, t, v, within)
+			return
+		}
+	}
+	g.parted(st, t, v, within)
+}
+
+// parted adds what is done when v is given up by going through it.
+func (g *gen) parted(st *state, t *core.Type, v *kernel.Term, within []string) {
+	d := g.prog.Type(t.Name)
+	if t.IsSeq() && v != nil { // what is empty gives up nothing
+		g.perhaps(st, kernel.Not(kernel.Eq(kernel.Len(v), kernel.Num(0))), func(side *state) { g.did(side, g.unknownEffects()) })
 		return
 	}
 	if t.Kind != core.Named || v == nil || d.Opaque || d.Machine == nil || slices.Contains(within, t.Name) {
@@ -75,11 +92,31 @@ func (g *gen) gone(st *state, t *core.Type, v *kernel.Term, within []string) {
 				}
 			}
 		}
-		if d.Struct {
+		switch {
+		case d.Struct || v.Op == kernel.OpCon && v.Variant == i:
 			parts(st)
-		} else {
+		case v.Op != kernel.OpCon:
 			g.perhaps(st, g.is(v, t, i), parts)
 		}
+	}
+}
+
+// asPromised adds what is done when v is given up, with what the interface promises of
+// that. A type with many parts that may be there or not is known by it at once. It may be
+// trusted because it rests on parts of the value alone: where two types hold each other, each
+// takes for known what holds of a smaller value, and no drop takes its own promise for known.
+func (g *gen) asPromised(st *state, f *core.Fn, t *core.Type, v *kernel.Term, within []string) {
+	before := st.env[core.EffectsName]
+	st.env[core.EffectsName] = kernel.Empty(g.sortOf(g.prog.Effects))
+	g.parted(st, t, v, within)
+	did := st.env[core.EffectsName]
+	st.env[core.EffectsName] = before
+	g.did(st, did)
+	if did.Op == kernel.OpEmpty || did.Op == kernel.OpPush {
+		return // that says it all
+	}
+	for _, c := range g.ensures(f, env{f.Params[0].Name: v}, env{f.Params[0].Name: v, core.EffectsName: did}, nil, true) {
+		st.assume(c.f)
 	}
 }
 

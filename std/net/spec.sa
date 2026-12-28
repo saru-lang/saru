@@ -19,10 +19,9 @@ pub type Address(ip: Option[ip.Address], port: int):
     fn isValid(self) -> bool:
         return 0 <= self.port < 65536
 
-# What cannot be promised yet: a Listener and a connection are closed when their owner gives them
-# up, and several coroutines can use one that is lent to them. accept fails with Closed once the
-# Listener is stopped, and receive gives None then and only then: where the system cannot open
-# another connection for lack of files, it waits.
+# What cannot be promised yet: several coroutines can use one that is lent to them. accept fails with
+# Closed once the Listener is stopped, and receive gives None then and only then: where the system
+# cannot open another connection for lack of files, it waits.
 type Listener(id: int, path: bytes):
     fn accept(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == effects.plain("") if result is Ok else result.why.isPossible()
@@ -37,6 +36,11 @@ type Listener(id: int, path: bytes):
 
     fn address(self) -> Address:
         ensure result.isValid() and effects == [effects.Unspecified("read address")]
+
+pub interface Closing:
+    fn drop(self):
+        ensure effects.hasOnlyClosed() and effects.connectCount() == 0
+        ensure effects.sent() == [] and effects.hasNoFileAccesses()
 
 pub interface Stream:
     fn drop(self):
@@ -186,6 +190,7 @@ type Connection(
     fn acceptTls(self, by: tls.Config) -> Result[TlsConnection, errors.Problem]:
         require by.isValid()
         ensure result.value.to == effects.secret(self.to.address, "", result.value.state.protocol)
+                and result.value.line.to.address == self.to.address
             if result is Ok
             else result.why.isPossible()
         ensure effects == effects.startingTls(self.to.address, "", true, result is Err)
@@ -198,6 +203,7 @@ type Connection(
             or result.value.state.protocol == ""
             or result.value.state.protocol in by.protocols
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol)
+                and result.value.line.to.address == self.to.address
             if result is Ok
             else result.why.isPossible()
         ensure effects
@@ -206,6 +212,7 @@ type Connection(
     fn startTls(self, host: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
         require tls.areNames(protocols)
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol)
+                and result.value.line.to.address == self.to.address
             if result is Ok
             else result.why.isPossible()
         ensure effects == effects.startingTls(self.to.address, host, false, result is Err)
@@ -213,6 +220,8 @@ type Connection(
 type TlsConnection(
     line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Peer
 ) implements io.Reader, io.Writer, Stream:
+    invariant self.line.to.address == self.to.address
+
     pub fn hasGiven(self, was: TlsConnection, did: List[effects.Effect], got: bytes) -> bool:
         return self.to == was.to
             and did.isOnlyWith(self.to)
