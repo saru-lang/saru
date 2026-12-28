@@ -249,7 +249,13 @@ func (c *Compiler) deep(v *ir.Value) {
 	low := c.Unique("low")
 	c.StackLow(low)
 	c.After(func() {
+		alone := c.Unique("alone")
 		c.Label(low)
+		c.Ldr(16, 28, HeapStack)
+		c.Andi(16, 16, failsAlone)
+		c.Cbnz(16, alone)
+		c.ranOutHere()
+		c.Label(alone)
 		c.Bl("no room")
 		c.site(v)
 	})
@@ -451,8 +457,9 @@ func (c *Compiler) fail() {
 	c.Load(0, failed)
 	c.B("back to the loop")
 	c.Label("ends all")
-	c.Mov(0, 16)
-	c.System(SysExit)
+	c.Cmpi(16, ExitNoStack)
+	c.Bcond(Eq, "no stack somewhere")
+	c.B("no memory")
 }
 
 func init() {

@@ -274,7 +274,12 @@ func (c *Compiler) function(f *ir.Func) {
 	c.enters(f)
 	c.mark(ir.Place{Fn: f.Name})
 	if f.Deep && !watches(f) {
-		c.StackLow("no stack")
+		low := c.Unique("low")
+		c.StackLow(low)
+		c.After(func() {
+			c.Label(low)
+			c.ranOutHere()
+		})
 	}
 	c.Adjust(-c.size())
 	c.Keep(c.saved, (c.frame+7)/8, false)

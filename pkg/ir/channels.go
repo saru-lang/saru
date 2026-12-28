@@ -44,7 +44,7 @@ func (l *lowering) bounded(n *Value) {
 	if l.guards {
 		l.risky(0, ".fail", l.num(0))
 	} else {
-		l.runtime("exit", 0, l.num(ExitNoMemory))
+		l.runtime("no memory", 0)
 	}
 	l.jump(enough)
 	l.begin(enough)

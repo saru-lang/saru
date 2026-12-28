@@ -182,7 +182,7 @@ fn begin(todo: Receiver[Job]):
 
 ## When a coroutine fails
 
-A program that needs more memory or stack than there is ends with `no memory` or `no stack`. In a coroutine, this reaches whoever waits for it, and nobody else. All that it owned is freed and closed by then.
+A program that needs more memory or stack than there is says so and ends with 4 or 5. A coroutine has a stack of 8 MB, and `main` one of 1 GB, so what goes deep is best done by `main`. In a coroutine, this reaches whoever waits for it, and nobody else. All that it owned is freed and closed by then.
 
 | The coroutine | What happens |
 | --- | --- |

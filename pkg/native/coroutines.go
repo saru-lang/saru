@@ -37,7 +37,7 @@ func needs(v *ir.Value) int {
 			return unknown
 		case "leave":
 			return 8 * keptWords
-		case "run", "clock", "table", "mourner", "spill", deep, ".fail", ".again":
+		case "run", "clock", "mainStack", "mainSize", "table", "mourner", "spill", deep, ".fail", ".again":
 			return 16
 		}
 		switch {
@@ -92,7 +92,7 @@ func (c *Compiler) guard(check bool) {
 	if check {
 		c.LdrNear(16, 16, 16)
 		c.Cmp(16, 17)
-		c.Bcond(Ne, "no stack")
+		c.Bcond(Ne, "no stack somewhere")
 	} else {
 		c.StrNear(17, 16, 16)
 	}
@@ -172,6 +172,8 @@ func init() {
 		c.Ldr(Link, SP, 1)
 		c.Addi(SP, SP, 16)
 	}
+	parts[machine+"mainStack"] = func(c *Compiler) { c.Ldr(0, 28, heapMain) }
+	parts[machine+"mainSize"] = func(c *Compiler) { c.Ldr(0, 28, heapMain+1) }
 	parts[machine+"hire"] = (*Compiler).hireWorker
 }
 
