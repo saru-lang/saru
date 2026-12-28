@@ -220,12 +220,12 @@ func (c *checker) full(e *core.Expr) string {
 
 // promise refuses, in the file with the promises, a name of another file.
 func (c *checker) promise(name string) {
+	if !promising(c.here) {
+		return
+	}
 	m := c.at.mod
-	if first, _, _ := strings.Cut(name, "."); promising(c.here) && m.declares(first) {
-		if _, ok := m.open[first]; ok {
-			return
-		}
-
+	first, _, _ := strings.Cut(name, ".")
+	if _, ok := m.open[first]; !ok && m.declares(first) {
 		core.Fail(c.here, "weakened-spec", "a promise cannot use %s, which another file than %s declares", name, specFile)
 	}
 }

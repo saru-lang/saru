@@ -849,6 +849,13 @@ func (c *checker) lemmasNear(first *module, order []*module) {
 					continue
 				}
 				args := c.anyTypes(f.params, c.at)
+				if c.prog.Fn(c.fnName(f, args)) != nil {
+					continue
+				}
+				if m.shown && asked[m.path] && !f.lazy {
+					c.tried(func() { c.fn(f, args) })
+					continue
+				}
 				says, near := slices.Concat(f.Requires, f.Ensures), m == first
 				if f.implements != nil {
 					t := c.specs[m.full(f.implements.text)]
@@ -858,8 +865,10 @@ func (c *checker) lemmasNear(first *module, order []*module) {
 					says = slices.Concat(says, t.Requires, t.Checks)
 					near = near || m.shown || m.usedBy(first)
 				}
-				some, all := c.allUsed(m, says, args)
-				if near && all && (some || m.shown) || m.shown && asked[m.path] && !f.lazy {
+				if !near {
+					continue
+				}
+				if some, all := c.allUsed(m, says, args); all && (some || m.shown) {
 					c.tried(func() { c.fn(f, args) })
 				}
 			}
