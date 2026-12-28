@@ -34,6 +34,8 @@ type Lemma struct {
 	Arg    int
 	Form   Op
 	Tail   bool
+	// Tells says that it leaves nothing open, so the call need not be unfolded.
+	Tells bool
 	// Whole says that it is about every call, whatever the arguments.
 	Whole bool
 	// List names the def that gives the list, where that is the form.

@@ -102,10 +102,14 @@ func (s *search) told(k known, try maker) *result {
 // this goes no deeper.
 //
 // It says so if they tell all: a call on the start of a list or on a list with
-// an element replaced need not be unfolded.
+// an element replaced need not be unfolded, and neither what holds of all elements of
+// lists that are joined.
 func (s *search) recall(k known, try maker) (all bool, end *result) {
 	t := k.t
 	for i, l := range s.env.Defs[t.Name].Lemmas {
+		if l.Tells && !s.splits {
+			continue
+		}
 		list := t.Args[l.Arg]
 		for _, m := range s.eq.group(s.eq.rootOf(list)) {
 			if l.Whole || m.Op != l.Form || m.Op == kernel.OpApp && m.Name != l.List || s.whole(m) {
@@ -133,7 +137,7 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 			if r := try(name, k.gen, step); r != nil {
 				return true, r
 			}
-			all = all || l.Form == kernel.OpSlice || l.Form == kernel.OpSet
+			all = all || l.Form == kernel.OpSlice || l.Form == kernel.OpSet || l.Tells
 		}
 	}
 	return all, nil

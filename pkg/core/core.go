@@ -530,6 +530,8 @@ type Lemma struct {
 	About, List string
 	// Through names the def that goes through that list itself.
 	Through string
+	// Tells says that it gives all that the def does with such a list.
+	Tells bool
 }
 
 // Spec states what an implementation must do, either by computing the answer

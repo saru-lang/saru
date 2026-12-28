@@ -667,6 +667,9 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 				c.making = d.Name
 				d.Body = c.ghost(duplicate(t.Body), d.Result)
 				c.making, c.requires = "", nil
+				if len(t.requires) == 0 {
+					c.joins(d)
+				}
 			}
 			c.calls[d.Name], c.called = c.called, nil
 			c.making = d.Name
