@@ -934,6 +934,13 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 		def := *p.Def
 		def.Name = self.Name + "." + name
 		q.Def, q.params, q.self = &def, nil, self
+		if of.sig != nil { // it speaks of what the values stand for that code gives it
+			q.with = maps.Clone(p.with)
+			for i, t := range of.sig.takes {
+				q.with[taking(i)] = c.stands(t)
+			}
+			q.with[giving] = c.stands(of.sig.gives)
+		}
 		if d := c.prog.Def(q.mod.full(def.Name)); d != nil {
 			return d
 		}
