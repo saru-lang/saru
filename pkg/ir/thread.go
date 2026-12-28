@@ -348,7 +348,7 @@ func (b *builder) mend(all ...moved) {
 		for x, w := range s.places {
 			x.defs[n] = w
 		}
-		names[s.v], places[s.v] = n, s.places
+		names[s.v], places[s.v], s.v.moves = n, s.places, true
 	}
 	for _, u := range b.Blocks {
 		for _, p := range u.Phis {
@@ -356,7 +356,8 @@ func (b *builder) mend(all ...moved) {
 				continue
 			}
 			for k, a := range p.Args {
-				if n := names[find(a)]; n != 0 {
+				if v := find(a); v.moves {
+					n := names[v]
 					p.Args[k] = b.readIn(n, u.Preds[k])
 				}
 			}
@@ -364,10 +365,13 @@ func (b *builder) mend(all ...moved) {
 		u.reads(func(at **Value) {
 			v := find(*at)
 			// In a place, the use comes before what is defined there, or speaks of it.
-			if n := names[v]; n != 0 && places[v][u] == nil {
-				*at = b.readIn(n, u)
+			if v.moves && places[v][u] == nil {
+				*at = b.readIn(names[v], u)
 			}
 		})
+	}
+	for _, s := range all {
+		s.v.moves = false
 	}
 	b.Func.lead()
 }

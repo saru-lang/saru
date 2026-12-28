@@ -2,17 +2,15 @@ package toolchain
 
 import (
 	_ "embed"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
-	"github.com/saru-lang/saru/pkg/prover"
-	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -279,21 +277,8 @@ fn hear(inbox: Receiver[Never]) -> int:
         assert 1 == 2
     return 0
 `
-	prove := func(body string) bool {
-		p := &frontend.Package{Std: true, Path: "std/odd", Files: map[string]string{"a.sa": head + "fn f(b: bool):\n    " + strings.ReplaceAll(body, "\n", "\n    ") + "\n"}}
-		prog, d := frontend.Load(p, std.Module)
-		if d != nil {
-			t.Fatal(body, d)
-		}
-		for _, o := range verify.Obligations(prog, true) {
-			if o.Fn == "f" && prover.Prove(o.Env, o.Sequent) == nil {
-				return false
-			}
-		}
-		return true
-	}
 	const opened = "_, inbox = Channel[Never].new(1)\n"
-	for _, body := range []string{
+	nothing := []string{
 		"_, _ = Channel[Never].new(1)\nassert 1 == 2",
 		opened + "_ = inbox.receive()\nassert 1 == 2",
 		opened + "r = inbox.receive()\nassert r is Some",
@@ -308,23 +293,26 @@ fn hear(inbox: Receiver[Never]) -> int:
 		"out, inbox = Channel[int].new(1)\n_ = out.send(5)\ns = inbox.receive()\nassert s is Some",
 		"_, inbox = Channel[int].new(1)\n_, last = Channel[int].new(1)\nr = inbox.receive()\ns = last.receive()\nassert r == s",
 		"_, inbox = Channel[Fine].new(1)\nr = inbox.receive()\nassert r is Some",
-	} {
-		if prove(body) {
-			t.Errorf("this is proved:\n%s", body)
-		}
 	}
 	// hang is proved, for its loop is one that ends. A coroutine for it says so
 	// only when it was waited for.
-	for _, body := range []string{
+	tooEarly := []string{
 		opened + "_ = spawn hang(inbox)\nassert 1 == 2",
 		opened + "mut ts = [spawn hang(inbox)]\nassert len(ts) == 1 and 1 == 2",
-	} {
-		if prove(body) {
-			t.Errorf("a coroutine that talks tells this before it ends:\n%s", body)
-		}
 	}
-	if !prove("_, inbox = Channel[Fine].new(1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass") {
-		t.Error("a message keeps no promise")
+	const kept = "_, inbox = Channel[Fine].new(1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass"
+	bodies := slices.Concat(nothing, tooEarly, []string{kept})
+	for i, proved := range provedAlone(t, head, bodies) {
+		switch {
+		case i == len(bodies)-1:
+			if !proved {
+				t.Error("a message keeps no promise")
+			}
+		case proved && i < len(nothing):
+			t.Errorf("this is proved:\n%s", bodies[i])
+		case proved:
+			t.Errorf("a coroutine that talks tells this before it ends:\n%s", bodies[i])
+		}
 	}
 }
 
@@ -340,8 +328,14 @@ const chatterSpec = "fn talks(kind: int, n: int) -> int:\n    ensure true\n"
 
 func program(t *testing.T, code, spec, fn string) string {
 	t.Helper()
+	return programOf(t, loaded(t, code, spec), fn)
+}
+
+// programOf makes the program for each system, and gives the one that runs here.
+func programOf(t *testing.T, prog *core.Program, fn string) string {
+	t.Helper()
 	target := tested(t)
-	exe, prog := filepath.Join(t.TempDir(), fn), loaded(t, code, spec)
+	exe := filepath.Join(t.TempDir(), fn)
 	for _, each := range targets(t) {
 		if made := compiled(t, prog, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {
@@ -438,7 +432,7 @@ func TestSilence(t *testing.T) {
 		for range 40 {
 			got, err := output(t, exe, strconv.Itoa(kind))
 			if kind < 4 {
-				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every coroutine waits, and nothing can wake one\n" {
+				if code, _ := exitCode(err); code != 7 || got != "every coroutine waits, and nothing can wake one\n" {
 					t.Fatalf("%d gives %q, %v", kind, got, err)
 				}
 			} else if err != nil || got != "7\n" {

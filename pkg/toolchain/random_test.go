@@ -1,12 +1,10 @@
 package toolchain
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/ir"
@@ -100,8 +99,12 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		inputs = append(inputs, xs)
 	}
 	dir := t.TempDir()
+	c, err := compared(code, inputs)
+	if err != nil {
+		t.Fatalf("seed %d: %v\n%s", seed, err, code)
+	}
 	for _, without := range [][]string{nil, some} {
-		n, xs, wrong, err := differs(dir, code, target, without, inputs)
+		n, xs, wrong, err := c.differs(dir, target, without)
 		if err != nil {
 			t.Fatalf("seed %d: %v\n%s", seed, err, code)
 		}
@@ -125,17 +128,23 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 	return ran
 }
 
-// differs runs a program on inputs and says how the first wrong result differs
-// from what the interpreter gives. It leaves out inputs for which the program does
-// what a proof would have ruled out.
-func differs(dir, code, target string, without []string, inputs [][]int64) (ran int, at []int64, wrong string, err error) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}}, std.Module)
+// comparison is a program with what the interpreter gives for some inputs, or nil for those for
+// which the program does what a proof would have ruled out.
+type comparison struct {
+	prog   *core.Program
+	f      *core.Fn
+	inputs [][]int64
+	wants  []*interp.Value
+}
+
+func compared(code string, inputs [][]int64) (*comparison, error) {
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}, Shown: true}, std.Module)
 	if d != nil {
-		return 0, nil, "", fmt.Errorf("%s: %s", d.Pos, d.Message)
+		return nil, fmt.Errorf("%s: %s", d.Pos, d.Message)
 	}
 	f := prog.Fn("f")
 	if f == nil || f.Missing {
-		return 0, nil, "", errors.New("there is no f")
+		return nil, errors.New("there is no f")
 	}
 	// Making the machine code takes what only proofs know out of the program, and the
 	// interpreter has to do without that by itself, as it does for constants.
@@ -145,7 +154,22 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 			wants[i] = v
 		}
 	}
-	made, err := executable(prog, f, native.Options{CheckMemory: true, Target: target, Without: without})
+	return &comparison{prog, f, inputs, wants}, nil
+}
+
+// differs does it for a program that is loaded for it alone.
+func differs(dir, code, target string, without []string, inputs [][]int64) (ran int, at []int64, wrong string, err error) {
+	c, err := compared(code, inputs)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	return c.differs(dir, target, without)
+}
+
+// differs runs the program on the inputs and says how the first wrong result differs from what
+// the interpreter gives.
+func (c *comparison) differs(dir, target string, without []string) (ran int, at []int64, wrong string, err error) {
+	made, err := executable(c.prog, c.f, native.Options{CheckMemory: true, Target: target, Without: without})
 	if err != nil {
 		return 0, nil, "", err
 	}
@@ -153,8 +177,8 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 	if err := install(exe, made); err != nil {
 		return 0, nil, "", err
 	}
-	for i, xs := range inputs {
-		want := wants[i]
+	for i, xs := range c.inputs {
+		want := c.wants[i]
 		if want == nil {
 			continue
 		}
@@ -166,10 +190,8 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 		for _, p := range want.Parts {
 			parts = append(parts, p.String())
 		}
-		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
-		out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
-		stop()
-		got := strings.TrimSpace(string(out))
+		out, err := starting.run(false, exe, args...)
+		got := strings.TrimSpace(out)
 		if got != strings.Join(parts, " ") || err != nil {
 			return ran, xs, fmt.Sprintf("the machine code gives %q, %v, and the interpreter %q", got, err, strings.Join(parts, " ")), nil
 		}

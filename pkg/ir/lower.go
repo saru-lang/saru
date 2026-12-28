@@ -67,6 +67,8 @@ type lowering struct {
 	// of a parameter.
 	held    []hold
 	holds   int
+	now     map[int]Word // room for record
+	broken  map[int]bool
 	answers func(param int, word func(*Value) Word) []Word
 	// comparing has the types whose values are being compared in place.
 	comparing []string

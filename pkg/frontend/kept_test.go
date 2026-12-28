@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -113,7 +114,7 @@ func TestAChangeOfWhatIsKeptIsFound(t *testing.T) {
 	const path = "std/kept/spoiled"
 	m := takeKept(t, path, keptText, false)
 	defer everKept.Range(func(key, found any) bool {
-		if is := found.(*keptModule).is; is != nil && is.path == path {
+		if is := found.(*keptModule).is.Load(); is != nil && is.path == path {
 			everKept.Delete(key.([sha256.Size]byte))
 		}
 		return true
@@ -125,6 +126,40 @@ func TestAChangeOfWhatIsKeptIsFound(t *testing.T) {
 	}
 	if err := KeptAsRead(); err == nil || !strings.Contains(err.Error(), path) {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The names that a home declares are those of its text, whichever program asks first and
+// however many do at once.
+func TestNamesOfHomesAreShared(t *testing.T) {
+	spec := func(i int) string {
+		return fmt.Sprintf("pub fn first%d(xs: List[int]) -> int:\n    return 1\n\ntype Way%d = Left%d(n: int) | Right%d\nlaw third%d():\n", i, i, i, i, i)
+	}
+	const homes = 5
+	defer func() {
+		for i := range homes {
+			everDeclared.Delete(spec(i))
+		}
+	}()
+	var all sync.WaitGroup
+	for from := range 8 {
+		all.Go(func() {
+			for k := range homes {
+				i := (from + k) % homes // each begins with another one
+				want := fmt.Sprintf("first%d Way%d Left%d Right%d third%d", i, i, i, i, i)
+				if got := strings.Join(declaredBy(spec(i)), " "); got != want {
+					t.Errorf("got %s, not %s", got, want)
+				}
+			}
+		})
+	}
+	all.Wait()
+	if err := KeptAsRead(); err != nil {
+		t.Error(err)
+	}
+	declaredBy(spec(0))[0] = "other"
+	if err := KeptAsRead(); err == nil || !strings.Contains(err.Error(), "other") {
+		t.Errorf("a change is not found: %v", err)
 	}
 }
 

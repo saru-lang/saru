@@ -1,8 +1,9 @@
 package ir
 
 import (
+	"encoding/binary"
+	"math/bits"
 	"slices"
-	"strconv"
 )
 
 // Passes names the steps of Optimize that a program can do without, in the order
@@ -227,27 +228,26 @@ func inLoop(y, x *Block) bool {
 // blocks before an empty one past it changes no ring.
 func rings(blocks []*Block) {
 	for _, x := range blocks {
-		x.ring = 0
+		x.ring, x.low = 0, 0
 	}
 	n := 0
-	low := map[*Block]int{} // of the open blocks, the first one each leads to
 	var open []*Block
 	var down func(x *Block)
 	down = func(x *Block) {
 		n++
 		first := n
-		low[x] = first
+		x.low = first
 		open = append(open, x)
 		for _, y := range x.Succs {
 			if y.ring != 0 {
 				continue
 			}
-			if low[y] == 0 {
+			if y.low == 0 {
 				down(y)
 			}
-			low[x] = min(low[x], low[y])
+			x.low = min(x.low, y.low)
 		}
-		if low[x] < first {
+		if x.low < first {
 			return
 		}
 		for {
@@ -269,7 +269,7 @@ func rings(blocks []*Block) {
 // walk lists the blocks so that each comes after those that lead to it, loops
 // aside.
 func (b *builder) walk() []*Block {
-	var order []*Block
+	order := make([]*Block, 0, len(b.Blocks))
 	b.walks++
 	var down func(x *Block)
 	down = func(x *Block) {
@@ -336,7 +336,7 @@ func (v *Value) ordered() bool {
 func (b *builder) sweep() {
 	b.sweeps++
 	live := func(v *Value) bool { return v.swept == b.sweeps }
-	var todo []*Value
+	todo := b.todo[:0]
 	need := func(v *Value) {
 		v.uses++
 		if !live(v) {
@@ -375,6 +375,7 @@ func (b *builder) sweep() {
 			need(v.Mem)
 		}
 	}
+	b.todo = todo
 	for _, x := range b.Blocks {
 		dead := func(v *Value) bool { return !live(v) }
 		x.Phis = slices.DeleteFunc(x.Phis, dead)
@@ -452,19 +453,33 @@ func (b *builder) nested() {
 
 func (x *Block) over(y *Block) bool { return x.first <= y.first && y.first <= x.last }
 
+// key says what a value computes.
 type key struct {
-	op      Op
-	x, y, z int
-	imm     int64
-	sym     string
-	size    int
-	mem     int
+	sym          string
+	imm          int64
+	x, y, z, mem int32 // the numbers of values
+	size         int32
+	op           Op
 }
 
-// A sighting is a value that renumber met, and the next one met that computes
-// the same; last is the last of those, for the first.
+// hash puts a key among those that begin with the same number.
+func (k *key) hash() uint64 {
+	const odd = 0x9E3779B97F4A7C15
+	h := uint64(k.imm)
+	for _, n := range [3]uint64{uint64(k.x)<<32 | uint64(k.y), uint64(k.z)<<32 | uint64(k.mem), uint64(k.size)<<8 | uint64(k.op)} {
+		h = (bits.RotateLeft64(h, 29) ^ n) * odd
+	}
+	for i := range len(k.sym) {
+		h = (h ^ uint64(k.sym[i])) * odd
+	}
+	return h ^ h>>32
+}
+
+// A sighting is a value that renumber met, with the next one met whose key has the same
+// place in the table; last is the last of those, for the first.
 type sighting struct {
 	v          *Value
+	k          key
 	next, last int32
 }
 
@@ -476,26 +491,33 @@ func (b *builder) renumber() {
 	}
 	b.dominators()
 	b.nested()
-	// known holds, by what they compute, the values met so far: the first of
-	// each kind, from 1, in seen, which leads to the next of the same.
+	// known holds, by what they compute, the values met so far: the first for
+	// each place, from 1, in seen, which leads to the next one there.
 	n := 0
 	for _, x := range b.Blocks {
 		n += len(x.Values)
 	}
-	known := make(map[key]int32, n)
-	seen := make([]sighting, 0, n)
+	size := 1 << bits.Len(uint(n))
+	b.table = slices.Grow(b.table[:0], size)[:size]
+	known, seen := b.table, b.seen[:0]
+	phis := map[string]*Value{} // of a block, by the numbers of what they take
+	var of []byte
+	clear(known)
 	for _, x := range b.Blocks {
-		phis := map[string]*Value{}
+		clear(phis)
 		for _, p := range x.Phis {
 			resolve(p)
-			k := ""
-			for _, a := range p.Args {
-				k += strconv.Itoa(a.ID) + ","
+			if len(x.Phis) == 1 {
+				break
 			}
-			if q := phis[k]; q != nil && !p.State && !q.State {
+			of = of[:0]
+			for _, a := range p.Args {
+				of = binary.LittleEndian.AppendUint32(of, uint32(a.ID))
+			}
+			if q := phis[string(of)]; q != nil && !p.State && !q.State {
 				p.same = q
 			} else {
-				phis[k] = p
+				phis[string(of)] = p
 			}
 		}
 		x.Phis = slices.DeleteFunc(x.Phis, func(p *Value) bool { return p.same != nil })
@@ -520,31 +542,32 @@ func (b *builder) renumber() {
 				if w.ordered() {
 					continue
 				}
-				k := key{op: w.Op, imm: w.Imm, sym: w.Sym, size: w.Size}
+				k := key{op: w.Op, imm: w.Imm, sym: w.Sym, size: int32(w.Size)}
 				if len(w.Args) > 0 {
-					k.x = w.Args[0].ID
+					k.x = int32(w.Args[0].ID)
 				}
 				if len(w.Args) > 1 {
-					k.y = w.Args[1].ID
+					k.y = int32(w.Args[1].ID)
 				}
 				if len(w.Args) > 2 {
-					k.z = w.Args[2].ID
+					k.z = int32(w.Args[2].ID)
 				}
 				if w.Mem != nil {
-					k.mem = w.Mem.ID
+					k.mem = int32(w.Mem.ID)
 				}
-				first := known[k]
+				place := k.hash() & uint64(len(known)-1)
+				first := known[place]
 				for at := first; at != 0; at = seen[at-1].next {
-					if e := seen[at-1].v; e.Block.over(x) {
+					if e := seen[at-1].v; seen[at-1].k == k && e.Block.over(x) {
 						w.same, e.Ranged = e, e.Ranged && w.Ranged
 						break
 					}
 				}
 				if w.same == nil {
-					seen = append(seen, sighting{v: w})
+					seen = append(seen, sighting{v: w, k: k})
 					at := int32(len(seen))
 					if first == 0 {
-						known[k], first = at, at
+						known[place], first = at, at
 					} else {
 						seen[seen[first-1].last-1].next = at
 					}
@@ -555,6 +578,7 @@ func (b *builder) renumber() {
 			x.Values = x.Values[:from+len(kept)]
 		}
 	}
+	b.seen = seen
 	b.rewrite()
 }
 
@@ -799,7 +823,6 @@ func (b *builder) nests() []*loop {
 		x.Depth = 0
 	}
 	for _, x := range b.Blocks {
-		l := &loop{x, map[*Block]bool{x: true}}
 		var todo []*Block
 		for _, p := range x.Preds {
 			if x.dominates(p) {
@@ -809,6 +832,7 @@ func (b *builder) nests() []*loop {
 		if todo == nil {
 			continue
 		}
+		l := &loop{x, map[*Block]bool{x: true}}
 		for len(todo) > 0 {
 			y := todo[len(todo)-1]
 			todo = todo[:len(todo)-1]

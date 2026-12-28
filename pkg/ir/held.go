@@ -314,8 +314,16 @@ func (l *lowering) gives(f *core.Fn, home []*Value, out bool) {
 // record turns what the function holds now into acts, and lists the operands
 // that they need.
 func (l *lowering) record() (acts []Act, operands []*Value) {
-	now := map[int]Word{} // variables whose value a call in progress has
-	broken := map[int]bool{}
+	// now has the variables whose value a call in progress has.
+	now, broken := l.now, l.broken
+	if l.now, l.broken = nil, nil; now == nil {
+		now, broken = map[int]Word{}, map[int]bool{}
+	}
+	defer func() {
+		clear(now)
+		clear(broken)
+		l.now, l.broken = now, broken
+	}()
 	word := func(v *Value) Word {
 		if v = find(v); v.Op == Const {
 			return Word{From: Literal, N: v.Imm}

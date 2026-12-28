@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -417,10 +416,7 @@ func TestFailuresReachWhoWaits(t *testing.T) {
 		out  string
 	}{{0, "1\n"}, {0, "4\n"}, {native.ExitNoStack, ""}, {native.ExitNoMemory, ""}, {native.ExitNoStack, ""}, {native.ExitNoStack, ""}, {native.ExitNoStack, ""}} {
 		out, err := output(t, exe, strconv.Itoa(kind))
-		code := 0
-		if e, ok := err.(*exec.ExitError); ok {
-			code = e.ExitCode()
-		}
+		code, _ := exitCode(err)
 		if code != want.code || code == 0 && out != want.out {
 			t.Errorf("%d: %q, %v", kind, out, err)
 		}

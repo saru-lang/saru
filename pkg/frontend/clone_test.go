@@ -105,7 +105,7 @@ func TestEveryTypeThatNeedsTheLine(t *testing.T) {
 	if first == nil {
 		t.Fatal("nothing is wrong with it")
 	}
-	all, _ := Mistakes(root, std.Module, first, nil)
+	all := Mistakes(root, std.Module, first, nil).All
 	for _, name := range []string{"Note", "Point", "Pair", "Size"} {
 		n := 0
 		for _, d := range all {

@@ -150,6 +150,7 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			p.Shown = true // of the other modules, only what this one needs is looked at
 			prog, d := frontend.Load(p, std.Module)
 			if d != nil {
 				t.Fatal(d)

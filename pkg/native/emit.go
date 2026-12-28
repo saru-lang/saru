@@ -13,14 +13,14 @@ func (c *Compiler) empty(b *ir.Block) bool {
 		return false
 	}
 	for _, v := range b.Values {
-		l := c.lives[v]
+		l := c.lives[v.ID]
 		if l != nil && len(l.root().spans) > 0 && l.root().slot >= 0 || v.Acts() {
 			return false
 		}
 	}
 	at := slices.Index(b.Succs[0].Preds, b)
 	for _, p := range b.Succs[0].Phis {
-		x, y := c.lives[p], c.lives[p.Args[at]]
+		x, y := c.lives[p.ID], c.lives[p.Args[at].ID]
 		if x != nil && (y == nil || p.Args[at].Op == ir.Const || x.root() != y.root()) {
 			return false
 		}
@@ -76,7 +76,7 @@ func (c *Compiler) moves(ms []move) {
 			s.to = place(m.to)
 		}
 		if m.from == none {
-			l := c.lives[m.value]
+			l := c.lives[m.value.ID]
 			if m.value.Op == ir.Const || l == nil || l.root().reg == none && l.root().slot < 0 {
 				late = append(late, m)
 				continue
@@ -166,7 +166,7 @@ func (c *Compiler) In(v *ir.Value, offer Reg) Reg {
 	if v.Op == ir.Const && v.Imm == 0 && c.Zero {
 		return Zero
 	}
-	l := c.lives[v]
+	l := c.lives[v.ID]
 	if l == nil {
 		c.Make(v, offer)
 		return offer
@@ -189,7 +189,7 @@ func (c *Compiler) In(v *ir.Value, offer Reg) Reg {
 // Out gives the register for the result v, and puts it in its slot after run
 // has computed it.
 func (c *Compiler) Out(v *ir.Value, run func(d Reg)) {
-	l := c.lives[v]
+	l := c.lives[v.ID]
 	if l == nil || len(l.root().spans) == 0 {
 		return
 	}
@@ -210,7 +210,7 @@ func (c *Compiler) Out(v *ir.Value, run func(d Reg)) {
 
 // Place gives the register that a value has, if there is one.
 func (c *Compiler) Place(v *ir.Value) (Reg, bool) {
-	if l := c.lives[v]; l != nil && l.root().reg != none {
+	if l := c.lives[v.ID]; l != nil && l.root().reg != none {
 		return l.root().reg, true
 	}
 	return none, false
@@ -218,7 +218,7 @@ func (c *Compiler) Place(v *ir.Value) (Reg, bool) {
 
 // Slot gives the slot of the frame that a value has, if there is one.
 func (c *Compiler) Slot(v *ir.Value) (int, bool) {
-	if l := c.lives[v]; l != nil && l.root().reg == none && l.root().slot >= 0 {
+	if l := c.lives[v.ID]; l != nil && l.root().reg == none && l.root().slot >= 0 {
 		return c.slotAt(l.root()), true
 	}
 	return 0, false
@@ -226,10 +226,10 @@ func (c *Compiler) Slot(v *ir.Value) (int, bool) {
 
 // Fused says that v only decides what the next instruction does, and has no
 // register.
-func (c *Compiler) Fused(v *ir.Value) bool { return c.fused[v] }
+func (c *Compiler) Fused(v *ir.Value) bool { return c.fused[v.ID] }
 
 // InFloats says that v is kept in the registers of floats.
-func (c *Compiler) InFloats(v *ir.Value) bool { return c.floats[v] }
+func (c *Compiler) InFloats(v *ir.Value) bool { return c.floats[v.ID] }
 
 func (c *Compiler) value(v *ir.Value) {
 	if v.Place != nil {
@@ -244,7 +244,7 @@ func (c *Compiler) value(v *ir.Value) {
 	case ir.Seed:
 		c.Out(v, func(d Reg) { c.Ldr(d, 28, heapSeed+int(v.Imm)) })
 	case ir.Over, ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In, ir.FLt, ir.FLe, ir.FNaN:
-		if !c.fused[v] {
+		if !c.fused[v.ID] {
 			c.Value(v)
 		}
 	case ir.Call:
@@ -301,11 +301,11 @@ func (c *Compiler) Pass(v *ir.Value, run func()) {
 	run()
 	ms = nil
 	for _, r := range c.results[v] {
-		if l := c.lives[r]; l != nil {
+		if l := c.lives[r.ID]; l != nil {
 			ms = append(ms, move{to: l, from: Reg(r.Imm)})
 		}
 	}
-	if l := c.lives[v]; l != nil {
+	if l := c.lives[v.ID]; l != nil {
 		ms = append(ms, move{to: l, from: 0})
 	}
 	c.moves(ms)
@@ -327,7 +327,7 @@ func (c *Compiler) end(b, next *ir.Block) {
 		at := slices.Index(s.Preds, b)
 		var ms []move
 		for _, p := range s.Phis {
-			if l := c.lives[p]; l != nil && !p.State {
+			if l := c.lives[p.ID]; l != nil && !p.State {
 				ms = append(ms, move{to: l, from: none, value: p.Args[at]})
 			}
 		}
@@ -337,7 +337,7 @@ func (c *Compiler) end(b, next *ir.Block) {
 		}
 	default:
 		yes, no := c.target(b.Succs[0]), c.target(b.Succs[1])
-		if !c.fused[b.If] {
+		if !c.fused[b.If.ID] {
 			r := c.In(b.If, 16)
 			if yes == next {
 				c.Cbz(r, c.at(no))

@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func TestDamagedFileCostsOnlyProofs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []int{0, 1, len(whole) / 2, len(whole) - 1} {
+	for _, n := range []int{0, 1, 4, 5, 4 + 50*headSize, len(whole) / 2, len(whole) - 1} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			if err := os.WriteFile(file, whole[:n], 0o644); err != nil {
 				t.Fatal(err)
@@ -147,6 +148,36 @@ func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 		if lost(l, p) {
 			t.Errorf("proof %d is lost", p[0])
 		}
+	}
+}
+
+// A name that many functions have has a long file. What is not in it is seen by the heads, and
+// the proofs behind them need not even be whole for that.
+func TestHeadsTellWhatIsThere(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	l := openLibrary(Options{Proofs: dir}, now)
+	for i := range 100 {
+		if err := l.store(some, print{byte(i)}, &kernel.Step{Rule: kernel.Rule(i)}, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, l.shelfOf(some))
+	all := readShelf(file, nil)
+	if len(all) != 100 {
+		t.Fatalf("there are %d proofs", len(all))
+	}
+	for i := range 100 {
+		p := print{byte(i)}
+		one := readShelf(file, map[print]bool{p: true, {200}: true})
+		if len(one) != 1 || one[p] == nil || !bytes.Equal(one[p].proof, all[p].proof) || one[p].used != all[p].used {
+			t.Errorf("proof %d is another one by itself: %v", i, one)
+		}
+	}
+	if got := readShelf(file, map[print]bool{{200}: true}); len(got) != 0 {
+		t.Errorf("nobody has kept %v", got)
 	}
 }
 

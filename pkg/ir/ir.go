@@ -137,7 +137,9 @@ type Value struct {
 	near bool
 	// hit says that a read found the phi while it was being filled, so
 	// something may point at it.
-	hit   bool
+	hit bool
+	// moves says that mend looks for uses of the value.
+	moves bool
 	Args  []*Value
 	Imm   int64
 	Sym   string
@@ -231,6 +233,7 @@ type Block struct {
 	split  bool // a copy leads around it, since the dominators were found
 	dead   bool // nothing leads to it any more
 	ring   int  // the same for blocks that lead to each other
+	low    int  // while rings looks for these, the first open block that it leads to
 	defs   map[int]*Value
 	sealed bool
 	open   map[int]*Value
@@ -302,6 +305,9 @@ type builder struct {
 	here   *Place
 	vars   int // how many variables there are for what thread takes apart
 	limits Limits
+	todo   []*Value // room for what sweep has still to look at
+	table  []int32  // room for the table of renumber
+	seen   []sighting
 	// spare is a phi that turned out to have one value before anything pointed
 	// at it, to be made again as the next one.
 	spare *Value
