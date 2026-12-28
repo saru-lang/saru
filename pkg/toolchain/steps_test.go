@@ -88,7 +88,7 @@ func TestStepsThatCheckProposes(t *testing.T) {
 		"without the call": {writesSpec, writesHead + writesNone + writesFor + writesKeep + writesWas + writesOne + writesEnd,
 			writesHead + writesNone + writesFor + writesKeep + writesWas + writesOne + writesMore + writesEnd},
 		"without its invariant too": {writesSpec, writesHead + writesFor + writesOne + writesEnd,
-			writesHead + writesNone + writesFor + writesKeep + writesWas + writesOne + writesMore + writesEnd},
+			writesHead + writesNone + writesFor + writesWas + writesOne + writesMore + writesEnd},
 		"where it writes at times": {strings.Replace(writesSpec, "+ parts[n - 1]\n", "+ (parts[n - 1] if len(parts[n - 1]) > 3 else \"\")\n", 1),
 			writesHead + writesFor + writesKeep + "        if len(part) > 3:\n            try out.write(part)\n" + writesEnd, ""},
 		"twice in a round": {strings.Replace(writesSpec, "+ parts[n - 1]\n", "+ parts[n - 1] + \";\"\n", 1),

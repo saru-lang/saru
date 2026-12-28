@@ -49,6 +49,14 @@ Feature: Proving a package
     Then all of it is proved without any steps
     And a promise that says another text is refused
 
+  @proving/invariants-are-found
+  Scenario: What a promise says of the whole is found of the part that is done
+    Given loops without an invariant whose promise says the same of all that they go through
+    When the package is checked with these names and with others
+    Then all of it is proved, and proved from the kept proofs the next time
+    And the result names what was found of each loop
+    And a loop that does something else is refused
+
   @proving/one-limit
   Scenario: The same package has the same verdict each time
     Given a claim whose proof needs more steps than one claim may take

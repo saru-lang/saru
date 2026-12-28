@@ -39,8 +39,7 @@ fn average(xs: List[f64]) -> f64:
 ```python average.sa
 impl average(xs: List[f64]) -> f64:
     mut total = 0.0
-    for i, x in xs:
-        invariant total == sum(y for y in xs[:i])
+    for x in xs:
         total += x
     return total / f64(len(xs))
 ```

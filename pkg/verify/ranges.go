@@ -730,5 +730,5 @@ func counted(env *kernel.Env, rounds *kernel.Term) string {
 
 var (
 	hidden  = regexp.MustCompile(`\.\w+@\d+`)
-	ofRound = regexp.MustCompile(`(\w)@\d+`)
+	ofRound = regexp.MustCompile(`(\w)('\d+)?@\d+`)
 )

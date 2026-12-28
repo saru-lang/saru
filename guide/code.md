@@ -69,8 +69,7 @@ fn initial(name: string) -> Option[char]:
 
 fn countLetters(text: string) -> int:
     mut found = 0
-    for i, letter in text:
-        invariant 0 <= found <= i
+    for letter in text:
         if letter.isLetter():
             found += 1
     return found
@@ -132,8 +131,7 @@ impl birthday(mut ages: Map[string, int], name: string):
 fn oldest(ages: Map[string, int]) -> int:
     ensure all(e.value <= result for e in ages)
     mut most = 0
-    for i, _, age in ages:
-        invariant all(e.value <= most for e in ages[:i])
+    for _, _, age in ages:
         most = max(most, age)
     return most
 
@@ -184,8 +182,7 @@ fn waitTwice() -> int:
 impl bounds(xs: List[int]) -> (int, int):
     mut low = xs[0]
     mut high = xs[0]
-    for i, x in xs:
-        invariant low in xs and high in xs and all(low <= y <= high for y in xs[:i])
+    for x in xs:
         low, high = (min(low, x), max(high, x))
     return (low, high)
 ```

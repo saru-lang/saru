@@ -433,9 +433,10 @@ func (j *job) end(tooMuch bool) error {
 			f.Note = says
 		}
 		if j.loops != nil {
-			f.Message += j.loops.missing(c.Obligation)
-			if says := j.loops.nearest(c.Pos); f.Note == "" && j.loops.following {
-				f.Note = says
+			if says := j.loops.missing(c.Obligation); says != "" {
+				f.Message += says
+			} else if f.Note == "" && j.loops.following {
+				f.Note = j.loops.nearest(c.Pos)
 			}
 		}
 		j.failures = append(j.failures, f)

@@ -37,7 +37,6 @@ impl next(s: bytes) -> Next:
 impl checksum(message: bytes) -> int:
     mut total = 0
     for i in range(len(message)):
-        invariant total == sum(c for c in message[:i]) and 0 <= total <= 255 * i
         total += message[i]
     return total
 ```
@@ -63,13 +62,9 @@ frames.sa:7:5: unproved: cannot prove that the result equals spec next
 
 The prover searches for a proof of each claim by itself, and finds all of those for `next`. A separate, much smaller program, the kernel, then checks every step of what it found. A mistake in the search can therefore cost a proof but cannot let a false claim through.
 
-A loop is where the prover needs help, because it can run any number of times. The `invariant` in `checksum` says what is true each time around: `total` is the sum of the bytes so far. Without that line, the correct code is refused as well:
+A loop is harder, because it can run any number of times. Its proof rests on what is true each time around, its invariant. For `checksum` the compiler finds that by asking what the claim behind the loop says of the part that is done: the result has to be the sum of all bytes, so `total` is the sum of the bytes so far. Where the promise says less about what the code does, the agent writes the invariant itself, in a line of the loop. `saru check` names what it found, so the agent sees what is missing.
 
-```text
-frames.sa:13:5: unproved: cannot prove that the result equals spec checksum
-```
-
-Such help is a hint and never a permission. The compiler makes claims of the invariant too: that it holds before the loop, and that one more round keeps it. The same goes for an `assert`, which names a step on the way, and for a `lemma`, which is a fact proved apart and used by name. A wrong hint is one more claim that fails.
+Such help is a hint and never a permission. The compiler makes claims of an invariant too, whoever found it: that it holds before the loop, and that one more round keeps it. The same goes for an `assert`, which names a step on the way, and for a `lemma`, which is a fact proved apart and used by name. A wrong hint is one more claim that fails.
 
 So a claim that is not proved has one of two causes. The code is wrong, and often the compiler finds an input that shows it. Or the code is right and a hint is missing. The compiler cannot always tell which, and refuses the program in both cases. The agent changes the code or adds a hint and checks again, until nothing is left.
 

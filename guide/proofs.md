@@ -104,7 +104,7 @@ A lemma tells of the smaller case only what it says of every one. If a function 
 
 ## Ranges in loops
 
-An invariant says what a loop computes, and leaves out how large its numbers get:
+How large the numbers of a loop get is found like what it computes:
 
 ```python spec.sa
 type Line(price: int, count: int):
@@ -118,8 +118,7 @@ fn total(lines: List[Line]) -> int:
 ```python total.sa
 impl total(lines: List[Line]) -> int:
     mut out = 0
-    for i, line in lines:
-        invariant out == sum(x.price * x.count for x in lines[:i])
+    for line in lines:
         out += line.price * line.count
     return out
 ```
@@ -147,7 +146,6 @@ impl writeAll[W: io.Writer](mut out: W, parts: List[bytes]) -> Result[Void, erro
     proof:
         out.tookNone()
     for i, part in parts:
-        invariant out.hasTaken(old(out), effects, joined(parts, i))
         proof:
             before = out
             did = effects
@@ -189,9 +187,9 @@ half.sa:4:1: unproved: cannot prove that a check of spec halfOfTen (spec.sa:6:21
 
 For a helper outside of `spec.sa`, add to its `ensure` lines what the message shows to be missing. In all other cases:
 
-1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. A missing fact about a variable of a loop is a missing invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
+1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. Of a loop the note says what `check` found, and a fact that is missing there is an invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
 2. Work on one function with `check --only FUNCTION DIR`. It takes the lemmas and promises that the proof rests on at their word and names them. Add an `assert` for each step that you would write on paper, and see which fails first.
 3. If a step needs induction, write a lemma.
 4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. Move the step into a lemma first: its proof sees only what it requires, and neither the other facts nor what the values in the function are made of, such as a heap. An `assert` on the way to the claim also makes two short proofs of it.
 5. If the proofs of a function `need more than one check can spend`, move a part of it into a function or a lemma of its own, first the claim that the message names. A function with many branches splits best along the functions of its promise. Each path is proved apart, so paths multiply.
-6. A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left: `f(xs) == done + f(xs[i:])`.
+6. An invariant is found where a claim behind the loop says the same of all that the loop goes through. If the promise is put another way, or the code keeps something that no claim speaks of, write it: what is true of the part that is done, or what joins that with what is left, `f(xs) == done + f(xs[i:])`.
