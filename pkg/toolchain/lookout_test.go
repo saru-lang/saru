@@ -558,7 +558,7 @@ impl f(xs: List[int]) -> List[int]:
 					accepted.Add(1)
 				}
 				if ran && wrong != "" || !ran && !refusedForMemory.MatchString(wrong) {
-					t.Errorf("%s\n%s", wrong, code)
+					t.Errorf("seed %d: %s\n%s", seed, wrong, code)
 				}
 			})
 		}

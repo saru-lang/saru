@@ -407,7 +407,7 @@ func (p *parting) statement(depth int) {
 	path := have[p.Intn(len(have))]
 	root, part := splitPart(path)
 	kind, text := kindOfPart[part], strings.ReplaceAll(path, "/", ".")
-	switch k := p.Intn(18); {
+	switch k := p.Intn(20); {
 	case k < 4:
 		p.line(depth, "out.push(eat%s(%s))", kind, text)
 		p.take(path)
@@ -487,12 +487,37 @@ func (p *parting) statement(depth int) {
 		p.names++
 		p.line(depth, "x%d = [%s for v in move [rec(%d), rec(%d), rec(%d)]%s]", p.names, []string{"v", "tookRec(v)", "v.sub", "Some(v.note)", "tookSub(v.sub)"}[p.Intn(5)], p.Intn(9), p.Intn(9), p.Intn(9), []string{"", " if v.n > 3", " if v.more is Some"}[p.Intn(3)])
 		p.line(depth, "out.push(len(x%d))", p.names)
+	case k >= 18:
+		p.takes(depth)
 	case k == 17:
 		p.line(depth, "if len(xs) == %d:", p.Intn(9))
 		p.line(depth+1, "return out")
 	default:
 		p.line(depth, "out.push(eat%s(%s.clone()))", kind, text)
 	}
+}
+
+// takes makes a list and takes its elements in a loop right behind that. They differ from round to
+// round of a loop around it, so that one which is given twice or never shows in the result.
+func (p *parting) takes(depth int) {
+	p.names++
+	list, at := fmt.Sprintf("m%d", p.names), fmt.Sprintf("n%d", p.names)
+	kind := []string{"rec(%s)", "text(%s)", "sub(%s)", "more(%s)", "[text(%s)]"}[p.Intn(5)]
+	size := map[string]string{"rec(%s)": "tookRec", "text(%s)": "tookBytes", "sub(%s)": "tookSub", "more(%s)": "tookMore", "[text(%s)]": "tookList"}[kind]
+	one := func() string { return fmt.Sprintf(kind, fmt.Sprintf("%s + %d", at, p.Intn(9))) }
+	p.line(depth, "%s = len(out)", at)
+	first := []string{one(), one(), one()}[:1+p.Intn(3)]
+	p.line(depth, "mut %s = [%s]", list, strings.Join(first, ", "))
+	for range p.Intn(3) {
+		p.line(depth, "%s.push(%s)", list, one())
+	}
+	if p.Intn(2) == 0 {
+		p.line(depth, "for v in move %s:", list)
+		p.line(depth+1, "out.push(%s(v))", size)
+		return
+	}
+	p.line(depth, "for v in [%s(v) for v in move %s]:", size, list)
+	p.line(depth+1, "out.push(v)")
 }
 
 func (p *parting) renew(depth int, name string) {
@@ -536,7 +561,7 @@ func TestRandomPartsOfRecords(t *testing.T) {
 	target := tested(t)
 	count, first := 20, 0
 	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
-		count = n / 5 // each is made twice, and runs until no allocation is left to fail
+		count = n / 2 // each is made twice, and runs until no allocation is left to fail
 	}
 	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
 		first = n
@@ -567,7 +592,7 @@ func TestRandomPartsOfRecords(t *testing.T) {
 			code := readAll(p.String())
 			for _, starves := range []bool{false, true} {
 				if wrong, ran := unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without}); wrong != "" || !ran {
-					t.Errorf("%s\n%s", wrong, code)
+					t.Errorf("seed %d, starves %v, without %v: %s\nf(%v)\n%s", seed, starves, without, wrong, xs, code)
 				}
 			}
 		})

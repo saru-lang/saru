@@ -2,7 +2,6 @@ package ir
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,10 +127,7 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 		name = SystemCall + strconv.Itoa(on.Number)
 	}
 	call := l.calls(0, name, words...)
-	writes := l.graph.writes[f.Name]
-	for _, n := range slices.Sorted(maps.Keys(writes)) {
-		l.write(l.class(writes[n], 0), call)
-	}
+	l.wrote(f, call)
 	if f.Result.Kind == core.Unit {
 		return nil, changed
 	}
@@ -260,22 +256,21 @@ var failing = []string{"channel"}
 func (l *lowering) scheduler(name string, area int64, args ...*Value) *Value {
 	f := l.prog.Fn(l.prog.Coroutines + name)
 	l.function(f)
+	call := (*Value)(nil)
 	if slices.Contains(failing, name) {
-		return l.risky(area, f.Name, args...)
+		call = l.risky(area, f.Name, args...)
+	} else {
+		call = l.calls(area, f.Name, args...)
 	}
-	return l.calls(area, f.Name, args...)
+	l.wrote(f, call)
+	return call
 }
 
 // touched says that a call may have changed what f writes.
 func (l *lowering) touched(call *Value, f *core.Fn, more ...*core.Type) {
-	writes := maps.Clone(l.graph.writes[f.Name])
+	l.wrote(f, call)
 	for _, t := range more {
-		writes[t.String()] = t
-	}
-	for _, k := range slices.Sorted(maps.Keys(writes)) {
-		for w := range l.words(writes[k]) {
-			l.write(l.class(writes[k], w), call)
-		}
+		l.altered(stores{t.String(): t}, call)
 	}
 }
 
@@ -376,7 +371,7 @@ func (l *lowering) swept(p place, v []*Value, t *core.Type) []*Value {
 	l.branch(l.op(Lt, v[1], v[2]), end, full)
 	l.begin(full)
 	call := l.scheduler("sweep", 0, v[0], v[1])
-	l.write(l.class(t, 0), call)
+	l.altered(stores{t.String(): t}, call)
 	left := l.emit(Result, 0, call)
 	l.write(n, left)
 	if l.guards {
