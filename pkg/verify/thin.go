@@ -66,9 +66,9 @@ func sameIn(prog *core.Program) *sameness {
 			continue
 		}
 		switch {
-		case onlyField(t) && (t.Shared || t.Struct && t.Model != nil && s.standsForField(prog, t.Model)):
+		case onlyField(t) && (t.Shared || t.Struct && t.Model != nil && tellsByField(prog, t)):
 			s.thin[t.Name] = t.Logic[0].Fields[0].Type
-		case !t.Shared && t.Model != nil && s.standsPartByPart(t):
+		case !t.Shared && t.Model != nil && tellsByAll(prog, t):
 			s.model[t.Name] = t.Model.Type
 		}
 	}
@@ -242,76 +242,34 @@ func held(t *core.Type) *core.Type {
 	return t
 }
 
-// standsForField says that e only goes from self through fields that are all there is of what
-// they are in.
-func (s *sameness) standsForField(prog *core.Program, e *core.Expr) bool {
-	for e = s.unmeant(e); e.Kind == core.Field; e = s.unmeant(e.Args[0]) {
-		of := e.Args[0].Type
-		if of = of.Logic(); of.Kind != core.Named || !onlyField(prog.Type(of.Name)) {
+// tellsByField says that what a value stands for is in its field, or in the field of that, and
+// so on, each of which is all there is of what it is in. That it is told by this alone is what
+// the program goes by when it compares two values.
+func tellsByField(prog *core.Program, t *core.TypeDecl) bool {
+	parts, how := prog.Telling(t)
+	if how != core.ByParts || len(parts) != 1 || parts[0].Each != nil {
+		return false
+	}
+	of := &core.Type{Kind: core.Named, Name: t.Name}
+	for i := range parts[0].Path {
+		if of.Kind != core.Named || !onlyField(prog.Type(of.Name)) {
 			return false
 		}
+		of, _ = prog.At(of, parts[0].Path[i:i+1])
 	}
-	return e.Kind == core.Var && e.Name == "self"
+	return true
+}
+
+// tellsByAll says that a value stands for one of the same case that holds what its parts stand
+// for.
+func tellsByAll(prog *core.Program, t *core.TypeDecl) bool {
+	_, how := prog.Telling(t)
+	return how == core.ByAll
 }
 
 // onlyField says that a type has one case with one field, which is not for proofs alone.
 func onlyField(t *core.TypeDecl) bool {
 	return len(t.Logic) == 1 && len(t.Logic[0].Fields) == 1 && !t.Logic[0].Fields[0].Ghost
-}
-
-// standsPartByPart says that a value of a type stands for one of the same case that holds what
-// its parts stand for.
-func (s *sameness) standsPartByPart(t *core.TypeDecl) bool {
-	e := t.Model
-	if e.Kind == core.Call && e.Name == core.Meaning+t.Name {
-		return true // the checker made this one part by part, as t contains itself
-	}
-	if e.Kind != core.Case || e.Args[0].Kind != core.Var || e.Args[0].Name != "self" || len(e.Arms) != len(t.Logic) {
-		return false
-	}
-	return !slices.ContainsFunc(e.Arms, func(a *core.Arm) bool {
-		r := a.Result
-		return r.Kind != core.Make || r.Variant != a.Variant || !slices.EqualFunc(r.Args, a.Binds, func(x *core.Expr, bound string) bool {
-			x = s.unmeant(x)
-			return x.Kind == core.Var && x.Name == bound
-		})
-	})
-}
-
-// unmeant gives the value itself for what it stands for.
-func (s *sameness) unmeant(e *core.Expr) *core.Expr {
-	for {
-		switch {
-		case e.Kind == core.Model, e.Kind == core.Call && len(e.Args) == 1 && strings.HasPrefix(e.Name, core.Meaning):
-			e = e.Args[0]
-		case s.ofAll(e) != nil:
-			e = s.ofAll(e)
-		default:
-			return e
-		}
-	}
-}
-
-// ofAll gives the list of which a call says what each element stands for, or nil. The def for
-// that takes how many elements to go over, and a list made with for over the start of another
-// one is a call of it as well.
-func (s *sameness) ofAll(e *core.Expr) *core.Expr {
-	if e.Kind != core.Call || len(e.Args) != 2 || !s.lists[e.Name] {
-		return nil
-	}
-	n, list := e.Args[0], e.Args[1]
-	if n.Kind != core.Len || !sameWay(n.Args[0], list) {
-		return nil
-	}
-	return list
-}
-
-// sameWay says that two expressions read the same field of the same field of a variable.
-func sameWay(a, b *core.Expr) bool {
-	for a.Kind == core.Field && b.Kind == core.Field && a.Variant == b.Variant && a.Index == b.Index && a.Name == b.Name {
-		a, b = a.Args[0], b.Args[0]
-	}
-	return a.Kind == core.Var && b.Kind == core.Var && a.Name == b.Name
 }
 
 func (g *gen) sortOf(t *core.Type) kernel.Sort { return g.same.sort(t) }
