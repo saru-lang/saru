@@ -242,3 +242,38 @@ func TestLoadingKeepsTheOrder(t *testing.T) {
 		}
 	}
 }
+
+// A function that may take more than the limits is searched once, and counts as one that needs
+// it only if the limits do not do.
+func TestAllowedIsTakenWhereNeeded(t *testing.T) {
+	t.Parallel()
+	program := func(n int) map[string]string {
+		return map[string]string{
+			"spec.sa": "fn run(n: int) -> int:\n    require 0 <= n <= 1000\n    ensure result >= 0\n",
+			"a.sa": "impl run(n: int) -> int:\n" + ofParts(n, "    mut x@ = @\n") + "    for i in range(n):\n" + ofParts(n, "        invariant x@ == i + @\n") +
+				ofParts(n, "        x@ += 1\n") + "    return x0\n",
+		}
+	}
+	with := func(n, allowed int) *Result {
+		t.Helper()
+		o := Options{}
+		if allowed > 0 {
+			o.Allowed = map[string]int{"run": allowed}
+		}
+		r, err := CheckWith(write(t, program(n)), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	plain, few := with(5, 0), with(5, 20*verify.FunctionLimit)
+	if !plain.OK || !few.OK || len(few.Over) > 0 || few.Steps != plain.Steps {
+		t.Errorf("a small function took %d steps, and with an allowance %d, over %v", plain.Steps, few.Steps, few.Over)
+	}
+	if r := with(150, 0); r.OK {
+		t.Errorf("150 parts take only %d steps", r.Steps)
+	}
+	if r := with(150, 20*verify.FunctionLimit); !r.OK || r.Over["run"] != r.Steps || r.Steps <= verify.FunctionLimit {
+		t.Errorf("150 parts with an allowance took %d steps, over %v: %v", r.Steps, r.Over, r.Diagnostics)
+	}
+}

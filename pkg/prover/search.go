@@ -179,7 +179,7 @@ var (
 	}
 	glance       = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
 	briefly      = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
-	fromGoalSoon = []try{{outward, 4, 3000, 1, false}, {outward, 1, 3000, 8, false}, {outward, 3, 3000, 8, false}}
+	fromGoalSoon = []try{{outward, 4, 3000, 1, false}, {outward, 1, 3000, 8, false}, {outward, 3, 6000, 8, false}}
 	fromGoal     = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
 	joined       = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
 	joinedBy     = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
