@@ -21,6 +21,8 @@ const (
 	alikeEffort = 4000
 	// partsEffort bounds what it costs to show what a def says of the parts of a list.
 	partsEffort = 8000
+	// nothingEffort bounds what it costs to show that a list with a condition gives a def nothing.
+	nothingEffort = 2500
 )
 
 // spread lists the pieces that t is joined from, up to known equalities: a slice and a list
@@ -351,14 +353,14 @@ func (s *search) show(claim *kernel.Term, gen int, by func(first int, not *kerne
 }
 
 // showAlone shows a claim that holds whatever else is known. It looks into no calls but those
-// that the claim is put together from.
-func (s *search) showAlone(claim *kernel.Term, gen int) (bool, *result) {
+// that the claim is put together from, unless the lemmas of m say more of them.
+func (s *search) showAlone(claim *kernel.Term, gen int, m mode, most int) (bool, *result) {
 	proof, known := s.alone[claim.Key()]
 	if !known {
 		n := newNotes()
 		n.lone = true
 		var used int
-		proof, _, _, used = attempt(s.env, kernel.Sequent{Goal: claim}, n, try{folded, 1, min(s.budget, partsEffort), 0, false})
+		proof, _, _, used = attempt(s.env, kernel.Sequent{Goal: claim}, n, try{m, 1, min(s.budget, most), 0, false})
 		s.budget -= used
 		s.alone[claim.Key()] = proof
 	}
@@ -450,7 +452,7 @@ func (s *search) byParts() (added bool, end *result) {
 			if q.any {
 				says = kernel.Or(first, second)
 			}
-			if ok, end := s.showAlone(kernel.Iff(longer, says), k.gen); ok || end != nil {
+			if ok, end := s.showAlone(kernel.Iff(longer, says), k.gen, folded, partsEffort); ok || end != nil {
 				return true, end
 			}
 		}

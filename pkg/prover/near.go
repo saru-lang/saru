@@ -84,6 +84,116 @@ func ofTheSame(facts []*kernel.Term, without map[int]bool, near []int) (all []in
 	return out, plain
 }
 
+// joinsLists says that a goal asks what a def with lemmas that tell all gives of lists that
+// are joined.
+func joinsLists(env *kernel.Env, goal *kernel.Term) bool {
+	return has(goal, func(t *kernel.Term) bool {
+		list := toldOf(env, t)
+		return list != nil && list.Op == kernel.OpConcat
+	})
+}
+
+// toldOf gives the list that a call of a def with lemmas that tell all says something of.
+func toldOf(env *kernel.Env, t *kernel.Term) *kernel.Term {
+	if t.Op == kernel.OpApp && env.Defs[t.Name] != nil {
+		for _, l := range env.Defs[t.Name].Lemmas {
+			if l.Tells {
+				return t.Args[l.Arg]
+			}
+		}
+	}
+	return nil
+}
+
+// aboutParts lists the goal, which is the last fact, and the facts that say what the parts of a
+// list give to a def that the goal asks the same of the whole. Where none does so of a part, it
+// takes what the part is, and up to most facts about the case that depends on. Where lists are
+// joined, nothing else matters. It lists none if no fact says what a part is, or if the goal
+// asks it only within a call or of all values.
+func aboutParts(env *kernel.Env, facts []*kernel.Term, most int) []int {
+	goal := len(facts) - 1
+	parts := map[int]bool{}  // the calls that give what the def gives of a part
+	lists := map[int][]int{} // and those for each part that has a name
+	var ask func(t *kernel.Term)
+	ask = func(t *kernel.Term) {
+		if t.Op != kernel.OpApp && t.Op != kernel.OpForall { // what these say of the parts is not all that they ask
+			for _, a := range t.Args {
+				ask(a)
+			}
+			return
+		}
+		if list := toldOf(env, t); list != nil {
+			for _, p := range pieces(list) {
+				of := asked(env, t, p).Key()
+				parts[of] = true
+				if p.Op == kernel.OpVar {
+					lists[p.Key()] = append(lists[p.Key()], of)
+				}
+			}
+		}
+	}
+	ask(facts[goal])
+	out, told, cases, named := []int{goal}, map[int]bool{}, map[int]bool{}, false
+	for i := goal - 1; i >= 0; i-- {
+		if has(facts[i], func(t *kernel.Term) bool { return parts[t.Key()] && !told[t.Key()] }) {
+			out = append(out, i)
+			has(facts[i], func(t *kernel.Term) bool {
+				told[t.Key()] = told[t.Key()] || parts[t.Key()]
+				return false
+			})
+		}
+	}
+	for i := goal - 1; i >= 0; i-- {
+		f := facts[i]
+		if f.Op != kernel.OpEq {
+			continue
+		}
+		for _, side := range f.Args {
+			asks, is := lists[side.Key()]
+			if named = named || is; !slices.ContainsFunc(asks, func(of int) bool { return !told[of] }) {
+				continue
+			}
+			out = append(out, i)
+			has(f, func(c *kernel.Term) bool {
+				if c.Op == kernel.OpTag {
+					cases[c.Key()] = true
+				}
+				return false
+			})
+			break
+		}
+	}
+	if !named {
+		return nil
+	}
+	for i := goal - 1; i >= 0 && most > 0; i-- {
+		if callsNothing(facts[i]) && has(facts[i], func(t *kernel.Term) bool { return cases[t.Key()] }) {
+			out = append(out, i)
+			most--
+		}
+	}
+	return out
+}
+
+// pieces lists what a list is joined from.
+func pieces(list *kernel.Term) []*kernel.Term {
+	if list.Op == kernel.OpConcat {
+		return append(pieces(list.Args[0]), pieces(list.Args[1])...)
+	}
+	return []*kernel.Term{list}
+}
+
+// asked is t, which tells something of a list, for another list.
+func asked(env *kernel.Env, t, list *kernel.Term) *kernel.Term {
+	args := slices.Clone(t.Args)
+	for _, l := range env.Defs[t.Name].Lemmas {
+		if l.Tells {
+			args[l.Arg] = list
+		}
+	}
+	return kernel.App(t.Name, t.Sort, args...)
+}
+
 // callsNothing says that t is about variables and numbers, without calls and lists.
 func callsNothing(t *kernel.Term) bool {
 	return !has(t, func(t *kernel.Term) bool {

@@ -2,6 +2,7 @@ package prover
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -106,6 +107,11 @@ func (s *search) told(k known, try maker) *result {
 // lists that are joined.
 func (s *search) recall(k known, try maker) (all bool, end *result) {
 	t := k.t
+	for _, c := range s.nothings(t) {
+		if _, is := s.byKey[c.Key()]; is && s.alone[c.Key()] != nil { // shown, and not only assumed
+			return true, nil
+		}
+	}
 	for i, l := range s.env.Defs[t.Name].Lemmas {
 		if l.Tells && !s.splits {
 			continue
@@ -141,6 +147,66 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 		}
 	}
 	return all, nil
+}
+
+// byNothing shows of lists that depend on a condition that they give nothing to what a def
+// adds up or puts together, whichever of them it is. So nobody has to go through the cases:
+// neither of the lists that receiving may give begins a connection.
+func (s *search) byNothing() (added bool, end *result) {
+	if s.lone {
+		return false, nil
+	}
+	for _, k := range s.terms[:len(s.terms):len(s.terms)] {
+		if k.t.Op != kernel.OpApp || k.gen > s.limit {
+			continue
+		}
+		for _, claim := range s.nothings(k.t) {
+			if !s.once(fmt.Sprintf("nothing:%d", claim.Key())) {
+				continue
+			}
+			if s.spent() {
+				return false, nil
+			}
+			if ok, end := s.showAlone(claim, k.gen, ofParts, nothingEffort); ok || end != nil {
+				return true, end
+			}
+		}
+	}
+	return false, nil
+}
+
+// nothings gives the claims that a call of a def with lemmas that tell all gives what it
+// gives of no list at all, for each list with a condition that its own is. The goal has to
+// speak of the def.
+func (s *search) nothings(t *kernel.Term) (claims []*kernel.Term) {
+	d := s.env.Defs[t.Name]
+	if d == nil || !s.sought[t.Name] {
+		return nil
+	}
+	i := slices.IndexFunc(d.Lemmas, func(l *kernel.Lemma) bool { return l.Tells })
+	if i < 0 {
+		return nil
+	}
+	at := d.Lemmas[i].Arg
+	for _, m := range s.eq.group(s.eq.rootOf(t.Args[at])) {
+		if m.Op != kernel.OpIte {
+			continue
+		}
+		args := slices.Clone(t.Args)
+		args[at] = m
+		call := kernel.App(t.Name, t.Sort, args...)
+		switch {
+		case t.Sort == kernel.Int:
+			claims = append(claims, kernel.Eq(call, kernel.Num(0)))
+		case t.Sort.Elem() != "":
+			claims = append(claims, kernel.Eq(call, kernel.Empty(t.Sort)))
+		case d.Body.Op == kernel.OpForall:
+			claims = append(claims, call)
+		default:
+			claims = append(claims, kernel.Not(call))
+		}
+	}
+	return claims
 }
 
 // means opens what a value stands for where it is known how the value is put together. That
