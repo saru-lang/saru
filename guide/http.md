@@ -27,7 +27,8 @@ fn talk(move given: net.Connection):
 - An address to listen at always has a host and a port. `127.0.0.1:8080` and `localhost:8080` are for this computer only, `0.0.0.0:8080` and `[::]:8080` for every network that it has, and `:8080` fails with `NoHost`. With port 0 the system picks one.
 - A connection is closed when its owner gives it up. The loop over a listener ends when another coroutine calls `listener.stop()`.
 - A coroutine without a name that runs out of memory ends alone, so one client cannot stop the server.
-- `net.connectTls(address, protocols)` opens a connection with TLS.
+- `net.connect` takes the same addresses, also with a name for the host, and `:8080` is this computer.
+- `net.connectTls(address, protocols)` opens a connection with TLS. `net.connectTlsWith` takes a `net.ClientTls`, where `trusted = None` stands for the certificates of the system. A `ticket` of an earlier connection to the host is as secret as a key.
 
 ## Handlers
 
@@ -111,8 +112,8 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 - The order of routes means nothing. Two routes for the same requests fail as the `require` of `newTable`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, `routes.below("/api", api)`, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, handler)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`.
 - `routes.Page(f)` responds with what a function gives, which cannot wait or ask anybody. A handler that does is a type with what it asks in a field.
-- What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it, as `Logged`. `routes.LoginGuard(realm, logins, handler)` asks for a password. `routes.ForgeryGuard([], handler)` belongs around an application that knows its users by cookies or a password: it refuses what a page of another site makes a browser send.
-- Every text that comes from others and is shown as HTML goes through `html.escape`, or `html.escapeBytes` while it is `bytes`, or a template of `std::template::pages`.
+- What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it, as `Logged`. `routes.LoginGuard(realm, logins, handler)` asks for a password, which anybody on the way can read unless the connection has TLS. `routes.ForgeryGuard([], handler)` belongs around an application that knows its users by cookies or a password: it refuses what a page of another site makes a browser send.
+- Every text that comes from others and is shown as HTML goes through `html.escape`, or `html.escapeBytes` while it is `bytes`, or a template of `std::template::pages`. A file that comes from others runs its scripts when it is served as `text/html`, which `mime.guessType` can give for it.
 - `files.newTree(assets)` serves a tree, such as files within the program. Files that begin with a dot, and links, are 404.
 
 ### WebSocket
@@ -171,7 +172,9 @@ fn report(address: bytes, weather: Weather) -> Result[int, errors.Problem]:
     return Ok(response.status)
 ```
 
-A client keeps cookies and connections between requests, and uses the proxy that the environment names. `client.open(request)` leaves the body to be read piece by piece with `client.read`. Forms with files are in `std::mime::multipart`.
+A client keeps cookies and connections between requests, and uses the proxy that the environment names. `client.setJar(cookie.Jar([], cookie.Suffixes.parse(file)))` keeps a site from setting cookies for a whole ending such as `co.uk`. The file is `public_suffix_list.dat` of publicsuffix.org, which changes often. `client.open(request)` leaves the body to be read piece by piece with `client.read`. Forms with files are in `std::mime::multipart`.
+
+For mail, `std::net::smtp` has `connectTls` for servers with TLS from the start, usually at port 465, and `connect` for the others.
 
 ## Servers that keep their state
 
