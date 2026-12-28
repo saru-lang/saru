@@ -3,33 +3,33 @@ use std::encoding::binary
 use std::hash::crc32
 use std::image
 
-const piece = 0x40000000  # no chunk of data is longer
+const piece = 0x40000000
 
-pub impl encode(p: image.Image) -> bytes:
-    n = p.width * p.height
+pub impl encode(picture: image.Image) -> bytes:
+    n = picture.width * picture.height
     proof:
-        small(p.width, 0x1000000, p.height, 0x1000000)
-    full = isOpaque(p.pixels, n)
+        small(picture.width, 0x1000000, picture.height, 0x1000000)
+    full = isOpaque(picture.pixels, n)
     size = 3 if full else 4
     kind: Kind = Rgb if full else RgbAlpha
     mut plain: bytes = []
     if full:
-        plain = colorsOf(p.pixels, n)
+        plain = colorsOf(picture.pixels, n)
     else:
-        plain.append(p.pixels)
-    length = p.width * size
+        plain.append(picture.pixels)
+    length = picture.width * size
     proof:
-        small(length, p.width * 4, p.height, p.height)
-        assert p.height * length == n * size
-        assert p.height * (p.width * 4) == n * 4
-        assert len(plain) == p.height * length
-        bufSmall(p.width, p.height, length)
-        assert p.height * (length + 1) == p.height * length + p.height
-    rows = sieve(plain, length, size, p.height)
+        small(length, picture.width * 4, picture.height, picture.height)
+        assert picture.height * length == n * size
+        assert picture.height * (picture.width * 4) == n * 4
+        assert len(plain) == picture.height * length
+        bufSmall(picture.width, picture.height, length)
+        assert picture.height * (length + 1) == picture.height * length + picture.height
+    rows = sieve(plain, length, size, picture.height)
     packed = zlib.compress(rows)
     mut head: bytes = []
-    head.append(binary.toBig64(p.width, 4))
-    head.append(binary.toBig64(p.height, 4))
+    head.append(binary.toBig64(picture.width, 4))
+    head.append(binary.toBig64(picture.height, 4))
     head.push(8)
     head.push(2 if full else 6)
     head.push(0)
@@ -44,21 +44,20 @@ pub impl encode(p: image.Image) -> bytes:
     putChunk(mut out, "IEND", "")
     proof:
         if len(out) < 0x1000000000000:
-            h = Header(p.width, p.height, 8, kind, false)
+            h = Header(picture.width, picture.height, 8, kind, false)
             assert out == signature + framed("IHDR", head) + idats(packed) + framed("IEND", "")
             assert zlib.decompress(packed, len(rows)) == Ok(zlib.Decompressed(rows, len(packed)))
             fileReads(out, h, head, packed)
             headed = Parts("", "", packed)
-            pictureReads(p, h, headed, size, length, plain, rows)
+            pictureReads(picture, h, headed, size, length, plain, rows)
             assert isWhole(h, headed)
             assert passStart(h, passes(h)) == len(rows)
             assert areAllWays(h, rows)
-            assert pixels(h, headed, rows, n) == p.pixels
+            assert pixels(h, headed, rows, n) == picture.pixels
             assert opened(out, n) == Ok(Opened(h, headed, rows))
-            assert decode(out, n) == Ok(p)
+            assert decode(out, n) == Ok(picture)
     return out
 
-# Whether every pixel hides what is below it.
 fn isOpaque(pixels: bytes, n: int) -> b: bool:
     require 0 <= n <= 0x1000000000000 and len(pixels) == n * 4
     ensure b == all(pixels[i * 4 + 3] == 255 for i in range(n))
@@ -68,7 +67,6 @@ fn isOpaque(pixels: bytes, n: int) -> b: bool:
             return false
     return true
 
-# The pixels without the fourth byte.
 fn colorsOf(pixels: bytes, n: int) -> out: bytes:
     require 0 <= n <= 0x100000000 and len(pixels) == n * 4
     ensure len(out) == n * 3
@@ -97,7 +95,6 @@ fn colorsOf(pixels: bytes, n: int) -> out: bytes:
                         assert out[m * 3 + 2] == pixels[m * 4 + 2]
     return out
 
-# Every line, each with the way that it is written ahead of it.
 fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
     require 0 < length <= 0x8000000 and 1 <= step <= 8 and 0 <= n < 0x1000000
     require len(plain) == n * length and len(plain) < 0x1000000000000
@@ -149,7 +146,6 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
         assert plain[:n * length] == plain
     return out
 
-# The way to write a line that leaves the smallest numbers, as libpng chooses it.
 fn bestWay(plain: bytes, base: int, length: int, step: int) -> way: int:
     require 0 <= base
         and base + length <= len(plain) < 0x1000000000000
@@ -214,7 +210,6 @@ fn bestWay(plain: bytes, base: int, length: int, step: int) -> way: int:
         best = 4
     return best
 
-# What a guess leaves of the first n bytes of a line.
 fn diffs(way: int, row: bytes, above: bytes, step: int, n: int) -> bytes:
     decreases n
     if n <= 0:
@@ -230,7 +225,6 @@ fn diffs(way: int, row: bytes, above: bytes, step: int, n: int) -> bytes:
                 % 256
         ]
 
-# What is left of byte k of the line that starts at base.
 fn leftOf(plain: bytes, base: int, length: int, step: int, way: int, k: int) -> d: int:
     require 0 <= base
         and base + length <= len(plain) < 0x1000000000000
@@ -282,7 +276,6 @@ fn leftOf(plain: bytes, base: int, length: int, step: int, way: int, k: int) -> 
         assert g == guess(way, left, up, corner)
     return (plain[base + k] - g + 256) % 256
 
-# A line that is added reads back as it was.
 lemma sieved(
     before: bytes, out: bytes, way: int, rest: bytes, plain: bytes, length: int, step: int, r: int
 ):
@@ -388,7 +381,6 @@ lemma diffsAt(way: int, row: bytes, above: bytes, step: int, n: int, k: int):
         diffsAt(way, row, above, step, n - 1, k)
         diffsLength(way, row, above, step, n)
 
-# The header and the parts of the file that is written.
 lemma fileReads(s: bytes, h: Header, head: bytes, packed: bytes):
     require 0 < h.width < 0x1000000
         and 0 < h.height < 0x1000000
@@ -455,7 +447,6 @@ lemma between(a: bytes, b: bytes, c: bytes):
     ensure (a + b + c)[len(a):len(a) + len(b)] == b
     pass
 
-# The lines of the file that is written give the pixels of the picture.
 lemma pictureReads(
     p: image.Image, h: Header, q: Parts, size: int, length: int, plain: bytes, rows: bytes
 ):
