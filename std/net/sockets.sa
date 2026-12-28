@@ -116,15 +116,8 @@ pub impl Connection:
         proof:
             data = into[len(old(into)):]
             assert into == old(into) + data
-            if len(data) > 0:
-                assert into != old(into)
-                effects += [effects.Received(self.to, data)]
-            if not open:
-                if more is Err:
-                    effects += [effects.ConnectionFailed(self.to)]
-                else:
-                    effects += [effects.ReceiveEnded(self.to)]
-            assert len(data) == 0 or effects[0] is effects.Received
+            effects += there(self.to, data, open, more is Err)
+            aboutThere(self.to, data, open, more is Err)
         return open
 
     pub impl receive(self) -> Option[bytes]:
@@ -299,6 +292,25 @@ pub impl Connection:
 
     fn drop(self):
         _ = syscall.hangUp(self.id)
+
+fn there(peer: effects.Peer, data: bytes, isOpen: bool, failed: bool) -> List[effects.Effect]:
+    came = [effects.Received(peer, data)] if data != "" else []
+    end = [effects.ConnectionFailed(peer) if failed else effects.ReceiveEnded(peer)]
+    return came if isOpen else came + end
+
+lemma aboutThere(peer: effects.Peer, data: bytes, isOpen: bool, failed: bool):
+    ensure there(peer, data, isOpen, failed).hasLost() != isOpen
+    ensure data == "" or there(peer, data, isOpen, failed).hasReceived()
+    ensure data != "" or not isOpen or there(peer, data, isOpen, failed) == []
+    ensure all(
+        a is effects.Received or a is effects.ReceiveEnded or a is effects.ConnectionFailed
+        for a in there(peer, data, isOpen, failed)
+    )
+    ensure there(peer, data, isOpen, failed).connectCount() == 0
+    ensure there(peer, data, isOpen, failed).sent() == []
+    ensure not there(peer, data, isOpen, failed).hasSent()
+    ensure there(peer, data, isOpen, failed).isOnlyWith(peer)
+    pass
 
 fn pull(socket: int, mut into: bytes, count: int, until: int, listener: int) -> int:
     require 0 <= until and 0 < count
