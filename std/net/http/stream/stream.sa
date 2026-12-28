@@ -161,7 +161,7 @@ pub impl Talk:
                         proof:
                             effects.joined(before, effects[len(before):])
                             effects.joinedSent(before, effects[len(before):])
-                            effects.noFilesJoined(before, effects[len(before):])
+                            effects.noFileAccessesJoined(before, effects[len(before):])
                             effects.joinedBytes(before, effects[len(before):])
                         if got is Ok:
                             self.origin = Some(Wire(c))
@@ -307,8 +307,8 @@ pub impl Talk:
         effects.joined(a, b)
         effects.joinedBytes(a, b)
         assert was.bodyRead + x + y == was.bodyRead + (x + y)
-        assert was.received + a.received() + b.received()
-            == was.received + (a.received() + b.received())
+        assert was.received + a.receivedBytes() + b.receivedBytes()
+            == was.received + (a.receivedBytes() + b.receivedBytes())
 
     proof overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
         pass
@@ -327,7 +327,7 @@ pub impl Talk:
     ):
         effects.joined(a, b)
         effects.joinedBytes(a, b)
-        bodies.pieces(bodies.chunked(), a.delivered(), b.delivered())
+        bodies.pieces(bodies.chunked(), a.sentBytes(), b.sentBytes())
 
     fn respondHttp2(
         mut self, mut l: h2serve.Line, move response: http.Response
@@ -346,7 +346,7 @@ pub impl Talk:
             and self.input == old(self).input
             and self.body == old(self).body
             and (result is Ok or result.why.isPossible())
-            and effects.areNoFiles()
+            and effects.hasNoFileAccesses()
         self.state = Responded(response.status)
         proof:
             assert 100 <= response.status and response.status < 1000
@@ -380,7 +380,7 @@ pub impl Talk:
             and self.input == old(self).input
             and self.body == old(self).body
             and (result is Ok or result.why.isPossible())
-            and effects.areNoFiles()
+            and effects.hasNoFileAccesses()
         self.state = Responding(response.status)
         proof:
             assert 100 <= response.status and response.status < 1000
@@ -407,7 +407,7 @@ pub impl Talk:
             and self.input == old(self).input
             and self.body == old(self).body
             and (result is Ok or result.why.isPossible())
-            and effects.areNoFiles()
+            and effects.hasNoFileAccesses()
             and (self.state is Responding or result is Err)
         if self.state is not Responding:
             return Err(errors.Invalid)
@@ -744,7 +744,7 @@ pub impl Talk:
         ensure self.overH2
             or isAlong(self.kind, self.taken, self.body.stage, self.bodyRead)
                 and self.received == self.taken + self.input[self.used:]
-        ensure self.overH2 or self.received == old(self).received + effects.received()
+        ensure self.overH2 or self.received == old(self).received + effects.receivedBytes()
         ensure result is Err or 0 < result.value or self.body.stage is bodies.Over
         ensure result is Ok
             or self.body.stage is not bodies.Over
@@ -752,9 +752,9 @@ pub impl Talk:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure effects.connects() == 0
+        ensure effects.connectCount() == 0
             and (effects.sent() == [] or effects.sent() == [http.continueResponse])
-            and effects.areNoFiles()
+            and effects.hasNoFileAccesses()
         before = len(into)
         while true:
             invariant 0 <= self.used <= len(self.input)
@@ -769,10 +769,10 @@ pub impl Talk:
             invariant self.overH2
                 or isAlong(self.kind, self.taken, self.body.stage, self.bodyRead)
                     and self.received == self.taken + self.input[self.used:]
-            invariant self.overH2 or self.received == old(self).received + effects.received()
+            invariant self.overH2 or self.received == old(self).received + effects.receivedBytes()
             invariant into == old(into)
-            invariant effects.areNoFiles()
-            invariant effects.connects() == 0
+            invariant effects.hasNoFileAccesses()
+            invariant effects.connectCount() == 0
                 and effects.sent()
                     == ([http.continueResponse] if old(self).waits and not self.waits else [])
             invariant old(self).waits or not self.waits
@@ -815,7 +815,7 @@ pub impl Talk:
                     proof:
                         effects.joined(did, effects[len(did):])
                         effects.joinedSent(did, effects[len(did):])
-                        effects.noFilesJoined(did, effects[len(did):])
+                        effects.noFileAccessesJoined(did, effects[len(did):])
                         effects.joinedBytes(did, effects[len(did):])
                     match told:
                         case Ok:
@@ -836,23 +836,23 @@ pub impl Talk:
                 proof:
                     effects.joined(asked, effects[len(asked):])
                     effects.joinedSent(asked, effects[len(asked):])
-                    effects.noFilesJoined(asked, effects[len(asked):])
+                    effects.noFileAccessesJoined(asked, effects[len(asked):])
                     effects.joinedBytes(asked, effects[len(asked):])
                     late = effects[len(asked):]
                     assert effects == asked + late
-                    assert late.received() == self.input
-                    assert effects.received() == asked.received() + self.input
+                    assert late.receivedBytes() == self.input
+                    assert effects.receivedBytes() == asked.receivedBytes() + self.input
                     said = asked.sent()
                     assert said == [] or said == [http.continueResponse]
                     assert said + [] == said
                     assert effects.sent() == said
                     assert effects.sent() == [] or effects.sent() == [http.continueResponse]
                     earlier = self.received
-                    assert self.overH2 or earlier == old(self).received + asked.received()
+                    assert self.overH2 or earlier == old(self).received + asked.receivedBytes()
                     self.received = earlier + self.input
                     if not self.overH2:
                         base = old(self).received
-                        part = asked.received()
+                        part = asked.receivedBytes()
                         assert earlier == base + part
                         assert base + part + self.input == base + (part + self.input)
                     assert self.input[0:] == self.input and self.taken + "" == self.taken
@@ -928,7 +928,7 @@ pub impl serve[H: Handler](listener: net.Listener, handler: H):
 
 pub impl serveWith[H: Handler](listener: net.Listener, handler: H, limits: http.Limits):
     for c in listener:
-        invariant effects.areLeft()
+        invariant effects.hasOnlyBackground()
         spawn meet(c, listener, handler, limits)
 
 fn meet[H: Handler](
@@ -982,7 +982,7 @@ pub impl serveTls[H: Handler](
     listener: net.Listener, by: Atomic[http.ServerTls], handler: H, limits: http.Limits
 ):
     for c in listener:
-        invariant effects.areLeft()
+        invariant effects.hasOnlyBackground()
         spawn greet(c, listener, by, handler, limits)
 
 fn greet[H: Handler](

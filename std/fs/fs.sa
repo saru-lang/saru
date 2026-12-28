@@ -12,18 +12,18 @@ type Was = Old(permissions: int) | New | NoFile
 type Arrival(place: bytes, was: Was)
 
 pub impl read(path: bytes) -> Result[bytes, errors.Problem]:
-    opened = opening(path, disk.Reading)
+    opened = opening(path, disk.ReadOnly)
     if opened is Err:
         proof:
-            effects.filedOne(disk.Refused(path, opened.why))
-            effects += [effects.Filed(disk.Refused(path, opened.why))]
+            effects.stepsOfOne(disk.Failed(path, opened.why))
+            effects += [effects.FileAccessed(disk.Failed(path, opened.why))]
         return Err(opened.why)
-    return readFrom(path, opened.value.file, disk.Reading)
+    return readFrom(path, opened.value.file, disk.ReadOnly)
 
-fn readFrom(path: bytes, id: int, ghost how: disk.How) -> Result[bytes, errors.Problem]:
-    require how is disk.Reading or how is disk.Ready
+fn readFrom(path: bytes, id: int, ghost how: disk.OpenMode) -> Result[bytes, errors.Problem]:
+    require how is disk.ReadOnly or how is disk.ReadWithoutWaiting
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and disk.isReading(path, result, effects.steps(), how)
+    ensure effects.areFileAccesses() and disk.isReading(path, result, effects.steps(), how)
     file = File(id)
     mut data: bytes = []
     length = syscall.length(file.id)
@@ -33,20 +33,20 @@ fn readFrom(path: bytes, id: int, ghost how: disk.How) -> Result[bytes, errors.P
     done = errors.toVoid(code)
     proof:
         first: disk.Step = disk.Opened(path, how, file.id)
-        second: disk.Step = disk.Got(file.id, data, true)
+        second: disk.Step = disk.Read(file.id, data, true)
             if done is Ok
-            else disk.Refused("", done.why)
+            else disk.Failed("", done.why)
         both(first, second)
-        effects += [effects.Filed(first), effects.Filed(second)]
+        effects += [effects.FileAccessed(first), effects.FileAccessed(second)]
     if done is Err:
         return Err(done.why)
     return Ok(data)
 
 lemma both(a: disk.Step, b: disk.Step):
-    ensure [effects.Filed(a), effects.Filed(b)].steps() == [a, b]
-    effects.stepsJoined([effects.Filed(a)], [effects.Filed(b)])
-    effects.filedOne(a)
-    effects.filedOne(b)
+    ensure [effects.FileAccessed(a), effects.FileAccessed(b)].steps() == [a, b]
+    effects.stepsJoined([effects.FileAccessed(a)], [effects.FileAccessed(b)])
+    effects.stepsOfOne(a)
+    effects.stepsOfOne(b)
 
 pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, errors.Problem]:
     found = arrival(path)
@@ -60,12 +60,12 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
         return Err(found.why)
     place: view bytes = found.value.place
     if found.value.was is NoFile:
-        done = writeTo(place, disk.Anew(permissions), data)
+        done = writeTo(place, disk.CreateOrTruncate(permissions), data)
         proof:
             rest = effects[len(looks):].steps()
-            writingOnly(place, disk.Anew(permissions), data, done is Ok, rest)
+            writingOnly(place, disk.CreateOrTruncate(permissions), data, done is Ok, rest)
             effects.stepsJoined(looks, effects[len(looks):])
-            assert all(s is not disk.Led for s in rest)
+            assert all(s is not disk.SymlinkRead for s in rest)
             disk.linksJoined(path, first, rest)
             disk.feedsAfter(place, permissions, data, done is Ok, first, rest)
         return done
@@ -83,31 +83,31 @@ pub impl write(path: bytes, data: bytes, permissions: int) -> Result[Void, error
 
 fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and all(disk.isQuiet(s) for s in effects.steps())
+    ensure effects.areFileAccesses() and all(disk.isQuiet(s) for s in effects.steps())
     ensure result is Err or isArrival(path, result.value, effects.steps())
     mut place = path.clone()
     for _ in range(mostLinks):
-        invariant effects.areFiled() and all(disk.isQuiet(s) for s in effects.steps())
+        invariant effects.areFileAccesses() and all(disk.isQuiet(s) for s in effects.steps())
         invariant place == disk.placeOfLinks(path, effects.steps())
         proof:
             before = effects
         found = aboutAt(place, false)
         proof:
             info = infoOf(found.value)
-            step: disk.Step = disk.Looked(
+            step: disk.Step = disk.InfoRead(
                 place, false, info, found.value.device, found.value.number
             )
                 if found is Ok
-                else disk.Absent(place)
+                else disk.NotFound(place)
                 if found.why is NotFound
-                else disk.Refused(place, found.why)
+                else disk.Failed(place, found.why)
             if found is Err:
                 if found.why is NotFound:
-                    assert step == disk.Absent(place)
+                    assert step == disk.NotFound(place)
                 else:
-                    assert step == disk.Refused(place, found.why)
+                    assert step == disk.Failed(place, found.why)
             assert disk.isQuiet(step)
-            effects += [effects.Filed(step)]
+            effects += [effects.FileAccessed(step)]
             andThen(before, step)
             disk.linksMore(path, before.steps(), step)
             disk.seenMore(place, before.steps(), step)
@@ -130,8 +130,8 @@ fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
         far = looked(place, true)
         proof:
             behind = effects[len(seen)].step
-            assert effects == seen + [effects.Filed(behind)]
-            assert behind is disk.Looked or behind is disk.Refused
+            assert effects == seen + [effects.FileAccessed(behind)]
+            assert behind is disk.InfoRead or behind is disk.Failed
             assert disk.isQuiet(behind)
             andThen(seen, behind)
             disk.linksMore(path, seen.steps(), behind)
@@ -143,7 +143,7 @@ fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
             kind = kindOf(far.value.mode // 4096)
             if kind is Directory or kind is Special:
                 proof:
-                    assert behind is disk.Looked and behind.asked == place
+                    assert behind is disk.InfoRead and behind.path == place
                     assert behind.info.kind == kind and behind in effects.steps()
                     assert disk.isNoFile(place, effects.steps())
                 return Ok(Arrival(place, NoFile))
@@ -152,8 +152,8 @@ fn arrival(path: bytes) -> Result[Arrival, errors.Problem]:
         to = readLink(place)
         proof:
             led = effects[len(read)].step
-            assert effects == read + [effects.Filed(led)]
-            assert led is disk.Led or led is disk.Refused
+            assert effects == read + [effects.FileAccessed(led)]
+            assert led is disk.SymlinkRead or led is disk.Failed
             assert disk.isQuiet(led)
             andThen(read, led)
             disk.linksMore(path, read.steps(), led)
@@ -171,15 +171,15 @@ fn isArrival(path: bytes, found: Arrival, steps: List[disk.Step]) -> bool:
                 and seen.value.kind is File
                 and seen.value.permissions == permissions
         case New:
-            return seen is None and disk.Absent(found.place) in steps
+            return seen is None and disk.NotFound(found.place) in steps
         case NoFile:
             return disk.isNoFile(found.place, steps)
 
 lemma andThen(did: List[effects.Effect], step: disk.Step):
-    ensure (did + [effects.Filed(step)]).steps() == did.steps() + [step]
-    ensure (did + [effects.Filed(step)]).areFiled() == did.areFiled()
-    effects.stepsJoined(did, [effects.Filed(step)])
-    effects.filedOne(step)
+    ensure (did + [effects.FileAccessed(step)]).steps() == did.steps() + [step]
+    ensure (did + [effects.FileAccessed(step)]).areFileAccesses() == did.areFileAccesses()
+    effects.stepsJoined(did, [effects.FileAccessed(step)])
+    effects.stepsOfOne(step)
 
 lemma kindTells(number: int):
     ensure (kindOf(number) is File) == (number == 8)
@@ -198,7 +198,7 @@ lemma sparesAll(place: bytes, data: bytes, permissions: int, steps: List[disk.St
     require all(disk.isQuiet(s) for s in steps)
     ensure isWritten(place, data, permissions, false, steps)
     disk.changesNone(steps)
-    assert all(s is not disk.Opened and s is not disk.Put for s in steps)
+    assert all(s is not disk.Opened and s is not disk.Written for s in steps)
     assert disk.isSparing(place, steps)
     seen = disk.seenAt(place, steps)
     if seen is Some:
@@ -206,10 +206,10 @@ lemma sparesAll(place: bytes, data: bytes, permissions: int, steps: List[disk.St
     assert isKeeping(place, permissions, steps)
     assert isReplaced(place, data, permissions, false, steps)
 
-fn writeTo(path: bytes, how: disk.How, data: bytes) -> Result[Void, errors.Problem]:
+fn writeTo(path: bytes, how: disk.OpenMode, data: bytes) -> Result[Void, errors.Problem]:
     require 0 <= permissionsOf(how) < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled()
+    ensure effects.areFileAccesses()
     ensure disk.isWriting(path, how, data, result is Ok, effects.steps())
     opened = opening(path, how)
     proof:
@@ -217,7 +217,7 @@ fn writeTo(path: bytes, how: disk.How, data: bytes) -> Result[Void, errors.Probl
         effects += first
     if opened is Err:
         proof:
-            effects.filedOne(disk.Refused(path, opened.why))
+            effects.stepsOfOne(disk.Failed(path, opened.why))
         return Err(opened.why)
     done = putAll(opened.value.file, data)
     proof:
@@ -234,34 +234,34 @@ fn putAll(file: int, data: bytes) -> Result[Void, errors.Problem]:
 
 fn isPutting(file: int, data: bytes, done: bool, did: List[effects.Effect]) -> bool:
     if done:
-        return did == [effects.Filed(disk.Put(file, data))]
-    return did.areFiled() and disk.isStopped(file, data, did.steps())
+        return did == [effects.FileAccessed(disk.Written(file, data))]
+    return did.areFileAccesses() and disk.isStopped(file, data, did.steps())
 
 lemma writingAfter(
-    path: bytes, how: disk.How, file: int, data: bytes, done: bool, did: List[effects.Effect]
+    path: bytes, how: disk.OpenMode, file: int, data: bytes, done: bool, did: List[effects.Effect]
 ):
     require isPutting(file, data, done, did)
-    ensure ([effects.Filed(disk.Opened(path, how, file))] + did).areFiled()
+    ensure ([effects.FileAccessed(disk.Opened(path, how, file))] + did).areFileAccesses()
     ensure disk.isWriting(
-        path, how, data, done, ([effects.Filed(disk.Opened(path, how, file))] + did).steps()
+        path, how, data, done, ([effects.FileAccessed(disk.Opened(path, how, file))] + did).steps()
     )
     first: disk.Step = disk.Opened(path, how, file)
-    before = [effects.Filed(first)]
-    effects.filedOne(first)
-    effects.filedOne(disk.Put(file, data))
+    before = [effects.FileAccessed(first)]
+    effects.stepsOfOne(first)
+    effects.stepsOfOne(disk.Written(file, data))
     effects.stepsJoined(before, did)
     steps = (before + did).steps()
     assert steps == [first] + did.steps()
     assert steps[1:] == did.steps() and steps[0] == first
     if done:
-        assert did.steps() == [disk.Put(file, data)]
+        assert did.steps() == [disk.Written(file, data)]
     else:
         assert disk.isStopped(file, data, steps[1:])
         assert len(steps) == 3
 
-lemma writingOnly(name: bytes, how: disk.How, data: bytes, done: bool, steps: List[disk.Step]):
+lemma writingOnly(name: bytes, how: disk.OpenMode, data: bytes, done: bool, steps: List[disk.Step]):
     require disk.isWriting(name, how, data, done, steps)
-    ensure all(s is disk.Opened or s is disk.Put or s is disk.Refused for s in steps)
+    ensure all(s is disk.Opened or s is disk.Written or s is disk.Failed for s in steps)
     if len(steps) == 1:
         assert steps == [steps[0]]
     elif done:
@@ -281,10 +281,10 @@ fn renewed(
     require (kept is None or 0 <= kept.value < 4096) and 0 <= permissions < 4096
     require isNameIn(name, place)
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled()
+    ensure effects.areFileAccesses()
     ensure isRenewal(place, data, kept, permissions, result is Ok, effects.steps())
     for _ in range(100):
-        invariant effects.areFiled() and all(s is disk.Refused for s in effects.steps())
+        invariant effects.areFileAccesses() and all(s is disk.Failed for s in effects.steps())
         proof:
             before = effects
         fresh = besides(name)
@@ -297,14 +297,14 @@ fn renewed(
             opened = freshIn(directory, fresh, path, permissions if kept is None else 0o600)
             proof:
                 step = effects[len(before)].step
-                assert effects == before + [effects.Filed(step)]
+                assert effects == before + [effects.FileAccessed(step)]
                 andThen(before, step)
             if opened is Ok:
                 done = completed(
                     directory, fresh, name, path, place, opened.value, data, kept, permissions
                 )
                 proof:
-                    now = before + [effects.Filed(step)]
+                    now = before + [effects.FileAccessed(step)]
                     rest = effects[len(now):].steps()
                     assert effects == now + effects[len(now):]
                     effects.stepsJoined(now, effects[len(now):])
@@ -332,13 +332,16 @@ fn isRenewal(
     done: bool,
     steps: List[disk.Step]
 ) -> bool:
-    return all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in steps)
+    return all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead
+        for s in steps
+    )
         and (disk.isReplacement(place, data, steps) if done else disk.isSparing(place, steps))
         and isKeptFor(kept, permissions, steps)
 
 fn isKeptFor(kept: Option[int], permissions: int, steps: List[disk.Step]) -> bool:
     if kept is None:
-        return all(s is disk.Opened implies s.how == disk.Fresh(permissions) for s in steps)
+        return all(s is disk.Opened implies s.mode == disk.CreateNew(permissions) for s in steps)
     return disk.isGuarded(kept.value, steps)
 
 fn besides(place: bytes) -> bytes:
@@ -359,11 +362,11 @@ fn freshIn(
     ensure result is Ok or result.why.isPossible()
     ensure effects
         == did(
-            disk.Opened(path, disk.Fresh(permissions), result.value if result is Ok else 0),
+            disk.Opened(path, disk.CreateNew(permissions), result.value if result is Ok else 0),
             path,
             problemOf(result)
         )
-    handle = openedIn(directory, name, disk.Fresh(permissions))
+    handle = openedIn(directory, name, disk.CreateNew(permissions))
     proof:
         effects += openedStep(path, handle)
     return Ok((try handle).file)
@@ -381,7 +384,7 @@ fn completed(
 ) -> Result[Void, errors.Problem]:
     require path != place and (kept is None or 0 <= kept.value < 4096)
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled()
+    ensure effects.areFileAccesses()
     ensure isRenewal(
         place,
         data,
@@ -415,20 +418,20 @@ fn completed(
     return done
 
 fn openedFor(fresh: bytes, file: int, kept: Option[int], permissions: int) -> disk.Step:
-    return disk.Opened(fresh, disk.Fresh(permissions if kept is None else 0o600), file)
+    return disk.Opened(fresh, disk.CreateNew(permissions if kept is None else 0o600), file)
 
 fn filled(file: int, data: bytes, kept: Option[int]) -> Result[Void, errors.Problem]:
     require kept is None or 0 <= kept.value < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and isFilled(file, data, kept, result is Ok, effects.steps())
+    ensure effects.areFileAccesses() and isFilled(file, data, kept, result is Ok, effects.steps())
     if kept is Some:
         permitted = errors.toVoid(syscall.permit(file, kept.value))
         proof:
-            step: disk.Step = disk.Permitted(file, kept.value)
+            step: disk.Step = disk.PermissionsSet(file, kept.value)
                 if permitted is Ok
-                else disk.Refused("", permitted.why)
-            effects.filedOne(step)
-            effects += [effects.Filed(step)]
+                else disk.Failed("", permitted.why)
+            effects.stepsOfOne(step)
+            effects += [effects.FileAccessed(step)]
         if permitted is Err:
             return permitted
     proof:
@@ -436,14 +439,14 @@ fn filled(file: int, data: bytes, kept: Option[int]) -> Result[Void, errors.Prob
     done = poured(file, data)
     proof:
         effects.stepsJoined(before, effects[len(before):])
-        effects.filedOne(disk.Put(file, data))
+        effects.stepsOfOne(disk.Written(file, data))
         first = before.steps()
         assert first == permittedFor(file, kept)
         put = effects[len(before):].steps()
         whole = effects.steps()
         assert whole == first + put
         if done is Ok:
-            assert put == [disk.Put(file, data)]
+            assert put == [disk.Written(file, data)]
         else:
             assert put == [put[0], put[1]] and whole[:len(first)] == first
             assert whole[len(first)] == put[0] and whole[len(first) + 1] == put[1]
@@ -451,29 +454,29 @@ fn filled(file: int, data: bytes, kept: Option[int]) -> Result[Void, errors.Prob
         return done
     ordered = errors.toVoid(syscall.order(file))
     proof:
-        last: disk.Step = disk.Ordered(file) if ordered is Ok else disk.Broke(file)
+        last: disk.Step = disk.WriteBarrierSet(file) if ordered is Ok else disk.SyncFailed(file)
         andThen(effects, last)
-        effects += [effects.Filed(last)]
+        effects += [effects.FileAccessed(last)]
         full = effects.steps()
-        assert full == first + [disk.Put(file, data)] + [last]
-        assert full == first + [disk.Put(file, data), last] and full[:len(first)] == first
-        assert full[len(first)] == disk.Put(file, data) and full[len(first) + 1] == last
+        assert full == first + [disk.Written(file, data)] + [last]
+        assert full == first + [disk.Written(file, data), last] and full[:len(first)] == first
+        assert full[len(first)] == disk.Written(file, data) and full[len(first) + 1] == last
     return ordered
 
 fn isFilled(file: int, data: bytes, kept: Option[int], done: bool, steps: List[disk.Step]) -> bool:
     first = permittedFor(file, kept)
     if done:
-        return steps == first + [disk.Put(file, data), disk.Ordered(file)]
+        return steps == first + [disk.Written(file, data), disk.WriteBarrierSet(file)]
     n = len(first)
-    return len(steps) == 1 and steps[0] is disk.Refused
+    return len(steps) == 1 and steps[0] is disk.Failed
         or len(steps) == n + 2
             and steps[:n] == first
-            and steps[n] is disk.Put
-            and steps[n].to == file
-            and (steps[n + 1] is disk.Refused or steps[n + 1] == disk.Broke(file))
+            and steps[n] is disk.Written
+            and steps[n].file == file
+            and (steps[n + 1] is disk.Failed or steps[n + 1] == disk.SyncFailed(file))
 
 fn permittedFor(file: int, kept: Option[int]) -> List[disk.Step]:
-    return [] if kept is None else [disk.Permitted(file, kept.value)]
+    return [] if kept is None else [disk.PermissionsSet(file, kept.value)]
 
 fn settled(
     directory: int,
@@ -485,25 +488,25 @@ fn settled(
 ) -> Result[Void, errors.Problem]:
     require written is Ok or written.why.isPossible()
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and len(effects.steps()) > 0
+    ensure effects.areFileAccesses() and len(effects.steps()) > 0
     ensure written is Ok and effects.steps() == [disk.Renamed(path, place)]
         if result is Ok
-        else all(s == disk.Removed(path) or s is disk.Refused for s in effects.steps())
+        else all(s == disk.Removed(path) or s is disk.Failed for s in effects.steps())
     mut done = written
     if done is Ok:
         done = renamedIn(directory, fresh, name)
         proof:
             step: disk.Step = disk.Renamed(path, place)
                 if done is Ok
-                else disk.Refused(path, done.why)
-            effects.filedOne(step)
-            effects += [effects.Filed(step)]
+                else disk.Failed(path, done.why)
+            effects.stepsOfOne(step)
+            effects += [effects.FileAccessed(step)]
     if done is Err:
         gone = removedIn(directory, fresh, false)
         proof:
-            step: disk.Step = disk.Removed(path) if gone is Ok else disk.Refused(path, gone.why)
+            step: disk.Step = disk.Removed(path) if gone is Ok else disk.Failed(path, gone.why)
             andThen(effects, step)
-            effects += [effects.Filed(step)]
+            effects += [effects.FileAccessed(step)]
     return done
 
 fn renamedIn(directory: int, name: bytes, to: bytes) -> Result[Void, errors.Problem]:
@@ -535,7 +538,7 @@ lemma completes(
     require fresh != place and isFilled(file, data, kept, isFull, middle)
     require isFull and last == [disk.Renamed(fresh, place)]
         if done
-        else all(s == disk.Removed(fresh) or s is disk.Refused for s in last)
+        else all(s == disk.Removed(fresh) or s is disk.Failed for s in last)
     ensure isRenewal(
         place,
         data,
@@ -547,12 +550,12 @@ lemma completes(
     first = openedFor(fresh, file, kept, permissions)
     disk.changesOne(first)
     assert first is disk.Opened and first.path == fresh and first.file == file
-    assert first.how == disk.Fresh(permissions if kept is None else 0o600)
-        and first.how is disk.Fresh
+    assert first.mode == disk.CreateNew(permissions if kept is None else 0o600)
+        and first.mode is disk.CreateNew
     before = permittedFor(file, kept)
     if kept is Some:
-        assert before == [disk.Permitted(file, kept.value)]
-        assert disk.isQuiet(disk.Permitted(file, kept.value))
+        assert before == [disk.PermissionsSet(file, kept.value)]
+        assert disk.isQuiet(disk.PermissionsSet(file, kept.value))
     assert all(disk.isQuiet(s) for s in before)
     whole = [first] + middle + last
     assert [first] + (middle + last) == whole
@@ -561,8 +564,8 @@ lemma completes(
     assert disk.changes([first]) == [first]
     did = disk.changes(middle) + disk.changes(last)
     assert disk.changes(whole) == [first] + did and (([first] + did)[1:]) == did
-    put: disk.Step = disk.Put(file, data)
-    ordered: disk.Step = disk.Ordered(file)
+    put: disk.Step = disk.Written(file, data)
+    ordered: disk.Step = disk.WriteBarrierSet(file)
     renamed: disk.Step = disk.Renamed(fresh, place)
     if done:
         both_ = [put, ordered]
@@ -593,8 +596,11 @@ lemma completes(
         assert all(disk.isBeside(first.path, first.file, s) for s in did)
         disk.sparesBy(place, first, did, whole)
     filledGuarded(file, data, kept, isFull, middle)
-    assert all(s is not disk.Opened and s is not disk.Put for s in last)
-    assert all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in last)
+    assert all(s is not disk.Opened and s is not disk.Written for s in last)
+    assert all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead
+        for s in last
+    )
     n = len(middle)
     assert all(isOfWriter(kept, permissions, whole[i]) for i in range(len(whole))):
         if i == 0:
@@ -611,15 +617,15 @@ lemma completes(
         disk.replacesBy(place, data, first, whole)
     if kept is Some:
         assert all(
-            whole[i] is disk.Put
-                implies i > 0 and whole[i - 1] == disk.Permitted(whole[i].to, kept.value)
+            whole[i] is disk.Written
+                implies i > 0 and whole[i - 1] == disk.PermissionsSet(whole[i].file, kept.value)
             for i in range(len(whole))
         ):
             if i == 0:
                 assert whole[i] == first
             elif i <= n:
                 assert whole[i] == middle[i - 1]
-                if whole[i] is disk.Put:
+                if whole[i] is disk.Written:
                     assert i - 1 > 0 and whole[i - 1] == middle[i - 2]
             else:
                 assert whole[i] == last[i - n - 1]
@@ -636,7 +642,7 @@ lemma filledBeside(
     assert all(disk.isQuiet(s) for s in first)
     assert all(disk.isBeside(fresh, file, steps[i]) for i in range(len(steps))):
         if not done and len(steps) == 1:
-            assert steps[i] is disk.Refused and disk.isQuiet(steps[i])
+            assert steps[i] is disk.Failed and disk.isQuiet(steps[i])
         elif i < n:
             assert steps[i] == first[i] or steps[i] == steps[:n][i]
             assert disk.isQuiet(steps[i])
@@ -645,38 +651,48 @@ lemma filledBeside(
 lemma filledGuarded(file: int, data: bytes, kept: Option[int], done: bool, steps: List[disk.Step]):
     require isFilled(file, data, kept, done, steps)
     ensure all(s is not disk.Opened for s in steps)
-    ensure all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in steps)
+    ensure all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead
+        for s in steps
+    )
     ensure kept is None or disk.isGuarded(kept.value, steps)
     first = permittedFor(file, kept)
     n = len(first)
     if not done and len(steps) == 1:
-        assert steps == [steps[0]] and steps[0] is disk.Refused
+        assert steps == [steps[0]] and steps[0] is disk.Failed
     elif done:
         if kept is Some:
             assert steps
-                == [disk.Permitted(file, kept.value), disk.Put(file, data), disk.Ordered(file)]
+                == [
+                    disk.PermissionsSet(file, kept.value),
+                    disk.Written(file, data),
+                    disk.WriteBarrierSet(file)
+                ]
         else:
-            assert steps == [disk.Put(file, data), disk.Ordered(file)]
+            assert steps == [disk.Written(file, data), disk.WriteBarrierSet(file)]
     elif kept is Some:
         assert n == 1 and steps[0] == steps[:n][0] and steps[0] == first[0]
-        assert steps == [disk.Permitted(file, kept.value), steps[1], steps[2]]
+        assert steps == [disk.PermissionsSet(file, kept.value), steps[1], steps[2]]
     else:
         assert n == 0 and steps == [steps[0], steps[1]]
 
 fn isOfWriter(kept: Option[int], permissions: int, step: disk.Step) -> bool:
-    return step is not disk.Looked
-        and step is not disk.Absent
-        and step is not disk.Led
+    return step is not disk.InfoRead
+        and step is not disk.NotFound
+        and step is not disk.SymlinkRead
         and (
             step is disk.Opened
-                implies step.how == disk.Fresh(permissions if kept is None else 0o600)
+                implies step.mode == disk.CreateNew(permissions if kept is None else 0o600)
         )
 
 lemma writerSays(kept: Option[int], permissions: int, steps: List[disk.Step]):
     require all(isOfWriter(kept, permissions, s) for s in steps)
-    ensure all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in steps)
     ensure all(
-        s is disk.Opened implies s.how == disk.Fresh(permissions if kept is None else 0o600)
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead
+        for s in steps
+    )
+    ensure all(
+        s is disk.Opened implies s.mode == disk.CreateNew(permissions if kept is None else 0o600)
         for s in steps
     )
     pass
@@ -690,7 +706,7 @@ lemma refusedAhead(
     a: List[disk.Step],
     b: List[disk.Step]
 ):
-    require all(s is disk.Refused for s in a) and isRenewal(place, data, kept, permissions, done, b)
+    require all(s is disk.Failed for s in a) and isRenewal(place, data, kept, permissions, done, b)
     ensure isRenewal(place, data, kept, permissions, done, a + b)
     whole = a + b
     assert all(disk.isQuiet(s) for s in a)
@@ -701,38 +717,45 @@ lemma refusedAhead(
     if kept is Some:
         guardedBehind(kept.value, a, b)
     else:
-        assert all(s is disk.Opened implies s.how == disk.Fresh(permissions) for s in whole)
+        assert all(s is disk.Opened implies s.mode == disk.CreateNew(permissions) for s in whole)
     assert isKeptFor(kept, permissions, whole)
-    assert all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in a)
-    assert all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in b)
-    assert all(s is not disk.Looked and s is not disk.Absent and s is not disk.Led for s in whole)
+    assert all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead for s in a
+    )
+    assert all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead for s in b
+    )
+    assert all(
+        s is not disk.InfoRead and s is not disk.NotFound and s is not disk.SymlinkRead
+        for s in whole
+    )
     if done:
         assert disk.isReplacement(place, data, whole)
     else:
         assert disk.isSparing(place, whole)
 
 lemma guardedBehind(permissions: int, a: List[disk.Step], b: List[disk.Step]):
-    require all(s is not disk.Opened and s is not disk.Put for s in a)
+    require all(s is not disk.Opened and s is not disk.Written for s in a)
     require disk.isGuarded(permissions, b)
     ensure disk.isGuarded(permissions, a + b)
     whole = a + b
     n = len(a)
     assert all(
-        whole[i] is disk.Put
-            implies i > 0 and whole[i - 1] == disk.Permitted(whole[i].to, permissions)
+        whole[i] is disk.Written
+            implies i > 0 and whole[i - 1] == disk.PermissionsSet(whole[i].file, permissions)
         for i in range(len(whole))
     ):
         if i < n:
             assert whole[i] == a[i]
         else:
             assert whole[i] == b[i - n]
-            if whole[i] is disk.Put:
+            if whole[i] is disk.Written:
                 assert i - n > 0 and whole[i - 1] == b[i - n - 1]
 
 lemma allRefused(
     place: bytes, data: bytes, kept: Option[int], permissions: int, steps: List[disk.Step]
 ):
-    require all(s is disk.Refused for s in steps)
+    require all(s is disk.Failed for s in steps)
     ensure isRenewal(place, data, kept, permissions, false, steps)
     assert all(disk.isQuiet(s) for s in steps)
     disk.changesNone(steps)
@@ -759,16 +782,16 @@ lemma renewedAfter(
     disk.changesJoined(first, rest)
     disk.changesNone(first)
     disk.changesDecide(place, data, whole, rest)
-    assert all(s is not disk.Opened and s is not disk.Put for s in first)
+    assert all(s is not disk.Opened and s is not disk.Written for s in first)
     assert isKeptFor(kept, permissions, rest)
     if kept is Some:
         guardedBehind(kept.value, first, rest)
         assert disk.isGuarded(kept.value, whole)
     else:
-        assert all(s is disk.Opened implies s.how == disk.Fresh(permissions) for s in whole)
+        assert all(s is disk.Opened implies s.mode == disk.CreateNew(permissions) for s in whole)
     seen = disk.seenAt(place, first)
     if not (seen is Some and seen.value.kind is File):
-        assert disk.Absent(place) in first and disk.Absent(place) in first + rest
+        assert disk.NotFound(place) in first and disk.NotFound(place) in first + rest
     assert disk.isNoLink(place, whole)
     assert isKeeping(place, permissions, whole)
     if done:
@@ -777,7 +800,7 @@ lemma renewedAfter(
         assert disk.isSparing(place, whole)
 
 pub impl append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
-    return writeTo(path, disk.AtEnd, data)
+    return writeTo(path, disk.Append, data)
 
 pub impl remove(path: bytes) -> Result[Void, errors.Problem]:
     done = cleared(path)
@@ -815,10 +838,10 @@ pub impl createDirectory(path: bytes, permissions: int) -> Result[Void, errors.P
 fn made(path: bytes, permissions: int) -> Result[Void, errors.Problem]:
     require 0 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects == did(disk.MadeDirectory(path, permissions), path, problemOf(result))
+    ensure effects == did(disk.DirectoryCreated(path, permissions), path, problemOf(result))
     done = madeAt(path, permissions)
     proof:
-        effects += did(disk.MadeDirectory(path, permissions), path, problemOf(done))
+        effects += did(disk.DirectoryCreated(path, permissions), path, problemOf(done))
     return done
 
 fn madeAt(path: bytes, permissions: int) -> Result[Void, errors.Problem]:
@@ -859,7 +882,7 @@ fn entriesOf(path: bytes) -> Result[List[tree.Entry], errors.Problem]:
     ensure all(tree.isName(e.name) for e in result.value)
         if result is Ok
         else result.why.isPossible()
-    return entriesFrom((try opening(path, disk.Reading)).file)
+    return entriesFrom((try opening(path, disk.ReadOnly)).file)
 
 fn entriesFrom(directory: int) -> Result[List[tree.Entry], errors.Problem]:
     ensure all(tree.isName(e.name) for e in result.value)
@@ -923,8 +946,8 @@ fn listedStep(
     path: bytes, listed: Result[List[tree.Entry], errors.Problem]
 ) -> List[effects.Effect]:
     if listed is Err:
-        return [effects.Filed(disk.Refused(path, listed.why))]
-    return [effects.Filed(disk.Listed(path, [e.name for e in listed.value]))]
+        return [effects.FileAccessed(disk.Failed(path, listed.why))]
+    return [effects.FileAccessed(disk.DirectoryListed(path, [e.name for e in listed.value]))]
 
 fn removed(path: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()

@@ -67,7 +67,7 @@ fn current() -> time.Moment:
     return time.now().floor(time.millisecond).toMoment(time.zero)
 
 fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
-    ensure effects.connects() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
+    ensure effects.connectCount() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
     ensure result is Err or l is not Lost
     ensure result is Ok or result.why.isPossible()
     match l:
@@ -82,19 +82,19 @@ fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
         case Stream(to):
             done = to.write(data)
             proof:
-                effects.aboutSaid(to.to, data, done is Err)
+                effects.aboutSending(to.to, data, done is Err)
             return done
 
 lemma othersDial(did: List[effects.Effect]):
-    require all(a is effects.Other for a in did)
-    ensure did.connects() == 0
+    require all(a is effects.Unspecified for a in did)
+    ensure did.connectCount() == 0
     decreases len(did)
     if len(did) > 0:
         before = did[:len(did) - 1]
         last = did[len(did) - 1]
         assert did == before + [last]
         othersDial(before)
-        effects.connectsOne(last)
+        effects.connectCountOfOne(last)
         effects.joined(before, [last])
 
 lemma sendsNone(did: List[effects.Effect]):
@@ -117,7 +117,7 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
             paths: List[bytes] = ["/dev/log", "/var/run/syslog", "/var/run/log"]
             mut last = errors.fromNumber(2)
             for path in paths:
-                invariant last.isPossible() and all(a is effects.Other for a in effects)
+                invariant last.isPossible() and all(a is effects.Unspecified for a in effects)
                 match net.connectUnixDatagramSocket(path):
                     case Ok(c):
                         return Ok(Datagrams(c))
@@ -131,24 +131,26 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
 
 lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
     require isReach(goal, did, failed)
-    ensure did.connects() <= 1 and did.sent() == []
+    ensure did.connectCount() <= 1 and did.sent() == []
     sendsNone(did)
     match goal:
         case Connection(address):
             place = effects.plain(address)
-            effects.connectsOne(effects.Connected(place))
-            effects.connectsOne(effects.Failed(place))
-            effects.joined([effects.Connected(place)], [effects.Failed(place)])
-            assert did == [effects.Connected(place)] + ([effects.Failed(place)] if failed else [])
+            effects.connectCountOfOne(effects.ConnectStarted(place))
+            effects.connectCountOfOne(effects.ConnectionFailed(place))
+            effects.joined([effects.ConnectStarted(place)], [effects.ConnectionFailed(place)])
+            assert did
+                == [effects.ConnectStarted(place)]
+                    + ([effects.ConnectionFailed(place)] if failed else [])
         case _:
             othersDial(did)
 
 fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
     match goal:
         case Connection(address):
-            return did == effects.connected(effects.plain(address), failed)
+            return did == effects.connecting(effects.plain(address), failed)
         case _:
-            return all(a is effects.Other for a in did)
+            return all(a is effects.Unspecified for a in did)
 
 type Line = Lost | Datagrams(to: net.DatagramSocket) | Stream(to: net.Connection)
 

@@ -8,35 +8,35 @@ const nobodyReads = -6
 impl Root:
     pub impl open(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        handle = self.opens(path, disk.Ready)
+        handle = self.opens(path, disk.ReadWithoutWaiting)
         proof:
             effects += openedStep(place, handle)
         return Ok(File((try handle).file))
 
     pub impl create(self, path: bytes, permissions: int) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        handle = self.opens(path, disk.Anew(permissions))
+        handle = self.opens(path, disk.CreateOrTruncate(permissions))
         proof:
             effects += openedStep(place, handle)
         return Ok(File((try handle).file))
 
     pub impl openToAppend(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        handle = self.opens(path, disk.AtEnd)
+        handle = self.opens(path, disk.Append)
         proof:
             effects += openedStep(place, handle)
         return Ok(File((try handle).file))
 
     pub impl createNew(self, path: bytes, permissions: int) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        handle = self.opens(path, disk.Fresh(permissions))
+        handle = self.opens(path, disk.CreateNew(permissions))
         proof:
             effects += openedStep(place, handle)
         return Ok(File((try handle).file))
 
     pub impl openToEdit(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        handle = self.opens(path, disk.Editing)
+        handle = self.opens(path, disk.ReadWrite)
         proof:
             effects += openedStep(place, handle)
         return Ok(File((try handle).file))
@@ -45,7 +45,7 @@ impl Root:
         place = try placed(self.path, path)
         done = self.makes(path, permissions)
         proof:
-            effects += did(disk.MadeDirectory(place, permissions), place, problemOf(done))
+            effects += did(disk.DirectoryCreated(place, permissions), place, problemOf(done))
         return done
 
     pub impl remove(self, path: bytes) -> Result[Void, errors.Problem]:
@@ -67,23 +67,23 @@ impl Root:
         place = try placed(self.path, path)
         found = self.about(path)
         proof:
-            step: disk.Step = disk.Looked(
+            step: disk.Step = disk.InfoRead(
                 place, false, infoOf(found.value), found.value.device, found.value.number
             )
                 if found is Ok
-                else disk.Marked(place)
+                else disk.Unspecified(place)
             effects += did(step, place, problemOf(found))
         return Ok(infoOf(try found))
 
     pub impl read(self, path: bytes) -> Result[bytes, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opens(path, disk.Ready)
+        file = self.opens(path, disk.ReadWithoutWaiting)
         if file is Err:
             proof:
-                effects.filedOne(disk.Refused(place, file.why))
-                effects += [effects.Filed(disk.Refused(place, file.why))]
+                effects.stepsOfOne(disk.Failed(place, file.why))
+                effects += [effects.FileAccessed(disk.Failed(place, file.why))]
             return Err(file.why)
-        return readFrom(place, file.value.file, disk.Ready)
+        return readFrom(place, file.value.file, disk.ReadWithoutWaiting)
 
     pub impl list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
         place = try placed(self.path, path)
@@ -98,21 +98,21 @@ impl Root:
         place = try placed(self.path, path)
         if path == ".":
             proof:
-                sparedOnly(place, data, permissions, disk.Refused(place, errors.IsDirectory))
-                effects += [effects.Filed(disk.Refused(place, errors.IsDirectory))]
+                sparedOnly(place, data, permissions, disk.Failed(place, errors.IsDirectory))
+                effects += [effects.FileAccessed(disk.Failed(place, errors.IsDirectory))]
             return Err(errors.IsDirectory)
         spot = self.reached(path)
         if spot is Err:
             proof:
-                sparedOnly(place, data, permissions, disk.Refused(place, spot.why))
-                effects += [effects.Filed(disk.Refused(place, spot.why))]
+                sparedOnly(place, data, permissions, disk.Failed(place, spot.why))
+                effects += [effects.FileAccessed(disk.Failed(place, spot.why))]
             return Err(spot.why)
         name: view bytes = spot.value.name
         found = aboutIn(spot.value.directory.id, name)
         proof:
             look = lookAt(place, found)
-            effects.filedOne(look)
-            effects += [effects.Filed(look)]
+            effects.stepsOfOne(look)
+            effects += [effects.FileAccessed(look)]
             looks = effects
             sparedOnly(place, data, permissions, look)
         kept = try replaceable(found)
@@ -122,7 +122,7 @@ impl Root:
             assert none + [look] == [look]
             disk.seenMore(place, none, look)
             if kept is None:
-                assert look == disk.Absent(place) and look in [look]
+                assert look == disk.NotFound(place) and look in [look]
             else:
                 assert disk.seenAt(place, [look]) == Some(infoOf(found.value))
             assert disk.isNoLink(place, [look])
@@ -136,24 +136,24 @@ impl Root:
 
     pub impl append(self, path: bytes, data: bytes) -> Result[Void, errors.Problem]:
         place = try placed(self.path, path)
-        opened = self.opens(path, disk.AtEnd)
+        opened = self.opens(path, disk.Append)
         proof:
             first = openedStep(place, opened)
             effects += first
         if opened is Err:
             proof:
-                effects.filedOne(disk.Refused(place, opened.why))
+                effects.stepsOfOne(disk.Failed(place, opened.why))
             return Err(opened.why)
         done = putAll(opened.value.file, data)
         proof:
-            writingAfter(place, disk.AtEnd, opened.value.file, data, done is Ok, effects[1:])
+            writingAfter(place, disk.Append, opened.value.file, data, done is Ok, effects[1:])
             assert effects == first + effects[1:]
         return done
 
     pub impl createDirectories(self, path: bytes) -> Result[Void, errors.Problem]:
         place = try placed(self.path, path)
         for i in range(1, len(path)):
-            invariant all(a is effects.Filed and onlyMakes(place, a.step) for a in effects)
+            invariant all(a is effects.FileAccessed and onlyMakes(place, a.step) for a in effects)
             if path[i] == '/':
                 proof:
                     partOfPlace(self.path, path, i)
@@ -173,14 +173,14 @@ impl Root:
             return Ok
         proof:
             before = effects
-        top = self.opens(path, disk.Unfollowed)
+        top = self.opens(path, disk.ReadWithoutFollowing)
         proof:
-            step: disk.Step = disk.Opened(place, disk.Unfollowed, top.value.file)
+            step: disk.Step = disk.Opened(place, disk.ReadWithoutFollowing, top.value.file)
                 if top is Ok
-                else disk.Refused(place, top.why)
-            assert openedStep(place, top) == [effects.Filed(step)]
+                else disk.Failed(place, top.why)
+            assert openedStep(place, top) == [effects.FileAccessed(step)]
             assert disk.isItself(place, place)
-            effects += [effects.Filed(step)]
+            effects += [effects.FileAccessed(step)]
             removesMore(place, before, step)
         try emptied(place, File((try top).file), effects)
         proof:
@@ -196,7 +196,7 @@ impl Root:
     fn haveDirectory(self, path: bytes, ghost whole: bytes) -> Result[Void, errors.Problem]:
         require whole[:len(placeIn(self.path, path))] == placeIn(self.path, path)
         ensure result is Ok or result.why.isPossible()
-        ensure all(a is effects.Filed and onlyMakes(whole, a.step) for a in effects)
+        ensure all(a is effects.FileAccessed and onlyMakes(whole, a.step) for a in effects)
         ensure result is Err
             or len(effects) > 0 and hasMade(placeIn(self.path, path), effects[len(effects) - 1])
         made = self.createDirectory(path, 0o777)
@@ -209,20 +209,20 @@ impl Root:
             return Err(errors.NotDirectory)
         return Ok
 
-    fn opens(self, path: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]:
-        require how is not disk.Reading and 0 <= permissionsOf(how) < 4096
+    fn opens(self, path: bytes, how: disk.OpenMode) -> Result[syscall.Handle, errors.Problem]:
+        require how is not disk.ReadOnly and 0 <= permissionsOf(how) < 4096
         ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
         ensure result is Err or not result.value.asked.follows
         ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
         mut flags = flagsOf(how)
         flags.follows = false
-        flags.waits = how is disk.Unfollowed
+        flags.waits = how is disk.ReadWithoutFollowing
         opened = syscall.openAt(spot.directory.id, try named(spot.name), flags, permissionsOf(how))
         if opened.file == nobodyReads:
             return Err(errors.Denied)
         mut handle = try handled(opened)
-        if how is Unfollowed:
+        if how is ReadWithoutFollowing:
             return Ok(handle)
         kind = kindOf(syscall.mode(handle.file) // 4096)
         if kind is not File and kind is not Directory:
@@ -263,17 +263,17 @@ impl Root:
         ensure all(tree.isName(e.name) for e in result.value)
             if result is Ok
             else result.why.isPossible()
-        return entriesFrom((try self.opens(path, disk.Unfollowed)).file)
+        return entriesFrom((try self.opens(path, disk.ReadWithoutFollowing)).file)
 
     fn reached(self, path: bytes) -> Result[Spot, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or isNameIn(result.value.name, path)
-        mut directory = File((try openedIn(self.id, ".", disk.Unfollowed)).file)
+        mut directory = File((try openedIn(self.id, ".", disk.ReadWithoutFollowing)).file)
         end = path.findLast("/")
         if end is None:
             return Ok(Spot(directory, path.clone()))
         for name in path[:end.value].split("/"):
-            directory = File((try openedIn(directory.id, name, disk.Unfollowed)).file)
+            directory = File((try openedIn(directory.id, name, disk.ReadWithoutFollowing)).file)
         return Ok(Spot(directory, path[end.value + 1:].clone()))
 
     fn drop(self):
@@ -283,7 +283,7 @@ lemma sparedOnly(place: bytes, data: bytes, permissions: int, look: disk.Step):
     require disk.isQuiet(look)
     ensure isReplaced(place, data, permissions, false, [look])
     disk.changesNone([look])
-    assert look is not disk.Opened and look is not disk.Put
+    assert look is not disk.Opened and look is not disk.Written
     assert disk.isSparing(place, [look])
     none: List[disk.Step] = []
     assert none + [look] == [look]
@@ -292,17 +292,17 @@ lemma sparedOnly(place: bytes, data: bytes, permissions: int, look: disk.Step):
     if seen is Some:
         assert disk.isGuarded(seen.value.permissions, [look])
     else:
-        assert all(s is disk.Opened implies s.how == disk.Fresh(permissions) for s in [look])
+        assert all(s is disk.Opened implies s.mode == disk.CreateNew(permissions) for s in [look])
     assert isKeeping(place, permissions, [look])
 
 fn lookAt(place: bytes, found: Result[syscall.About, errors.Problem]) -> disk.Step:
     if found is Ok:
-        return disk.Looked(
+        return disk.InfoRead(
             place, false, infoOf(found.value), found.value.device, found.value.number
         )
     if found.why is NotFound:
-        return disk.Absent(place)
-    return disk.Refused(place, found.why)
+        return disk.NotFound(place)
+    return disk.Failed(place, found.why)
 
 fn replaceable(found: Result[syscall.About, errors.Problem]) -> Result[Option[int], errors.Problem]:
     require found is Ok or found.why.isPossible()
@@ -348,7 +348,7 @@ pub impl openRoot(path: bytes) -> Result[Root, errors.Problem]:
     made = rootAt(path)
     proof:
         effects += did(
-            disk.Opened(path, disk.Reading, made.value.id if made is Ok else 0),
+            disk.Opened(path, disk.ReadOnly, made.value.id if made is Ok else 0),
             path,
             problemOf(made)
         )
@@ -359,7 +359,7 @@ fn rootAt(path: bytes) -> Result[Root, errors.Problem]:
     ensure result is Err or result.value.path == path and path != ""
     if len(path) == 0:
         return Err(errors.NotFound)
-    id = (try opening(path, disk.Reading)).file
+    id = (try opening(path, disk.ReadOnly)).file
     mode = syscall.mode(id)
     if mode < 0 or mode // 4096 != 4:
         _ = syscall.close(id)

@@ -42,7 +42,7 @@ pub impl Client:
             agreed = effects
         try safe
         proof:
-            assert any(a is effects.Greeted and a.host == self.host for a in effects):
+            assert any(a is effects.TlsStarted and a.host == self.host for a in effects):
                 hasGreeted(self.host, asked, effects[len(asked):])
         done = self.greet()
         proof:
@@ -109,7 +109,7 @@ pub impl Client:
         mut self, from: string, to: List[string], wide: bool, message: bytes
     ) -> Result[Void, Problem]:
         require wide == isUnicodeNeeded(from, to)
-        ensure self == old(self) and effects.connects() == 0
+        ensure self == old(self) and effects.connectCount() == 0
         ensure self.secret implies effects.isSecret()
         ensure result is Err or effects.sent() == mailOf(from, to, message)
         ensure effects.sent() == mailOf(from, to, message)[:len(effects.sent())]
@@ -118,7 +118,9 @@ pub impl Client:
             whole = mailOf(from, to, message)
         _ = try self.ask(sender(from, wide), 2)
         for i, x in to:
-            invariant self == old(self) and self.name == old(self).name and effects.connects() == 0
+            invariant self == old(self)
+                and self.name == old(self).name
+                and effects.connectCount() == 0
             invariant isKept(self.secret, self.link)
             invariant (self.secret implies effects.isSecret()) and self.open
             invariant effects.sent() == whole[:i + 1]
@@ -153,7 +155,7 @@ pub impl Client:
         return Ok
 
     fn greet(mut self) -> Result[Void, Problem]:
-        ensure self == old(self).with(can = self.can) and effects.connects() == 0
+        ensure self == old(self).with(can = self.can) and effects.connectCount() == 0
         ensure self.secret implies effects.isSecret()
         self.can = []
         heard = self.ask(hello(self.name), 2)
@@ -185,14 +187,15 @@ pub impl Client:
         ensure self.limit == old(self).limit
             and self.host == old(self).host
             and (result is Err or self.secret and self.open)
-        ensure effects.connects() == 0 and effects.sent() == [] and effects.isSecret()
-        ensure result is Err or any(a is effects.Greeted and a.host == self.host for a in effects)
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.isSecret()
+        ensure result is Err
+            or any(a is effects.TlsStarted and a.host == self.host for a in effects)
         link = self.link.replace(Shut)
         match move link:
             case Plain(conn):
                 made = conn.startTls(self.host, [])
                 proof:
-                    assert effects[0] is effects.Greeted and effects[0].host == self.host
+                    assert effects[0] is effects.TlsStarted and effects[0].host == self.host
                 match move made:
                     case Ok(safe):
                         self.link = Safe(safe)
@@ -208,7 +211,7 @@ pub impl Client:
 
     fn ask(mut self, command: bytes, want: int) -> Result[Reply, Problem]:
         require 2 <= want <= 3
-        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure self == old(self) and self.name == old(self).name and effects.connectCount() == 0
         ensure effects.sent() == ([command] if command != "" and self.open else [])
         ensure result is Err or self.open or command == ""
         ensure self.secret implies effects.isSecret()
@@ -220,7 +223,9 @@ pub impl Client:
                 case Err(why):
                     return Err(Lost(why))
         while true:
-            invariant self == old(self) and self.name == old(self).name and effects.connects() == 0
+            invariant self == old(self)
+                and self.name == old(self).name
+                and effects.connectCount() == 0
             invariant isKept(self.secret, self.link)
             invariant effects.sent() == ([command] if command != "" and self.open else [])
             invariant self.open or command == ""
@@ -268,7 +273,7 @@ pub impl Client:
                 pass
 
     fn put(mut self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure self == old(self) and self.name == old(self).name and effects.connectCount() == 0
         ensure effects.sent() == ([data] if self.open else []) and (result is Err or self.open)
         ensure self.secret implies effects.isSecret()
         link = self.link.replace(Shut)
@@ -277,21 +282,21 @@ pub impl Client:
                 c = conn
                 done = c.write(data)
                 proof:
-                    effects.aboutSaid(c.to, data, done is Err)
+                    effects.aboutSending(c.to, data, done is Err)
                 self.link = Plain(c)
                 return done
             case Safe(safe):
                 mut s = safe
                 done = s.write(data)
                 proof:
-                    effects.aboutSaid(s.to, data, done is Err)
+                    effects.aboutSending(s.to, data, done is Err)
                 self.link = Safe(s)
                 return done
             case Shut:
                 return Err(errors.Closed)
 
     fn more(mut self) -> Result[int, errors.Problem]:
-        ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
+        ensure self == old(self) and self.name == old(self).name and effects.connectCount() == 0
         ensure effects.sent() == [] and effects.isSecret()
         link = self.link.replace(Shut)
         match move link:
@@ -301,7 +306,7 @@ pub impl Client:
                     had = self.rest
                 came = c.read(mut self.rest, piece)
                 proof:
-                    effects.aboutHeard(c.to, self.rest[len(had):], came is Err)
+                    effects.aboutReceiving(c.to, self.rest[len(had):], came is Err)
                 self.link = Plain(c)
                 return came
             case Safe(safe):
@@ -310,14 +315,14 @@ pub impl Client:
                     had = self.rest
                 came = s.read(mut self.rest, piece)
                 proof:
-                    effects.aboutHeard(s.to, self.rest[len(had):], came is Err)
+                    effects.aboutReceiving(s.to, self.rest[len(had):], came is Err)
                 self.link = Safe(s)
                 return came
             case Shut:
                 return Err(errors.Closed)
 
     fn disconnect(mut self):
-        ensure self == old(self).with(open = false) and effects.connects() == 0
+        ensure self == old(self).with(open = false) and effects.connectCount() == 0
         ensure effects.sent() == [] and effects.isSecret()
         link = self.link.replace(Shut)
         match move link:
@@ -333,10 +338,10 @@ fn isKept(secret: bool, link: Link) -> bool:
     return secret implies link is not Plain and (link is Shut or link.safe.to.isSecure)
 
 lemma hasGreeted(host: bytes, a: List[effects.Effect], b: List[effects.Effect]):
-    ensure any(c is effects.Greeted and c.host == host for c in a + b)
+    ensure any(c is effects.TlsStarted and c.host == host for c in a + b)
         == (
-            any(c is effects.Greeted and c.host == host for c in a)
-                or any(c is effects.Greeted and c.host == host for c in b)
+            any(c is effects.TlsStarted and c.host == host for c in a)
+                or any(c is effects.TlsStarted and c.host == host for c in b)
         )
 
 lemma endsWithDot(message: bytes):
@@ -482,7 +487,7 @@ pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Cl
         case Ok(conn):
             proof:
                 dialed = effects
-                effects.connectsOne(effects[0])
+                effects.connectCountOfOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
             ready = c.ask("", 2)
             proof:
@@ -512,7 +517,7 @@ pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result
         case Ok(conn):
             proof:
                 dialed = effects
-                effects.connectsOne(effects[0])
+                effects.connectCountOfOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
             c.wait()
             safe = c.encrypt()

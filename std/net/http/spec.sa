@@ -401,7 +401,7 @@ pub type RoundTrip(
 
     # What cannot be promised yet: which requests a proxy gets.
     pub fn isFair(self, proxy: Proxy) -> bool:
-        return self.effects.connects() <= (2 if hasReceivedHttp2(self.effects) else 1)
+        return self.effects.connectCount() <= (2 if hasReceivedHttp2(self.effects) else 1)
             and self.usesWaiting()
             and hasIdentityOnlyFor(siteOf(self.request.url), self.effects)
             and (isSafeMethod(self.request.method) or not isRepeated(self.effects))
@@ -418,7 +418,7 @@ pub type RoundTrip(
     fn usesWaiting(self) -> bool:
         if siteOf(self.request.url) in self.openSites:
             return not hasNeedlessConnection(self.effects)
-        return self.effects == [] or self.effects[0] is effects.Connected
+        return self.effects == [] or self.effects[0] is effects.ConnectStarted
 
     pub fn isKept(self, more: bytes) -> bool:
         start = self.start()
@@ -465,9 +465,9 @@ pub type History(
             and self.roundTrips[0].request == request
             and self.roundTrips[0].jar == jar
             and (openSites == [] or self.before == [] and self.roundTrips[0].openSites == openSites)
-            and self.before.connects() == 0
+            and self.before.connectCount() == 0
             and requestsIn(self.before) == []
-            and self.reading.connects() == 0
+            and self.reading.connectCount() == 0
             and requestsIn(self.reading) == []
             and (
                 proxy is not Direct
@@ -507,7 +507,7 @@ pub type History(
     pub fn isSingle(self, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]) -> bool:
         return jar.cookies == []
             and self.with(reading = []).isFor(request, jar, openSites, Direct, 0)
-            and self.reading.connects() == 0
+            and self.reading.connectCount() == 0
             and requestsIn(self.reading) == []
 
 fn effectsOf(roundTrips: List[RoundTrip]) -> List[effects.Effect]:
@@ -535,7 +535,7 @@ type Client(
     pub fn hasGiven(self, was: Client, did: List[effects.Effect], got: bytes) -> bool:
         return self.history == was.history.with(reading = was.history.reading + did)
             and self.bodyRead == was.bodyRead + got
-            and did.connects() == 0
+            and did.connectCount() == 0
             and requestsIn(did) == []
 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
@@ -592,7 +592,7 @@ type Client(
         ensure result == lastOf(self.history.roundTrips).response
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
-        ensure effects.connects() == 0 and requestsIn(effects) == []
+        ensure effects.connectCount() == 0 and requestsIn(effects) == []
         ensure self
             == old(self).with(
                 openSites = self.openSites, history = self.history, bodyRead = self.bodyRead
@@ -1064,13 +1064,13 @@ pub law savedComesBack(saved: bytes, at: time.Time, log: bytes):
 # refusalTo that, and ends the connection. Between the responses it sends continueResponse where
 # isWaiting tells of a client that waits for it. The limits are 60, 30 and 30 seconds.
 fn serve[H: Handler](listener: net.Listener, handler: H):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn serveWith[H: Handler](listener: net.Listener, handler: H, limits: Limits):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn serveAt[H: Handler](address: bytes, handler: H) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure (result is Ok or result.why.isPossible()) and effects.hasOnlyBackground()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
 fn newServerTls(by: tls.Config) -> ServerTls:
@@ -1090,7 +1090,7 @@ fn newServerTls(by: tls.Config) -> ServerTls:
 # one connection at a time, each of them a coroutine: the handler gets requestFromHeaders of what
 # came, and its response is sent as its toHeaders and the body, which is left out for a HEAD.
 fn serveTls[H: Handler](listener: net.Listener, by: Atomic[ServerTls], handler: H, limits: Limits):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn acceptTls(
     connection: net.Connection, by: Atomic[ServerTls]
@@ -1098,13 +1098,13 @@ fn acceptTls(
     ensure result.value.to == effects.secret(connection.to.address, "", result.value.state.protocol)
         if result is Ok
         else result.why.isPossible()
-    ensure effects == effects.greeted(connection.to.address, "", true, result is Err)
+    ensure effects == effects.startingTls(connection.to.address, "", true, result is Err)
 
 fn serveTlsAt[H: Handler](
     address: bytes, by: tls.Config, handler: H
 ) -> Result[Void, errors.Problem]:
     require by.isValid()
-    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure (result is Ok or result.why.isPossible()) and effects.hasOnlyBackground()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
 fn cookiesIn(hs: List[header.Header]) -> bytes:
@@ -1352,7 +1352,7 @@ fn siteOf(address: url.Url) -> Site:
 fn isSafeMethod(method: bytes) -> bool:
     return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
 
-pub fn isTo(line: effects.Line, site: Site) -> bool:
+pub fn isTo(line: effects.Peer, site: Site) -> bool:
     if site.scheme == "https":
         return line == effects.secret(site.address(), site.host, line.protocol)
     return line == effects.plain(site.address())
@@ -1362,35 +1362,35 @@ pub fn areAt(site: Site, done: List[effects.Effect]) -> bool:
 
 fn isAt(site: Site, effect: effects.Effect) -> bool:
     match effect:
-        case Connected(place):
+        case ConnectStarted(place):
             return place == effects.plain(site.address())
-        case Greeted(address, host, _):
+        case TlsStarted(address, host, _):
             return address == site.address() and host == site.host
         case Sent(line, _):
             return isTo(line, site)
-        case Came(line, _):
+        case Received(line, _):
             return isTo(line, site)
-        case Ended(line):
+        case ReceiveEnded(line):
             return isTo(line, site)
-        case Failed(line):
+        case ConnectionFailed(line):
             return isTo(line, site) or line == effects.plain(site.address())
-        case Quit(line):
+        case SendEnded(line):
             return isTo(line, site)
         case _:
             return false
 
 pub fn hasIdentityOnlyFor(site: Site, done: List[effects.Effect]) -> bool:
     return all(
-        effect is effects.Greeted and effect.hasIdentity implies effect.host == site.host
+        effect is effects.TlsStarted and effect.hasIdentity implies effect.host == site.host
         for effect in done
     )
 
 pub fn hasFoundStale(done: List[effects.Effect]) -> bool:
-    return done.hasLost() or len(done) > 0 and done[0] is effects.Came or hasReceivedHttp2(done)
+    return done.hasLost() or len(done) > 0 and done[0] is effects.Received or hasReceivedHttp2(done)
 
 # What cannot be promised yet: what came in the frames of HTTP/2. What asks this leaves it open.
 pub fn hasReceivedHttp2(done: List[effects.Effect]) -> bool:
-    return any(effect is effects.Came and effect.by.protocol == "h2" for effect in done)
+    return any(effect is effects.Received and effect.peer.protocol == "h2" for effect in done)
 
 pub fn isRepeated(done: List[effects.Effect]) -> bool:
     decreases len(done)
@@ -1398,7 +1398,7 @@ pub fn isRepeated(done: List[effects.Effect]) -> bool:
         return false
     before = done[:len(done) - 1]
     return isRepeated(before)
-        or done[len(done) - 1] is effects.Connected
+        or done[len(done) - 1] is effects.ConnectStarted
             and before.hasSent()
             and not before.hasReceived()
 
@@ -1408,7 +1408,7 @@ pub fn hasNeedlessConnection(done: List[effects.Effect]) -> bool:
         return false
     before = done[:len(done) - 1]
     return hasNeedlessConnection(before)
-        or done[len(done) - 1] is effects.Connected and not hasFoundStale(before)
+        or done[len(done) - 1] is effects.ConnectStarted and not hasFoundStale(before)
 
 pub fn hasSharedConnection(done: List[effects.Effect]) -> bool:
     decreases len(done)
@@ -1419,13 +1419,15 @@ fn requestsOnLast(done: List[effects.Effect]) -> int:
     if len(done) == 0:
         return 0
     last = done[len(done) - 1]
-    if last is effects.Connected:
+    if last is effects.ConnectStarted:
         return 0
     return requestsOnLast(done[:len(done) - 1])
-        + (1 if last is effects.Sent and last.to.protocol != "h2" else 0)
+        + (1 if last is effects.Sent and last.peer.protocol != "h2" else 0)
 
 pub fn requestsIn(done: List[effects.Effect]) -> List[bytes]:
-    return [effect.data for effect in done if effect is effects.Sent and effect.to.protocol != "h2"]
+    return [
+        effect.data for effect in done if effect is effects.Sent and effect.peer.protocol != "h2"
+    ]
 
 pub law requestsJoined(first: List[effects.Effect], second: List[effects.Effect]):
     ensure requestsIn(first + second) == requestsIn(first) + requestsIn(second)
@@ -1435,9 +1437,9 @@ pub fn receivedIn(done: List[effects.Effect]) -> bytes:
     if len(done) == 0:
         return ""
     last = done[len(done) - 1]
-    if last is effects.Sent and last.to.protocol != "h2":
+    if last is effects.Sent and last.peer.protocol != "h2":
         return ""
-    return receivedIn(done[:len(done) - 1]) + (last.received if last is effects.Came else "")
+    return receivedIn(done[:len(done) - 1]) + (last.data if last is effects.Received else "")
 
 pub fn cookieLines(headers: List[header.Header]) -> List[bytes]:
     return [field.value for field in headers if field.name.isSameIgnoringAsciiCase("set-cookie")]
@@ -1450,7 +1452,7 @@ pub fn withCookies(
     )
 
 pub fn isEnded(done: List[effects.Effect]) -> bool:
-    return len(done) > 0 and done[len(done) - 1] is effects.Ended
+    return len(done) > 0 and done[len(done) - 1] is effects.ReceiveEnded
 
 pub fn isComplete(stage: bodies.Stage, received: bytes, hasEnded: bool) -> bool:
     return bodies.after(stage, received) is bodies.Over
@@ -1499,16 +1501,16 @@ pub fn isResultOf(
     return outcome == (Ok(response) if hasOwnCoding else response.decompress(largestBody))
 
 pub fn isOneRequest(request: ClientRequest, done: List[effects.Effect]) -> bool:
-    return done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    return done.connectCount() <= (2 if hasReceivedHttp2(done) else 1)
         and all(
-            effect.place == effects.plain(siteOf(request.url).address())
+            effect.peer == effects.plain(siteOf(request.url).address())
             for effect in done
-            if effect is effects.Connected
+            if effect is effects.ConnectStarted
         )
         and all(
-            isTo(effect.to, siteOf(request.url))
+            isTo(effect.peer, siteOf(request.url))
             for effect in done
-            if effect is effects.Sent and effect.to.protocol != "h2"
+            if effect is effects.Sent and effect.peer.protocol != "h2"
         )
         and all(sent == request.toMessage("").encode(true) for sent in requestsIn(done))
         and len(requestsIn(done)) <= (2 if isSafeMethod(request.method) else 1)

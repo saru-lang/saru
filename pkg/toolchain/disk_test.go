@@ -64,10 +64,10 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 // "x" go. The model is not to expect more of a disk than this.
 func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 	t.Parallel()
-	const write, dir, sync = `disk.Opened(%q, disk.Anew(0o666), 3), disk.Put(3, "x")`, `disk.Opened(%q, disk.Reading, 4)`, `disk.Synced(%d)`
+	const write, dir, sync = `disk.Opened(%q, disk.CreateOrTruncate(0o666), 3), disk.Written(3, "x")`, `disk.Opened(%q, disk.ReadOnly, 4)`, `disk.Synced(%d)`
 	file := func(name string) string { return fmt.Sprintf(write, name) + ", " + fmt.Sprintf(sync, 3) }
 	synced := func(name string) string { return fmt.Sprintf(dir, name) + ", " + fmt.Sprintf(sync, 4) }
-	made := `disk.MadeDirectory("d", 0o777), `
+	made := `disk.DirectoryCreated("d", 0o777), `
 	for _, c := range []struct {
 		name, path, steps string
 		kept              bool
@@ -78,10 +78,10 @@ func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 		{"another directory is", "a", file("a") + ", " + synced("d"), false},
 		{"all is synced below a new directory", "d/a", made + file("d/a") + ", " + synced("d") + ", " + synced("."), true},
 		{"the new directory has no name yet", "d/a", made + file("d/a") + ", " + synced("d"), false},
-		{"the one above the new directory has none", "d/e/a", made + `disk.MadeDirectory("d/e", 0o777), ` + file("d/e/a") + ", " + synced("d/e") + ", " + synced("d"), false},
+		{"the one above the new directory has none", "d/e/a", made + `disk.DirectoryCreated("d/e", 0o777), ` + file("d/e/a") + ", " + synced("d/e") + ", " + synced("d"), false},
 		{"a new directory elsewhere", "a", file("a") + ", " + synced(".") + ", " + strings.TrimSuffix(made, ", "), true},
-		{"the sync of the directory failed", "a", file("a") + ", " + fmt.Sprintf(dir, ".") + ", disk.Broke(4), disk.Synced(4)", false},
-		{"the sync of the file failed", "a", fmt.Sprintf(write, "a") + ", disk.Broke(3), disk.Synced(3), " + synced("."), false},
+		{"the sync of the directory failed", "a", file("a") + ", " + fmt.Sprintf(dir, ".") + ", disk.SyncFailed(4), disk.Synced(4)", false},
+		{"the sync of the file failed", "a", fmt.Sprintf(write, "a") + ", disk.SyncFailed(3), disk.Synced(3), " + synced("."), false},
 		{"it was removed", "a", file("a") + ", " + synced(".") + `, disk.Removed("a")`, false},
 	} {
 		after := fmt.Sprintf("disk.after(disk.Disk([], [], [], [], false), [%s])", c.steps)
@@ -143,27 +143,27 @@ func (w *world) data() string {
 // opens opens a file, in place of one that has the number.
 func (w *world) opens(number int) {
 	flags := map[string]int{
-		"Reading": os.O_RDONLY,
-		"Anew":    os.O_RDWR | os.O_CREATE | os.O_TRUNC,
-		"AtEnd":   os.O_RDWR | os.O_CREATE | os.O_APPEND,
-		"Fresh":   os.O_RDWR | os.O_CREATE | os.O_EXCL,
-		"Editing": os.O_RDWR | os.O_CREATE,
+		"ReadOnly":         os.O_RDONLY,
+		"CreateOrTruncate": os.O_RDWR | os.O_CREATE | os.O_TRUNC,
+		"Append":           os.O_RDWR | os.O_CREATE | os.O_APPEND,
+		"CreateNew":        os.O_RDWR | os.O_CREATE | os.O_EXCL,
+		"ReadWrite":        os.O_RDWR | os.O_CREATE,
 	}
-	how := []string{"Reading", "Anew", "AtEnd", "Fresh", "Editing"}[w.r.IntN(5)]
+	how := []string{"ReadOnly", "CreateOrTruncate", "Append", "CreateNew", "ReadWrite"}[w.r.IntN(5)]
 	name := w.path()
 	f, err := os.OpenFile(filepath.Join(w.dir, name), flags[how], 0o600)
 	switch {
 	case os.IsNotExist(err):
-		w.did("Refused(%q, errors.NotFound)", name)
+		w.did("Failed(%q, errors.NotFound)", name)
 	case os.IsExist(err):
-		w.did("Refused(%q, errors.Exists)", name)
+		w.did("Failed(%q, errors.Exists)", name)
 	default:
 		w.must(err)
 		if old := w.open[number]; old != nil {
 			old.Close()
 		}
 		w.open[number], w.how[number] = f, how
-		if how == "Fresh" || how == "Anew" {
+		if how == "CreateNew" || how == "CreateOrTruncate" {
 			how += "(0o600)"
 		}
 		w.did("Opened(%q, disk.%s, %d)", name, how, number)
@@ -194,36 +194,36 @@ func (w *world) step() {
 	how := w.how[number]
 	switch w.r.IntN(10) {
 	case 0, 1:
-		if how == "Reading" {
+		if how == "ReadOnly" {
 			return
 		}
 		data := w.data()
 		_, err := f.WriteString(data)
 		w.must(err)
-		w.did("Put(%d, %s)", number, quoted(data))
+		w.did("Written(%d, %s)", number, quoted(data))
 	case 2:
 		data, start := w.data(), w.r.IntN(9)
-		if how == "Reading" || how == "AtEnd" {
+		if how == "ReadOnly" || how == "Append" {
 			return // Linux and macOS differ in the second one.
 		}
 		_, err := f.WriteAt([]byte(data), int64(start))
 		w.must(err)
-		w.did("PutAt(%d, %d, %s)", number, start, quoted(data))
+		w.did("WrittenAt(%d, %d, %s)", number, start, quoted(data))
 	case 3:
 		b := make([]byte, 1+w.r.IntN(6))
 		n, _ := f.Read(b)
-		w.did("Got(%d, %s, %v)", number, quoted(string(b[:n])), n == 0)
+		w.did("Read(%d, %s, %v)", number, quoted(string(b[:n])), n == 0)
 	case 4:
 		b, start := make([]byte, 1+w.r.IntN(6)), w.r.IntN(9)
 		n, err := f.ReadAt(b, int64(start))
-		w.did("GotAt(%d, %d, %s, %v)", number, start, quoted(string(b[:n])), err != nil)
+		w.did("ReadAt(%d, %d, %s, %v)", number, start, quoted(string(b[:n])), err != nil)
 	case 5:
 		place := w.r.IntN(9)
 		_, err := f.Seek(int64(place), 0)
 		w.must(err)
-		w.did("Sought(%d, %d)", number, place)
+		w.did("OffsetSet(%d, %d)", number, place)
 	case 6:
-		if how == "Reading" {
+		if how == "ReadOnly" {
 			return
 		}
 		length := w.r.IntN(9)
@@ -231,21 +231,21 @@ func (w *world) step() {
 		w.did("Resized(%d, %d)", number, length)
 	case 7:
 		w.must(f.Sync())
-		w.did("%s(%d)", []string{"Synced", "Ordered"}[w.r.IntN(2)], number)
+		w.did("%s(%d)", []string{"Synced", "WriteBarrierSet"}[w.r.IntN(2)], number)
 	case 8:
 		from, to := w.path(), w.path()
 		switch _, err := os.Stat(filepath.Join(w.dir, from)); {
 		case err != nil:
-			w.did("Refused(%q, errors.NotFound)", from)
+			w.did("Failed(%q, errors.NotFound)", from)
 		case w.r.IntN(3) == 0:
 			w.must(os.Remove(filepath.Join(w.dir, from)))
 			w.did("Removed(%q)", from)
 		case w.r.IntN(3) == 0 && os.Link(filepath.Join(w.dir, from), filepath.Join(w.dir, to)) == nil:
-			w.did("Linked(%q, %q)", from, to)
+			w.did("HardLinkCreated(%q, %q)", from, to)
 		default:
 			// The directory of the second one may not exist yet.
 			if err := os.Rename(filepath.Join(w.dir, from), filepath.Join(w.dir, to)); os.IsNotExist(err) {
-				w.did(`Refused("", errors.NotFound)`)
+				w.did(`Failed("", errors.NotFound)`)
 			} else {
 				w.must(err)
 				w.did("Renamed(%q, %q)", from, to)
@@ -253,7 +253,7 @@ func (w *world) step() {
 		}
 	case 9:
 		if os.Mkdir(filepath.Join(w.dir, "d"), 0o700) == nil {
-			w.did(`MadeDirectory("d", 0o700)`)
+			w.did(`DirectoryCreated("d", 0o700)`)
 		}
 	}
 }

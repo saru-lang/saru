@@ -1907,6 +1907,9 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 		if name, ok := c.ofHome(e, r.Name); ok {
 			return name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}
+		if now := c.nowIn(r.Name, e.Name); now != "" && r.Name == core.EffectsName {
+			core.Fail(e.Pos, "unknown-name", "there is no effects.%s%s", e.Name, now)
+		}
 		if _, module := c.at.mod.uses[r.Name]; module {
 			return r.Name + "." + e.Name, e.Targs, true
 		}

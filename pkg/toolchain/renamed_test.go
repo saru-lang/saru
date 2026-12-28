@@ -34,6 +34,11 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 		{"a function that a type of the language has now", spec, "use std::text::format\nimpl f(n: int) -> int:\n    return format.padLeft(\"a\", 3, ' ').countBytes()\n", "it is a method of string now: write x.padStart(...) for padLeft(x, ...)"},
 		{"a module", spec, "use std::math::cmplx\nimpl f(n: int) -> int:\n    return n\n", "it is std::math::complex now"},
 		{"a module that is gone", spec, "use std::net::http::cgi\nimpl f(n: int) -> int:\n    return n\n", "it is gone, and std::net::http::fcgi has some of its names"},
+		{"a method of the effects", "fn f(n: int) -> int:\n    ensure effects.connects() == 0\n", "impl f(n: int) -> int:\n    return n\n", "it is called connectCount now"},
+		{"an effect", "fn f(n: int) -> int:\n    ensure all(a is effects.Came for a in effects)\n", "impl f(n: int) -> int:\n    return n\n", "it is called Received now"},
+		{"a field of an effect", "fn f(n: int) -> int:\n    ensure all(a is effects.Sent and a.to.isSecure for a in effects)\n", "impl f(n: int) -> int:\n    return n\n", "it is called peer now"},
+		{"a type of the effects", "fn f(n: int, ghost line: effects.Line) -> int:\n    ensure true\n", "impl f(n: int, ghost line: effects.Line) -> int:\n    return n\n", "it is called Peer now"},
+		{"what gives effects", "fn f(n: int) -> int:\n    ensure effects == effects.said(effects.plain(\"\"), \"\", false)\n", "impl f(n: int) -> int:\n    return n\n", "it is called sending now"},
 		{"another way to write it", spec, "use std::time\nimpl f(n: int) -> int:\n    return 1 if time.parseRfc3339(\"a\") is None else 0\n", "write parse(s, time.rfc3339)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -86,9 +86,9 @@ func TestOneNameIsOneMethod(t *testing.T) {
 			"fn f(xs: List[int]) -> List[int]:\n    return xs.clone(1, 2)\n", "",
 		},
 		"a name that the list of effects has": {
-			map[string]string{list: "pub fn connects[T](xs: List[T]) -> int:\n    return 7\n"},
-			"fn f[T](xs: List[T]) -> int:\n    return xs.connects()\n\nfn g(did: List[effects.Effect]) -> int:\n    return f(did)\n",
-			"connects cannot be a method of List, because the list of effects has one",
+			map[string]string{list: "pub fn connectCount[T](xs: List[T]) -> int:\n    return 7\n"},
+			"fn f[T](xs: List[T]) -> int:\n    return xs.connectCount()\n\nfn g(did: List[effects.Effect]) -> int:\n    return f(did)\n",
+			"connectCount cannot be a method of List, because the list of effects has one",
 		},
 		"what an interface of the library asks of bytes": {
 			map[string]string{list: "pub fn before[T](xs: List[T], b: List[T]) -> bool:\n    return len(xs) > len(b)\n"},
@@ -141,9 +141,9 @@ func TestMethodsOfTypesOfTheLanguage(t *testing.T) {
 		"an idea in code":                     {"fn f(xs: List[int]) -> int:\n    ensure result >= 0 or true\n", "impl f(xs: List[int]) -> int:\n    return xs.count(1)\n", "count of the module std::builtin::list is for promises and proofs"},
 		"a list that code cannot change":      {"fn f(xs: List[int]) -> bool:\n    ensure true\n", "impl f(xs: List[int]) -> bool:\n    xs.sort()\n    return true\n", "xs is not declared mut"},
 		"a method of what a type stands for":  {"type Bag = List[int]:\n    fn new() -> Bag:\n        ensure result == []\n\n    fn sort(self) -> int:\n        ensure result >= 7\n\nfn f(n: int) -> int:\n    ensure true\n", "impl Bag:\n    items: List[int]\n    represents self.items\n\n    impl new() -> Bag:\n        return Bag([])\n\n    impl sort(self) -> int:\n        return 7\n\nimpl f(n: int) -> int:\n    b = Bag.new()\n    assert len(b.sort()) == 0\n    return b.sort()\n", "whose sort is another one than that of Bag"},
-		"effects of a list of something else": {"fn f(xs: List[int]) -> int:\n    return xs.connects()\n", "", "List[int] has no method connects"},
-		"effects of any list":                 {"fn f[T](xs: List[T], did: List[effects.Effect]) -> int:\n    return xs.connects()\n", "", "List[T] has no method connects"},
-		"effects":                             {"fn f(did: List[effects.Effect]) -> List[bytes]:\n    return (did + [effects.Began]).sent().reverse()\n", "", ""},
+		"effects of a list of something else": {"fn f(xs: List[int]) -> int:\n    return xs.connectCount()\n", "", "List[int] has no method connectCount"},
+		"effects of any list":                 {"fn f[T](xs: List[T], did: List[effects.Effect]) -> int:\n    return xs.connectCount()\n", "", "List[T] has no method connectCount"},
+		"effects":                             {"fn f(did: List[effects.Effect]) -> List[bytes]:\n    return (did + [effects.CoroutineStarted]).sent().reverse()\n", "", ""},
 		"the old module alone":                {"use std::slices\n\nfn f(xs: List[int]) -> List[int]:\n    return xs\n", "", "there is no module named std::slices; what it had belongs to the types of the language now"},
 	} {
 		t.Run(name, func(t *testing.T) {

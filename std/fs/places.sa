@@ -44,21 +44,21 @@ fn looked(path: bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects
         == did(
-            disk.Looked(
+            disk.InfoRead(
                 path, follows, infoOf(result.value), result.value.device, result.value.number
             )
                 if result is Ok
-                else disk.Marked(path),
+                else disk.Unspecified(path),
             path,
             problemOf(result)
         )
     found = aboutAt(path, follows)
     proof:
-        step: disk.Step = disk.Looked(
+        step: disk.Step = disk.InfoRead(
             path, follows, infoOf(found.value), found.value.device, found.value.number
         )
             if found is Ok
-            else disk.Marked(path)
+            else disk.Unspecified(path)
         effects += did(step, path, problemOf(found))
     return found
 
@@ -82,7 +82,7 @@ pub impl isSameFile(a: bytes, b: bytes) -> Result[bool, errors.Problem]:
 pub impl setPermissions(path: bytes, permissions: int) -> Result[Void, errors.Problem]:
     done = permitted(path, permissions)
     proof:
-        effects += did(disk.Marked(path), path, problemOf(done))
+        effects += did(disk.Unspecified(path), path, problemOf(done))
     return done
 
 fn permitted(path: bytes, permissions: int) -> Result[Void, errors.Problem]:
@@ -93,7 +93,7 @@ fn permitted(path: bytes, permissions: int) -> Result[Void, errors.Problem]:
 pub impl owner(path: bytes) -> Result[Owner, errors.Problem]:
     found = looked(path, true)
     proof:
-        effects.filedOne(effects[0].step)
+        effects.stepsOfOne(effects[0].step)
     if found is Err:
         return Err(found.why)
     return Ok(Owner(found.value.user, found.value.group))
@@ -101,7 +101,7 @@ pub impl owner(path: bytes) -> Result[Owner, errors.Problem]:
 pub impl setOwner(path: bytes, owner: Owner) -> Result[Void, errors.Problem]:
     done = given(path, owner)
     proof:
-        effects += did(disk.Marked(path), path, problemOf(done))
+        effects += did(disk.Unspecified(path), path, problemOf(done))
     return done
 
 fn given(path: bytes, owner: Owner) -> Result[Void, errors.Problem]:
@@ -111,7 +111,7 @@ fn given(path: bytes, owner: Owner) -> Result[Void, errors.Problem]:
 pub impl setModified(path: bytes, at: time.Time) -> Result[Void, errors.Problem]:
     done = dated(path, at)
     proof:
-        effects += did(disk.Marked(path), path, problemOf(done))
+        effects += did(disk.Unspecified(path), path, problemOf(done))
     return done
 
 fn dated(path: bytes, at: time.Time) -> Result[Void, errors.Problem]:
@@ -121,7 +121,7 @@ fn dated(path: bytes, at: time.Time) -> Result[Void, errors.Problem]:
 pub impl link(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
     done = linked(target, path)
     proof:
-        effects += did(disk.Linked(target, path), "", problemOf(done))
+        effects += did(disk.HardLinkCreated(target, path), "", problemOf(done))
     return done
 
 fn linked(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
@@ -131,7 +131,7 @@ fn linked(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
 pub impl symlink(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
     done = pointed(target, path)
     proof:
-        effects += did(disk.Pointed(path, target), path, problemOf(done))
+        effects += did(disk.SymlinkCreated(path, target), path, problemOf(done))
     return done
 
 fn pointed(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
@@ -141,7 +141,7 @@ fn pointed(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
 pub impl readLink(path: bytes) -> Result[bytes, errors.Problem]:
     to = ledTo(path)
     proof:
-        effects += did(disk.Led(path, to.value if to is Ok else ""), path, problemOf(to))
+        effects += did(disk.SymlinkRead(path, to.value if to is Ok else ""), path, problemOf(to))
     return to
 
 fn ledTo(path: bytes) -> Result[bytes, errors.Problem]:
@@ -155,7 +155,7 @@ fn ledTo(path: bytes) -> Result[bytes, errors.Problem]:
 
 pub impl createDirectories(path: bytes) -> Result[Void, errors.Problem]:
     for i in range(1, len(path)):
-        invariant all(a is effects.Filed and onlyMakes(path, a.step) for a in effects)
+        invariant all(a is effects.FileAccessed and onlyMakes(path, a.step) for a in effects)
         if path[i] == '/':
             try haveDirectory(path[:i], path)
     return haveDirectory(path, path)
@@ -163,7 +163,7 @@ pub impl createDirectories(path: bytes) -> Result[Void, errors.Problem]:
 fn haveDirectory(path: bytes, ghost whole: bytes) -> Result[Void, errors.Problem]:
     require path == whole[:len(path)]
     ensure result is Ok or result.why.isPossible()
-    ensure all(a is effects.Filed and onlyMakes(whole, a.step) for a in effects)
+    ensure all(a is effects.FileAccessed and onlyMakes(whole, a.step) for a in effects)
     ensure result is Err or len(effects) > 0 and hasMade(path, effects[len(effects) - 1])
     made = createDirectory(path, 0o777)
     if made is Ok:
@@ -192,7 +192,7 @@ pub impl removeAll(path: bytes) -> Result[Void, errors.Problem]:
     top = openedItself(place)
     proof:
         step = effects[len(before)].step
-        assert effects == before + [effects.Filed(step)] and disk.isItself(path, place)
+        assert effects == before + [effects.FileAccessed(step)] and disk.isItself(path, place)
         removesMore(path, before, step)
     try emptied(path, try top, effects)
     proof:
@@ -207,7 +207,7 @@ pub impl removeAll(path: bytes) -> Result[Void, errors.Problem]:
 
 lemma removedFirst(path: bytes, first: Result[Void, errors.Problem], done: List[effects.Effect]):
     require done == did(disk.Removed(path), path, problemOf(first))
-    ensure done.areFiled() and disk.isRemoving(path, done.steps()) and len(done) == 1
+    ensure done.areFileAccesses() and disk.isRemoving(path, done.steps()) and len(done) == 1
     ensure first is Ok or first.why is NotFound implies isWithout(path, done[0])
     none: List[effects.Effect] = []
     removedLast(path, first, none, done)
@@ -219,13 +219,13 @@ fn openedItself(place: bytes) -> Result[File, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects
         == [
-            effects.Filed(
-                disk.Opened(place, disk.Unfollowed, result.value.id)
+            effects.FileAccessed(
+                disk.Opened(place, disk.ReadWithoutFollowing, result.value.id)
                     if result is Ok
-                    else disk.Refused(place, result.why)
+                    else disk.Failed(place, result.why)
             )
         ]
-    handle = opening(place, disk.Unfollowed)
+    handle = opening(place, disk.ReadWithoutFollowing)
     proof:
         effects += openedStep(place, handle)
     return Ok(File((try handle).file))
@@ -233,33 +233,35 @@ fn openedItself(place: bytes) -> Result[File, errors.Problem]:
 lemma removesMore(path: bytes, before: List[effects.Effect], step: disk.Step):
     require disk.isRemoving(path, before.steps())
     require isAllowed(path, disk.opens(before.steps()), step)
-    ensure (before + [effects.Filed(step)]).areFiled() == before.areFiled()
-    ensure disk.isRemoving(path, (before + [effects.Filed(step)]).steps())
+    ensure (before + [effects.FileAccessed(step)]).areFileAccesses() == before.areFileAccesses()
+    ensure disk.isRemoving(path, (before + [effects.FileAccessed(step)]).steps())
     ensure all(
-        k in disk.opens((before + [effects.Filed(step)]).steps())
+        k in disk.opens((before + [effects.FileAccessed(step)]).steps())
         for k in disk.opens(before.steps())
     )
     ensure step is disk.Opened
-        implies step.file in disk.opens((before + [effects.Filed(step)]).steps())
+        implies step.file in disk.opens((before + [effects.FileAccessed(step)]).steps())
     ensure step is disk.OpenedIn
-        implies step.within in disk.opens((before + [effects.Filed(step)]).steps())
+        implies step.file in disk.opens((before + [effects.FileAccessed(step)]).steps())
     andThen(before, step)
     allowedGoes(path, disk.opens(before.steps()), step)
     disk.removingMore(path, before.steps(), step)
 
 fn isAllowed(path: bytes, directories: List[int], step: disk.Step) -> bool:
-    return step is disk.Refused
-        or step is disk.Listed
+    return step is disk.Failed
+        or step is disk.DirectoryListed
         or step == disk.Removed(path)
-        or step is disk.Opened and disk.isItself(path, step.path) and step.how is disk.Unfollowed
-        or step is disk.OpenedIn and step.parent in directories and tree.isName(step.child)
-        or step is disk.RemovedIn and step.holder in directories and tree.isName(step.lost)
+        or step is disk.Opened
+            and disk.isItself(path, step.path)
+            and step.mode is disk.ReadWithoutFollowing
+        or step is disk.OpenedIn and step.directory in directories and tree.isName(step.name)
+        or step is disk.RemovedIn and step.directory in directories and tree.isName(step.name)
 
 lemma allowedGoes(path: bytes, directories: List[int], s: disk.Step):
     require isAllowed(path, directories, s)
     ensure disk.isRemovingOne(path, directories, s)
     match s:
-        case Refused(_, _):
+        case Failed(_, _):
             assert disk.isQuiet(s)
         case _:
             pass
@@ -267,21 +269,23 @@ lemma allowedGoes(path: bytes, directories: List[int], s: disk.Step):
 fn emptied(
     ghost path: bytes, move top: File, ghost before: List[effects.Effect]
 ) -> Result[Void, errors.Problem]:
-    require before.areFiled() and disk.isRemoving(path, before.steps())
+    require before.areFileAccesses() and disk.isRemoving(path, before.steps())
     require top.id in disk.opens(before.steps())
     ensure result is Ok or result.why.isPossible()
-    ensure (before + effects).areFiled() and disk.isRemoving(path, (before + effects).steps())
+    ensure (before + effects).areFileAccesses()
+        and disk.isRemoving(path, (before + effects).steps())
     mut levels = [Level(top, "", 0)]
     proof:
         opened = effects
         assert before + opened == before
     listed = shown(levels[0].directory.id)
     proof:
-        assert before + effects == before + opened + [effects.Filed(effects[len(opened)].step)]
+        assert before + effects
+            == before + opened + [effects.FileAccessed(effects[len(opened)].step)]
         removesMore(path, before + opened, effects[len(opened)].step)
     mut waiting = try listed
     while true:
-        invariant (before + effects).areFiled()
+        invariant (before + effects).areFileAccesses()
             and disk.isRemoving(path, (before + effects).steps())
             and len(levels) > 0
         invariant all(tree.isName(e.name) for e in waiting)
@@ -296,7 +300,8 @@ fn emptied(
             level = levels.pop()
             gone = removedBelow(levels[n - 1].directory.id, level.name, true)
             proof:
-                assert before + effects == before + was + [effects.Filed(effects[len(was)].step)]
+                assert before + effects
+                    == before + was + [effects.FileAccessed(effects[len(was)].step)]
                 removesMore(path, before + was, effects[len(was)].step)
             try gone
             continue
@@ -304,13 +309,14 @@ fn emptied(
         if entry.kind is not Directory:
             gone = removedBelow(levels[n].directory.id, entry.name, false)
             proof:
-                assert before + effects == before + was + [effects.Filed(effects[len(was)].step)]
+                assert before + effects
+                    == before + was + [effects.FileAccessed(effects[len(was)].step)]
                 removesMore(path, before + was, effects[len(was)].step)
             try gone
             continue
         inner = openedBelow(levels[n].directory.id, entry.name)
         proof:
-            assert before + effects == before + was + [effects.Filed(effects[len(was)].step)]
+            assert before + effects == before + was + [effects.FileAccessed(effects[len(was)].step)]
             removesMore(path, before + was, effects[len(was)].step)
         if inner is Err:
             if inner.why is NotFound:
@@ -324,7 +330,7 @@ fn emptied(
             assert all(l.directory.id in disk.opens((before + now).steps()) for l in levels):
                 if l != levels[n + 1]:
                     assert l.directory.id in disk.opens((before + was).steps())
-            assert before + effects == before + now + [effects.Filed(effects[len(now)].step)]
+            assert before + effects == before + now + [effects.FileAccessed(effects[len(now)].step)]
             removesMore(path, before + now, effects[len(now)].step)
             assert all(l.directory.id in disk.opens((before + effects).steps()) for l in levels)
         waiting.append(try more)
@@ -333,18 +339,18 @@ fn shown(directory: int) -> Result[List[tree.Entry], errors.Problem]:
     ensure all(tree.isName(e.name) for e in result.value)
         if result is Ok
         else result.why.isPossible()
-    ensure effects == [effects.Filed(effects[0].step)]
-        and (effects[0].step is disk.Listed or effects[0].step is disk.Refused)
+    ensure effects == [effects.FileAccessed(effects[0].step)]
+        and (effects[0].step is disk.DirectoryListed or effects[0].step is disk.Failed)
     entries = entriesOpen(directory)
     proof:
         names: List[bytes] = [e.name for e in entries.value] if entries is Ok else []
-        effects += did(disk.Listed("", names), "", problemOf(entries))
+        effects += did(disk.DirectoryListed("", names), "", problemOf(entries))
     return entries
 
 fn removedBelow(directory: int, name: bytes, isDirectory: bool) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Filed(effects[0].step)]
-        and (effects[0].step == disk.RemovedIn(directory, name) or effects[0].step is disk.Refused)
+    ensure effects == [effects.FileAccessed(effects[0].step)]
+        and (effects[0].step == disk.RemovedIn(directory, name) or effects[0].step is disk.Failed)
     done = removedIn(directory, name, isDirectory)
     proof:
         effects += did(disk.RemovedIn(directory, name), name, problemOf(done))
@@ -361,23 +367,25 @@ fn openedBelow(directory: int, name: bytes) -> Result[File, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects
         == [
-            effects.Filed(
+            effects.FileAccessed(
                 disk.OpenedIn(directory, name, result.value.id)
                     if result is Ok
-                    else disk.Refused(name, result.why)
+                    else disk.Failed(name, result.why)
             )
         ]
-    handle = openedIn(directory, name, disk.Unfollowed)
+    handle = openedIn(directory, name, disk.ReadWithoutFollowing)
     proof:
         if handle is Ok:
-            assert wayOf(handle.value) is disk.Unfollowed
+            assert wayOf(handle.value) is disk.ReadWithoutFollowing
         step: disk.Step = disk.OpenedIn(directory, name, handle.value.file)
             if handle is Ok
-            else disk.Refused(name, handle.why)
-        effects += [effects.Filed(step)]
+            else disk.Failed(name, handle.why)
+        effects += [effects.FileAccessed(step)]
     return Ok(File((try handle).file))
 
-fn openedIn(directory: int, name: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]:
+fn openedIn(
+    directory: int, name: bytes, how: disk.OpenMode
+) -> Result[syscall.Handle, errors.Problem]:
     require 0 <= permissionsOf(how) < 4096
     ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
     ensure result is Ok or result.why.isPossible()
@@ -389,21 +397,22 @@ lemma removedLast(
     before: List[effects.Effect],
     done: List[effects.Effect]
 ):
-    require before.areFiled() and disk.isRemoving(path, before.steps())
+    require before.areFileAccesses() and disk.isRemoving(path, before.steps())
     require done == before + did(disk.Removed(path), path, problemOf(last))
-    ensure done.areFiled() and disk.isRemoving(path, done.steps())
+    ensure done.areFileAccesses() and disk.isRemoving(path, done.steps())
     ensure last is Ok or last.why is NotFound implies isWithout(path, done[len(done) - 1])
-    step: disk.Step = disk.Removed(path) if last is Ok else disk.Refused(path, last.why)
+    step: disk.Step = disk.Removed(path) if last is Ok else disk.Failed(path, last.why)
     if last is Ok:
         assert problemOf(last) is None
     else:
         assert problemOf(last) == Some(last.why)
-    assert done == before + [effects.Filed(step)] and done[len(done) - 1] == effects.Filed(step)
+    assert done == before + [effects.FileAccessed(step)]
+        and done[len(done) - 1] == effects.FileAccessed(step)
     removesMore(path, before, step)
 
 pub impl createTemporaryFile(prefix: bytes) -> Result[TemporaryFile, errors.Problem]:
     for _ in range(100):
-        invariant all(a is effects.Filed and a.step is disk.Refused for a in effects)
+        invariant all(a is effects.FileAccessed and a.step is disk.Failed for a in effects)
         name = try freshName(prefix)
         made = openedNew(name, 0o600)
         if made is Ok:
@@ -446,18 +455,18 @@ fn openedNew(path: bytes, permissions: int) -> Result[int, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects
         == did(
-            disk.Opened(path, disk.Fresh(permissions), result.value if result is Ok else 0),
+            disk.Opened(path, disk.CreateNew(permissions), result.value if result is Ok else 0),
             path,
             problemOf(result)
         )
-    handle = opening(path, disk.Fresh(permissions))
+    handle = opening(path, disk.CreateNew(permissions))
     proof:
         effects += openedStep(path, handle)
     return Ok((try handle).file)
 
 pub impl createTemporaryDirectory(prefix: bytes) -> Result[bytes, errors.Problem]:
     for _ in range(100):
-        invariant all(a is effects.Filed and a.step is disk.Refused for a in effects)
+        invariant all(a is effects.FileAccessed and a.step is disk.Failed for a in effects)
         name = try freshName(prefix)
         done = made(name, 0o700)
         if done is Ok:

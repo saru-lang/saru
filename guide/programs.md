@@ -111,13 +111,13 @@ In an `ensure`, `effects` is the list of what the call did over the network and 
 use std::net
 
 fn ask(place: bytes, data: bytes) -> bool:
-    ensure effects.connects() <= 1
+    ensure effects.connectCount() <= 1
     ensure result implies effects == [
-        effects.Connected(effects.plain(place)), effects.Sent(effects.plain(place), data)
+        effects.ConnectStarted(effects.plain(place)), effects.Sent(effects.plain(place), data)
     ]
 
 fn isPolite(did: List[effects.Effect]) -> bool:
-    return did.connects() <= 1 and did.isSecret()
+    return did.connectCount() <= 1 and did.isSecret()
 ```
 
 ```python ask.sa
@@ -130,8 +130,9 @@ impl ask(place: bytes, data: bytes) -> bool:
             return connection.write(data) is Ok
 ```
 
+- `effects.ConnectStarted` and `effects.TlsStarted` stand in the list also when it failed, with `effects.ConnectionFailed` behind them. Behind `a is effects.Sent and`, `a.peer` is to whom, and `a.data` what.
 - What a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
-- A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.Began`, and what it does is not in the list.
+- A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.CoroutineStarted`, and what it does is not in the list.
 - A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`.
 - For data that survives a loss of power, `effects.steps()` is what was done with files, and `std::fs::disk` says what a disk has after them, as a `ghost` parameter: `ensure result is Err or isOpen(log, disk.after(before, effects.steps()))`. A new file is sure to be there once its directory is synced too. After a `sync` that failed, a second one proves nothing.
 

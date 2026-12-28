@@ -13,7 +13,7 @@ pub impl TlsConnection:
     state: tls.Session
     early: bytes
     at: int
-    pub ghost to: effects.Line
+    pub ghost to: effects.Peer
 
     invariant tls.isSound(self.state)
     invariant 0 <= self.at <= len(self.early)
@@ -21,8 +21,8 @@ pub impl TlsConnection:
     pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, -1)
         proof:
-            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
-            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.receiving(self.to, into[len(old(into)):], n is Err)
+            effects.aboutReceiving(self.to, into[len(old(into)):], n is Err)
         return n
 
     pub impl readUnlessStopped(
@@ -30,15 +30,15 @@ pub impl TlsConnection:
     ) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, listener.number())
         proof:
-            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
-            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.receiving(self.to, into[len(old(into)):], n is Err)
+            effects.aboutReceiving(self.to, into[len(old(into)):], n is Err)
         return n
 
     pub impl write(mut self, data: view bytes) -> Result[Void, errors.Problem]:
         done = self.put(data)
         proof:
-            effects += effects.said(self.to, data, done is Err)
-            effects.aboutSaid(self.to, data, done is Err)
+            effects += effects.sending(self.to, data, done is Err)
+            effects.aboutSending(self.to, data, done is Err)
         return done
 
     pub impl readAvailable(mut self, mut into: bytes) -> bool:
@@ -51,13 +51,13 @@ pub impl TlsConnection:
             assert into == old(into) + data
             if len(data) > 0:
                 assert into != old(into)
-                effects += [effects.Came(self.to, data)]
+                effects += [effects.Received(self.to, data)]
             if not good:
                 if open is Err or more is Err:
-                    effects += [effects.Failed(self.to)]
+                    effects += [effects.ConnectionFailed(self.to)]
                 else:
-                    effects += [effects.Ended(self.to)]
-            assert len(data) == 0 or effects[0] is effects.Came
+                    effects += [effects.ReceiveEnded(self.to)]
+            assert len(data) == 0 or effects[0] is effects.Received
         return good
 
     pub impl setDeadline(mut self, at: time.Time):
@@ -79,12 +79,12 @@ pub impl TlsConnection:
         more = self.opened(came, mut into)
         proof:
             data = into[len(old(into)):]
-            effects += [effects.Came(self.to, data)] if len(data) > 0 else []
-            effects += [effects.Failed(self.to)]
+            effects += [effects.Received(self.to, data)] if len(data) > 0 else []
+            effects += [effects.ConnectionFailed(self.to)]
                 if more is Err
                 else []
                 if more.value
-                else [effects.Ended(self.to)]
+                else [effects.ReceiveEnded(self.to)]
         return more
 
     pub impl protocol(self) -> Option[bytes]:
@@ -105,13 +105,13 @@ pub impl TlsConnection:
 
     pub impl closeWriting(mut self) -> Result[Void, errors.Problem]:
         proof:
-            effects += [effects.Quit(self.to)]
+            effects += [effects.SendEnded(self.to)]
         self.end()
         return self.line.quit()
 
     pub impl closeNotify(mut self):
         proof:
-            effects += [effects.Quit(self.to)]
+            effects += [effects.SendEnded(self.to)]
         self.end()
 
     fn obtain(mut self, mut into: bytes, most: int, listener: int) -> Result[int, errors.Problem]:
@@ -316,6 +316,7 @@ pub impl connectTlsWith(
             c.setTimeout(limit - (time.monotonic() - began))
             proof:
                 did = effects
+                assert did.connectCount() == 1
             made = c.startTlsWith(parts.before, by)
             proof:
                 effects.joined(did, effects[len(did):])
@@ -324,7 +325,7 @@ pub impl connectTlsWith(
             return Ok(safe)
         case None:
             proof:
-                effects += effects.connected(effects.plain(address), true)
+                effects += effects.connecting(effects.plain(address), true)
             return Err(errors.Invalid)
 
 fn greeted(move c: Connection, by: tls.Config) -> Result[TlsConnection, errors.Problem]:

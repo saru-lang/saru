@@ -10,7 +10,7 @@ impl File:
         came = syscall.read(self.id, mut into, most)
         n = errors.toResult(came)
         proof:
-            step: disk.Step = disk.Got(self.id, into[len(old(into)):], n == Ok(0))
+            step: disk.Step = disk.Read(self.id, into[len(old(into)):], n == Ok(0))
             effects += did(step, "", problemOf(n))
             aboutGot(self.id, into[len(old(into)):], n == Ok(0))
         return n
@@ -20,7 +20,7 @@ impl File:
         came = syscall.readAt(self.id, mut into, most, start)
         n = errors.toResult(came)
         proof:
-            step: disk.Step = disk.GotAt(self.id, start, into[len(old(into)):], n == Ok(0))
+            step: disk.Step = disk.ReadAt(self.id, start, into[len(old(into)):], n == Ok(0))
             effects += did(step, "", problemOf(n))
         return n
 
@@ -36,33 +36,33 @@ impl File:
             if n <= 0:
                 why = stoppedBy(n)
                 proof:
-                    part: disk.Step = disk.PutAt(self.id, start, data[:at])
-                    end: disk.Step = disk.Refused("", why)
-                    effects += [effects.Filed(part), effects.Filed(end)]
+                    part: disk.Step = disk.WrittenAt(self.id, start, data[:at])
+                    end: disk.Step = disk.Failed("", why)
+                    effects += [effects.FileAccessed(part), effects.FileAccessed(end)]
                     both(part, end)
                 return Err(why)
             at += n
         proof:
-            effects += [effects.Filed(disk.PutAt(self.id, start, data[:at]))]
+            effects += [effects.FileAccessed(disk.WrittenAt(self.id, start, data[:at]))]
         return Ok
 
     pub impl seek(self, place: int) -> Result[Void, errors.Problem]:
         done = errors.toVoid(syscall.seek(self.id, place))
         proof:
-            effects += did(disk.Sought(self.id, place), "", problemOf(done))
+            effects += did(disk.OffsetSet(self.id, place), "", problemOf(done))
         return done
 
     pub impl size(self) -> Result[int, errors.Problem]:
         n = errors.toResult(syscall.length(self.id))
         proof:
-            effects += did(disk.Measured(self.id, n.value if n is Ok else 0), "", problemOf(n))
+            effects += did(disk.LengthRead(self.id, n.value if n is Ok else 0), "", problemOf(n))
         return n
 
     pub impl info(self) -> Result[tree.Info, errors.Problem]:
         found = known(syscall.aboutOpen(self.id))
         proof:
             length: int = found.value.length if found is Ok else 0
-            effects += did(disk.Measured(self.id, length), "", problemOf(found))
+            effects += did(disk.LengthRead(self.id, length), "", problemOf(found))
         return Ok(infoOf(try found))
 
     pub impl truncate(self, length: int) -> Result[Void, errors.Problem]:
@@ -74,8 +74,8 @@ impl File:
     pub impl sync(self) -> Result[Void, errors.Problem]:
         done = errors.toVoid(syscall.sync(self.id))
         proof:
-            step: disk.Step = disk.Synced(self.id) if done is Ok else disk.Broke(self.id)
-            effects += [effects.Filed(step)]
+            step: disk.Step = disk.Synced(self.id) if done is Ok else disk.SyncFailed(self.id)
+            effects += [effects.FileAccessed(step)]
         return done
 
     pub impl lock(
@@ -83,13 +83,13 @@ impl File:
     ) -> Result[Void, errors.Problem]:
         done = self.locked(start, count, how, limit)
         proof:
-            effects += did(disk.Marked(""), "", problemOf(done))
+            effects += did(disk.Unspecified(""), "", problemOf(done))
         return done
 
     pub impl unlock(self, start: int, count: int) -> Result[Void, errors.Problem]:
         done = errors.toVoid(syscall.lock(self.id, 2, start, count))
         proof:
-            effects += did(disk.Marked(""), "", problemOf(done))
+            effects += did(disk.Unspecified(""), "", problemOf(done))
         return done
 
     proof gaveNone(self):
@@ -150,18 +150,18 @@ impl File:
             _ = syscall.close(self.id)
 
 lemma aboutGot(id: int, came: bytes, ended: bool):
-    ensure ([effects.Filed(disk.Got(id, came, ended))].read(id)) == Some(came)
-    ensure [effects.Filed(disk.Got(id, came, ended))].hasRead() == ended
-    effects = [effects.Filed(disk.Got(id, came, ended))]
-    assert effects[:0] == [] and effects[0] is effects.Filed
+    ensure ([effects.FileAccessed(disk.Read(id, came, ended))].read(id)) == Some(came)
+    ensure [effects.FileAccessed(disk.Read(id, came, ended))].hasRead() == ended
+    effects = [effects.FileAccessed(disk.Read(id, came, ended))]
+    assert effects[:0] == [] and effects[0] is effects.FileAccessed
     assert effects[:0].read(id) == Some("")
 
 fn poured(id: int, data: view bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or effects.written(id) == Some(data)
-    ensure effects == [effects.Filed(disk.Put(id, data))]
+    ensure effects == [effects.FileAccessed(disk.Written(id, data))]
         if result is Ok
-        else effects.areFiled() and disk.isStopped(id, data, effects.steps())
+        else effects.areFileAccesses() and disk.isStopped(id, data, effects.steps())
     mut at = 0
     while at < len(data):
         invariant 0 <= at <= len(data) and effects == []
@@ -170,21 +170,21 @@ fn poured(id: int, data: view bytes) -> Result[Void, errors.Problem]:
         if n <= 0:
             why = stoppedBy(n)
             proof:
-                part: disk.Step = disk.Put(id, data[:at])
-                end: disk.Step = disk.Refused("", why)
-                effects += [effects.Filed(part), effects.Filed(end)]
+                part: disk.Step = disk.Written(id, data[:at])
+                end: disk.Step = disk.Failed("", why)
+                effects += [effects.FileAccessed(part), effects.FileAccessed(end)]
                 both(part, end)
             return Err(why)
         at += n
     proof:
-        effects += [effects.Filed(disk.Put(id, data[:at]))]
+        effects += [effects.FileAccessed(disk.Written(id, data[:at]))]
         aboutPut(id, data)
     return Ok
 
 lemma aboutPut(id: int, data: bytes):
-    ensure ([effects.Filed(disk.Put(id, data))].written(id)) == Some(data)
-    effects = [effects.Filed(disk.Put(id, data))]
-    assert effects[:0] == [] and effects[0] is effects.Filed
+    ensure ([effects.FileAccessed(disk.Written(id, data))].written(id)) == Some(data)
+    effects = [effects.FileAccessed(disk.Written(id, data))]
+    assert effects[:0] == [] and effects[0] is effects.FileAccessed
     assert effects[:0].written(id) == Some("")
 
 fn stoppedBy(n: int) -> errors.Problem:
@@ -197,12 +197,12 @@ fn stoppedBy(n: int) -> errors.Problem:
             return why
 
 pub impl open(path: bytes) -> Result[File, errors.Problem]:
-    handle = opening(path, disk.Reading)
+    handle = opening(path, disk.ReadOnly)
     proof:
         effects += openedStep(path, handle)
     return Ok(File((try handle).file))
 
-fn opening(path: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]:
+fn opening(path: bytes, how: disk.OpenMode) -> Result[syscall.Handle, errors.Problem]:
     require 0 <= permissionsOf(how) < 4096
     ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
     ensure result is Ok or result.why.isPossible()
@@ -210,24 +210,24 @@ fn opening(path: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]
         syscall.openAt(syscall.here(), try named(path), flagsOf(how), permissionsOf(how))
     )
 
-fn permissionsOf(how: disk.How) -> int:
+fn permissionsOf(how: disk.OpenMode) -> int:
     match how:
-        case Fresh(permissions) | Anew(permissions): return permissions
+        case CreateNew(permissions) | CreateOrTruncate(permissions): return permissions
         case _: return anyone
 
-fn wayOf(handle: syscall.Handle) -> disk.How:
+fn wayOf(handle: syscall.Handle) -> disk.OpenMode:
     asked = handle.asked
     if asked.onlyDirectory:
-        return disk.Unfollowed
+        return disk.ReadWithoutFollowing
     if asked.onlyNew:
-        return disk.Fresh(handle.mode)
+        return disk.CreateNew(handle.mode)
     if handle.flags.appends:
-        return disk.AtEnd
+        return disk.Append
     if asked.empties:
-        return disk.Anew(handle.mode)
+        return disk.CreateOrTruncate(handle.mode)
     if asked.creates:
-        return disk.Editing
-    return disk.Reading if asked.waits else disk.Ready
+        return disk.ReadWrite
+    return disk.ReadOnly if asked.waits else disk.ReadWithoutWaiting
 
 fn handled(handle: syscall.Handle) -> Result[syscall.Handle, errors.Problem]:
     require -4096 < handle.file
@@ -236,47 +236,47 @@ fn handled(handle: syscall.Handle) -> Result[syscall.Handle, errors.Problem]:
     _ = try errors.toResult(handle.file)
     return Ok(handle)
 
-fn flagsOf(how: disk.How) -> syscall.Flags:
+fn flagsOf(how: disk.OpenMode) -> syscall.Flags:
     access = match how:
-        case Reading | Ready | Unfollowed: syscall.ToRead
-        case Anew(_) | AtEnd: syscall.ToWrite
-        case Fresh(_) | Editing: syscall.ToReadAndWrite
+        case ReadOnly | ReadWithoutWaiting | ReadWithoutFollowing: syscall.ToRead
+        case CreateOrTruncate(_) | Append: syscall.ToWrite
+        case CreateNew(_) | ReadWrite: syscall.ToReadAndWrite
     return syscall.Flags(
         access,
         access is not ToRead,
-        how is Fresh,
-        how is Anew,
-        how is AtEnd,
-        how is not Ready and how is not Unfollowed,
-        how is not Ready,
-        how is Unfollowed
+        how is CreateNew,
+        how is CreateOrTruncate,
+        how is Append,
+        how is not ReadWithoutWaiting and how is not ReadWithoutFollowing,
+        how is not ReadWithoutWaiting,
+        how is ReadWithoutFollowing
     )
 
 fn openedStep(path: bytes, handle: Result[syscall.Handle, errors.Problem]) -> List[effects.Effect]:
     if handle is Err:
-        return [effects.Filed(disk.Refused(path, handle.why))]
-    return [effects.Filed(disk.Opened(path, wayOf(handle.value), handle.value.file))]
+        return [effects.FileAccessed(disk.Failed(path, handle.why))]
+    return [effects.FileAccessed(disk.Opened(path, wayOf(handle.value), handle.value.file))]
 
 pub impl create(path: bytes, permissions: int) -> Result[File, errors.Problem]:
-    handle = opening(path, disk.Anew(permissions))
+    handle = opening(path, disk.CreateOrTruncate(permissions))
     proof:
         effects += openedStep(path, handle)
     return Ok(File((try handle).file))
 
 pub impl openToAppend(path: bytes) -> Result[File, errors.Problem]:
-    handle = opening(path, disk.AtEnd)
+    handle = opening(path, disk.Append)
     proof:
         effects += openedStep(path, handle)
     return Ok(File((try handle).file))
 
 pub impl createNew(path: bytes, permissions: int) -> Result[File, errors.Problem]:
-    handle = opening(path, disk.Fresh(permissions))
+    handle = opening(path, disk.CreateNew(permissions))
     proof:
         effects += openedStep(path, handle)
     return Ok(File((try handle).file))
 
 pub impl openToEdit(path: bytes) -> Result[File, errors.Problem]:
-    handle = opening(path, disk.Editing)
+    handle = opening(path, disk.ReadWrite)
     proof:
         effects += openedStep(path, handle)
     return Ok(File((try handle).file))

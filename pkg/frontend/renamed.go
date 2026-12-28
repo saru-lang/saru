@@ -117,6 +117,26 @@ func (c *checker) nowOfCase(t *core.Type, name string) string {
 	return e.logic.mod.now(name[strings.LastIndexByte(name, '.')+1:])
 }
 
+// nowAtHome does it for a method that a home of the type offered.
+func (c *checker) nowAtHome(t *core.Type, name string) string {
+	for _, word := range homesOf(t) {
+		if now := c.nowIn(word, name); now != "" {
+			return now
+		}
+	}
+	return ""
+}
+
+// nowIn does it for what stands behind the word of a home, such as effects.
+func (c *checker) nowIn(word, name string) string {
+	for _, m := range c.home(word) {
+		if now := m.now(name); now != "" {
+			return now
+		}
+	}
+	return ""
+}
+
 // nowOfCall does it for the function that a call names, with its module ahead or not.
 func (c *checker) nowOfCall(e *core.Expr) string {
 	of, name, ok := strings.Cut(e.Name, ".")

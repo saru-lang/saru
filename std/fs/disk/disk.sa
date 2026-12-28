@@ -8,22 +8,22 @@ proof wholeStays(disk: Disk, step: Step):
             case Opened(name, how, file):
                 wholeOpened(disk, name, how, file)
             case OpenedIn(parent, child, within):
-                wholeOpened(disk, pathIn(disk, parent, child), Unfollowed, within)
-            case Got(by, came, _):
+                wholeOpened(disk, pathIn(disk, parent, child), ReadWithoutFollowing, within)
+            case Read(by, came, _):
                 h = handleOf(disk.handles, by)
                 heldIs(disk, disk.handles, by)
                 wholeHandle(disk, h.with(at = h.at + len(came)))
-            case Put(to, data):
+            case Written(to, data):
                 h = handleOf(disk.handles, to)
                 heldIs(disk, disk.handles, to)
                 wholeWrote(disk, h, placeOf(disk, h), data)
                 next = wrote(disk, h, placeOf(disk, h), data)
                 if data != "":
                     wholeHandle(next, h.with(at = placeOf(disk, h) + len(data)))
-            case PutAt(into, from, part):
+            case WrittenAt(into, from, part):
                 heldIs(disk, disk.handles, into)
                 wholeWrote(disk, handleOf(disk.handles, into), from, part)
-            case Sought(file, place):
+            case OffsetSet(file, place):
                 heldIs(disk, disk.handles, file)
                 wholeHandle(disk, handleOf(disk.handles, file).with(at = place))
             case Resized(file, length):
@@ -48,12 +48,12 @@ proof wholeStays(disk: Disk, step: Step):
                         disk.with(names = settledIn(disk.names, h.path)),
                         [d for d in disk.made if path.directory(d) != h.path]
                     )
-            case Ordered(file):
+            case WriteBarrierSet(file):
                 h = handleOf(disk.handles, file)
                 heldIs(disk, disk.handles, file)
                 if h.file is Some:
                     wholeFile(disk, h.file.value, staged(disk.files[h.file.value], false))
-            case Broke(file):
+            case SyncFailed(file):
                 h = handleOf(disk.handles, file)
                 heldIs(disk, disk.handles, file)
                 wholeLost(disk, disk.isLost)
@@ -65,7 +65,7 @@ proof wholeStays(disk: Disk, step: Step):
                 if file is Some and file != fileOf(disk, now):
                     wholeCase(disk, now, caseOf(disk, file.value))
                     wholeCase(withCase(disk, now, caseOf(disk, file.value)), before, Case(None, 0))
-            case Linked(first, second):
+            case HardLinkCreated(first, second):
                 file = fileOf(disk, first)
                 casesAre(disk, disk.names, first)
                 if file is Some:
@@ -74,7 +74,7 @@ proof wholeStays(disk: Disk, step: Step):
                 wholeCase(disk, name, Case(None, 0))
             case RemovedIn(holder, lost):
                 wholeCase(disk, pathIn(disk, holder, lost), Case(None, 0))
-            case MadeDirectory(name, _):
+            case DirectoryCreated(name, _):
                 wholeMade(disk, disk.made + [name])
             case _:
                 pass
@@ -88,20 +88,20 @@ lemma wholeLost(disk: Disk, lost: bool):
     assert all(isFile(next, h.file) for h in next.handles):
         assert isFile(disk, h.file)
 
-lemma wholeOpened(disk: Disk, name: bytes, how: How, file: int):
+lemma wholeOpened(disk: Disk, name: bytes, how: OpenMode, file: int):
     require isWhole(disk)
     ensure isWhole(opened(disk, name, how, file))
     there = fileOf(disk, name)
-    h = Handle(file, name, there, 0, how is AtEnd)
+    h = Handle(file, name, there, 0, how is Append)
     casesAre(disk, disk.names, name)
-    if how is Fresh:
+    if how is CreateNew:
         wholeCase(disk, name, Case(None, 0))
         wholeNew(withCase(disk, name, Case(None, 0)), name, h)
         wholeNew(disk, name, h)
     elif there is None:
         wholeHandle(disk, h)
         wholeNew(disk, name, h)
-    elif how is Anew:
+    elif how is CreateOrTruncate:
         f = disk.files[there.value]
         wholeFile(disk, there.value, touched(f, 0, len(f.data), ""))
         wholeHandle(withFile(disk, there.value, touched(f, 0, len(f.data), "")), h)
@@ -199,8 +199,8 @@ proof afterBoth(disk: Disk, a: List[Step], b: List[Step]):
         assert a + b == (a + b[:n]) + [b[n]] and b == b[:n] + [b[n]]
 
 proof readsWhole(disk: Disk, name: bytes, file: int, data: bytes):
-    a = Opened(name, Reading, file)
-    b = Got(file, data, true)
+    a = Opened(name, ReadOnly, file)
+    b = Read(file, data, true)
     none: List[Step] = []
     assert none + [a] == [a] and [a] + [b] == [a, b]
     afterMore(disk, none, a)
@@ -208,7 +208,7 @@ proof readsWhole(disk: Disk, name: bytes, file: int, data: bytes):
     h = Handle(file, name, fileOf(disk, name), 0, false)
     now = did(disk, a)
     assert fileOf(disk, name) is Some
-    assert now == opened(disk, name, Reading, file)
+    assert now == opened(disk, name, ReadOnly, file)
     assert now == withHandle(disk, h)
     heldLast(disk.handles, h)
     whole = disk.files[h.file.value].data
@@ -240,12 +240,12 @@ lemma cleanHas(f: Stored, stage: int, left: bytes):
 
 proof directoryKeeps(disk: Disk, name: bytes, file: int):
     directory = path.directory(name)
-    a = Opened(directory, Reading, file)
+    a = Opened(directory, ReadOnly, file)
     afterTwo(disk, a, Synced(file))
     h = Handle(file, directory, fileOf(disk, directory), 0, false)
     assert h.file is None
     now = did(disk, a)
-    assert now == opened(disk, directory, Reading, file)
+    assert now == opened(disk, directory, ReadOnly, file)
     assert now == withHandle(disk, h)
     heldLast(disk.handles, h)
     then = did(now, Synced(file))
@@ -281,7 +281,7 @@ lemma settledCases(names: List[Name], directory: bytes, name: bytes):
         assert len(whole) == n + 1 and whole[n].path == names[n].path
 
 proof logOpens(disk: Disk, name: bytes, file: int):
-    a = Opened(name, AtEnd, file)
+    a = Opened(name, Append, file)
     none: List[Step] = []
     assert none + [a] == [a]
     afterMore(disk, none, a)
@@ -377,10 +377,10 @@ proof logGrows(disk: Disk, name: bytes, file: int, data: bytes, steps: List[Step
     heldIs(disk, disk.handles, file)
     h = handleOf(disk.handles, file)
     i = h.file.value
-    put = did(disk, Put(file, data))
+    put = did(disk, Written(file, data))
     done = did(put, Synced(file))
-    afterTwo(disk, Put(file, data), Synced(file))
-    wholeStays(disk, Put(file, data))
+    afterTwo(disk, Written(file, data), Synced(file))
+    wholeStays(disk, Written(file, data))
     wholeStays(put, Synced(file))
     if data != "":
         putAdds(disk, file, data)
@@ -405,7 +405,7 @@ lemma putAdds(disk: Disk, file: int, data: bytes):
     require data != ""
         and placeOf(disk, handleOf(disk.handles, file))
             == len(disk.files[handleOf(disk.handles, file).file.value].data)
-    ensure added(disk, did(disk, Put(file, data)), file, data)
+    ensure added(disk, did(disk, Written(file, data)), file, data)
     heldIs(disk, disk.handles, file)
     heldNumber(disk.handles, file)
     h = handleOf(disk.handles, file)
@@ -414,7 +414,7 @@ lemma putAdds(disk: Disk, file: int, data: bytes):
     overEnd(f.data, data)
     more = touched(f, n, n + len(data), f.data + data)
     moved = h.with(at = n + len(data))
-    now = did(disk, Put(file, data))
+    now = did(disk, Written(file, data))
     assert over(f.data, n, data) == f.data + data and placeOf(disk, h) == n
     assert wrote(disk, h, n, data) == withFile(disk, h.file.value, more)
     assert now == put(disk, h, data)
@@ -451,9 +451,10 @@ proof logKeeps(
     if n == 0:
         assert steps[:0] == []
     else:
+        assert steps[0] is Written
         part = steps[0].data
         one: List[Step] = [steps[0]]
-        assert steps == one + [steps[1]] and steps[0] == Put(file, part)
+        assert steps == one + [steps[1]] and steps[0] == Written(file, part)
         now = did(disk, steps[0])
         afterTwo(disk, steps[0], steps[1])
         if n == 1:
@@ -464,11 +465,11 @@ proof logKeeps(
             if done:
                 logGrows(disk, name, file, data, steps)
                 keptStays(after(disk, steps), name, left)
-            elif steps[1] is Refused:
+            elif steps[1] is Failed:
                 assert did(now, steps[1]) == now
                 partKeeps(disk, name, file, part, left)
             else:
-                assert steps[1] == Broke(file)
+                assert steps[1] == SyncFailed(file)
                 wholeStays(disk, steps[0])
                 if part != "":
                     putAdds(disk, file, part)
@@ -480,23 +481,23 @@ proof logKeeps(
 
 lemma partKeeps(disk: Disk, name: bytes, file: int, data: bytes, left: Option[bytes]):
     require isWhole(disk) and isLog(disk, name, file)
-    require canLeave(did(disk, Put(file, data)), name, left)
+    require canLeave(did(disk, Written(file, data)), name, left)
     ensure left is Some and left.value[:len(holds(disk, name).value)] == holds(disk, name).value
     if data != "":
         putKeeps(disk, name, file, data, left)
     else:
-        assert did(disk, Put(file, data)) == disk
+        assert did(disk, Written(file, data)) == disk
         keptStays(disk, name, left)
 
 lemma putKeeps(disk: Disk, name: bytes, file: int, data: bytes, left: Option[bytes]):
     require isWhole(disk) and isLog(disk, name, file) and data != ""
-    require canLeave(did(disk, Put(file, data)), name, left)
+    require canLeave(did(disk, Written(file, data)), name, left)
     ensure left is Some and left.value[:len(holds(disk, name).value)] == holds(disk, name).value
     heldIs(disk, disk.handles, file)
     h = handleOf(disk.handles, file)
     f = disk.files[h.file.value]
     n = len(f.data)
-    now = did(disk, Put(file, data))
+    now = did(disk, Written(file, data))
     putAdds(disk, file, data)
     c = casesOf(disk.names, name)[0]
     assert casesOf(now.names, name) == [c] and mayBe(now, c, left)
@@ -509,9 +510,9 @@ lemma putKeeps(disk: Disk, name: bytes, file: int, data: bytes, left: Option[byt
 
 lemma brokenSame(disk: Disk, name: bytes, file: int, left: Option[bytes]):
     require isWhole(disk) and handleOf(disk.handles, file).file is Some
-    ensure canLeave(did(disk, Broke(file)), name, left) == canLeave(disk, name, left)
+    ensure canLeave(did(disk, SyncFailed(file)), name, left) == canLeave(disk, name, left)
     heldIs(disk, disk.handles, file)
-    now = did(disk, Broke(file))
+    now = did(disk, SyncFailed(file))
     h = handleOf(disk.handles, file)
     if h.file is Some:
         i = h.file.value
@@ -531,6 +532,7 @@ proof sparedStays(disk: Disk, name: bytes, steps: List[Step], left: Option[bytes
     did = changes(steps)
     changesAre(disk, steps)
     if did != []:
+        assert did[0] is Opened
         sparedAt(disk, name, did)
         asideSame(after(disk, did), disk, name, did[0].file, left)
 
@@ -554,7 +556,7 @@ lemma quietNothing(disk: Disk, s: Step):
     ensure isQuiet(s) implies did(disk, s) == disk
 
 lemma sparedAt(disk: Disk, name: bytes, steps: List[Step]):
-    require isWhole(disk) and len(steps) > 0 and isNew(name, steps[0])
+    require isWhole(disk) and len(steps) > 0 and steps[0] is Opened and isNew(name, steps[0])
     require all(isBeside(steps[0].path, steps[0].file, s) for s in steps[1:])
     ensure isAside(after(disk, steps), disk, name, steps[0].file)
     none: List[Step] = []
@@ -579,14 +581,14 @@ fn isAside(now: Disk, disk: Disk, name: bytes, file: int) -> bool:
         )
 
 lemma openedAside(disk: Disk, name: bytes, s: Step):
-    require isWhole(disk) and isNew(name, s)
+    require isWhole(disk) and s is Opened and isNew(name, s)
     ensure isAside(did(disk, s), disk, name, s.file)
     ensure isReady(did(disk, s), s.path, s.file, "")
     fresh = s.path
     there = fileOf(disk, fresh)
     h = Handle(s.file, fresh, there, 0, false)
     wholeStays(disk, s)
-    assert did(disk, s) == opened(disk, fresh, s.how, s.file)
+    assert did(disk, s) == opened(disk, fresh, s.mode, s.file)
     if there is None:
         newAside(disk, disk, name, fresh, h)
     else:
@@ -652,7 +654,7 @@ lemma asideOne(now: Disk, disk: Disk, name: bytes, fresh: bytes, file: int, s: S
     heldNumber(now.handles, file)
     then = did(now, s)
     match s:
-        case Put(_, data):
+        case Written(_, data):
             start = placeOf(now, h)
             f = now.files[h.file.value]
             more = touched(f, start, start + len(data), over(f.data, start, data))
@@ -663,10 +665,10 @@ lemma asideOne(now: Disk, disk: Disk, name: bytes, fresh: bytes, file: int, s: S
                 asideHandle(withFile(now, h.file.value, more), disk, name, file, moved)
             else:
                 assert then == now
-        case Ordered(_):
+        case WriteBarrierSet(_):
             assert then == withFile(now, h.file.value, staged(now.files[h.file.value], false))
             asideFile(now, disk, name, file, staged(now.files[h.file.value], false))
-        case Broke(_):
+        case SyncFailed(_):
             assert then
                 == withFile(now, h.file.value, now.files[h.file.value].with(isBroken = true))
             asideFile(now, disk, name, file, now.files[h.file.value].with(isBroken = true))
@@ -764,19 +766,20 @@ proof replacedWhole(
     assert steps == steps[:n] + steps[n:]
     changesJoined(steps[:n], steps[n:])
     k = len(first)
-    assert first == whole[:k]
-    assert whole[1] == Put(whole[0].file, data) and whole[2] == Ordered(whole[0].file)
+    assert first == whole[:k] and whole[0] is Opened
+    assert whole[1] == Written(whole[0].file, data) and whole[2] == WriteBarrierSet(whole[0].file)
     assert whole[3] == Renamed(whole[0].path, name) and len(whole) == 4
     fresh = whole[0].path
     file = whole[0].file
-    assert isBeside(fresh, file, Put(file, data)) and isBeside(fresh, file, Ordered(file))
+    assert isBeside(fresh, file, Written(file, data))
+        and isBeside(fresh, file, WriteBarrierSet(file))
     if k < 4:
         assert all(isBeside(whole[0].path, whole[0].file, first[i]) for i in range(1, k)):
             assert first[i] == whole[i]
             if i == 1:
-                assert first[i] == Put(file, data)
+                assert first[i] == Written(file, data)
             else:
-                assert i == 2 and first[i] == Ordered(file)
+                assert i == 2 and first[i] == WriteBarrierSet(file)
         if k > 0:
             assert first[0] == whole[0]
             assert all(isBeside(fresh, file, s) for s in first[1:])
@@ -793,7 +796,9 @@ proof replacedWhole(
 
 fn isSparingAll(name: bytes, did: List[Step]) -> bool:
     return did == []
-        or isNew(name, did[0]) and all(isBeside(did[0].path, did[0].file, s) for s in did[1:])
+        or did[0] is Opened
+            and isNew(name, did[0])
+            and all(isBeside(did[0].path, did[0].file, s) for s in did[1:])
 
 lemma changesTwice(steps: List[Step]):
     ensure changes(changes(steps)) == changes(steps)
@@ -807,8 +812,8 @@ lemma changesTwice(steps: List[Step]):
         changesJoined(changes(steps[:n]), changes([steps[n]]))
 
 lemma readyToReplace(disk: Disk, name: bytes, data: bytes, steps: List[Step]):
-    require isWhole(disk) and len(steps) == 4 and isNew(name, steps[0])
-    require steps[1] == Put(steps[0].file, data) and steps[2] == Ordered(steps[0].file)
+    require isWhole(disk) and len(steps) == 4 and steps[0] is Opened and isNew(name, steps[0])
+    require steps[1] == Written(steps[0].file, data) and steps[2] == WriteBarrierSet(steps[0].file)
     ensure isAside(after(disk, steps[:3]), disk, name, steps[0].file)
     ensure isReady(after(disk, steps[:3]), steps[0].path, steps[0].file, data)
     ensure isStaged(after(disk, steps[:3]), steps[0].file, data)
@@ -836,20 +841,20 @@ fn isStaged(disk: Disk, file: int, data: bytes) -> bool:
 
 lemma putReady(now: Disk, fresh: bytes, file: int, data: bytes):
     require isWhole(now) and isReady(now, fresh, file, "")
-    ensure isReady(did(now, Put(file, data)), fresh, file, data)
+    ensure isReady(did(now, Written(file, data)), fresh, file, data)
     if data != "":
         putAdds(now, file, data)
     heldIs(now, now.handles, file)
 
 lemma orderedReady(now: Disk, fresh: bytes, file: int, data: bytes):
     require isWhole(now) and isReady(now, fresh, file, data)
-    ensure isReady(did(now, Ordered(file)), fresh, file, data)
-    ensure isStaged(did(now, Ordered(file)), file, data)
+    ensure isReady(did(now, WriteBarrierSet(file)), fresh, file, data)
+    ensure isStaged(did(now, WriteBarrierSet(file)), file, data)
     h = handleOf(now.handles, file)
     heldIs(now, now.handles, file)
     g = now.files[h.file.value]
     f = staged(g, false)
-    then = did(now, Ordered(file))
+    then = did(now, WriteBarrierSet(file))
     assert then == withFile(now, h.file.value, f)
     assert then.files[h.file.value] == f and handleOf(then.handles, file) == h
     assert f == g.with(stages = g.stages + [Stage(data, [])])
@@ -897,6 +902,7 @@ lemma renamedOver(
 proof replacedHolds(disk: Disk, name: bytes, data: bytes, steps: List[Step]):
     whole = changes(steps)
     changesAre(disk, steps)
+    assert whole[0] is Opened
     readyToReplace(disk, name, data, whole)
     renamedOver(after(disk, whole[:3]), disk, name, whole[0].path, whole[0].file, data, None)
 
@@ -944,6 +950,7 @@ proof readsHeld(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], ste
     else:
         assert steps == [steps[0], steps[1]]
         if got is Ok and holds(disk, name) is Some:
+            assert steps[0] is Opened
             readsWhole(disk, name, steps[0].file, got.value)
 
 proof readsKeep(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]):
@@ -954,12 +961,13 @@ proof readsKeep(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], ste
     else:
         assert steps == [steps[0], steps[1]]
         afterTwo(disk, steps[0], steps[1])
+        assert steps[0] is Opened
         file = steps[0].file
         wholeStays(disk, steps[0])
         wholeStays(did(disk, steps[0]), steps[1])
         h = Handle(file, name, fileOf(disk, name), 0, false)
         now = did(disk, steps[0])
-        lookingOpens(disk, name, steps[0].how, file)
+        lookingOpens(disk, name, steps[0].mode, file)
         assert now == withHandle(disk, h)
         then = did(now, steps[1])
         if got is Ok:
@@ -979,12 +987,12 @@ proof readsKeep(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], ste
         assert isReached(then, name) == isReached(disk, name)
         assert isKept(then, name) == isKept(disk, name)
 
-lemma lookingOpens(disk: Disk, name: bytes, how: How, file: int):
+lemma lookingOpens(disk: Disk, name: bytes, how: OpenMode, file: int):
     require isLooking(how)
     ensure did(disk, Opened(name, how, file))
         == withHandle(disk, Handle(file, name, fileOf(disk, name), 0, false))
     assert did(disk, Opened(name, how, file)) == opened(disk, name, how, file)
-    assert how is not Fresh and how is not AtEnd and how is not Anew
+    assert how is not CreateNew and how is not Append and how is not CreateOrTruncate
 
 proof feedsAfter(
     name: bytes, permissions: int, data: bytes, done: bool, a: List[Step], b: List[Step]
@@ -992,14 +1000,15 @@ proof feedsAfter(
     goesOnAfter(name, permissions, data, done, a, b)
     whole = a + b
     assert any(
-        s is Looked and s.asked == name and s.info.kind is not File and s.info.kind is not Link
+        s is InfoRead and s.path == name and s.info.kind is not File and s.info.kind is not Link
         for s in whole
     )
 
 lemma goesOnAfter(
     name: bytes, permissions: int, data: bytes, done: bool, a: List[Step], b: List[Step]
 ):
-    require all(isQuiet(s) for s in a) and isWriting(name, Anew(permissions), data, done, b)
+    require all(isQuiet(s) for s in a)
+        and isWriting(name, CreateOrTruncate(permissions), data, done, b)
     ensure isWritingAfter(name, permissions, data, done, a + b)
     decreases len(a)
     if len(a) == 0:
@@ -1013,9 +1022,11 @@ proof sparesOthers(name: bytes, data: bytes, steps: List[Step], leads: List[int]
     if did == []:
         spares("", 0, steps, leads)
     elif isReplacement(name, data, steps):
-        assert did[0] == did[0] and did[1] == Put(did[0].file, data)
+        assert did[0] is Opened
+        assert did[1] == Written(did[0].file, data)
         spares(did[0].path, did[0].file, steps, leads)
     else:
+        assert did[0] is Opened
         spares(did[0].path, did[0].file, steps, leads)
 
 lemma spares(fresh: bytes, file: int, steps: List[Step], leads: List[int]):
@@ -1048,11 +1059,11 @@ lemma spares(fresh: bytes, file: int, steps: List[Step], leads: List[int]):
             ofNew(fresh, file, steps[n])
             match steps[n]:
                 case Opened(_, how, number):
-                    assert how is Fresh and number == file
+                    assert how is CreateNew and number == file
                     assert now == held(front, leads) + [Held(file, None)]
                     nodeLast(held(front, leads), Held(file, None))
                     assert overwritten(steps, leads) == overwritten(front, leads)
-                case Put(to, _):
+                case Written(to, _):
                     assert to == file and changes(front) != []
                     assert nodesOf(nodeOf(held(front, leads), to)) == []
                     assert overwritten(steps, leads) == [] and now == held(front, leads)
@@ -1062,21 +1073,21 @@ lemma spares(fresh: bytes, file: int, steps: List[Step], leads: List[int]):
 fn isOfNew(fresh: bytes, file: int, step: Step) -> bool:
     return isBeside(fresh, file, step)
         or step is Renamed
-        or step is Opened and step.how is Fresh and step.file == file
+        or step is Opened and step.mode is CreateNew and step.file == file
 
 lemma quietLeaves(steps: List[Step], leads: List[int]):
     require len(steps) > 0 and isQuiet(steps[len(steps) - 1])
     ensure held(steps, leads) == held(steps[:len(steps) - 1], leads)
     ensure overwritten(steps, leads) == overwritten(steps[:len(steps) - 1], leads)
     s = steps[len(steps) - 1]
-    assert s is not Opened and s is not OpenedIn and s is not Put and s is not PutAt
+    assert s is not Opened and s is not OpenedIn and s is not Written and s is not WrittenAt
     assert s is not Resized
 
 lemma ofNew(fresh: bytes, file: int, s: Step):
     require isOfNew(fresh, file, s) and not isQuiet(s)
-    ensure s is Opened implies s.how is Fresh and s.file == file
-    ensure s is Put implies s.to == file
-    ensure s is not PutAt and s is not OpenedIn and s is not Resized
+    ensure s is Opened implies s.mode is CreateNew and s.file == file
+    ensure s is Written implies s.file == file
+    ensure s is not WrittenAt and s is not OpenedIn and s is not Resized
     pass
 
 lemma nodeLast(files: List[Held], h: Held):
