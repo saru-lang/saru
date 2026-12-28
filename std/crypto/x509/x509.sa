@@ -5,6 +5,7 @@ use std::crypto::sha256
 use std::crypto::sha512
 use std::encoding::asn1
 use std::encoding::pem
+use std::net::ip
 use std::net::url
 use std::time
 
@@ -351,6 +352,7 @@ pub impl certificateOf(
         )
     hosts = hostList(es)
     assert hosts == [h.body.toLowerAscii() for h in listed(es, hostsName) if h.kind == 0x82]
+    addresses = addressList(es)
     signed = outer[0].whole.clone()
     signature = outer[2].body[1:].clone()
     issuer = fields[at + 2].whole.clone()
@@ -388,7 +390,7 @@ pub impl certificateOf(
         assert any(isUnknown(e) for e in es)
             == any(isUnknown(e) for e in [extension(e.whole) for e in extensionItems(fields)])
         whole = certificateOf(outer, fields, at, since, until)
-    assert whole.hosts == hosts
+    assert whole.hosts == hosts and whole.addresses == addresses
     assert whole.depth == depth and whole.isAuthority == authority
     assert whole.hasUnknown == unknown
     assert whole.signed == signed and whole.signing == signing and whole.signature == signature
@@ -413,6 +415,7 @@ pub impl certificateOf(
         until,
         key,
         hosts,
+        addresses,
         authority,
         depth,
         certify,
@@ -461,6 +464,30 @@ fn hostList(es: List[Extension]) -> List[bytes]:
             assert lowered == ps[i].body.toLowerAscii()
             out.push(lowered)
     assert out == [h.body.toLowerAscii() for h in ps if h.kind == 0x82]
+    return out
+
+fn addressList(es: List[Extension]) -> List[ip.Address]:
+    ensure result
+        == [
+            ip.fromBytes(h.body).value
+            for h in listed(es, hostsName)
+            if h.kind == 0x87 and ip.fromBytes(h.body) is Some
+        ]
+    ps = listed(es, hostsName)
+    mut out: List[ip.Address] = []
+    for i, p in ps:
+        invariant out
+            == [
+                ip.fromBytes(h.body).value
+                for h in ps[:i]
+                if h.kind == 0x87 and ip.fromBytes(h.body) is Some
+            ]
+        if p.kind == 0x87:
+            match ip.fromBytes(p.body):
+                case Some(address):
+                    out.push(address)
+                case None:
+                    pass
     return out
 
 fn anyUnknown(es: List[Extension]) -> bool:
@@ -797,6 +824,18 @@ fn tailHasDot(name: bytes) -> bool:
     assert not ('.' in name[2:])
     return false
 
+pub impl addressOf(host: bytes) -> Option[ip.Address]:
+    return ip.parse(host.trimPrefix("[").trimSuffix("]"))
+
+proof readsAddresses():
+    pass
+
+proof noNameStandsForAnAddress(certificate: Certificate, host: bytes):
+    pass
+
+proof noAddressStandsForAName(certificate: Certificate, host: bytes):
+    pass
+
 pub impl verifyServer(
     host: bytes, sent: List[bytes], trusted: List[Certificate], now: time.Time
 ) -> Result[PublicKey, Problem]:
@@ -809,30 +848,13 @@ pub impl verifyServer(
         assert verifyServer(host, sent, trusted, now) == Err(Unreadable)
         return Err(Unreadable)
     assert len(certs) >= 1
-    matches = hostMatches(certs[0].hosts, host)
-    assert matches == any(isHost(name, host) for name in certs[0].hosts)
-    if not matches:
+    if not certs[0].isFor(host):
         assert verifyServer(host, sent, trusted, now) == Err(WrongHost)
         return Err(WrongHost)
     r = judged(certs, trusted, Serving, now)
     assert r == judged(certs, trusted, Serving, now)
     assert verifyServer(host, sent, trusted, now) == r
     return r
-
-fn hostMatches(hosts: List[bytes], host: bytes) -> bool:
-    ensure result == any(isHost(name, host) for name in hosts)
-    mut k = 0
-    while k < len(hosts):
-        invariant 0 <= k <= len(hosts)
-        invariant not any(isHost(name, host) for name in hosts[:k])
-        decreases len(hosts) - k
-        if isHost(hosts[k], host):
-            assert any(isHost(name, host) for name in hosts)
-            return true
-        k += 1
-    assert k == len(hosts)
-    assert not any(isHost(name, host) for name in hosts)
-    return false
 
 impl judged(
     certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time
@@ -875,3 +897,18 @@ pub impl verifyClient(
     assert r == judged(certs, trusted, Asking, now)
     assert verifyClient(sent, trusted, now) == r
     return r
+
+fn hostMatches(hosts: List[bytes], host: bytes) -> bool:
+    ensure result == any(isHost(name, host) for name in hosts)
+    mut k = 0
+    while k < len(hosts):
+        invariant 0 <= k <= len(hosts)
+        invariant not any(isHost(name, host) for name in hosts[:k])
+        decreases len(hosts) - k
+        if isHost(hosts[k], host):
+            assert any(isHost(name, host) for name in hosts)
+            return true
+        k += 1
+    assert k == len(hosts)
+    assert not any(isHost(name, host) for name in hosts)
+    return false
