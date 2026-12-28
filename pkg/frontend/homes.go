@@ -66,6 +66,9 @@ func TypeAt(path string) string {
 			return word
 		}
 	}
+	if word := compiledAt(path); word != "" {
+		return word
+	}
 	return HomeAt(path)
 }
 
@@ -322,6 +325,8 @@ func Homes(word string) []string {
 		return []string{operatorsPath}
 	case tables[word] != "":
 		return []string{tables[word]}
+	case compiled[word] != "":
+		return []string{compiled[word]}
 	}
 	return homes[word]
 }

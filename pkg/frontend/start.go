@@ -19,8 +19,9 @@ const starting = "."
 // results that of the one that gives a Result, which says so if the coroutine
 // failed.
 const (
-	waits   = "wait"
-	results = "result"
+	waits         = "wait"
+	results       = "result"
+	coroutineType = "Coroutine"
 )
 
 // awaits says whether e takes a coroutine and waits for it.
@@ -63,7 +64,7 @@ func left(e *core.Expr) *core.Expr {
 // crew makes the list for them.
 func crew(pos core.Pos) *core.Stmt {
 	return &core.Stmt{Kind: core.Let, Pos: pos, Name: core.Loose, Mut: true, Expr: node(core.ListOf, pos),
-		Type: &core.Type{Kind: core.Vec, Elem: named("Coroutine")}}
+		Type: &core.Type{Kind: core.Vec, Elem: named(coroutineType)}}
 }
 
 // start checks a call that runs as a coroutine.

@@ -109,7 +109,7 @@ func module(name string) (*Module, error) {
 			}
 		}
 	}
-	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.TypeAt(at), Purpose: std.Purpose(name), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
+	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.TypeAt(at), Purpose: std.Purpose(name), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}, made: frontend.Compiled(at)}
 	for _, d := range promised {
 		if i := r.item(d); i != nil {
 			if r.Type != "" && !frontend.Reserved(i.Name) {
@@ -136,6 +136,7 @@ type reader struct {
 	*Module
 	code map[string]*node
 	ids  map[string]int
+	made bool // whether only the compiler has the code of its methods
 }
 
 // id gives a place on the page, and another one for a second method of that name.
@@ -250,6 +251,25 @@ func (r *reader) function(d, impl *node, runs bool) *Item {
 	}
 	r.said(i, d)
 	return i
+}
+
+// asCode gives the head of a method that only the compiler has the code of as an impl would
+// have it, or nothing if that says no more.
+func (r *reader) asCode(d *node) []piece {
+	promise := plain(d.in.signature(d))
+	text := frontend.AsCode(d.name, promise)
+	if text == promise {
+		return nil
+	}
+	body := "pass"
+	if d.gives() != nil {
+		body = "return 0"
+	}
+	_, top, err := read("code.sa", "type A():\n    "+text+":\n        "+body+"\n", d.in.uses)
+	if err != nil {
+		panic(err) // the head of the promise was read, and this differs by a word
+	}
+	return top[0].in.signature(top[0].inside[0])
 }
 
 // shape gives what follows the name of a function, to compare a promise with its
@@ -378,10 +398,13 @@ func (r *reader) typ(d, impl *node) *Item {
 		impl := r.code[d.name+"."+q.name]
 		runs := impl != nil && impl.pub
 		operates := implements && slices.Contains(operators, q.name)
-		if !q.pub && !runs && !operates {
+		if !q.pub && !runs && !operates && !r.made {
 			continue
 		}
-		m := r.function(q, impl, runs || operates)
+		m := r.function(q, impl, runs || operates || r.made)
+		if r.made {
+			m.Code = r.asCode(q)
+		}
 		m.Kind, m.Of, m.ID = aMethod, d.name, r.id(d.name+"."+q.name)
 		i.Members = append(i.Members, m)
 	}

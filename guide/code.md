@@ -234,3 +234,15 @@ fn takeBirds(mut tree: Tree) -> List[string]:
 1. `use` lines by the alphabet, and then each `const`.
 2. In `spec.sa` types and interfaces, then each `fn`, the most important first. A `law` stands below the last declaration that it mentions, and a helper below the first that uses it.
 3. In the other files the `impl` of each type and function in the order of `spec.sa`, each with its proofs and then its helpers below it.
+
+## What no module declares
+
+`saru doc NAME` shows what a type can do, also for `Option`, `Shared`, `Channel` and `Coroutine`. A few things are part of the language, and only this guide has them:
+
+| | |
+| --- | --- |
+| types | `u8` to `u64`, `view T`, `fn(A) -> B` |
+| of every value | `x.clone()`, `x.replace(y)`, and `r.with(name = y)` of a record |
+| of a list | `push`, `append`, `pop`, `truncate`, `clear`, `reserve`, `swap` |
+| of an `f64` | `f64.sqrt(x)`, and so `abs`, `floor`, `ceil`, `trunc`, `fma`, `isNan`, `bits` and `ofBits` |
+| ahead of a bracket | `len`, `range`, and `sum`, `all`, `any`, `size`, `set`, `hash`, `embed`, `old` |

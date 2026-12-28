@@ -548,7 +548,7 @@ fn third(_: int, _: int, n: int) -> int:
     _, inbox = Channel[int].new(3)
     _ = second(1, n)
     for _ in range(2):
-        _ = inbox.receive(time.millisecond)
+        _ = inbox.receiveWithin(time.millisecond)
     return n
 
 fn second(_: int, n: int) -> int:
