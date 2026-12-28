@@ -45,6 +45,8 @@ type Report struct {
 	Costliest []Cost
 	// Took has all functions.
 	Took []Cost
+	// Loops has what was found of loops for claims that need it.
+	Loops []Kept
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -77,6 +79,9 @@ type Options struct {
 	Apart bool
 	// StdProved says that the claims of the standard library were proved before.
 	StdProved bool
+	// Credulous takes every question about the head of a loop for true, for a test of what is
+	// done with claims that do not hold.
+	Credulous bool
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
 	// about functions with claims that stay open.
 	Wrong func(fn string) string
@@ -163,6 +168,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	for _, j := range jobs {
 		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent
 		r.Failures = append(r.Failures, j.failures...)
+		r.Loops = append(r.Loops, j.told...)
 		if j.over && len(j.failures) == 0 {
 			r.Over[j.fn] = j.spent
 		}
