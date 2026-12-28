@@ -1,10 +1,12 @@
 package verify
 
 import (
+	"fmt"
 	"path"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
 )
 
 // A value of a type such as Map is stored in one way and stands for something else, its
@@ -22,8 +24,11 @@ import (
 //   - Besides that the program moves such a value, copies it, gives it up, compares it and
 //     hashes it. The latter two look at the fields that tell m(x) and at no others. That is
 //     what Telling says, and a type for which it does not is not veiled.
-//   - Of the invariants, those that the type promises speak of m(x) and are known. Those of
-//     what is stored are left out, and nobody else can break them.
+//   - Of the invariants, those that the type promises speak of m(x) and are known. Any
+//     other one is known if it happens to speak of the shown parts alone, as it is true of all
+//     that is stored. The rest is left out, and nobody else can break it.
+//   - What tells m(x) is stored in fields of types of code, so of each part of m(x) all is known
+//     that such a type says: how large numbers and lists are, and the invariants of a part.
 //   - A value that has such a one within stands for one of the same case with the same parts,
 //     so cases, fields, lengths and places agree.
 //   - What a caller has to show, a require or an invariant, speaks of m(x) as well.
@@ -54,6 +59,66 @@ func veiledIn(prog *core.Program, before func(*core.TypeDecl) bool) map[string]b
 	return out
 }
 
+// condition is one that always holds of a veiled type. One that the type promises speaks of
+// what is shown, and any other one may look behind the veil.
+type condition struct {
+	says     *core.Expr
+	promised bool
+}
+
+// alwaysWithin gives what always holds of a veiled type, each condition apart, with what holds
+// of the records in its fields, which may say something of a part that is shown.
+func alwaysWithin(prog *core.Program, d *core.TypeDecl) (out []condition) {
+	var of func(d *core.TypeDecl, value *core.Expr, within []string)
+	of = func(d *core.TypeDecl, value *core.Expr, within []string) {
+		if slices.Contains(within, d.Name) || !d.Struct {
+			return
+		}
+		within = append(slices.Clip(within), d.Name)
+		for _, e := range d.Always {
+			parts := []*core.Expr{e}
+			if !inSpec(e) {
+				parts = singly(e)
+			}
+			for _, e := range parts {
+				out = append(out, condition{ofValue(e, value), len(within) == 1 && inSpec(e)})
+			}
+		}
+		fields := d.Logic[0].Fields
+		if d.Machine != nil {
+			fields = d.Machine[0].Fields
+		}
+		for i, f := range fields {
+			if t := unlent(f.Type); !f.Ghost && t.Kind == core.Named {
+				of(prog.Type(t.Name), &core.Expr{Kind: core.Field, Name: f.Name, Index: i, Args: []*core.Expr{value}, Type: f.Type}, within)
+			}
+		}
+	}
+	of(d, &core.Expr{Kind: core.Var, Name: "self", Type: &core.Type{Kind: core.Named, Name: d.Name}}, nil)
+	return out
+}
+
+// ofValue says of a value what e says of self.
+func ofValue(e, value *core.Expr) *core.Expr {
+	if e == nil || value.Kind == core.Var {
+		return e
+	}
+	if e.Kind == core.Var && e.Name == "self" {
+		return value
+	}
+	out := *e
+	out.Args, out.Arms = nil, nil
+	for _, a := range e.Args {
+		out.Args = append(out.Args, ofValue(a, value))
+	}
+	for _, a := range e.Arms {
+		arm := *a
+		arm.Result, arm.Guard = ofValue(a.Result, value), ofValue(a.Guard, value)
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
 func (s *sameness) isVeiled(t *core.Type) bool {
 	t = unlent(t)
 	return s != nil && t.Kind == core.Named && s.veiled[t.Logic().Name]
@@ -78,7 +143,7 @@ func (g *gen) lifts(e *core.Expr) (out *core.Expr) {
 		if !g.veiled(of) {
 			continue
 		}
-		if x := g.liftsTo(e, unlent(of).Logic().Name); x != nil {
+		if x, _ := g.liftsTo(e, unlent(of).Logic().Name); x != nil {
 			out = x
 		}
 	}
@@ -92,8 +157,8 @@ func unlent(t *core.Type) *core.Type {
 	return t
 }
 
-// liftsTo does so for a value of the type with this name.
-func (g *gen) liftsTo(e *core.Expr, name string) *core.Expr {
+// liftsTo does so for a value of the type with this name, and gives this value as well.
+func (g *gen) liftsTo(e *core.Expr, name string) (out, value *core.Expr) {
 	filled := func(what *core.Expr) *core.Expr {
 		x := e.Fills(what)
 		if x == nil || x.Type == nil || unlent(x.Type).Kind != core.Named || unlent(x.Type).Logic().Name != name {
@@ -105,6 +170,7 @@ func (g *gen) liftsTo(e *core.Expr, name string) *core.Expr {
 	var within func(what *core.Expr, of func(x *core.Expr) *core.Expr) *core.Expr
 	within = func(what *core.Expr, of func(x *core.Expr) *core.Expr) *core.Expr {
 		if x := filled(what); x != nil {
+			value = x
 			return of(x)
 		}
 		if what.Kind != core.Make {
@@ -122,7 +188,183 @@ func (g *gen) liftsTo(e *core.Expr, name string) *core.Expr {
 		}
 		return nil
 	}
-	return within(g.prog.Type(name).Model, func(x *core.Expr) *core.Expr { return x })
+	out = within(g.prog.Type(name).Model, func(x *core.Expr) *core.Expr { return x })
+	return out, value
+}
+
+// shownPart is a part of what a value stands for, with the type that it is stored with.
+type shownPart struct {
+	v *kernel.Term
+	t *core.Type
+}
+
+// standing gives the type that says what a value of type t stands for. One with numbers of the
+// machine has it from the same type with any numbers.
+func (g *gen) standing(t *core.Type) *core.TypeDecl {
+	return g.prog.Type(unlent(t).Logic().Name)
+}
+
+// mayStand says that terms of a sort are to proofs the values of type t, or what these stand
+// for. Nothing is said of any other term as if it were one.
+func (g *gen) mayStand(s kernel.Sort, t *core.Type) bool {
+	switch t = unlent(t); {
+	case g.sortOf(t) == s:
+		return true
+	case t.IsSeq():
+		return s.Elem() != "" && g.mayStand(s.Elem(), t.Elem)
+	case t.Kind != core.Named:
+		return false
+	}
+	d := g.standing(t)
+	return d.Model != nil && g.sortOf(d.Model.Type) == s
+}
+
+// showsOf lists the parts of v, which has type t, that tell what it stands for. A part is stored
+// with a type of code, such as bytes or u32, and what this says of its values is true of the
+// part, whatever hides the field.
+func (g *gen) showsOf(v *kernel.Term, t *core.Type) (out []shownPart) {
+	d := g.standing(t)
+	if d.Model == nil || !d.Struct {
+		return nil
+	}
+	var in func(e *core.Expr, x *kernel.Term)
+	in = func(e *core.Expr, x *kernel.Term) {
+		if e.Kind == core.Make {
+			for i, a := range e.Args {
+				in(a, g.part(x, e.Type, e.Variant, i, a.Type))
+			}
+		} else if of := g.prog.Shows(t, e); of != nil && g.mayStand(x.Sort, of) {
+			out = append(out, shownPart{x, of})
+		}
+	}
+	in(d.Model, v)
+	return out
+}
+
+// ofShown gives what says tells of each part that v shows.
+func (g *gen) ofShown(v *kernel.Term, t *core.Type, says func(*kernel.Term, *core.Type) []*kernel.Term) (out []*kernel.Term) {
+	for _, p := range g.showsOf(v, t) {
+		out = append(out, says(p.v, p.t)...)
+	}
+	return out
+}
+
+// meant says that v is not a value of type t but what one stands for, since v is a part of what
+// a veiled value stands for, and t the type that this part is stored with.
+func (g *gen) meant(v *kernel.Term, t *core.Type) bool {
+	return t.Kind == core.Named && g.sortOf(t) != v.Sort
+}
+
+// hides says that of a value of type t, for which v is given, only the parts are known that
+// tell what it stands for, and not each field.
+func (g *gen) hides(v *kernel.Term, t *core.Type) bool {
+	if g.veiled(t) {
+		return true
+	}
+	if !g.meant(v, t) {
+		return false
+	}
+	d := g.standing(t)
+	_, how := g.prog.Telling(d)
+	return d.Model == nil || how != core.ByAll
+}
+
+// fieldOf gives a field of v, or what it stands for if v is what a value stands for.
+func (g *gen) fieldOf(v *kernel.Term, t *core.Type, variant, index int, of *core.Type) *kernel.Term {
+	if g.meant(v, t) {
+		t = g.standing(t).Model.Type
+		of = g.prog.Type(t.Name).Logic[variant].Fields[index].Type
+	}
+	return g.part(v, t, variant, index, of)
+}
+
+// ofMeaning turns what e says of a value of type t, self, into what it says of that for which
+// this stands. It gives nil if e speaks of anything else in it.
+func (g *gen) ofMeaning(e *core.Expr, t *core.Type) *core.Expr {
+	d := g.standing(t)
+	self := &core.Expr{Kind: core.Var, Name: "self", Type: d.Model.Type}
+	same := func(e *core.Expr, of *core.Type) bool { return g.sortOf(e.Type) == g.sortOf(of) }
+	whole := core.Unmeant(e)
+	switch _, how := g.prog.Telling(d); {
+	case whole.Kind == core.Var && whole.Name == "self":
+		if whole != e && same(e, self.Type) {
+			return self
+		}
+		return nil
+	case how == core.ByAll && d.Struct && whole.Kind == core.Field && whole.Args[0].Kind == core.Var && whole.Args[0].Name == "self":
+		of := g.prog.Type(self.Type.Name).Logic[0].Fields[whole.Index]
+		if !same(e, of.Type) {
+			return nil
+		}
+		return &core.Expr{Kind: core.Field, Pos: e.Pos, Name: of.Name, Index: whole.Index, Args: []*core.Expr{self}, Type: of.Type}
+	case how == core.ByParts:
+		switch x, value := g.liftsTo(e, t.Logic().Name); {
+		case x == nil || value.Kind != core.Var || value.Name != "self":
+		case x == value:
+			return self
+		default:
+			return x
+		}
+	}
+	out := *e
+	out.Args, out.Arms = nil, nil
+	for _, a := range e.Args {
+		x := g.ofMeaning(a, t)
+		if x == nil {
+			return nil
+		}
+		out.Args = append(out.Args, x)
+	}
+	for _, a := range e.Arms {
+		arm := *a
+		if arm.Result = g.ofMeaning(a.Result, t); arm.Result == nil {
+			return nil
+		}
+		if a.Guard != nil {
+			if arm.Guard = g.ofMeaning(a.Guard, t); arm.Guard == nil {
+				return nil
+			}
+		}
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+// conditions gives what always holds of what a value of type t stands for.
+func (g *gen) conditions(t *core.Type) []condition {
+	if out, ok := g.same.ofMeanings.Load(t.Name); ok {
+		return out.([]condition)
+	}
+	out := []condition{}
+	if d := g.standing(t); d.Model != nil {
+		for _, e := range d.Always {
+			for _, e := range singly(e) {
+				if x := g.ofMeaning(e, t); x != nil {
+					out = append(out, condition{says: x})
+				}
+			}
+		}
+	}
+	kept, _ := g.same.ofMeanings.LoadOrStore(t.Name, out)
+	return kept.([]condition)
+}
+
+// singly takes a condition that is several in one apart.
+func singly(e *core.Expr) []*core.Expr {
+	if e.Kind == core.And {
+		return append(singly(e.Args[0]), singly(e.Args[1])...)
+	}
+	return []*core.Expr{e}
+}
+
+// indexOf gives a variable for the places in v, which v does not have yet. Else what is said of
+// an element would speak of the place that v itself is at in a list.
+func indexOf(name string, depth int, v *kernel.Term) *kernel.Term {
+	for free := v.Free(); ; depth++ {
+		if n := fmt.Sprintf("#%s%d", name, depth); !free[n] {
+			return kernel.Var(n, kernel.Int)
+		}
+	}
 }
 
 // behindTheVeil ends the claims of a function that look at what a veiled value stores.

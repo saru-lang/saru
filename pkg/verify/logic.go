@@ -269,10 +269,12 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 		case t.IsSeq() && t.Elem.Unsigned() > 0:
 			lists[v.Key()] = t.Elem.Most()
 		case t.Kind == core.Named:
-			if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil && !g.veiled(t) {
+			if g.hides(v, t) {
+				g.ofShown(v, t, func(v *kernel.Term, t *core.Type) []*kernel.Term { add(v, t); return nil })
+			} else if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil {
 				for i, f := range d.Machine[0].Fields {
 					if !f.Ghost {
-						add(g.part(v, t, 0, i, f.Type), f.Type)
+						add(g.fieldOf(v, t, 0, i, f.Type), f.Type)
 					}
 				}
 			}
@@ -355,23 +357,36 @@ const maxLen = 1 << 56
 
 // always gives the clauses that hold of a finished value of a struct.
 func (g *gen) always(v *kernel.Term, t *core.Type) []*kernel.Term {
+	out, _ := g.alwaysAt(v, t)
+	return out
+}
+
+// alwaysAt also gives where each of them stands.
+func (g *gen) alwaysAt(v *kernel.Term, t *core.Type) (out []*kernel.Term, at []core.Pos) {
 	if t.Kind != core.Named {
-		return nil
+		return nil, nil
 	}
-	says := g.prog.Type(t.Name).Always
-	if !g.veiled(t) {
-		return g.meanings(says, env{"self": v})
+	conditions := []condition(nil)
+	switch {
+	case g.veiled(t):
+		conditions = g.same.always[t.Logic().Name]
+	case g.meant(v, t):
+		conditions = g.conditions(t)
+	default:
+		for _, e := range g.prog.Type(t.Name).Always {
+			out, at = append(out, g.meaning(e, env{"self": v})), append(at, e.Pos)
+		}
+		return out, at
 	}
-	var out []*kernel.Term
-	for _, e := range says {
-		tell := func() { out = append(out, g.meaning(e, env{"self": v})) }
-		if inSpec(e) {
+	for _, c := range conditions {
+		tell := func() { out, at = append(out, g.meaning(c.says, env{"self": v})), append(at, c.says.Pos) }
+		if c.promised {
 			tell()
 		} else {
 			g.unlessVeiled(tell)
 		}
 	}
-	return out
+	return out, at
 }
 
 // open says that the function at hand may be in the middle of changing its own
@@ -403,11 +418,8 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 	case core.Sender, core.Receiver, core.Latest:
 		return nil
 	case core.Named:
-		if g.veiled(t) {
-			if v.Sort.Elem() != "" { // the list is in one of the fields, or made from one
-				return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
-			}
-			return nil
+		if g.hides(v, t) {
+			return g.ofShown(v, t, g.stored)
 		}
 		d := g.prog.Type(t.Name)
 		if !d.Struct || d.Machine == nil {
@@ -416,7 +428,7 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		var out []*kernel.Term
 		for i, f := range d.Machine[0].Fields {
 			if !f.Ghost {
-				out = append(out, g.stored(g.part(v, t, 0, i, f.Type), f.Type)...)
+				out = append(out, g.stored(g.fieldOf(v, t, 0, i, f.Type), f.Type)...)
 			}
 		}
 		return out

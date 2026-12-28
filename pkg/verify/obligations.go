@@ -21,39 +21,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 // claims gives the obligations of the functions that among names by their place, or of all,
 // and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
-	g := &gen{prog: prog, leads: opaquely(prog), most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
-	g.same = sameIn(prog, func(t *core.TypeDecl) bool { return g.shown(t.Pos) })
-	for _, t := range prog.Types {
-		if g.same != nil && g.same.has(t.Name) {
-			continue
-		}
-		if t.Opaque {
-			g.env.Opaque[kernel.Sort(t.Name)] = true
-			continue
-		}
-		d := &kernel.Data{Name: t.Name}
-		for _, v := range t.Logic {
-			w := kernel.Variant{Name: v.Name}
-			for _, f := range v.Fields {
-				w.Fields, w.Names = append(w.Fields, g.sortOf(f.Type)), append(w.Names, f.Name)
-			}
-			d.Variants = append(d.Variants, w)
-		}
-		g.env.Data[kernel.Sort(t.Name)] = d
-	}
-	for i := 0; i < len(prog.Defs); {
-		j := i
-		for j < len(prog.Defs) && prog.Defs[j].Group == prog.Defs[i].Group {
-			j++
-		}
-		if ds := prog.Defs[i:j]; slices.ContainsFunc(ds, func(d *core.Def) bool { return !g.shown(d.Pos) }) {
-			g.orBroken(ds[0], func() { g.defs(ds) })
-		} else {
-			g.unlessVeiled(func() { g.defs(ds) })
-		}
-		i = j
-	}
-	g.skip = false
+	g := declared(prog, stdProved, nil)
 	rests := g.rests()
 	early, humble := g.shielded(rests)
 	plain, blind := g.env, g.blind(rests)
@@ -588,7 +556,7 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 		return []*kernel.Term{machineInt(v)}
 	case t.IsSeq():
 		out := []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
-		each := kernel.Var(fmt.Sprintf("#each%d", depth), kernel.Int)
+		each := indexOf("each", depth, v)
 		for _, f := range g.fits(kernel.At(v, each), t.Elem, depth+1) {
 			out = append(out, kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), f)))
 		}
@@ -599,8 +567,8 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 		return g.held(v, t)
 	}
 	out := g.always(v, t)
-	if g.veiled(t) {
-		return append(out, g.held(v, t)...)
+	if g.hides(v, t) {
+		return append(out, g.ofShown(v, t, func(v *kernel.Term, t *core.Type) []*kernel.Term { return g.fits(v, t, depth) })...)
 	}
 	shape := g.prog.Type(t.Name).Machine
 	if shape == nil {
@@ -608,7 +576,7 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 	}
 	for i, w := range shape {
 		for k, f := range w.Fields {
-			for _, x := range g.fits(g.part(v, t, i, k, f.Type), f.Type, depth) {
+			for _, x := range g.fits(g.fieldOf(v, t, i, k, f.Type), f.Type, depth) {
 				if len(shape) > 1 {
 					x = kernel.Implies(hasTag(v, i), x)
 				}
@@ -1184,4 +1152,46 @@ func assigned(b []*core.Stmt, out map[string]bool) {
 			assigned(a.Body, out)
 		}
 	}
+}
+
+// declared begins with the types and defs of a program. before says of which types the module was
+// proved before, or is nil if stdProved tells.
+func declared(prog *core.Program, stdProved bool, before func(*core.TypeDecl) bool) *gen {
+	g := &gen{prog: prog, leads: opaquely(prog), most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+	if before == nil {
+		before = func(t *core.TypeDecl) bool { return g.shown(t.Pos) }
+	}
+	g.same = sameIn(prog, before)
+	for _, t := range prog.Types {
+		if g.same != nil && g.same.has(t.Name) {
+			continue
+		}
+		if t.Opaque {
+			g.env.Opaque[kernel.Sort(t.Name)] = true
+			continue
+		}
+		d := &kernel.Data{Name: t.Name}
+		for _, v := range t.Logic {
+			w := kernel.Variant{Name: v.Name}
+			for _, f := range v.Fields {
+				w.Fields, w.Names = append(w.Fields, g.sortOf(f.Type)), append(w.Names, f.Name)
+			}
+			d.Variants = append(d.Variants, w)
+		}
+		g.env.Data[kernel.Sort(t.Name)] = d
+	}
+	for i := 0; i < len(prog.Defs); {
+		j := i
+		for j < len(prog.Defs) && prog.Defs[j].Group == prog.Defs[i].Group {
+			j++
+		}
+		if ds := prog.Defs[i:j]; slices.ContainsFunc(ds, func(d *core.Def) bool { return !g.shown(d.Pos) }) {
+			g.orBroken(ds[0], func() { g.defs(ds) })
+		} else {
+			g.unlessVeiled(func() { g.defs(ds) })
+		}
+		i = j
+	}
+	g.skip = false
+	return g
 }

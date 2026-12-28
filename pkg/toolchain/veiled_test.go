@@ -3,6 +3,11 @@ package toolchain
 import (
 	"strings"
 	"testing"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/prover"
+	"github.com/saru-lang/saru/pkg/verify"
+	"github.com/saru-lang/saru/std"
 )
 
 // A Map belongs to another module, so it is its entries to all that is proved here. Members
@@ -268,5 +273,144 @@ impl isEmpty(given: Value) -> bool:
 	}
 	if r := try(wraps); !r.OK || r.Reused != r.Proved {
 		t.Errorf("%v, %d of %d reused", r.Diagnostics, r.Reused, r.Proved)
+	}
+}
+
+// A field is stored with a type of code, and what this says of its values is known of the part
+// that it shows, wherever the value is.
+func TestWhatTypesSayOfPartsIsKnown(t *testing.T) {
+	t.Parallel()
+	const isBytes, some = "all(0 <= b < 256 for b in %s.raw)", "    proof:\n        assert all(0 <= b < 256 for b in %s.raw)\n"
+	of := func(form, value string) string { return strings.Replace(form, "%s", value, 1) }
+	deeper := func(code string) string { return strings.ReplaceAll(code, "\n    ", "\n        ") }
+	for name, c := range map[string]struct {
+		code  string
+		holds bool
+	}{
+		"bytes":                  {"fn told(key: aes.Key) -> int:\n    ensure " + of(isBytes, "key") + "\n    return 1\n", true},
+		"and no less":            {"fn told(key: aes.Key) -> int:\n    ensure all(0 <= b < 255 for b in key.raw)\n    return 1\n", false},
+		"how long they are":      {"fn told(key: aes.Key) -> int:\n    ensure len(key.raw) <= 72057594037927936\n    return 1\n", true},
+		"a condition":            {"fn told(key: aes.Key) -> int:\n    ensure len(key.raw) <= 32\n    return 1\n", true},
+		"and no closer one":      {"fn told(key: aes.Key) -> int:\n    ensure len(key.raw) <= 31\n    return 1\n", false},
+		"a number":               {"fn told(from: seeded.ChaCha8) -> int:\n    ensure from.used <= 9223372036854775807\n    return 1\n", true},
+		"and no smaller one":     {"fn told(from: seeded.ChaCha8) -> int:\n    ensure from.used <= 5\n    return 1\n", false},
+		"text":                   {"fn told(pattern: regex.Pattern) -> int:\n    ensure all(0 <= b < 256 for b in pattern.text)\n    return 1\n", true},
+		"in a value":             {"type Held(n: int, key: aes.Key)\n\nfn told(held: Held) -> int:\n    ensure " + of(isBytes, "held.key") + "\n    return 1\n", true},
+		"in a list":              {"fn told(keys: List[aes.Key]) -> int:\n    ensure result == 1\n    for key in keys:\n    " + deeper(of(some, "key")) + "    return 1\n", true},
+		"in an Option":           {"fn told(key: Option[aes.Key]) -> int:\n    ensure result == 1\n    if key is Some:\n        it = key.value.clone()\n    " + deeper(of(some, "it")) + "    return 1\n", true},
+		"in a Map":               {"fn told(keys: Map[string, aes.Key]) -> int:\n    ensure result == 1\n    found = keys.get(\"a\")\n    if found is Some:\n        it = found.value.clone()\n    " + deeper(of(some, "it")) + "    return 1\n", true},
+		"what a call gives":      {"fn told(move raw: bytes) -> int:\n    require len(raw) == 16\n    ensure result == 1\n    key = aes.newKey(raw)\n" + of(some, "key") + "    return 1\n", true},
+		"how long a Map is":      {"fn told(m: Map[string, int]) -> int:\n    ensure len(m) <= 72057594037927936\n    return 1\n", true},
+		"but not how short":      {"fn told(m: Map[string, int]) -> int:\n    ensure len(m) < 4294967296\n    return 1\n", false},
+		"the values of a Map":    {"fn told(m: Map[string, u8]) -> int:\n    ensure result == 1\n    for _, e in m.entries():\n        proof:\n            assert 0 <= e.value < 256\n    return 1\n", true},
+		"what a Map gives":       {"fn told(m: Map[string, bytes]) -> int:\n    ensure result == 1\n    match m.get(\"a\"):\n        case Some(data):\n            proof:\n                assert all(0 <= b < 256 for b in data)\n            return 1\n        case None: return 1\n", true},
+		"what a Set has":         {"fn told(s: Set[u8]) -> int:\n    ensure all(0 <= e < 256 for e in s)\n    return 1\n", true},
+		"and nothing less of it": {"fn told(s: Set[u8]) -> int:\n    ensure all(0 <= e < 255 for e in s)\n    return 1\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"a.sa": "use std::crypto::aes\nuse std::random::seeded\nuse std::regex\n\n" + c.code})
+			if r.OK != c.holds || !c.holds && r.Diagnostics[0].Code != "unproved" {
+				t.Errorf("proved %v: %v", r.OK, r.Diagnostics)
+			}
+		})
+	}
+}
+
+// Of what a coroutine gives nothing is known but how large it may be, until somebody has waited
+// for it. Here the library has types with a condition that no value meets.
+func TestAHandleOfWhatThereIsNot(t *testing.T) {
+	t.Parallel()
+	library := map[string]string{
+		"std/odd/spec.sa": `type Never(n: int):
+    invariant 5 <= self.n and self.n < 3
+
+type Held(first: Never, more: Set[Never])
+
+type Deep(held: Held, size: int)
+
+fn first() -> Never:
+    ensure true
+
+fn held() -> Held:
+    ensure true
+
+fn deep() -> Deep:
+    ensure true
+
+fn many() -> Map[int, Deep]:
+    ensure len(result) == 1
+`,
+		"std/odd/odd.sa": `extern fn stops() -> int:
+    ensure 1 == 2
+    linux-arm64 = 1
+
+pub impl Never:
+    small: int
+    other: int
+
+    represents Never(self.small)
+
+    fn made(small: int) -> Never:
+        return Never(small, 1)
+
+pub impl Held:
+    kept: Never
+    some: Set[Never]
+    other: int
+
+    represents Held(self.kept, self.some)
+
+    fn made(move kept: Never) -> Held:
+        return Held(kept, Set.new(), 1)
+
+pub impl Deep:
+    inner: Held
+    small: u8
+    other: int
+
+    represents Deep(self.inner, self.small)
+
+    fn made(move inner: Held) -> Deep:
+        return Deep(inner, 1, 1)
+
+pub impl first() -> Never:
+    return Never.made(stops())
+
+pub impl held() -> Held:
+    return Held.made(first())
+
+pub impl deep() -> Deep:
+    return Deep.made(held())
+
+pub impl many() -> Map[int, Deep]:
+    return Map.from([Map.Entry(1, deep())])
+`}
+	module := func(name string) map[string]string {
+		if name == "std/odd" {
+			return library
+		}
+		return std.Module(name)
+	}
+	for _, of := range []string{"first", "held", "deep", "many"} {
+		for waits, line := range map[bool]string{true: "    _ = running.wait()\n", false: ""} {
+			code := "use std::odd\n\nfn told():\n    running = spawn odd." + of + "()\n" + line + "    assert 1 == 2\n    _ = running.wait()\n"
+			if waits {
+				code = strings.TrimSuffix(code, "    _ = running.wait()\n")
+			}
+			prog, d := frontend.Load(&frontend.Package{Shown: true, Files: map[string]string{"a.sa": code}}, module)
+			if d != nil {
+				t.Fatal(d)
+			}
+			proved := true
+			for _, o := range verify.Obligations(prog, true) {
+				if o.Fn == "told" && o.What == "the assertion holds" {
+					proved = proved && prover.Prove(o.Env, o.Sequent) != nil
+				}
+			}
+			if proved != (waits && of != "many") { // that of an element takes a search
+				t.Errorf("%s, waited for %v: proved %v", of, waits, proved)
+			}
+		}
 	}
 }

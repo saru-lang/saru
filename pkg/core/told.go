@@ -38,6 +38,22 @@ func (p *Program) Telling(d *TypeDecl) ([]Told, Telling) {
 	return nil, Unclear
 }
 
+// Shows gives the type of the part of a value of type t for which e stands, which is an argument
+// of what the value stands for: that of a field, or of the list of a field of each element of a
+// list. It is nil if e stands for no such part.
+func (p *Program) Shows(t *Type, e *Expr) *Type {
+	r, parts := &reading{prog: p}, []Told{}
+	s := r.of(Unmeant(e), map[string]*seenPart{"self": {}})
+	if s == nil || !s.all(&parts) || len(parts) != 1 || len(parts[0].Path) == 0 {
+		return nil
+	}
+	of := p.At(t, parts[0].Path)
+	if parts[0].Each != nil {
+		of = &Type{Kind: Vec, Elem: p.At(of.Elem, parts[0].Each)}
+	}
+	return of
+}
+
 // Tell finds it for all types, as many ask for it at once later.
 func (p *Program) Tell() {
 	for _, d := range p.Types {

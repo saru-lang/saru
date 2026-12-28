@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/kernel"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -36,6 +38,9 @@ func TestVeiledTypes(t *testing.T) {
 	}
 	if none := veiledIn(prog, func(*core.TypeDecl) bool { return false }); len(none) > 0 {
 		t.Errorf("veiled in the run that proves their module: %v", none)
+	}
+	for _, x := range unlikeBefore(prog, all) {
+		t.Error(x)
 	}
 	of := prog.Type("Map~[int, int]")
 	for what, spoil := range map[string]func(d *core.TypeDecl){
@@ -119,7 +124,8 @@ func TestLookingBehindTheVeilIsAFault(t *testing.T) {
 	}
 }
 
-// What a module of the library asks of others is asked of them by programs as well.
+// What a module of the library asks of others is asked of them by programs as well. And what is
+// known of a part of a value because of the type that it is stored with stays known.
 func TestNothingOfTheLibraryLooksBehindTheVeil(t *testing.T) {
 	t.Parallel()
 	for _, m := range std.Modules() {
@@ -133,6 +139,9 @@ func TestNothingOfTheLibraryLooksBehindTheVeil(t *testing.T) {
 			prog, d := frontend.Load(p, std.Module)
 			if d != nil || len(p.Files) == 0 {
 				t.Fatal(len(p.Files), d)
+			}
+			for _, x := range unlikeBefore(prog, func(d *core.TypeDecl) bool { return !strings.HasPrefix(d.Pos.File, "std/") }) {
+				t.Error(x)
 			}
 			for _, o := range Obligations(prog, true) {
 				if o.broken != "" {
@@ -172,10 +181,88 @@ func TestWhatAPartIsReadFrom(t *testing.T) {
 		return &out
 	}
 	added := prog.Type(name).Model.Args[0]
-	if x := g.liftsTo(of(added, a), name); x == nil || x.Kind != core.Field || x.Args[0].Name != "a" {
+	if x, _ := g.liftsTo(of(added, a), name); x == nil || x.Kind != core.Field || x.Args[0].Name != "a" {
 		t.Errorf("what a stands for has %v", x)
 	}
-	if x := g.liftsTo(of(added, b), name); x != nil {
+	if x, _ := g.liftsTo(of(added, b), name); x != nil {
 		t.Errorf("what b stands for has %v", x)
 	}
+}
+
+// unlikeBefore lists what is known of a value by its type where nothing is veiled, speaks only of
+// what the value shows, and is not known of a veiled one, and what is known of the latter alone.
+func unlikeBefore(prog *core.Program, about func(*core.TypeDecl) bool) (out []string) {
+	in := func(before bool) *gen {
+		g := &gen{prog: prog, stdProved: true, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}}}
+		g.same = sameIn(prog, func(*core.TypeDecl) bool { return before })
+		return g
+	}
+	open, shut := in(false), in(true)
+	for _, d := range prog.Types {
+		t := &core.Type{Kind: core.Named, Name: d.Name}
+		if !about(d) || !shut.veiled(t) {
+			continue
+		}
+		stored, value := kernel.Var("stored", open.sortOf(t)), kernel.Var("value", shut.sortOf(t))
+		var instead []string
+		var in func(e *core.Expr)
+		in = func(e *core.Expr) {
+			if e.Kind == core.Make {
+				for _, a := range e.Args {
+					in(a)
+				}
+			} else if prog.Shows(t, e) != nil {
+				instead = append(instead, open.meaning(e, env{"self": stored}).String(), shut.showsOf(value, t)[len(instead)/2].v.String())
+			}
+		}
+		in(d.Model)
+		shown := strings.NewReplacer(instead...)
+		within := 0
+		prog.Holds(t, func(*core.Type) bool { within++; return false })
+		for kind, says := range map[string]func(g *gen, v *kernel.Term) []*kernel.Term{
+			"stored": func(g *gen, v *kernel.Term) []*kernel.Term { return g.stored(v, t) },
+			"fits":   func(g *gen, v *kernel.Term) []*kernel.Term { return g.fits(v, t, 0) },
+			"plain":  func(g *gen, v *kernel.Term) []*kernel.Term { return g.plain(v, t) },
+			"inside": func(g *gen, v *kernel.Term) []*kernel.Term {
+				return append(g.stored(v, t), claimsOf(g.inside(v, t, 0, nil))...)
+			},
+		} {
+			if kind == "fits" && within > 12 {
+				continue // it writes down all that is in each part, each time anew
+			}
+			known, before := map[string]bool{}, map[string]bool{}
+			for _, f := range apart(says(open, stored)) {
+				before[shown.Replace(f.String())] = true
+			}
+			for _, f := range apart(says(shut, value)) {
+				if known[f.String()] = true; !before[f.String()] && !ofSet(d, f) {
+					out = append(out, d.Name+" "+kind+" has too much: "+f.String())
+				}
+			}
+			for _, f := range slices.Sorted(maps.Keys(before)) {
+				if !strings.Contains(f, "stored") && !known[f] {
+					out = append(out, d.Name+" "+kind+" lacks: "+f)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// apart takes facts that are several in one apart.
+func apart(facts []*kernel.Term) (out []*kernel.Term) {
+	for _, f := range facts {
+		if f.Op == kernel.OpAnd {
+			out = append(out, apart(f.Args)...)
+		} else {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// ofSet says that f is how long a Set may be. Before, this was known of the entries of its Map,
+// of which it has one key each.
+func ofSet(d *core.TypeDecl, f *kernel.Term) bool {
+	return strings.HasPrefix(d.Name, "Set~") && strings.HasPrefix(f.String(), "len(value) <= ")
 }

@@ -44,14 +44,15 @@ func (g *gen) lasting(v *kernel.Term, t, declared *core.Type, depth int) []contr
 	case t.Kind != core.Named:
 		panic(fmt.Sprintf("%s is no %s", t, declared))
 	}
-	says, closed := g.always(v, t), g.closed(declared)
+	says, at := g.alwaysAt(v, t)
+	closed := g.closed(declared)
 	if len(says) != len(closed) {
 		closed = make([]bool, len(says)) // the declared type is not at hand here, so nothing is left out
 	}
 	var out []contract
 	for i, f := range says {
 		if !closed[i] {
-			out = append(out, contract{pos: g.prog.Type(t.Name).Always[i].Pos, f: f, lasting: true})
+			out = append(out, contract{pos: at[i], f: f, lasting: true})
 		}
 	}
 	return out
@@ -74,7 +75,7 @@ func (g *gen) closed(t *core.Type) (out []bool) {
 
 // ofEach says something of all elements of a list.
 func ofEach(v *kernel.Term, depth int, says func(*kernel.Term) []contract) (out []contract) {
-	each := kernel.Var(fmt.Sprintf("#lasting%d", depth), kernel.Int)
+	each := indexOf("lasting", depth, v)
 	for _, c := range says(kernel.At(v, each)) {
 		c.f = kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), c.f))
 		out = append(out, c)
@@ -106,8 +107,12 @@ func (g *gen) inside(v *kernel.Term, t *core.Type, depth int, within []string) (
 		return nil
 	}
 	d := g.prog.Type(t.Name)
-	if g.veiled(t) {
-		return g.inside(v, d.Model.Type, depth, append(slices.Clip(within), t.Name))
+	if g.hides(v, t) {
+		within = append(slices.Clip(within), t.Name)
+		for _, p := range g.showsOf(v, t) {
+			out = append(out, whole(p.v, p.t, depth, within)...)
+		}
+		return out
 	}
 	cases := d.Logic
 	if t.Spec != "" && d.Machine != nil {
@@ -119,7 +124,7 @@ func (g *gen) inside(v *kernel.Term, t *core.Type, depth int, within []string) (
 	within = append(slices.Clip(within), t.Name)
 	for i, f := range cases[0].Fields {
 		if !f.Ghost {
-			out = append(out, whole(g.part(v, t, 0, i, f.Type), f.Type, depth, within)...)
+			out = append(out, whole(g.fieldOf(v, t, 0, i, f.Type), f.Type, depth, within)...)
 		}
 	}
 	return out
