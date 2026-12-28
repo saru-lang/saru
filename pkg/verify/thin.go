@@ -41,6 +41,8 @@ type sameness struct {
 	unlike map[string]bool
 	// veiled has the types of modules that were proved before whose values are what they stand for.
 	veiled map[string]bool
+	// computed has those for which represents computes something, by how that begins.
+	computed map[root][]string
 	// always has what holds of the values of each veiled type.
 	always map[string][]condition
 	// ofMeanings has, for types that are not veiled, what always holds of what they stand for.
@@ -57,6 +59,7 @@ type sameness struct {
 // sameIn finds these types, or gives nil if a program has none.
 func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
 	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, unlike: map[string]bool{}, veiled: veiledIn(prog, before), always: map[string][]condition{}, lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
+	s.computed = computedBy(prog, s.veiled)
 	for name := range s.veiled {
 		s.always[name] = alwaysWithin(prog, prog.Type(name))
 	}

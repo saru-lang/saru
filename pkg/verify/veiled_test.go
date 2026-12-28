@@ -31,7 +31,7 @@ func TestVeiledTypes(t *testing.T) {
 	prog := veiledProgram(t)
 	all := func(*core.TypeDecl) bool { return true }
 	got := veiledIn(prog, all)
-	for name, want := range map[string]bool{"Map~[i64, i64]": true, "Map~[K, V]": true, "Held~": false, "Held": false, "big.Int~": false} {
+	for name, want := range map[string]bool{"Map~[i64, i64]": true, "Map~[K, V]": true, "Held~": false, "Held": false, "big.Int~": true} {
 		if prog.Type(name) != nil && got[name] != want {
 			t.Errorf("%s is veiled: %v", name, got[name])
 		}
@@ -49,6 +49,7 @@ func TestVeiledTypes(t *testing.T) {
 		"a field for others":  func(d *core.TypeDecl) { d.Logic[0].Fields[1].Private = false },
 		"a field for proofs":  func(d *core.TypeDecl) { d.Logic[0].Fields[1].Ghost = true },
 		"a computed meaning":  func(d *core.TypeDecl) { d.Model = &core.Expr{Kind: core.Add, Type: d.Model.Type} },
+		"computed of cases":   func(d *core.TypeDecl) { d.Model, d.Struct = &core.Expr{Kind: core.Add, Type: d.Model.Type}, false },
 		"nothing it could be": func(d *core.TypeDecl) { d.Model = nil },
 	} {
 		d := core.TypeDecl{Name: of.Name, Struct: true, Machine: of.Machine, Model: of.Model, Always: of.Always} // of which nobody has asked yet
@@ -57,7 +58,7 @@ func TestVeiledTypes(t *testing.T) {
 		own.Index()
 		spoil(&d)
 		own.AddType(&d)
-		if got := len(veiledIn(&own, all)) > 0; got != (what == "") {
+		if got := len(veiledIn(&own, all)) > 0; got != (what == "" || what == "a computed meaning") {
 			t.Errorf("veiled with %q: %v", what, got)
 		}
 	}
@@ -213,17 +214,17 @@ func unlikeBefore(prog *core.Program, about func(*core.TypeDecl) bool) (out []st
 			}
 		}
 		var instead []string
-		var in func(e *core.Expr)
-		in = func(e *core.Expr) {
+		var in func(e *core.Expr, x *kernel.Term)
+		in = func(e *core.Expr, x *kernel.Term) {
 			if e.Kind == core.Make {
-				for _, a := range e.Args {
-					in(a)
+				for i, a := range e.Args {
+					in(a, shut.part(x, e.Type, e.Variant, i, a.Type))
 				}
-			} else if prog.Shows(t, e) != nil {
-				instead = append(instead, open.meaning(e, env{"self": stored}).String(), shut.showsOf(value, t)[len(instead)/2].v.String())
+			} else if of := open.meaning(e, env{"self": stored}); of.Free()["stored"] {
+				instead = append(instead, of.String(), x.String())
 			}
 		}
-		in(d.Model)
+		in(d.Model, value)
 		shown := strings.NewReplacer(instead...)
 		within := 0
 		prog.Holds(t, func(*core.Type) bool { within++; return false })
@@ -235,7 +236,7 @@ func unlikeBefore(prog *core.Program, about func(*core.TypeDecl) bool) (out []st
 				return append(g.stored(v, t), claimsOf(g.inside(v, t, 0, nil))...)
 			},
 		} {
-			if kind == "fits" && within > 12 {
+			if kind == "fits" && (within > 12 || open.endless(t, nil)) {
 				continue // it writes down all that is in each part, each time anew
 			}
 			known, before := map[string]bool{}, map[string]bool{}
@@ -255,6 +256,21 @@ func unlikeBefore(prog *core.Program, about func(*core.TypeDecl) bool) (out []st
 		}
 	}
 	return out
+}
+
+// endless says that a value has one of its own type in it, and no veil before that. No claim asks
+// whether memory can hold all that is in such a one, as that would be written down without an end.
+func (g *gen) endless(t *core.Type, within []string) bool {
+	switch t = held(t); {
+	case t.Kind != core.Named || g.veiled(t):
+		return false
+	case slices.Contains(within, t.Name):
+		return true
+	}
+	within = append(slices.Clip(within), t.Name)
+	return slices.ContainsFunc(g.prog.Type(t.Name).Machine, func(v core.Variant) bool {
+		return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return g.endless(f.Type, within) })
+	})
 }
 
 // apart takes facts that are several in one apart.

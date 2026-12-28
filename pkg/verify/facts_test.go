@@ -39,7 +39,14 @@ type Pair(low: Low, owns: Set[Own])
 
 type Choice = Nothing | With(low: Low, bars: Map[int, Set[Bar]])
 
-type Held(n: int, deep: Deep, lows: Map[int, List[Low]], choice: Choice, queue: deque.Deque[Low], through: Through)
+type Sum(n: int, half: int)
+
+type Line = List[int]:
+    invariant len(self) < 4
+
+type Leaves = List[int]
+
+type Held(n: int, sum: Sum, line: Line, leaves: Leaves, deep: Deep, lows: Map[int, List[Low]], choice: Choice, queue: deque.Deque[Low], through: Through)
 
 type Wide(held: Map[int, Map[int, Set[Own]]], pairs: List[Pair], some: Option[Lows], sets: Set[bytes], few: Set[Few])
 
@@ -96,6 +103,33 @@ impl Through:
 
     represents Through(self.deep.low.n, self.deep.rest, self.few.numbers)
     invariant self.more < 9
+
+impl Sum:
+    small: u8
+    other: u8
+
+    represents Sum(self.small + self.other, self.small)
+    invariant self.small < 100 and self.other >= 1
+
+impl Line:
+    few: List[u32]
+    more: u8
+
+    represents self.few + [self.more]
+    invariant len(self.few) < 3
+
+impl Leaves:
+    root: Node
+
+    represents leaves(self.root)
+
+type Node(own: int, more: List[Node])
+
+fn leaves(node: Node) -> List[int]:
+    decreases size(node)
+    if len(node.more) == 0:
+        return [node.own]
+    return [node.own] + leaves(node.more[0])
 
 impl told(held: Held, wide: Wide, own: Own) -> int:
     return 0
@@ -155,8 +189,10 @@ func (m *maker) value(t *core.Type, depth int) *made {
 	case t.Kind != core.Named || m.prog.Type(t.Name).Opaque:
 		return nil
 	}
+	_, how := m.prog.Telling(m.prog.Type(t.Name))
 	for range 300 {
-		if x := m.record(t, depth); x == nil || !m.right || m.isRight(x) {
+		// What represents computes may have no value for one that breaks what always holds.
+		if x := m.record(t, depth); x == nil || !m.right && how != core.Unclear || m.isRight(x) {
 			return x
 		}
 	}
@@ -336,6 +372,9 @@ func factsAreTrue(t *testing.T, prog *core.Program, lists int, about func(*gen, 
 				}
 				v, facts := kernel.Var("v", g.sortOf(of)), map[string][]*kernel.Term{}
 				for kind, tell := range kinds {
+					if kind == "fits" && g.endless(of, nil) {
+						continue
+					}
 					facts[kind] = tell(g, v, of)
 					for _, f := range facts[kind] {
 						for n := range f.Free() {

@@ -22,13 +22,24 @@ import (
 //     known. So nobody learns that a function gives the same for two values that stand for the
 //     same and are stored differently, unless it promises that.
 //   - Besides that the program moves such a value, copies it, gives it up, compares it and
-//     hashes it. The latter two look at the fields that tell m(x) and at no others. That is
-//     what Telling says, and a type for which it does not is not veiled.
+//     hashes it. Where represents puts fields together, the latter two look at these and at no
+//     others, so they give what they would give for m(x). Where it computes something, they
+//     look at all that is stored. Then m(x) is the same for two that are equal, since represents
+//     speaks of nothing but what is stored and of what each part of that stands for, a field
+//     that only proofs have cannot be compared, and == of numbers compares their bits. The other
+//     way round nothing holds: two heaps with the same elements may have them in another order.
+//     So equal.go says the one and not the other, and of the hash it says nothing.
+//   - Code for any type, such as that of a Map for its keys, was proved with an == that is that
+//     of m(x). The checker refuses it for a type with a computed meaning.
 //   - Of the invariants, those that the type promises speak of m(x) and are known. Any
 //     other one is known if it happens to speak of the shown parts alone, as it is true of all
-//     that is stored. The rest is left out, and nobody else can break it.
+//     that is stored. The rest is left out, as edgesOk(self.items) of a Heap is, and nobody else
+//     can break it.
 //   - What tells m(x) is stored in fields of types of code, so of each part of m(x) all is known
-//     that such a type says: how large numbers and lists are, and the invariants of a part.
+//     that such a type says: how large numbers and lists are, and the invariants of a part. A
+//     part that is computed is stored nowhere, so nothing is said of it but what is promised.
+//     Whatever goes through a value to say something of all that is in it ends there, even if a
+//     type such as the Node of a sorted Map, which contains itself, is behind the veil.
 //   - A value that has such a one within stands for one of the same case with the same parts,
 //     so cases, fields, lengths and places agree.
 //   - What a caller has to show, a require or an invariant, speaks of m(x) as well.
@@ -52,7 +63,7 @@ func veiledIn(prog *core.Program, before func(*core.TypeDecl) bool) map[string]b
 		if t.Model == nil || t.Drop != "" || t.Opaque || t.Mixed || !before(t) {
 			continue
 		}
-		if _, how := prog.Telling(t); how == core.ByParts && !slices.ContainsFunc(t.Logic[0].Fields, func(f core.Param) bool { return !f.Private || f.Ghost }) {
+		if _, how := prog.Telling(t); t.Struct && how != core.ByAll && !slices.ContainsFunc(t.Logic[0].Fields, func(f core.Param) bool { return !f.Private || f.Ghost }) {
 			out[t.Name] = true
 		}
 	}
@@ -133,6 +144,11 @@ func (g *gen) lifts(e *core.Expr) (out *core.Expr) {
 	if g.same == nil || len(g.same.veiled) == 0 {
 		return nil
 	}
+	for _, name := range g.same.computed[rootOf(e)] {
+		if x, _ := g.liftsTo(e, name); x != nil {
+			return x
+		}
+	}
 	at := e
 	for at.Kind == core.Model || at.Kind == core.Call && len(at.Args) == 2 && at.Args[0].Kind == core.Len {
 		at = at.Args[len(at.Args)-1]
@@ -147,6 +163,39 @@ func (g *gen) lifts(e *core.Expr) (out *core.Expr) {
 		if x, _ := g.liftsTo(e, unlent(of).Logic().Name); x != nil {
 			out = x
 		}
+	}
+	return out
+}
+
+// root is what an expression begins with. Two that say the same begin alike.
+type root struct {
+	kind core.Kind
+	name string
+}
+
+func rootOf(e *core.Expr) root { return root{e.Kind, e.Name} }
+
+// computedBy finds the veiled types for which represents computes something, by the roots of what
+// it computes, so that lifts does not have to compare each expression with each of them.
+func computedBy(prog *core.Program, veiled map[string]bool) map[root][]string {
+	out := map[root][]string{}
+	for _, t := range prog.Types {
+		if _, how := prog.Telling(t); !veiled[t.Name] || how != core.Unclear {
+			continue
+		}
+		var in func(e *core.Expr)
+		in = func(e *core.Expr) {
+			if e.Kind == core.Make {
+				for _, a := range e.Args {
+					in(a)
+				}
+				return
+			}
+			if at := rootOf(e); !slices.Contains(out[at], t.Name) {
+				out[at] = append(out[at], t.Name)
+			}
+		}
+		in(t.Model)
 	}
 	return out
 }
