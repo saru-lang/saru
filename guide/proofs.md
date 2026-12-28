@@ -33,6 +33,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 - `assert FACT` proves a step and makes it known afterwards. `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it.
 - `lemma name(…):` is a claim that a call `name(…)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction.
+- A proof speaks of all values, also of numbers that no `int` holds. What a function says with `return` or `ensure result == …` is known of all of them. What else its `ensure` lines promise, such as `result > 0`, is known only of values that code can have, so a law or a lemma that calls `half(n)` may need `require 0 <= n < 1000` for it. A `note` says where that is so.
 - `proof:` in code begins a block of steps, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
 - What has no variables in it is computed: `assert 14 ^ 13 == 3` needs no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known.
@@ -190,7 +191,7 @@ For a helper outside of `spec.sa`, add to its `ensure` lines what the message sh
 
 1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. A missing fact about a variable of a loop is a missing invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
 2. Work on one function with `check --only FUNCTION DIR`. It takes the lemmas and promises that the proof rests on at their word and names them. Add an `assert` for each step that you would write on paper, and see which fails first.
-3. If a step needs induction, write a lemma. One also helps where many facts are known, because its proof sees only what it requires.
-4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. An `assert` on the way to the claim, or a lemma, makes two short proofs of it.
+3. If a step needs induction, write a lemma.
+4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. Move the step into a lemma first: its proof sees only what it requires, and neither the other facts nor what the values in the function are made of, such as a heap. An `assert` on the way to the claim also makes two short proofs of it.
 5. If the proofs of a function `need more than one check can spend`, move a part of it into a function or a lemma of its own, first the claim that the message names. A function with many branches splits best along the functions of its promise. Each path is proved apart, so paths multiply.
 6. A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left: `f(xs) == done + f(xs[i:])`.

@@ -389,7 +389,14 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		if !e.Args[0].Type.IsSeq() {
 			noPositions(e.Pos, e.Args[0].Type, "len")
-			core.Fail(e.Pos, "type", "%s has no length", e.Args[0].Type)
+			t := e.Args[0].Type
+			if t.Kind == core.Lent {
+				t = t.Elem
+			}
+			if of := c.entry(t); of != nil && c.methodOf(of, "len") != nil {
+				core.Fail(e.Pos, "type", "len is for lists, and a %s counts by a method: write %s.len()", t, asText(e.Args[0]))
+			}
+			core.Fail(e.Pos, "type", "%s has no length", t)
 		}
 		e.Type = word64
 	case core.Hash:

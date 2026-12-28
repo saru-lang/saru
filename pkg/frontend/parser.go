@@ -133,7 +133,8 @@ type fnDecl struct {
 	*core.Fn
 	implements *token
 	// lemma says that it proves no law.
-	lemma bool
+	lemma  bool
+	silent bool // a lemma that does not say what it shows
 	// carries says that this is an impl, before it is known of what.
 	carries bool
 	// public says that code of other modules can call it.
@@ -1548,6 +1549,8 @@ func (p *parser) function() *fnDecl {
 				}
 			}
 			f.Ensures = append(f.Ensures, naming(e, answer))
+		case f.lemma && f.Body != nil && p.is("ensure"):
+			core.Fail(t.pos, "syntax", "ensure comes ahead of the first step; write there what the names stand for, since those of a step are not known outside")
 		case f.Extern && t.kind == 'n' && !reserved[t.text]:
 			p.entry(f)
 		case f.Body == nil && p.accept("decreases"):
@@ -1562,6 +1565,7 @@ func (p *parser) function() *fnDecl {
 	})
 	p.leave()
 	p.abandons()
+	f.silent = f.lemma && len(f.Ensures) == 0 && !p.broken
 	f.Body = p.tried(f.Body)
 	if p.loose {
 		f.Body = append([]*core.Stmt{crew(at.pos)}, f.Body...)

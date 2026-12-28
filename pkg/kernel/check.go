@@ -24,6 +24,9 @@ type Def struct {
 	// Means tells a search that this says what a value stands for, or each of a list, so that
 	// one which is put together there can be taken apart at once.
 	Means bool
+	// Within is what the parameters have to be for all that is promised to be known. No rule
+	// reads it: Promise says so itself, and this is for messages.
+	Within []*Term
 }
 
 // Lemma holds for all values of its parameters. It was proved before it was
@@ -63,6 +66,15 @@ type Env struct {
 	Computed *sync.Map
 	// finite tells what there was when all data was last found to have a finite value.
 	finite atomic.Pointer[formed]
+}
+
+// Bounds gives Within for a call.
+func (d *Def) Bounds(call *Term) []*Term {
+	out := make([]*Term, len(d.Within))
+	for i, f := range d.Within {
+		out[i] = d.at(f, call)
+	}
+	return out
 }
 
 // at gives f, which speaks of the parameters of d, for one call of d.

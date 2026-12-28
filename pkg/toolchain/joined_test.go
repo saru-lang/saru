@@ -341,6 +341,7 @@ lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: E
         len(before + "(" + write(left) + ") " + sign(operator) + " "),
         levels
     ) == Ok(Part(right, len(before + "(" + write(left) + ") " + sign(operator) + " ") + 2 + write(right).countBytes()))
+    ensure true
     depthIsNotNegative(left)
     depthIsNotNegative(right)
     text = before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after
@@ -427,7 +428,7 @@ func TestCallsThatAreDeepWithinEachOther(t *testing.T) {
 		fmt.Fprintf(&lines, "    s%d = pair(%s, %s)\n", i, last, last)
 		last = fmt.Sprintf("s%d", i)
 	}
-	r := check(t, map[string]string{"a.sa": "opaque fn pair(a: int, b: int) -> int:\n    return a + b\n\nlemma deep(n: int):\n" +
+	r := check(t, map[string]string{"a.sa": "opaque fn pair(a: int, b: int) -> int:\n    return a + b\n\nlemma deep(n: int):\n    ensure true\n" +
 		lines.String() + "    assert " + last + " == s38 + s38\n"})
 	if !r.OK {
 		t.Errorf("%v", r.Diagnostics)
@@ -484,11 +485,11 @@ func TestProgramsWhoseTermsShareTheirParts(t *testing.T) {
 		source string
 		proved bool
 	}{
-		"sums":       {"lemma a(n: int):\n    require n > 0\n" + sums + "    assert " + sum + " > 0\n", true},
-		"a long def": {pair + "fn big(n: int) -> int:\n" + calls + "    return " + call + "\n\nlemma a(n: int):\n    assert big(n) == big(n + 1)\n", false},
+		"sums":       {"lemma a(n: int):\n    require n > 0\n    ensure true\n" + sums + "    assert " + sum + " > 0\n", true},
+		"a long def": {pair + "fn big(n: int) -> int:\n" + calls + "    return " + call + "\n\nlemma a(n: int):\n    ensure true\n    assert big(n) == big(n + 1)\n", false},
 		"conditions": {"fn holds(n: int) -> bool:\n" + truths + "    return " + truth + "\n\nlemma a(n: int):\n    ensure holds(n)\n    pass\n", false},
 		"a value": {"type Tree = Leaf | Node(left: Tree, right: Tree)\n\nfn grow(n: int) -> Tree:\n    decreases n\n    if n <= 0:\n        return Leaf\n" +
-			"    t = grow(n - 1)\n    return Node(t, t)\n\nlemma a():\n    assert grow(40) is Node\n", true},
+			"    t = grow(n - 1)\n    return Node(t, t)\n\nlemma a():\n    ensure true\n    assert grow(40) is Node\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

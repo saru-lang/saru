@@ -256,6 +256,9 @@ func naming(e *core.Expr, by map[string]*core.Expr) *core.Expr {
 		visit(out, func(x *core.Expr) { x.Pos = e.Pos })
 		return out
 	}
+	if e.Kind == core.Field && e.Args[0].Kind == core.Var && e.Args[0].Name == "result" && by[e.Name] != nil {
+		core.Fail(e.Pos, "type", "the result has names, so this is %s, without result ahead of it", e.Name)
+	}
 	bound := 0
 	switch e.Kind {
 	case core.All, core.Any, core.LetIn, core.Total, core.Each:

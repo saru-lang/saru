@@ -338,7 +338,7 @@ with these lines it passes:
 4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.
 5. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
 6. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. What is not known of a variable of a loop is an invariant.
-7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
+7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. With `within the limit of steps`, move the claim into a `lemma`, whose proof sees only what it requires. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length
 

@@ -348,6 +348,8 @@ func (m *module) joinFns() {
 				switch law := s != nil && s.Law; {
 				case law && f.lemma:
 					core.Fail(f.Pos, "syntax", "%s is a law, so what shows it is a proof: write proof %s", f.Name, f.Name)
+				case f.silent:
+					core.Fail(f.Pos, "syntax", "lemma %s has no ensure line, so nobody learns anything from it; say there what it shows", f.Name)
 				case !law && !f.lemma && f.Self == "":
 					core.Fail(f.Pos, "syntax", "there is no law %s for this to prove; write lemma %s for what only other proofs use", f.Name, f.Name)
 				}
