@@ -1,0 +1,93 @@
+name: Packages
+# Proves jiku and the driver for PostgreSQL with the saru of a commit and nothing kept from
+# before, and runs their tests. They are the largest programs outside of this repository,
+# and find what no test here does. It is started by hand, before a release above all: a
+# pull request may break them on purpose, and then a branch of theirs is named here.
+on:
+  workflow_dispatch:
+    inputs:
+      saru:
+        description: The commit, branch or tag of Saru. If empty, the branch that this runs for
+        default: ""
+      jiku:
+        description: The commit, branch or tag of jiku
+        default: main
+      postgres:
+        description: The commit, branch or tag of postgres
+        default: main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+env: # as in ci.yml
+  GOGC: 400
+  GOMEMLIMIT: 10GiB
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [jiku, postgres]
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.saru }}
+          path: saru
+      - uses: actions/checkout@v7
+        with:
+          repository: saru-lang/${{ matrix.name }}
+          ref: ${{ inputs[matrix.name] }}
+          path: package
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: saru/go.mod
+      - name: Build saru
+        working-directory: saru
+        run: |
+          go build -o "$RUNNER_TEMP/bin/saru" ./cmd/saru
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          git log -1 --format='saru %h %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          git -C ../package log -1 --format='${{ matrix.name }} %h %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prove it
+        working-directory: package
+        run: |
+          status=0
+          saru check . 2>&1 | tee ../log || status=$?
+          grep ' proved, ' ../log >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - name: Compare it with jq
+        if: matrix.name == 'jiku'
+        working-directory: package
+        run: |
+          mkdir "$RUNNER_TEMP/jq"
+          cd "$RUNNER_TEMP/jq"
+          curl -fsSL -o jq https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          curl -fsSL -o jq.test https://raw.githubusercontent.com/jqlang/jq/jq-1.8.2/tests/jq.test
+          sha256sum -c <<EOF
+          b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  jq
+          329689763b651096989bd8260b643731083fc5fd17f6bd7834d158713f738cbd  jq.test
+          EOF
+          chmod +x jq
+          cd -
+          if [[ -f tests/compare.py ]]; then
+            saru build --check-memory -o "$RUNNER_TEMP/jiku" .
+            python3 tests/compare.py --jq "$RUNNER_TEMP/jq/jq" --jiku "$RUNNER_TEMP/jiku" --suite "$RUNNER_TEMP/jq/jq.test"
+          else
+            PATH="$RUNNER_TEMP/jq:$PATH" saru test .
+          fi
+      - name: Try it with a server
+        if: matrix.name == 'postgres'
+        working-directory: package
+        run: |
+          bin=$(ls -d /usr/lib/postgresql/*/bin | tail -1)
+          POSTGRES="$bin" POSTGRES_BIN="$bin" sh tests/run.sh

@@ -3,7 +3,12 @@
 All steps are about one commit, the one that gets the tag. A commit that is added on the way has to pass them as well.
 
 1. **Try the language, if users see a change.** An agent that has never seen Saru writes a program of middle size with the build of that commit, from `saru doc guide` and `saru doc` alone. Note how often it ran `check`, what it stumbled over and whether it chose fast algorithms. What is the fault of the guide or of a message is repaired before the tag.
-2. **Prove what uses Saru.** [jiku](https://github.com/saru-lang/jiku) and [postgres](https://github.com/saru-lang/postgres) are proved with that build from an empty cache. No claim that was proved before is lost, and their tests pass.
+2. **Prove what uses Saru.** [jiku](https://github.com/saru-lang/jiku) and [postgres](https://github.com/saru-lang/postgres) are proved with that build from an empty cache. No claim that was proved before is lost, and their tests pass. The workflow Packages does this in two minutes, and takes branches of theirs where the version breaks what they have on `main`:
+
+   ```sh
+   gh workflow run packages.yml -f saru=<commit> -f jiku=<ref> -f postgres=<ref>
+   ```
+
 3. **Merge the notes**, `docs/releases/vX.md`. They begin with what the version is about, then what to change in one's code, then what was wrong, then what is new. The workflow Release fails without them.
 4. **Wait for the workflows on that very commit.** CI, Proofs and macOS run by themselves on `main`. Two are started by hand:
 
