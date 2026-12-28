@@ -45,6 +45,9 @@ type Result struct {
 	// Enough says that the package passes with the edits that the diagnostics propose.
 	Enough bool `json:"enough,omitempty"`
 
+	// Searched has the claims whose proof was only found by searching. The others are steps
+	// written out in full, or follow as these do.
+	Searched []verify.Claim `json:"searched,omitempty"`
 	// Steps is what the search for the proofs took, also for those that were kept,
 	// and Costliest has the functions that took the most of it.
 	Steps     int           `json:"steps"`
@@ -440,7 +443,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
 	r.Steps, r.Costliest, r.Over, r.spent, r.Recalled = report.Steps, report.Costliest, report.Over, report.Took, report.Recalled
-	r.Trusted = report.Trusted
+	r.Trusted, r.Searched = report.Trusted, report.Searched
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" && !wrong {

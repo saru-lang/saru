@@ -446,6 +446,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 // sum prints what there is to say of a whole package.
 func sum(w io.Writer, r *toolchain.Result) error {
 	fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+	if n := len(r.Searched); n > 0 {
+		fmt.Fprintf(w, "%d of the proofs were found by searching\n", n)
+	}
 	if r.Untried > 0 {
 		fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
 	}

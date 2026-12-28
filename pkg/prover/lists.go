@@ -170,7 +170,7 @@ func (s *search) slice(k known, try maker) *result {
 			return r
 		}
 	}
-	if !s.deep(k.gen) && !s.whole(t) {
+	if !s.written && !s.deep(k.gen) && !s.whole(t) {
 		for _, m := range s.eq.group(s.eq.rootOf(l)) {
 			if m.Key() != l.Key() && (m.Op == kernel.OpPush || m.Op == kernel.OpConcat || m.Op == kernel.OpSlice) && !s.whole(m) {
 				if r := give(kernel.Slice(m, from, to), k.gen+1); r != nil {
