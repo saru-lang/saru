@@ -7,6 +7,7 @@ use std::encoding::binary
 use std::encoding::pem
 use std::math::big
 use std::math::bits
+use std::net::ip
 use std::random
 use std::time
 
@@ -16,15 +17,28 @@ impl Certificate:
         assert ok == self.isValid(now)
         return ok
 
+    pub impl isFor(self, host: bytes) -> bool:
+        match addressOf(host):
+            case Some(address):
+                return address in self.addresses
+            case None:
+                return hostMatches(self.hosts, host)
+
     pub impl toIssuer(self, move owner: PrivateKey) -> Issuer:
         return Issuer(self.subject.clone(), self.id.clone(), owner)
 
     pub impl isIssued(self, wanted: Description, key: PublicKey, by: Issuer) -> bool:
         mut names: List[bytes] = []
+        mut addresses: List[ip.Address] = []
         for i, host in wanted.hosts:
-            invariant names == [h.toLowerAscii() for h in wanted.hosts[:i]]
-            names.push(host.toLowerAscii())
-        assert names == [h.toLowerAscii() for h in wanted.hosts]
+            invariant names == [h.toLowerAscii() for h in wanted.hosts[:i] if addressOf(h) is None]
+            invariant addresses
+                == [addressOf(h).value for h in wanted.hosts[:i] if addressOf(h) is Some]
+            match addressOf(host):
+                case Some(address):
+                    addresses.push(address)
+                case None:
+                    names.push(host.toLowerAscii())
         name = encodeName(wanted.name)
         signer = by.key.publicKey()
         issued = isIssued(self, by.name, signer)
@@ -34,6 +48,7 @@ impl Certificate:
             and self.key == key
             and self.subject == name
             and self.hosts == names
+            and self.addresses == addresses
             and self.isAuthority == wanted.isAuthority
             and self.canCertify == wanted.isAuthority
             and self.canSign
@@ -255,7 +270,11 @@ fn hostsItem(hosts: List[bytes]) -> Option[bytes]:
     mut names: bytes = []
     for i, host in hosts:
         invariant 0 <= i <= len(hosts)
-        names.append(try item(0x82, host))
+        match addressOf(host):
+            case Some(address):
+                names.append(try item(0x87, address.octets))
+            case None:
+                names.append(try item(0x82, host))
     return item(asn1.rowKind, names)
 
 fn signCert(owner: PrivateKey, data: bytes) -> Option[bytes]:

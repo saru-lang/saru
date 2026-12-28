@@ -5,6 +5,7 @@ use std::crypto::sha256
 use std::crypto::sha512
 use std::encoding::asn1
 use std::encoding::pem
+use std::net::ip
 use std::net::url
 use std::time
 
@@ -77,6 +78,7 @@ pub type Certificate(
     until: time.Time,
     key: PublicKey,
     hosts: List[bytes],
+    addresses: List[ip.Address],
     isAuthority: bool,
     depth: Option[int],
     canCertify: bool,
@@ -92,6 +94,13 @@ pub type Certificate(
     fn isValid(self, now: time.Time) -> bool:
         return self.since <= now <= self.until
 
+    fn isFor(self, host: bytes) -> bool:
+        match addressOf(host):
+            case Some(address):
+                return address in self.addresses
+            case None:
+                return any(isHost(name, host) for name in self.hosts)
+
     fn toIssuer(self, owner: PrivateKey) -> Issuer:
         return Issuer(self.subject, self.id, owner)
 
@@ -100,7 +109,8 @@ pub type Certificate(
             and self.until == wanted.until.floor(time.second)
             and self.key == key
             and self.subject == encodeName(wanted.name)
-            and self.hosts == [h.toLowerAscii() for h in wanted.hosts]
+            and self.hosts == [h.toLowerAscii() for h in wanted.hosts if addressOf(h) is None]
+            and self.addresses == [addressOf(h).value for h in wanted.hosts if addressOf(h) is Some]
             and self.isAuthority == wanted.isAuthority
             and self.canCertify == wanted.isAuthority
             and self.canSign
@@ -430,6 +440,11 @@ fn certificateOf(
         until,
         keyOf(fields[at + 5].whole),
         [h.body.toLowerAscii() for h in listed(es, hostsName) if h.kind == 0x82],
+        [
+            ip.fromBytes(h.body).value
+            for h in listed(es, hostsName)
+            if h.kind == 0x87 and ip.fromBytes(h.body) is Some
+        ],
         isFlag(limits),
         depth,
         allows(es, 0x04),
@@ -559,13 +574,29 @@ pub law aStarIsOneWord():
     ensure not isHost("*.example.com", "example.com")
         and not isHost("*.example.com", "a.b.example.com")
 
+fn addressOf(host: bytes) -> Option[ip.Address]:
+    return ip.parse(host.trimPrefix("[").trimSuffix("]"))
+
+pub law readsAddresses():
+    ensure addressOf("192.0.2.7") == Some(ip.Address("\xc0\0\x02\x07"))
+    ensure addressOf("[::1]") == Some(ip.Address("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"))
+    ensure addressOf("example.com") is None
+
+pub law noNameStandsForAnAddress(certificate: Certificate, host: bytes):
+    require addressOf(host) is Some and addressOf(host).value not in certificate.addresses
+    ensure not certificate.isFor(host)
+
+pub law noAddressStandsForAName(certificate: Certificate, host: bytes):
+    require addressOf(host) is None and not any(isHost(name, host) for name in certificate.hosts)
+    ensure not certificate.isFor(host)
+
 fn verifyServer(
     host: bytes, sent: List[bytes], trusted: List[Certificate], now: time.Time
 ) -> Result[PublicKey, Problem]:
     certs = decodeFirst(sent, len(sent))
     if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
         return Err(Unreadable)
-    if not any(isHost(name, host) for name in certs[0].hosts):
+    if not certs[0].isFor(host):
         return Err(WrongHost)
     return judged(certs, trusted, Serving, now)
 
