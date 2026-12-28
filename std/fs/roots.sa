@@ -182,7 +182,7 @@ impl Root:
             assert disk.isItself(place, place)
             effects += [effects.FileAccessed(step)]
             removesMore(place, before, step)
-        try emptied(place, File((try top).file), effects)
+        try emptied(place, Folder((try top).file), effects)
         proof:
             inside = effects
         last = self.remove(path)
@@ -211,7 +211,7 @@ impl Root:
 
     fn opens(self, path: bytes, how: disk.OpenMode) -> Result[syscall.Handle, errors.Problem]:
         require how is not disk.ReadOnly and 0 <= permissionsOf(how) < 4096
-        ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
+        ensure result is Err or 2 < result.value.file and wayOf(result.value) == how
         ensure result is Err or not result.value.asked.follows
         ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
@@ -268,16 +268,19 @@ impl Root:
     fn reached(self, path: bytes) -> Result[Spot, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or isNameIn(result.value.name, path)
-        mut directory = File((try openedIn(self.id, ".", disk.ReadWithoutFollowing)).file)
+        mut directory = Folder((try openedIn(self.id, ".", disk.ReadWithoutFollowing)).file)
         end = path.findLast("/")
         if end is None:
             return Ok(Spot(directory, path.clone()))
         for name in path[:end.value].split("/"):
-            directory = File((try openedIn(directory.id, name, disk.ReadWithoutFollowing)).file)
+            directory = Folder((try openedIn(directory.id, name, disk.ReadWithoutFollowing)).file)
         return Ok(Spot(directory, path[end.value + 1:].clone()))
 
     fn drop(self):
+        ensure effects == [effects.FileAccessed(disk.Closed(self.id))]
         _ = syscall.close(self.id)
+        proof:
+            effects += [effects.FileAccessed(disk.Closed(self.id))]
 
 lemma sparedOnly(place: bytes, data: bytes, permissions: int, look: disk.Step):
     require disk.isQuiet(look)
@@ -342,7 +345,15 @@ lemma partOfPlace(directory: bytes, path: bytes, i: int):
         == placeIn(directory, path[:i])
     pass
 
-type Spot(directory: File, name: bytes)
+type Spot(directory: Folder, name: bytes)
+
+type Folder(id: int)
+
+impl Folder:
+    id: int
+
+    fn drop(self):
+        _ = syscall.close(self.id)
 
 pub impl openRoot(path: bytes) -> Result[Root, errors.Problem]:
     made = rootAt(path)

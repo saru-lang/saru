@@ -21,6 +21,7 @@ pub type Step = Opened(path: bytes, mode: OpenMode, file: int)
     | Read(file: int, data: bytes, isAtEnd: bool)
     | ReadAt(file: int, offset: int, data: bytes, isAtEnd: bool)
     | Written(file: int, data: bytes)
+    | Closed(file: int)
     | WrittenAt(file: int, offset: int, data: bytes)
     | OffsetSet(file: int, offset: int)
     | Resized(file: int, length: int)
@@ -458,6 +459,7 @@ pub fn isQuiet(step: Step) -> bool:
     return step is InfoRead
         or step is NotFound
         or step is SymlinkRead
+        or step is Closed
         or step is Failed
         or step is PermissionsSet
         or step == Unspecified("")
@@ -604,15 +606,16 @@ pub fn isReading(
 ) -> bool:
     if len(steps) == 1:
         return got is Err and steps[0] == Failed(name, got.why)
-    return len(steps) == 2
+    return len(steps) == 3
         and steps[0] is Opened
         and steps[0] == Opened(name, how, steps[0].file)
         and steps[1] == (Read(steps[0].file, got.value, true) if got is Ok else Failed("", got.why))
+        and steps[2] == Closed(steps[0].file)
 
 pub law readsHeld(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]):
     require isWhole(disk) and isReading(name, got, steps) and canExplain(disk, steps)
     ensure got is Err or holds(disk, name) is None or holds(disk, name) == Some(got.value)
-    ensure got != Err(errors.NotFound) or len(steps) == 2 or name == "" or holds(disk, name) is None
+    ensure got != Err(errors.NotFound) or len(steps) == 3 or name == "" or holds(disk, name) is None
 
 pub law readsKeep(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]):
     require isWhole(disk) and isReading(name, got, steps)
@@ -627,9 +630,11 @@ pub fn isWriting(name: bytes, how: OpenMode, data: bytes, done: bool, steps: Lis
         and steps[0] is Opened
         and steps[0] == Opened(name, how, steps[0].file)
         and (
-            steps[1:] == [Written(steps[0].file, data)]
+            steps[1:] == [Written(steps[0].file, data), Closed(steps[0].file)]
                 if done
-                else isStopped(steps[0].file, data, steps[1:])
+                else len(steps) == 4
+                    and isStopped(steps[0].file, data, steps[1:3])
+                    and steps[3] == Closed(steps[0].file)
         )
 
 pub fn isFeeding(name: bytes, permissions: int, data: bytes, done: bool, steps: List[Step]) -> bool:

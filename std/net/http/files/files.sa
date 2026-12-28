@@ -136,7 +136,7 @@ pub impl Directory:
                 return sent
 
     fn sendOpen(
-        self, request: http.Request, way: bytes, f: fs.File, mut talk: stream.Talk
+        self, request: http.Request, way: bytes, move f: fs.File, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Requested
         ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
@@ -149,6 +149,7 @@ pub impl Directory:
             readsJoin(f.id, before, effects[len(before):])
             readsSay(f.id, talk.status(), effects)
             faultStays(before, effects[len(before):])
+            closes(f.id, talk.status(), effects)
         return sent
 
     fn sendKnown(
@@ -276,6 +277,8 @@ lemma stepStays(root: bytes, s: disk.Step, done: List[effects.Effect], more: Lis
             openedStays(at, done, more)
         case LengthRead(measured, _):
             openedStays(measured, done, more)
+        case Closed(shut):
+            openedStays(shut, done, more)
         case _:
             pass
 
@@ -345,6 +348,8 @@ lemma readIsBelow(root: bytes, file: int, s: disk.Step, done: List[effects.Effec
             pass
         case LengthRead(_, _):
             pass
+        case Closed(_):
+            pass
         case _:
             pass
 
@@ -354,6 +359,8 @@ fn isRead(file: int, s: disk.Step) -> bool:
             return at == file
         case LengthRead(measured, _):
             return measured == file
+        case Closed(shut):
+            return shut == file
         case Failed(what, _):
             return what == ""
         case _:
@@ -440,6 +447,13 @@ lemma readsSay(file: int, status: Option[int], did: List[effects.Effect]):
 lemma faultStays(a: List[effects.Effect], b: List[effects.Effect]):
     ensure hasFault(a) or hasFault(b) implies hasFault(a + b)
     pass
+
+lemma closes(file: int, status: Option[int], did: List[effects.Effect]):
+    require saysWhy(status, did)
+    ensure saysWhy(status, did + fs.closing(file))
+    last = fs.closing(file)
+    faultStays(did, last)
+    assert all(not isRefusal(a) for a in last)
 
 fn spanOf(c: Choice, length: int) -> Option[Span]:
     require 0 <= length and (c is Part implies 0 <= c.from < c.to <= length)

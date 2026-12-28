@@ -93,6 +93,7 @@ func (c *checker) mixed(pos core.Pos, of *interfaceDecl) *core.Type {
 func (c *checker) enlist(m *mixed) {
 	c.prog.AddType(m.decl)
 	c.opaque[m.t.Name] = m.of
+	c.promisedFn(m.t, core.GivenUp)
 	c.mixing = append(c.mixing, m)
 	if m.means == m {
 		m.tag = c.open(m, "which", []core.Param{{Name: "self", Type: m.t}}, integer)

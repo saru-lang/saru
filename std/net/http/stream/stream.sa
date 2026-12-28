@@ -90,8 +90,17 @@ pub impl Talk:
                             )
                         if got is Err:
                             self.keep = false
+                        proof:
+                            before = effects
                         if got is Ok or not self.hasLostContinue:
-                            self.origin = Some(Wire(c))
+                            put(mut self.origin, Wire(c))
+                        else:
+                            hangUp(c)
+                        proof:
+                            joinsAll(before, effects[len(before):])
+                            assert effects.receivedBytes() == before.receivedBytes()
+                            assert got is Err
+                                or self.hasGiven(old(self), effects, into[len(old(into)):])
                         return got
 
     pub impl respond(mut self, move response: http.Response) -> Result[Void, errors.Problem]:
@@ -141,32 +150,23 @@ pub impl Talk:
                         self.state = Responding(response.status)
                         if http.hasNoBody(response.status):
                             self.bare = true
-                        mut c = conn
-                        if self.waits and response.status < 300:
+                        goesOn = self.waits and response.status < 300
+                        if goesOn:
                             self.waits = false
-                            c.setTimeout(self.limits.write)
-                            sent = c.write(http.continueResponse)
-                            match sent:
-                                case Err(why):
-                                    self.keep = false
-                                    return Err(why)
-                                case Ok:
-                                    pass
                         if self.waits or not self.chunks:
                             self.keep = false
-                        c.setTimeout(self.limits.write)
-                        proof:
-                            before = effects
-                        got = c.write(response.encodeStart(self.keep, self.chunks))
-                        proof:
-                            effects.joined(before, effects[len(before):])
-                            effects.joinedSent(before, effects[len(before):])
-                            effects.noFileAccessesJoined(before, effects[len(before):])
-                            effects.joinedBytes(before, effects[len(before):])
+                        mut c = conn
+                        head = response.encodeStart(self.keep, self.chunks)
+                        got = startOn(mut c, goesOn, head, self.limits.write)
                         if got is Ok:
                             self.origin = Some(Wire(c))
-                        else:
-                            self.keep = false
+                            return got
+                        self.keep = false
+                        proof:
+                            before = effects
+                        hangUp(c)
+                        proof:
+                            joinsAll(before, effects[len(before):])
                         return got
 
     pub impl beginSized(
@@ -332,6 +332,7 @@ pub impl Talk:
     fn respondHttp2(
         mut self, mut l: h2serve.Line, move response: http.Response
     ) -> Result[Void, errors.Problem]:
+        ensure old(self).origin is None implies self.origin is None
         require response.isSafe()
         ensure self.state == Responded(response.status)
             and self.chunks == old(self).chunks
@@ -366,6 +367,7 @@ pub impl Talk:
     fn beginH2(
         mut self, mut l: h2serve.Line, response: http.Response
     ) -> Result[Void, errors.Problem]:
+        ensure old(self).origin is None implies self.origin is None
         require response.isSafe()
         ensure self.state == Responding(response.status)
             and self.chunks == old(self).chunks
@@ -394,6 +396,7 @@ pub impl Talk:
         return l.answer(500, [], [], false)
 
     fn writeH2(mut self, mut l: h2serve.Line, data: bytes) -> Result[Void, errors.Problem]:
+        ensure old(self).origin is None implies self.origin is None
         ensure self.state == old(self).state
             and self.chunks == old(self).chunks
             and self.bare == old(self).bare
@@ -877,6 +880,46 @@ lemma endsWell(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, bodyRead: 
             assert bodyRead + "" == bodyRead
         if rest == "":
             assert taken + rest == taken
+
+fn put(mut place: Option[Origin], move origin: Origin):
+    ensure place == Some(origin)
+    ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
+    ensure effects.sentBytes() == "" and effects.receivedBytes() == ""
+    place = Some(origin)
+
+fn hangUp(move line: net.Stream):
+    ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
+    ensure effects.sentBytes() == "" and effects.receivedBytes() == ""
+    pass
+
+lemma joinsAll(a: List[effects.Effect], b: List[effects.Effect]):
+    ensure (a + b).connectCount() == a.connectCount() + b.connectCount()
+        and (a + b).sent() == a.sent() + b.sent()
+        and (a + b).sentBytes() == a.sentBytes() + b.sentBytes()
+        and (a + b).receivedBytes() == a.receivedBytes() + b.receivedBytes()
+    ensure (a + b).hasNoFileAccesses() == (a.hasNoFileAccesses() and b.hasNoFileAccesses())
+        and (a + b).hasEnded() == (a.hasEnded() or b.hasEnded())
+    effects.joined(a, b)
+    effects.joinedSent(a, b)
+    effects.joinedBytes(a, b)
+    effects.noFileAccessesJoined(a, b)
+
+fn startOn(
+    mut line: net.Stream, goesOn: bool, head: bytes, limit: time.Duration
+) -> Result[Void, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
+    ensure result is Err or isStart(effects.sentBytes(), head)
+    ensure effects.connectCount() == 0 and len(effects.sent()) <= 2 and effects.hasNoFileAccesses()
+    if goesOn:
+        line.setTimeout(limit)
+        try line.write(http.continueResponse)
+    line.setTimeout(limit)
+    proof:
+        before = effects
+    got = line.write(head)
+    proof:
+        joinsAll(before, effects[len(before):])
+    return got
 
 fn isTaken(mut left: Option[int], count: int) -> bool:
     require 0 <= count

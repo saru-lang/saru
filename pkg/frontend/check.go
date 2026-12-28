@@ -928,7 +928,9 @@ func (c *checker) promisedFn(self *core.Type, name string) *core.Fn {
 			c.signature(f, p)
 			c.later(func() { c.contract(f, p) })
 		})
-		c.chooses(self, f, nil, name)
+		if name != core.GivenUp { // no code calls it
+			c.chooses(self, f, nil, name)
+		}
 		return f
 	}
 	return nil
@@ -1505,6 +1507,9 @@ func (c *checker) match(s *core.Stmt) {
 			owned := s.Move && c.prog.Owns(fields[k].Type)
 			if n == "_" && owned {
 				n = fmt.Sprintf(".unused%d", k)
+				for c.scope[n] != nil { // within a match that has one too
+					n += "'"
+				}
 			}
 			if n == "_" {
 				continue

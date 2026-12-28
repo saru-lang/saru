@@ -105,7 +105,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 
 ## What a call did outside
 
-In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. For the log, other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. What is closed when a value is given up is not in the list yet. `saru doc effects` lists what it knows:
+In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. For the log, other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. A file that is given up adds `disk.Closed` where that happens, at the end of a function or on an early way out of it. Connections and listeners do not tell of their end yet. `saru doc effects` lists what it knows:
 
 ```python spec.sa
 use std::net
@@ -133,6 +133,8 @@ impl ask(place: bytes, data: bytes) -> bool:
 - `effects.ConnectStarted` and `effects.TlsStarted` stand in the list also when it failed, with `effects.ConnectionFailed` behind them. Behind `a is effects.Sent and`, `a.peer` is to whom, and `a.data` what.
 - `effects.changes() == []` says that a function changes nothing outside, and it may read the clock, draw chance or ask for a variable. `effects == []` excludes these too.
 - A result can be promised from what came from outside: `ensure len(effects) == 1 and effects[0] is effects.ClockRead and result == greetingAt(effects[0].time)`.
+- For a file that is opened, read or written once and given up, `effects.hasOnlyRead(path, data)` and `effects.hasOnlyWritten(path, mode, data)` say all of that. What reads in several pieces is a loop with an invariant, such as `effects.areFileAccesses()`, or `effects.read(file.id) == Some(data)` with the law `effects.readJoined`; four reads one after the other in a function are more than the prover goes through.
+- Of a `List` of files, a value of any type `T` or one behind an interface, nobody knows what is done when it is given up, so a function that does so can promise nothing about `effects`. An interface can promise it for all that implement it, with `fn drop(self):` and an `ensure` about `effects`; none of them writes a `drop` for that.
 - What a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
 - A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.CoroutineStarted`, and what it does is not in the list.
 - A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`.

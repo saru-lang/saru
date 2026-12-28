@@ -457,6 +457,8 @@ type TypeDecl struct {
 	// see. Model is what specifications take a value for. Both speak of self.
 	Always []*Expr
 	Model  *Expr
+	// Leaves says that giving up a value may do something outside of the program.
+	Leaves bool
 	// Drop names the method that runs when a value is given up, such as one that
 	// closes a connection. Such a value has one owner, like memory.
 	Drop string

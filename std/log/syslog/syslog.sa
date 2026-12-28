@@ -53,7 +53,11 @@ pub impl Writer:
         ensure result is Err or result.value == Writer(facility, tag)
         ensure result is Ok or result.why.isPossible()
         ensure isStart(goal, effects, result is Err)
-        line = try reach(goal)
+        reached = reach(goal)
+        proof:
+            changesAll(goal, effects, reached is Err)
+            before = effects
+        line = try reached
         mut host: bytes = "-"
         match os.hostName():
             case Ok(name):
@@ -61,7 +65,15 @@ pub impl Writer:
                     host = name
             case Err(_):
                 pass
-        return Ok(Writer(facility.clone(), tag.clone(), goal, line, host, os.processId()))
+        id = os.processId()
+        proof:
+            asked = effects[len(before):]
+            assert len(asked) == 2
+            assert asked[0] is effects.SystemRead and asked[1] is effects.SystemRead
+            assert asked.changes() == []
+            effects.changesJoined(before, asked)
+            assert effects.changes() == before.changes()
+        return Ok(Writer(facility.clone(), tag.clone(), goal, line, host, id))
 
 fn current() -> time.Moment:
     ensure result.isValid()
@@ -156,11 +168,26 @@ lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
 fn isStart(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
     match goal:
         case Connection(address):
-            return did
-                == effects.connecting(effects.plain(address), failed)
-                    + ([] if failed else aboutSender())
+            return did.changes() == effects.connecting(effects.plain(address), failed)
         case _:
-            return all(a is effects.Unspecified for a in did)
+            return all(a is effects.Unspecified or a is effects.SystemRead for a in did)
+
+lemma changesAll(goal: Goal, did: List[effects.Effect], failed: bool):
+    require isReach(goal, did, failed)
+    ensure isStart(goal, did, failed)
+    match goal:
+        case Connection(address):
+            place = effects.plain(address)
+            one = [effects.ConnectStarted(place)]
+            other = [effects.ConnectionFailed(place)]
+            assert one.changes() == one and other.changes() == other
+            effects.changesJoined(one, other)
+            if failed:
+                assert did == one + other
+            else:
+                assert did == one
+        case _:
+            pass
 
 type Line = Lost | Datagrams(to: net.DatagramSocket) | Stream(to: net.Connection)
 
