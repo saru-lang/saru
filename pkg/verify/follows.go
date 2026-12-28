@@ -28,11 +28,11 @@ const (
 	mostParts = 100
 )
 
-// claimed runs something and gives the goals of the claims that it states, which are not kept.
+// claimed runs something and gives the goals of the claims that it states. Neither these nor
+// anything else that it leaves behind is there afterwards, but for the steps that it took.
 func (g *gen) claimed(run func()) (asked []question) {
-	out, count, doubts, returns, rounds, found, met := g.out, g.count, g.doubts, g.returns, g.rounds, g.loops.found, g.met
-	by := g.loops.by
-	g.out = nil
+	was, found, by := *g, g.loops.found, g.loops.by
+	g.out, g.bound, g.ranges = nil, maps.Clone(g.bound), maps.Clone(g.ranges)
 	g.loops.depth++
 	g.loops.asking++
 	run()
@@ -41,8 +41,7 @@ func (g *gen) claimed(run func()) (asked []question) {
 	for _, o := range slices.Concat(g.loops.found[len(found):], g.out) {
 		asked = append(asked, question{o.Sequent.Hyps, o.Sequent.Goal})
 	}
-	g.loops.by = by
-	g.out, g.count, g.doubts, g.returns, g.rounds, g.loops.found, g.met = out, count, doubts, returns, rounds, found, met
+	*g, g.loops.found, g.loops.by = was, found, by
 	return asked
 }
 
@@ -89,9 +88,13 @@ func (r *ranging) listed(head heads, rest func(*state)) []question {
 	})...)
 }
 
+// Credulous takes every question about a loop for true, for a test of what is done with claims
+// that do not hold.
+var Credulous bool
+
 // showsAt says whether a claim about the head of a loop has a proof that is not long.
 func (g *gen) showsAt(hyps []*kernel.Term, goal *kernel.Term) bool {
-	if g.holds(hyps, goal) {
+	if Credulous || g.holds(hyps, goal) {
 		return true
 	}
 	sq := kernel.Sequent{Hyps: hyps, Goal: goal}
@@ -156,6 +159,9 @@ func hasLoop(b []*core.Stmt) bool {
 // there are any, what it gives has the others and is to be stated again.
 func (j *job) without(l *loops, from *way) *loops {
 	bad := map[[2]int]bool{}
+	if Credulous {
+		return l
+	}
 	for k, o := range l.found {
 		if bad[l.by[k]] {
 			continue

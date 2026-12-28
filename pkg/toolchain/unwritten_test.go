@@ -273,15 +273,16 @@ func sameKept(a, b verify.Kept) bool {
 	return a.Pos == b.Pos && a.Function == b.Function && slices.Equal(a.Holds, b.Holds)
 }
 
-// What is found is no more than a guess that the kernel is shown, so a loop that does something
-// else is refused, and the message tells what is known of it.
-func TestWrongLoopsWithoutInvariants(t *testing.T) {
-	t.Parallel()
-	for name, change := range map[string][2]string{
-		"longest": {"max(best, len(path))", "len(path)"}, "doubled": {"2 * x", "2 * x + 1"}, "sumOf": {"out += x", "out = x"},
-		"find": {"Some(i)", "Some(0)"}, "gcd": {"y = rest", "y = 0"}, "nested": {"out += 1", "out += 2"},
-		"most": {"x > best", "x < best"}, "reversed": {"n - 1 - i", "i"}, "split": {"many += 1", "few += 0"},
-	} {
+// wrongly gives the loops of unwritten a mistake each.
+var wrongly = map[string][2]string{
+	"longest": {"max(best, len(path))", "len(path)"}, "doubled": {"2 * x", "2 * x + 1"}, "sumOf": {"out += x", "out = x"},
+	"find": {"Some(i)", "Some(0)"}, "gcd": {"y = rest", "y = 0"}, "nested": {"out += 1", "out += 2"},
+	"most": {"x > best", "x < best"}, "reversed": {"n - 1 - i", "i"}, "split": {"many += 1", "few += 0"},
+}
+
+func refusesWrongLoops(t *testing.T) {
+	t.Helper()
+	for name, change := range wrongly {
 		p := unwritten[name]
 		code := strings.Replace(p.code, change[0], change[1], 1)
 		if code == p.code {
@@ -291,6 +292,25 @@ func TestWrongLoopsWithoutInvariants(t *testing.T) {
 			t.Errorf("%s is proved:\n%s", name, code)
 		}
 	}
+}
+
+// What is found is no more than a guess. Even if the search takes all that it asks for true,
+// the kernel has to be shown each of it ahead of the loop and after a round.
+func TestWrongGuessesAboutLoopsAreRefused(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	verify.Credulous = true
+	defer func() { verify.Credulous = false }()
+	refusesWrongLoops(t)
+	// One wrong guess takes the others along, which shows that they get as far as the kernel.
+	if p := unwritten["sumOf"]; check(t, map[string]string{"spec.sa": p.spec, "a.sa": p.code}).OK {
+		t.Error("no wrong guess was tried")
+	}
+}
+
+// A loop that does something else is refused, and the message tells what is known of it.
+func TestWrongLoopsWithoutInvariants(t *testing.T) {
+	t.Parallel()
+	refusesWrongLoops(t)
 	const spec = `fn squares(n: int) -> int:
     require 0 <= n < 1000
     ensure 6 * result == n * (n + 1) * (2 * n + 1)
