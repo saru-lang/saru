@@ -272,9 +272,8 @@ func (c *checker) chooses(self *core.Type, f *core.Fn, d *core.Def, name string)
 	}
 }
 
-// mix finds the methods of all cases, which may lead to more of them, and then
-// writes the code that chooses.
-func (c *checker) mix() {
+// findCases finds the methods of all cases, which may lead to more of them.
+func (c *checker) findCases() {
 	for again := true; again; {
 		c.work()
 		again = false
@@ -297,6 +296,10 @@ func (c *checker) mix() {
 			}
 		}
 	}
+}
+
+// mix writes the code that chooses between the cases that were found.
+func (c *checker) mix() {
 	for _, m := range c.mixing {
 		for _, d := range m.defs {
 			c.meansCase(m, d)

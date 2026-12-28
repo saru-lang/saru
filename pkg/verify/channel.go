@@ -48,7 +48,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		}
 	}
 	st.assume(kernel.Or(ways...))
-	if t := end.Type.Elem; sent != nil && g.prog.Leaves(t) { // what does not go out is given up
+	if t := end.Type.Elem; sent != nil && g.leavesTrace(t) { // what does not go out is given up
 		g.perhaps(st, kernel.Not(hasTag(out, 0)), func(side *state) { g.gone(side, t, sent, nil) })
 	}
 	return out

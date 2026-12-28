@@ -244,13 +244,13 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		}
 	}
 	for _, m := range order {
-		if c.sparing(m) {
+		if m.atHome() {
 			continue
 		}
 		c.checkTypes(m)
-		if among == nil || m == first {
+		if m == first || among == nil && !c.sparing(m) {
 			c.checkWanted(m, c.wants)
-		} else if m.path == bitsPath || m.path == coroutinesPath { // operators and steps mean what is there
+		} else if m.whole() {
 			c.checkWanted(m, func(core.Pos) bool { return true })
 		}
 	}
@@ -295,13 +295,16 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		c.seek(n)
 		c.work()
 	}
-	if among != nil {
-		c.lemmasNear(first, order)
+	for before := -1; before < len(c.prog.Fns); c.findCases() { // each may lead to more of the others
+		before = len(c.prog.Fns)
+		if among != nil || root.Shown {
+			c.lemmasNear(first, order)
+		}
+		for _, m := range order {
+			c.handyLaws(m)
+		}
+		c.work()
 	}
-	for _, m := range order {
-		c.handyLaws(m)
-	}
-	c.work()
 	c.mix()
 	c.keepable()
 	c.layouts()
@@ -818,15 +821,20 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 	}
 }
 
-// lemmasNear adds to a part of a package what proofs in it may use without a call: laws for
-// a def that is there, and lemmas of the package and laws of the modules that it uses if all
-// that they speak of is there.
+// lemmasNear adds to a part of a package, and to a program that uses the library, what proofs
+// may use without a call: laws for a def that is there, and lemmas of the package and laws of
+// the modules that it uses if all that they speak of is there. A lemma that the library keeps
+// to itself is for what its module makes for types of the program.
 func (c *checker) lemmasNear(first *module, order []*module) {
 	for before := -1; before < len(c.prog.Fns); c.work() {
 		before = len(c.prog.Fns)
+		asked := map[string]bool{}
+		for _, f := range c.prog.Fns {
+			asked[f.Module] = asked[f.Module] || f.Instance && !f.Proof && !f.Extern
+		}
 		for _, m := range order {
-			if c.sparing(m) {
-				continue
+			if m.atHome() {
+				continue // what it says without type arguments is used by name
 			}
 			c.at = context{mod: m}
 			for _, t := range m.specs {
@@ -837,21 +845,22 @@ func (c *checker) lemmasNear(first *module, order []*module) {
 				}
 			}
 			for _, f := range m.fns {
-				if !f.Proof || f.Self != "" || len(f.params) > 0 || f.Missing {
+				if !f.Proof || f.Self != "" || f.Missing || len(f.params) > 0 && !m.shown {
 					continue
 				}
-				says := slices.Concat(f.Requires, f.Ensures)
+				args := c.anyTypes(f.params, c.at)
+				says, near := slices.Concat(f.Requires, f.Ensures), m == first
 				if f.implements != nil {
 					t := c.specs[m.full(f.implements.text)]
 					if t == nil {
 						continue
 					}
 					says = slices.Concat(says, t.Requires, t.Checks)
-				} else if m != first {
-					continue
+					near = near || m.shown || m.usedBy(first)
 				}
-				if (m == first || m.usedBy(first)) && c.allUsed(m, says, nil) {
-					c.tried(func() { c.fn(f, nil) })
+				some, all := c.allUsed(m, says, args)
+				if near && all && (some || m.shown) || m.shown && asked[m.path] && !f.lazy {
+					c.tried(func() { c.fn(f, args) })
 				}
 			}
 		}
@@ -875,8 +884,10 @@ func (c *checker) handyLaws(m *module) {
 			if !t.Law || t.about != nil || len(t.params) != len(args) || slices.ContainsFunc(t.params, func(p typeParam) bool { return p.sig != nil }) {
 				continue
 			}
-			if f := m.proofOf(t.Name); f != nil && !f.Missing && c.allUsed(m, slices.Concat(t.Requires, t.Checks), args) {
-				c.fn(f, args)
+			if some, all := c.allUsed(m, slices.Concat(t.Requires, t.Checks), args); some && all {
+				if f := m.proofOf(t.Name); f != nil && !f.Missing {
+					c.fn(f, args)
+				}
 			}
 		}
 	}
@@ -884,16 +895,16 @@ func (c *checker) handyLaws(m *module) {
 
 // allUsed says that what a law says is about functions of its module, all of which are used
 // with these types.
-func (c *checker) allUsed(m *module, says []*core.Expr, args []*core.Type) (some bool) {
-	all := true
+func (c *checker) allUsed(m *module, says []*core.Expr, args []*core.Type) (some, all bool) {
+	all = true
 	for _, e := range says {
 		visit(e, func(e *core.Expr) {
-			if n := m.full(e.Name); c.defs[n] != nil && e.Kind != core.Var {
+			if n := m.full(e.Name); c.defs[n] != nil && e.Kind != core.Var && e.Kind != core.Method {
 				some, all = true, all && c.prog.Def(instanceName(n, args)) != nil
 			}
 		})
 	}
-	return some && all
+	return some, all
 }
 
 // proofOf finds what proves a law of the module.
