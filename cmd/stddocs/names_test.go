@@ -64,6 +64,7 @@ var exceptions = map[string]string{
 	"math::big.power":                    bases,
 	"math::big.isLowest":                 bases,
 	"encoding::json::jsontext.isAllowed": levels,
+	"encoding::json::jsontext.isRoomFor": levels,
 	"encoding::json::jsontext.separator": levels,
 	"encoding::json::jsontext.before":    levels,
 	"compress::gzip.compressNamed":       "the data is what is compressed, and the header goes with it",
