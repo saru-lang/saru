@@ -4,7 +4,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 
 ## How to work
 
-1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
+1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it. Run `saru check DIR` on it alone: under `to write` it lists each type, function and law that needs an `impl` or a `proof`, why, and the lines that they begin with.
 2. Write all of the code beside it. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
 3. Write all of the proofs with it, before the first check: the invariants of each loop, each step that you would write on paper as an `assert`, the cases, and the calls of lemmas with what they are given (`saru doc guide proofs`). A proof may be longer than its code. One that leaves out steps passes only if the search finds them, and nobody knows that beforehand.
 4. Run `saru check DIR`, read all that it says, and repair all of it at once, together with whatever has the same cause elsewhere. Then check again, until it ends with `0 failed`. Checking after each line, or trying forms in a small package, takes many times as many checks.
@@ -193,7 +193,7 @@ impl commonDivisor(a: int, b: int) -> int:
 ```
 
 - `name = value` names a value for good, and `mut name = value` makes a variable for `=`, `+=` and the like. A name ends with its block. One that nothing reads is an error, so write `_` for it.
-- After a loop only its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. Of two lists, `xs[:i] == ys[:i]` says that they are equal so far. A `while` has `decreases`, and so has a function that calls itself.
+- After a loop its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. Write all of them. One that is forgotten is often found, since `check` asks what the claims behind the loop say of that part. Of two lists, `xs[:i] == ys[:i]` says that they are equal so far. A `while` has `decreases`, and so has a function that calls itself.
 - `for x in xs`, `for i, x in xs`, `for i in range(a, b)`, `for i, key, value in map`. What a loop goes through cannot change in it, and only the loop changes `i`. There are `break`, `continue`, `elif` and `pass`.
 - `sum(…)` and `+` for lists belong to promises. Code adds in a loop and joins with `xs.append(ys)`. `all`, `any`, `in` and `[f(x) for x in xs if p(x)]` run as they are written.
 - `//` rounds down, `%` is never negative, and what divides has to be above 0. `/` is for floats. There is no `null`, no exception and no inheritance.
@@ -305,7 +305,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 ## When a check fails
 
-Each line of `check` names the file, the line and the claim. A wrong name or type is named as well, all of them at once, and then the function that has it waits, with those that go by what it gives, while everything else is proved. This `largest` lacks an invariant:
+Each line of `check` names the file, the line and the claim. A wrong name or type is named as well, all of them at once, and then the function that has it waits, with those that go by what it gives, while everything else is proved. This `largest` does not say why its loop ends:
 
 ```python spec.sa
 fn largest(xs: List[int]) -> int:
@@ -316,30 +316,50 @@ fn largest(xs: List[int]) -> int:
 ```python largest.sa
 impl largest(xs: List[int]) -> int:
     mut most = xs[0]
-    for x in xs:
-        if x > most:
-            most = x
+    mut i = 1
+    while i < len(xs):
+        most = max(most, xs[i])
+        i += 1
     return most
 ```
 
 ```text
-largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:25)
-  goal: all(xs[i] <= most for i in range(len(xs)))
+largest.sa:4:5: termination: a loop needs a decreases line
 with these lines it passes:
-  in place of largest.sa:3
-        for i, x in xs:
-  ahead of largest.sa:4
-            invariant most in xs
-  ahead of largest.sa:4
-            invariant all(x <= most for x in xs[:i])
+  ahead of largest.sa:5
+            decreases len(xs) - i
 ```
+
+And of this `spread`, which gives the difference of two elements, `check` does not find by itself what `low` and `high` are:
+
+```python spec.sa
+fn spread(xs: List[int]) -> int:
+    require len(xs) > 0 and all(0 <= x < 1000 for x in xs)
+    ensure any(any(result == x - y for x in xs) for y in xs)
+```
+
+```python spread.sa
+impl spread(xs: List[int]) -> int:
+    mut low = xs[0]
+    mut high = xs[0]
+    for x in xs:
+        low, high = (min(low, x), max(high, x))
+    return high - low
+```
+
+```text
+spread.sa:6:5: unproved: cannot prove that a check of spec spread (spec.sa:3:12)
+  goal: any(any(high - low == xs[j] - xs[i] for j in range(len(xs))) for i in range(len(xs)))
+```
+
+With `invariant low in xs and high in xs` as the first line of the loop it passes.
 
 1. `with these lines it passes` shows lines that `check` has tried. The numbers are those of the files as they are, before any of them. In `check --json` they are the `edits` of each problem, and `enough` says that the package passes with all of them. Lines under `all of these, or none` are one edit, and in `check --json` these have the same number as `together`: a part of them does not pass. Read a `require` among them: whoever calls the function has to show it.
 2. With a `counterexample`, the code is wrong for that input. Repair the code.
 3. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
-4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.
+4. `to write` lists all that `spec.sa` needs and that is not there yet, and how it begins. `cannot run` names a line that a promise may say and code may not, and `runs only if` one that code can run for some inputs alone. Begin a proof with `pass`.
 5. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
-6. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. What is not known of a variable of a loop is an invariant.
+6. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. A note says what was found of the loops ahead of it, where `round` counts the rounds that are done, and `check --json` has all of that under `loops`. What is missing there is an invariant.
 7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. With `within the limit of steps`, move the claim into a `lemma`, whose proof sees only what it requires. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length

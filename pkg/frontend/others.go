@@ -18,12 +18,12 @@ const (
 // mostRounds is how often a package is read to find who needs what has a mistake.
 const mostRounds = 12
 
-// Others gives the program without the functions, lemmas and proofs that have one of the
+// Others gives the program without the functions, lemmas and proofs that have one of these
 // mistakes. Others may still go by what these promise, and one that needs more of them is left out
 // as well. The program is there to prove what is left and not to be run or believed, as something
 // in the package is wrong. It is nil where a mistake is elsewhere, such as in a type.
-func (b *Broken) Others() *core.Program {
-	root, read, wrong, proofs := b.root, b.found, b.All, map[string]bool{}
+func (b *Broken) Others(wrong []*core.Diagnostic) *core.Program {
+	root, read, proofs := b.root, b.found, map[string]bool{}
 	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, without: map[core.Pos]int{}}
 	for range mostRounds {
 		for _, d := range wrong {

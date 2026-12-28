@@ -215,6 +215,13 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 			}
 		}
 	}
+	if past != nil && past.needs != nil {
+		for _, m := range order {
+			if m.pkg == root {
+				past.needs.lacks(m)
+			}
+		}
+	}
 	if past != nil && past.without != nil {
 		c.without, c.mistakes = past.without, nil
 		for _, m := range order {
@@ -281,6 +288,13 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	if c.mistakes != nil && c.mistakes.idle != nil {
 		c.idleOnes()
 		return c.prog, "", nil
+	}
+	if c.mistakes != nil && c.mistakes.needs != nil {
+		for _, m := range order {
+			if m.pkg == root {
+				c.asCode(m)
+			}
+		}
 	}
 	if c.mistakes != nil {
 		if c.unusedOnes(first); len(c.mistakes.left)+len(c.mistakes.unused) > 0 {

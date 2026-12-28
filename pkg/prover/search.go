@@ -189,6 +189,7 @@ var (
 	briefly      = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
 	fromGoalSoon = []try{{outward, 4, 3000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 6000, 8, false}}
 	fromGoal     = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
+	fromGoalFar  = []try{{outward, 1, 4000, 0, false}, {outward, 3, 16000, 0, false}}
 	joined       = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
 	joinedBy     = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
 	first        = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
@@ -248,6 +249,13 @@ func Computed(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	p := newNotes().schedule(env, sq, []try{{folded, 1, 1000 + 2*mostForValue*cost, min(1, len(sq.Hyps)/2), true}}, own)
 	e.Left = own.Left
 	return p
+}
+
+// FromGoalFar is FromGoal with all that is known, where that is not only what stands nearest.
+func FromGoalFar(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	n := newNotes()
+	n.joins = true
+	return n.schedule(env, sq, fromGoalFar, e)
 }
 
 // Soon searches after AtOnce in the ways that are enough for nearly all claims that hold.

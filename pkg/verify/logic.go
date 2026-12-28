@@ -210,6 +210,9 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	if g.skip || g.making {
 		return
 	}
+	if g.asked() > 0 && len(g.out) >= mostListed {
+		panic(enough{})
+	}
 	// Each part of a claim is shown apart, with those before it as facts.
 	if goal.Op == kernel.OpAnd {
 		st = st.fork()
