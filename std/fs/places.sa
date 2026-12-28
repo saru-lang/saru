@@ -1,7 +1,9 @@
 use std::errors
 use std::fs::disk
 use std::fs::tree
+use std::internal::own
 use std::internal::syscall
+use std::os
 use std::path
 use std::time
 
@@ -412,9 +414,20 @@ lemma removedLast(
 
 pub impl createTemporaryFile(prefix: bytes) -> Result[TemporaryFile, errors.Problem]:
     for _ in range(100):
-        invariant all(a is effects.FileAccessed and a.step is disk.Failed for a in effects)
+        invariant all(
+            a is effects.VariableRead or a is effects.FileAccessed and a.step is disk.Failed
+            for a in effects
+        )
         name = try freshName(prefix)
+        proof:
+            before = effects
         made = openedNew(name, 0o600)
+        proof:
+            assert effects[:len(before)] == before and len(effects) == len(before) + 1
+            if made is Ok:
+                step: disk.Step = disk.Opened(name, disk.CreateNew(0o600), made.value)
+                assert effects[len(effects) - 1] == effects.FileAccessed(step)
+                assert hasTried(effects, step)
         if made is Ok:
             return Ok(TemporaryFile(name, File(made.value)))
         if made.why is not Exists:
@@ -423,6 +436,7 @@ pub impl createTemporaryFile(prefix: bytes) -> Result[TemporaryFile, errors.Prob
 
 fn freshName(prefix: bytes) -> Result[bytes, errors.Problem]:
     ensure isTemporary(prefix, result.value) if result is Ok else result.why.isPossible()
+    ensure all(a is effects.VariableRead for a in effects)
     for x in prefix:
         if x == '/' or x == 0:
             return Err(errors.Invalid)
@@ -443,12 +457,9 @@ fn freshName(prefix: bytes) -> Result[bytes, errors.Problem]:
 
 fn addChance(mut name: bytes):
     ensure len(name) == len(old(name)) + 12 and name[:len(old(name))] == old(name)
-    mut number = syscall.random()
-    for i in range(12):
-        invariant 0 <= number and len(name) == len(old(name)) + i
-        invariant name[:len(old(name))] == old(name)
-        name.push('a' + number % 16)
-        number = number // 16
+    for i, chance in own.generateBytes(12):
+        invariant len(name) == len(old(name)) + i and name[:len(old(name))] == old(name)
+        name.push('a' + chance % 16)
 
 fn openedNew(path: bytes, permissions: int) -> Result[int, errors.Problem]:
     require 0 <= permissions < 4096
@@ -466,9 +477,20 @@ fn openedNew(path: bytes, permissions: int) -> Result[int, errors.Problem]:
 
 pub impl createTemporaryDirectory(prefix: bytes) -> Result[bytes, errors.Problem]:
     for _ in range(100):
-        invariant all(a is effects.FileAccessed and a.step is disk.Failed for a in effects)
+        invariant all(
+            a is effects.VariableRead or a is effects.FileAccessed and a.step is disk.Failed
+            for a in effects
+        )
         name = try freshName(prefix)
+        proof:
+            before = effects
         done = made(name, 0o700)
+        proof:
+            assert effects[:len(before)] == before and len(effects) == len(before) + 1
+            if done is Ok:
+                step: disk.Step = disk.DirectoryCreated(name, 0o700)
+                assert effects[len(effects) - 1] == effects.FileAccessed(step)
+                assert hasTried(effects, step)
         if done is Ok:
             return Ok(name)
         if done.why is not Exists:
@@ -476,12 +498,10 @@ pub impl createTemporaryDirectory(prefix: bytes) -> Result[bytes, errors.Problem
     return Err(errors.Exists)
 
 pub impl temporaryDirectory() -> bytes:
-    start: view bytes = "TMPDIR="
-    mut whole: bytes = []
-    _ = syscall.variables(mut whole)
-    for x in whole.split("\0"):
-        if x.startsWith(start) and len(x) > len(start):
-            return x[len(start):].clone()
+    said = os.environmentVariable("TMPDIR")
+    if said is Some:
+        if len(said.value) > 0:
+            return said.value.clone()
     return "/tmp".bytes.clone()
 
 pub impl absolute(place: bytes) -> Result[bytes, errors.Problem]:
@@ -490,6 +510,8 @@ pub impl absolute(place: bytes) -> Result[bytes, errors.Problem]:
     mut here: bytes = []
     here.reserve(4096)
     code = syscall.directory(mut here)
+    proof:
+        effects += [effects.Unspecified("read current directory")]
     try errors.toVoid(code)
     if not path.isAbsolute(here):
         return Err(errors.NotFound)

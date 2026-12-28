@@ -40,7 +40,7 @@ It reads as a definition: what was earned is the sum of the totals of all orders
 | `Ok(x)`, `Err(why)` | it worked and gave x; it failed, and why |
 | `Some(x)`, `None` | there is one; there is none |
 | `x is Err` | which of the cases x is |
-| `effects` | what the call did with files and the network, in order |
+| `effects` | what the call did outside of the program, in order |
 | `invariant` in a `type` | what is true of each value of the type at any time |
 | `pub` | other modules can use it |
 | `decreases` | why a definition that uses itself comes to an end; you can skip it |

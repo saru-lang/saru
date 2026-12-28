@@ -1,7 +1,7 @@
 use std::errors
+use std::internal::own
 use std::net
 use std::net::http
-use std::random
 use std::time
 
 const waits = time.second
@@ -194,11 +194,48 @@ impl Owned:
             return
         mut key: bytes = ""
         if not self.server:
-            key = random.generateBytes(4)
+            key = own.generateBytes(4)
         self.line.setTimeout(writing)
         sent = self.line.write(written(Frame(true, kind, data.clone()), key))
         if sent is Err:
             self.done = true
+
+fn own(
+    move line: net.Stream,
+    early: bytes,
+    asks: Receiver[Ask],
+    go: Sender[bool],
+    server: bool,
+    most: int
+):
+    require 0 <= most
+    mut intake = Intake.of(server, most)
+    intake.add(early)
+    mut o = Owned(line, server, intake, [], 0, None, false, false, false, false)
+    o.bring("")
+    o.look()
+    while true:
+        if o.isOver():
+            return
+        next = heard(asks, o.said)
+        match move next:
+            case Err(_):
+                return
+            case Ok(ask):
+                o.hear(ask)
+        ready = o.isReady()
+        if ready:
+            if go.send(true) is Err:
+                return
+
+fn heard(asks: Receiver[Ask], ends: bool) -> Result[Ask, errors.Problem]:
+    if ends:
+        return asks.receive(parting)
+    match move asks.receive():
+        case Some(ask):
+            return Ok(ask)
+        case None:
+            return Err(errors.Closed)
 
 fn converse(
     move line: net.Stream,
@@ -275,43 +312,6 @@ fn drain(move c: net.Connection):
                     return
             case Err(_):
                 return
-
-fn own(
-    move line: net.Stream,
-    early: bytes,
-    asks: Receiver[Ask],
-    go: Sender[bool],
-    server: bool,
-    most: int
-):
-    require 0 <= most
-    mut intake = Intake.of(server, most)
-    intake.add(early)
-    mut o = Owned(line, server, intake, [], 0, None, false, false, false, false)
-    o.bring("")
-    o.look()
-    while true:
-        if o.isOver():
-            return
-        next = heard(asks, o.said)
-        match move next:
-            case Err(_):
-                return
-            case Ok(ask):
-                o.hear(ask)
-        ready = o.isReady()
-        if ready:
-            if go.send(true) is Err:
-                return
-
-fn heard(asks: Receiver[Ask], ends: bool) -> Result[Ask, errors.Problem]:
-    if ends:
-        return asks.receive(parting)
-    match move asks.receive():
-        case Some(ask):
-            return Ok(ask)
-        case None:
-            return Err(errors.Closed)
 
 fn tell(to: Handler, request: http.Request, client: net.Address, move socket: Socket):
     to.talk(request, client, socket)

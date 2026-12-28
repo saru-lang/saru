@@ -1,4 +1,5 @@
 use std::errors
+use std::internal::own
 use std::net
 use std::os
 use std::time
@@ -51,7 +52,7 @@ pub impl Writer:
         require isTag(tag)
         ensure result is Err or result.value == Writer(facility, tag)
         ensure result is Ok or result.why.isPossible()
-        ensure isReach(goal, effects, result is Err)
+        ensure isStart(goal, effects, result is Err)
         line = try reach(goal)
         mut host: bytes = "-"
         match os.hostName():
@@ -64,7 +65,7 @@ pub impl Writer:
 
 fn current() -> time.Moment:
     ensure result.isValid()
-    return time.now().floor(time.millisecond).toMoment(time.zero)
+    return own.now().floor(time.millisecond).toMoment(time.zero)
 
 fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
     ensure effects.connectCount() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
@@ -129,6 +130,13 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
         case Connection(address):
             return Ok(Stream(try net.connect(address)))
 
+fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
+    match goal:
+        case Connection(address):
+            return did == effects.connecting(effects.plain(address), failed)
+        case _:
+            return all(a is effects.Unspecified for a in did)
+
 lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
     require isReach(goal, did, failed)
     ensure did.connectCount() <= 1 and did.sent() == []
@@ -145,10 +153,12 @@ lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
         case _:
             othersDial(did)
 
-fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
+fn isStart(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
     match goal:
         case Connection(address):
-            return did == effects.connecting(effects.plain(address), failed)
+            return did
+                == effects.connecting(effects.plain(address), failed)
+                    + ([] if failed else aboutSender())
         case _:
             return all(a is effects.Unspecified for a in did)
 

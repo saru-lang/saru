@@ -1,4 +1,5 @@
 use std::errors
+use std::internal::own
 use std::internal::syscall
 use std::net::ip
 use std::time
@@ -52,7 +53,7 @@ pub impl Listener:
                 case Err(why):
                     if why is Closed:
                         return None
-            _ = time.sleep(pause)
+            own.sleep(pause)
             pause = min(2 * pause, time.second)
 
     pub impl stop(self):
@@ -62,6 +63,8 @@ pub impl Listener:
 
     pub impl address(self) -> Address:
         place = syscall.placeAt(self.id, false)
+        proof:
+            effects += [effects.Unspecified("read address")]
         return addrOf(place)
 
     fn of(id: int, path: bytes) -> Listener:
@@ -143,17 +146,20 @@ pub impl Connection:
         self.writeBy = self.readBy
 
     pub impl setReadDeadline(mut self, at: time.Time):
-        self.readBy = ticksAfter(at - time.now())
+        self.readBy = ticksAfter(at - own.now())
 
     pub impl setWriteDeadline(mut self, at: time.Time):
-        self.writeBy = ticksAfter(at - time.now())
+        self.writeBy = ticksAfter(at - own.now())
 
     pub impl setTimeout(mut self, limit: time.Duration):
         self.readBy = ticksAfter(limit)
         self.writeBy = self.readBy
 
     pub impl tryClone(self) -> Result[Connection, errors.Problem]:
-        id = try errors.toResult(syscall.duplicate(self.id))
+        copy = syscall.duplicate(self.id)
+        proof:
+            effects += [effects.Unspecified("duplicate handle")]
+        id = try errors.toResult(copy)
         return Ok(Connection(id, self.readBy, self.writeBy, self.to))
 
     pub impl underlying(self) -> Result[Connection, errors.Problem]:
@@ -173,10 +179,14 @@ pub impl Connection:
 
     pub impl localAddress(self) -> Address:
         place = syscall.placeAt(self.id, false)
+        proof:
+            effects += [effects.Unspecified("read address")]
         return addrOf(place)
 
     pub impl remoteAddress(self) -> Address:
         place = syscall.placeAt(self.id, true)
+        proof:
+            effects += [effects.Unspecified("read address")]
         return addrOf(place)
 
     pub impl acceptTls(move self, by: tls.Config) -> Result[TlsConnection, errors.Problem]:
@@ -315,7 +325,7 @@ fn ticksAfter(limit: time.Duration) -> int:
     ensure 0 <= result
     if limit <= time.zero:
         return 1
-    now = syscall.ticks()
+    now = own.monotonic().nanos
     return now + limit.nanos if now < 0x4000000000000000 and limit.nanos < 0x4000000000000000 else 0
 
 pub impl DatagramSocket:
@@ -345,8 +355,10 @@ pub impl DatagramSocket:
     pub impl sendTo(self, data: view bytes, to: Address) -> Result[Void, errors.Problem]:
         match to.ip:
             case Some(number) if 0 <= to.port < 65536:
-                own = syscall.placeAt(self.id, false)
-                isSocketOfVersion6 = len(own) > 16
+                proof:
+                    effects += [effects.Unspecified("send datagram")]
+                here = syscall.placeAt(self.id, false)
+                isSocketOfVersion6 = len(here) > 16
                 if len(number.octets) == 4 and isSocketOfVersion6:
                     mut mapped: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
                     mapped.append(number.octets)
@@ -356,10 +368,12 @@ pub impl DatagramSocket:
                 return Err(errors.Invalid)
 
     pub impl send(self, data: view bytes) -> Result[Void, errors.Problem]:
+        proof:
+            effects += [effects.Unspecified("send datagram")]
         return self.post(data, [])
 
     pub impl setReadDeadline(mut self, at: time.Time):
-        self.readBy = ticksAfter(at - time.now())
+        self.readBy = ticksAfter(at - own.now())
 
     pub impl joinGroup(self, group: ip.Address) -> Result[Void, errors.Problem]:
         proof:
@@ -373,13 +387,12 @@ pub impl DatagramSocket:
 
     pub impl localAddress(self) -> Address:
         place = syscall.placeAt(self.id, false)
+        proof:
+            effects += [effects.Unspecified("read address")]
         return addrOf(place)
 
     fn post(self, data: view bytes, place: bytes) -> Result[Void, errors.Problem]:
-        ensure (result is Ok or result.why.isPossible())
-            and effects == [effects.Unspecified("send datagram")]
-        proof:
-            effects += [effects.Unspecified("send datagram")]
+        ensure result is Ok or result.why.isPossible()
         while true:
             syscall.attend(self.id, 1)
             mut n = 0
@@ -404,7 +417,6 @@ pub impl DatagramSocket:
 type Target(host: bytes, port: int)
 
 pub impl listen(address: bytes) -> Result[Listener, errors.Problem]:
-    syscall.manyFiles()
     id = try serve(address, false)
     return Ok(Listener.of(id, []))
 
@@ -416,6 +428,8 @@ fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
         return Err(errors.NoHost)
     proof:
         effects += [effects.Unspecified("listen")]
+    if not datagrams:
+        syscall.manyFiles()
     match parted(address):
         case Some(a):
             hasBrackets = a.host[0] == '['
@@ -480,13 +494,13 @@ fn firstOf(
     match parted(address):
         case Some(a):
             places = placesOf(a.host)
-            began = time.monotonic()
+            began = own.monotonic()
             mut last = errors.fromNumber(68)
             for i in range(len(places)):
                 invariant last.isPossible()
                 mut share = dialTime
                 if limit is Some:
-                    left = limit.value - (time.monotonic() - began)
+                    left = limit.value - (own.monotonic() - began)
                     if left <= time.zero:
                         return Err(errors.TimedOut)
                     share = left // (len(places) - i)

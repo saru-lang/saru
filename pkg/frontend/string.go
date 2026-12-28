@@ -56,6 +56,14 @@ func (m *module) declaresText() bool {
 	return m.hasText || m.path == stringPath || m.path == "" && m.pkg != nil && m.pkg.Path == stringPath
 }
 
+// textModule gives that module, which may be the one that is checked.
+func (c *checker) textModule() *module {
+	if m := c.mods[stringPath]; m != nil {
+		return m
+	}
+	return c.mods[""]
+}
+
 func (p *parser) needsText(pos core.Pos) {
 	if !p.src.language {
 		p.src.uses[stringUse] = token{text: stringPath, pos: pos}

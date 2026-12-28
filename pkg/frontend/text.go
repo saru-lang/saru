@@ -225,7 +225,7 @@ func (c *checker) written(e *core.Expr, want *core.Type) *core.Expr {
 	if empty.Type = ownBytes; !asBytes {
 		of = c.textType(e.Pos, stringType, true)
 		empty = node(core.Call, e.Pos)
-		empty.Name = c.fn(c.fns[stringType+".empty"], nil).Name
+		empty.Name = c.fn(c.fns[c.textModule().full("empty")], nil).Name
 		c.called = append(c.called, empty.Name)
 		empty.Type = of
 	}

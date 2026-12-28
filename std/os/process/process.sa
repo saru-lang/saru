@@ -1,5 +1,6 @@
 use std::errors
 use std::fs
+use std::internal::own
 use std::internal::syscall
 use std::os
 use std::time
@@ -28,9 +29,10 @@ impl Command:
 fn runUntil(
     c: Command, stdin: bytes, limit: Option[time.Duration]
 ) -> Result[Output, errors.Problem]:
+    ensure areAboutPrograms(effects)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.status.isValid()
-    begun = time.monotonic()
+    begun = own.monotonic()
     mut way: Stdio = Null
     if len(stdin) > 0:
         way = Pipe
@@ -42,14 +44,18 @@ fn runUntil(
     if p.stdin is Some:
         toIt = p.stdin.value.id
         syscall.hurry(toIt)
+        proof:
+            effects += [effects.Unspecified("run program")]
     mut fromIt = p.stdout.value.id if p.stdout is Some else -1
     mut fromStderr = p.stderr.value.id if p.stderr is Some else -1
     while true:
-        invariant 0 <= sent <= len(stdin) and p.status is None
+        invariant 0 <= sent <= len(stdin) and p.status is None and areAboutPrograms(effects)
         if fromIt < 0 and fromStderr < 0:
             status = try endWithin(mut p, begun, limit)
             return Ok(Output(status, stdout, stderr))
         rest = left(begun, limit)
+        proof:
+            effects += [effects.Unspecified("run program")]
         came = syscall.readyAmong([fromIt, fromStderr, toIt], [0, 0, 1], rest)
         if came == syscall.late:
             if left(begun, limit) != 0:
@@ -78,10 +84,12 @@ fn runUntil(
 fn endWithin(
     mut p: Child, begun: time.Duration, limit: Option[time.Duration]
 ) -> Result[ExitStatus, errors.Problem]:
+    ensure areAboutPrograms(effects)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.isValid()
     p.closeStdin()
     while true:
+        invariant areAboutPrograms(effects)
         if limit is None:
             return p.wait()
         match try p.poll():
@@ -93,7 +101,7 @@ fn endWithin(
         if rest == 0:
             why = cutOff(mut p)
             return Err(why)
-        try time.sleep(min(rest * time.nanosecond, 5 * time.millisecond))
+        own.sleep(min(rest * time.nanosecond, 5 * time.millisecond))
 
 fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
     ensure -1 <= result and (limit is None or 0 <= result)
@@ -101,10 +109,11 @@ fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
         case None:
             return -1
         case Some(whole):
-            rest = whole - (time.monotonic() - begun)
+            rest = whole - (own.monotonic() - begun)
             return rest.nanos if rest > time.zero else 0
 
 fn cutOff(mut p: Child) -> errors.Problem:
+    ensure areAboutPrograms(effects)
     ensure result.isPossible()
     killed = p.signal(9)
     if killed is Err:
@@ -113,6 +122,7 @@ fn cutOff(mut p: Child) -> errors.Problem:
     return ended.why if ended is Err else errors.TimedOut
 
 fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
+    ensure areAboutPrograms(effects)
     if name.contains("/"):
         return runnable(name, directory)
     match os.environmentVariable("PATH"):
@@ -121,6 +131,7 @@ fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
         case Some(places):
             parts = places.split(":")
             for part in parts:
+                invariant areAboutPrograms(effects)
                 mut path = part.clone()
                 if len(path) == 0:
                     path.push('.')
@@ -132,18 +143,23 @@ fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
             return None
 
 fn runnable(path: bytes, directory: bytes) -> Option[bytes]:
+    ensure areAboutPrograms(effects)
     mut place: bytes = []
     if directory != "" and not path.startsWith("/"):
         place.append(directory)
         place.push('/')
     place.append(path)
     ended = try syscall.ended(place)
-    return Some(path.clone()) if syscall.isProgram(ended) else None
+    found = syscall.isProgram(ended)
+    proof:
+        effects += [effects.Unspecified("look for program")]
+    return Some(path.clone()) if found else None
 
 fn startAt(
     path: bytes, c: Command, stdin: Stdio, stdout: Stdio, stderr: Stdio
 ) -> Result[Child, errors.Problem]:
     require 0 < len(path) and path[len(path) - 1] == 0
+    ensure areAboutPrograms(effects)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.status is None
     mut args: List[bytes] = [c.name.clone()]
@@ -164,9 +180,10 @@ fn startAt(
     first = try connected(stdin, 0, mut theirs, mut toIt)
     second = try connected(stdout, 1, mut theirs, mut fromIt)
     third = try connected(stderr, 2, mut theirs, mut fromStderr)
-    id = try errors.toResult(
-        syscall.start(path, args, environment, c.directory, [first, second, third])
-    )
+    started = syscall.start(path, args, environment, c.directory, [first, second, third])
+    proof:
+        effects += [effects.Unspecified("start program")]
+    id = try errors.toResult(started)
     if id == 0:
         return Err(errors.Invalid)
     return Ok(Child(id, toIt, fromIt, fromStderr, None))
@@ -187,9 +204,13 @@ fn connected(
     w: Stdio, to: int, mut theirs: List[fs.File], mut ours: Option[fs.File]
 ) -> Result[int, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
+    ensure areAboutPrograms(effects)
     match w:
         case Null:
-            id = try errors.toResult(syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 0o666))
+            opened = syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 0o666)
+            proof:
+                effects += [effects.Unspecified("start program")]
+            id = try errors.toResult(opened)
             theirs.push(fs.File(id))
             return Ok(id)
         case Inherit:
@@ -199,6 +220,8 @@ fn connected(
         case Pipe:
             mut ends: List[int] = []
             made = syscall.pipe(mut ends)
+            proof:
+                effects += [effects.Unspecified("start program")]
             try errors.toVoid(made)
             if len(ends) != 2:
                 return Err(errors.Invalid)
@@ -227,13 +250,19 @@ impl Child:
         self.stdin = None
         if self.status is Some:
             return Ok(self.status.value)
-        status = statusOf(try errors.toResult(syscall.endedProgram(self.id, true)))
+        ended = syscall.endedProgram(self.id, true)
+        proof:
+            effects += [effects.Unspecified("wait for program")]
+        status = statusOf(try errors.toResult(ended))
         self.status = Some(status)
         return Ok(status)
 
     pub impl poll(mut self) -> Result[Option[ExitStatus], errors.Problem]:
         if self.status is None:
-            came = try errors.toResult(syscall.endedProgram(self.id, false))
+            ended = syscall.endedProgram(self.id, false)
+            proof:
+                effects += [effects.Unspecified("look after program")]
+            came = try errors.toResult(ended)
             if came != syscall.running:
                 self.status = Some(statusOf(came))
         return Ok(self.status)
@@ -241,7 +270,10 @@ impl Child:
     pub impl signal(self, number: int) -> Result[Void, errors.Problem]:
         if self.status is Some:
             return Ok
-        return errors.toVoid(syscall.signal(self.id, number))
+        done = syscall.signal(self.id, number)
+        proof:
+            effects += [effects.Unspecified("signal program")]
+        return errors.toVoid(done)
 
 fn statusOf(came: int) -> ExitStatus:
     ensure result.isValid()

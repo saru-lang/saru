@@ -124,18 +124,21 @@ func TestOnlyTheLibraryHasEffects(t *testing.T) {
 	}
 }
 
-// Every way from a promised function of the standard library to a call of the
-// system for connections or files goes through one that adds to effects.
+// Every way from a promised function of the standard library to a call of the system or of
+// another library goes through one that adds to effects, so that a new call cannot be forgotten.
+// docs/trust.md says why the exceptions are none.
 func TestStdTellsOfWhatItDoes(t *testing.T) {
 	t.Parallel()
-	connections := []string{"connect", "beginConnect", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve", "joinGroup"}
-	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter", "openAt", "aboutIn", "makeIn", "mayWait", "removeIn", "renameIn", "giveTo"}
-	// std/builtin/effects/spec.sa says that effects leave these out: what is given to the log,
-	// other programs and signals, the rules of time zones, what the network reads of
-	// the system, such as the keys that it trusts, and what a program shows at its end.
-	apart := []string{"std/log", "std/os/process", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
+	// These modules are the system itself, what the library asks it for its own sake, and what
+	// runs a program before and beside its functions.
+	apart := []string{"std::internal::syscall", "std::internal::own", "std::internal::coroutines", "std::internal::machine", "std::internal::entry"}
+	// A value that is given up tells of nothing yet, and these give up values that call another
+	// library, so none of their calls is told.
+	untold := []string{"std::internal::objc", "std::window", "std::gpu", "std::sound"}
+	// Neither does what closes a file by hand. The others ask nobody, and nothing follows an exit.
+	computes := []string{"close", "here", "ended", "place", "placeOfFile", "addressIn", "portIn", "entryKind", "userOne", "userTwo", "exit"}
 	for _, m := range std.Modules() {
-		if m == "std::internal::syscall" || strings.HasPrefix(m, "std::internal::coroutines") {
+		if slices.Contains(apart, m) || slices.Contains(untold, m) {
 			continue
 		}
 		t.Run(m, func(t *testing.T) {
@@ -156,15 +159,12 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 				}
 				seen[f.Name] = true
 				for _, n := range f.Calls {
-					if name, ok := strings.CutPrefix(n, "syscall."); ok {
-						in := f.Module
-						if in == "" {
-							in = strings.ReplaceAll(m, "::", "/")
-						}
-						if slices.Contains(connections, name) || slices.Contains(files, name) && !slices.Contains(apart, in) {
-							return f.Name + " calls " + n
-						}
-					} else if g := prog.Fn(n); g != nil && !strings.HasPrefix(n, "~") {
+					name, system := strings.CutPrefix(n, "syscall.")
+					g := prog.Fn(n)
+					switch {
+					case system && !slices.Contains(computes, name), g != nil && g.On != nil:
+						return f.Name + " calls " + n
+					case !system && g != nil && g.Module == "" && !strings.HasPrefix(n, "~"): // others are tried by themselves
 						if at := silent(g); at != "" {
 							return at
 						}

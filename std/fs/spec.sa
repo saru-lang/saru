@@ -514,7 +514,10 @@ fn hasTried(did: List[effects.Effect], step: disk.Step) -> bool:
     n = len(did) - 1
     return n >= 0
         and did[n] == effects.FileAccessed(step)
-        and all(a is effects.FileAccessed and a.step is disk.Failed for a in did[:n])
+        and all(
+            a is effects.VariableRead or a is effects.FileAccessed and a.step is disk.Failed
+            for a in did[:n]
+        )
 
 fn createTemporaryDirectory(prefix: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
@@ -523,9 +526,17 @@ fn createTemporaryDirectory(prefix: bytes) -> Result[bytes, errors.Problem]:
             and hasTried(effects, disk.DirectoryCreated(result.value, 0o700))
 
 fn temporaryDirectory() -> bytes:
-    ensure result != ""
+    ensure result != "" and len(effects) == 1
+    ensure effects[0] is effects.VariableRead
+        and effects[0].name == "TMPDIR"
+        and result == placeIfSaid(effects[0].value)
+
+fn placeIfSaid(variable: Option[bytes]) -> bytes:
+    return variable.value if variable is Some and variable.value != "" else "/tmp"
 
 fn absolute(place: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or path.isAbsolute(result.value)
     ensure path.isAbsolute(place) implies result == Ok(path.clean(place))
+    ensure effects
+        == ([] if path.isAbsolute(place) else [effects.Unspecified("read current directory")])
