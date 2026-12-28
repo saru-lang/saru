@@ -14,13 +14,13 @@ pub impl steady[E: Number](secret: bytes, x: E, y: E, ghost c: Curve) -> Option[
         case None:
             return slow(secret, x, y, c)
 
-fn windowFast[E: Number](k: bytes, x: E, y: E, ghost c: Curve) -> Option[Spot[E]]:
-    require grouped(c) and len(k) <= 66 and fits(x, c) and fits(y, c)
+fn windowFast[E: Number](scalar: bytes, x: E, y: E, ghost c: Curve) -> Option[Spot[E]]:
+    require grouped(c) and len(scalar) <= 66 and fits(x, c) and fits(y, c)
     require isOn(c, x.value(), y.value())
     ensure result is None
         or (
             within[E](result, c)
-                and place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+                and place[E](result) == times(c, modular.number(scalar), At(x.value(), y.value()))
         )
     found = windowTable(x, y, c)
     match move found:
@@ -35,7 +35,7 @@ fn windowFast[E: Number](k: bytes, x: E, y: E, ghost c: Curve) -> Option[Spot[E]
                         == times(c, j, At(x.value(), y.value()))
                     for j in range(1, 16)
                 )
-            return windowLoop(k, x, y, table, c)
+            return windowLoop(scalar, x, y, table, c)
 
 fn windowTable[E: Number](x: E, y: E, ghost c: Curve) -> Option[List[Spot[E]]]:
     require grouped(c) and fits(x, c) and fits(y, c) and isOn(c, x.value(), y.value())
@@ -296,10 +296,10 @@ fn windowTable[E: Number](x: E, y: E, ghost c: Curve) -> Option[List[Spot[E]]]:
             assert 0 <= curVal and curVal < P
             assert pref[k + 1].value() == pk * zk % P
             assert curVal * pref[k + 1].value() % P == 1
-        z = proj[k].z.clone()
-        p = pref[k].clone()
-        invZ = cur.times(p)
-        nxtCur = cur.times(z)
+        height = proj[k].z.clone()
+        point = pref[k].clone()
+        invZ = cur.times(point)
+        nxtCur = cur.times(height)
         proof:
             sameMod(cur, invZ, c)
             sameMod(cur, nxtCur, c)
@@ -453,50 +453,58 @@ lemma mulModSwap(a: int, b: int, c: int, p: int):
     assert a * (b * c % p) % p == a * (c * b % p) % p
     assert (a * b % p) * c % p == (a * c % p) * b % p
 
-fn affineOf[E: Number](t: Triple[E], inv: E, ghost target: Point, ghost c: Curve) -> Spot[E]:
-    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+fn affineOf[E: Number](triple: Triple[E], inv: E, ghost target: Point, ghost c: Curve) -> Spot[E]:
+    require fits(triple.x, c) and fits(triple.y, c) and fits(triple.z, c)
     require fits(inv, c)
-    require samePoint(c.p, target, t.x.value(), t.y.value(), t.z.value())
-    require t.z.value() * inv.value() % c.p == 1
+    require samePoint(c.p, target, triple.x.value(), triple.y.value(), triple.z.value())
+    require triple.z.value() * inv.value() % c.p == 1
     ensure fits(result.x, c) and fits(result.y, c)
     ensure place[E](Some(result)) == target
     i2 = inv.squared()
-    xo = t.x.times(i2)
+    xo = triple.x.times(i2)
     i3 = i2.times(inv)
-    yo = t.y.times(i3)
+    yo = triple.y.times(i3)
     proof:
         P = c.p
         assert P > 3 and P % 2 == 1
-        sameMod(t.x, i2, c)
+        sameMod(triple.x, i2, c)
         assert i2.modulus() == P
         assert i2.value() == inv.value() * inv.value() % P
-        sameMod(t.x, xo, c)
-        assert xo.value() == t.x.value() * i2.value() % P
-        mulRightRest(t.x.value(), inv.value() * inv.value(), P)
-        assert xo.value() == t.x.value() * (inv.value() * inv.value()) % P
-        sameMod(t.x, i3, c)
+        sameMod(triple.x, xo, c)
+        assert xo.value() == triple.x.value() * i2.value() % P
+        mulRightRest(triple.x.value(), inv.value() * inv.value(), P)
+        assert xo.value() == triple.x.value() * (inv.value() * inv.value()) % P
+        sameMod(triple.x, i3, c)
         assert i3.modulus() == P
         assert i3.value() == i2.value() * inv.value() % P
         mulLeftRest(inv.value() * inv.value(), inv.value(), P)
         assert i3.value() == inv.value() * inv.value() * inv.value() % P
-        sameMod(t.x, yo, c)
-        assert yo.value() == t.y.value() * i3.value() % P
-        mulRightRest(t.y.value(), inv.value() * inv.value() * inv.value(), P)
-        assert yo.value() == t.y.value() * (inv.value() * inv.value() * inv.value()) % P
+        sameMod(triple.x, yo, c)
+        assert yo.value() == triple.y.value() * i3.value() % P
+        mulRightRest(triple.y.value(), inv.value() * inv.value() * inv.value(), P)
+        assert yo.value() == triple.y.value() * (inv.value() * inv.value() * inv.value()) % P
         assert 0 <= xo.value() and xo.value() < P
         assert 0 <= yo.value() and yo.value() < P
         assert fits(xo, c) and fits(yo, c)
         finishPoint(
-            P, c, target, t.x.value(), t.y.value(), t.z.value(), inv.value(), xo.value(), yo.value()
+            P,
+            c,
+            target,
+            triple.x.value(),
+            triple.y.value(),
+            triple.z.value(),
+            inv.value(),
+            xo.value(),
+            yo.value()
         )
         assert target == At(xo.value(), yo.value())
         assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
     return Spot(xo, yo)
 
 fn windowLoop[E: Number](
-    k: bytes, x: E, y: E, table: List[Spot[E]], ghost c: Curve
+    scalar: bytes, x: E, y: E, table: List[Spot[E]], ghost c: Curve
 ) -> Option[Spot[E]]:
-    require grouped(c) and len(k) <= 66 and fits(x, c) and fits(y, c)
+    require grouped(c) and len(scalar) <= 66 and fits(x, c) and fits(y, c)
     require isOn(c, x.value(), y.value())
     require len(table) == 16
     require all(fits(table[j].x, c) and fits(table[j].y, c) for j in range(16))
@@ -507,16 +515,16 @@ fn windowLoop[E: Number](
     ensure result is None
         or (
             within[E](result, c)
-                and place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+                and place[E](result) == times(c, modular.number(scalar), At(x.value(), y.value()))
         )
     one = x.unit()
     zero = one.minus(one)
-    N = 2 * len(k)
+    N = 2 * len(scalar)
     proof:
         P = c.p
         base = At(x.value(), y.value())
-        M = modular.number(k)
-        L = len(k)
+        M = modular.number(scalar)
+        L = len(scalar)
         assert N == 2 * L
         onCurveAt(x, y, c)
         sameMod(x, one, c)
@@ -529,30 +537,32 @@ fn windowLoop[E: Number](
         assert fits(one, c) and fits(zero, c)
         combZeroNotUnit(P)
         assert not unit(zero.value(), P)
-        assert all(0 <= b < 256 for b in k)
-        binary.fits(k, 0, L)
+        assert all(0 <= b < 256 for b in scalar)
+        binary.fits(scalar, 0, L)
         assert 0 <= M and M < bits.two(8 * L)
         assert bits.two(8 * L) == bits.two(4 * N)
         bits.divided(M, bits.two(4 * N), 0, M)
         assert M // bits.two(4 * N) == 0
-    mut t = Triple(zero.clone(), zero.clone(), zero.clone())
+    mut total = Triple(zero.clone(), zero.clone(), zero.clone())
     mut started = 0
     proof:
-        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-        assert t.z.value() == 0
-        assert not unit(t.z.value(), P)
+        assert fits(total.x, c) and fits(total.y, c) and fits(total.z, c)
+        assert total.z.value() == 0
+        assert not unit(total.z.value(), P)
         mut done = 0
         assert done == M // bits.two(4 * (N - 0))
         assert done >= 0
     for i in range(N):
         invariant 0 <= i and i <= N
-        invariant fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        invariant fits(total.x, c) and fits(total.y, c) and fits(total.z, c)
         invariant 0 <= started and started <= 1
         invariant started == 1 or done == 0
         invariant done >= 0
         invariant done == M // bits.two(4 * (N - i))
-        invariant unit(t.z.value(), P)
-            implies samePoint(P, times(c, done, base), t.x.value(), t.y.value(), t.z.value())
+        invariant unit(total.z.value(), P)
+            implies samePoint(
+                P, times(c, done, base), total.x.value(), total.y.value(), total.z.value()
+            )
         proof:
             before = done
             was = started
@@ -560,9 +570,9 @@ fn windowLoop[E: Number](
             assert 0 <= before
             assert 0 <= i and i < N
         col = 4 * (N - 1 - i)
-        j = window(k, i)
+        j = window(scalar, i)
         proof:
-            windowSpec(k, i)
+            windowSpec(scalar, i)
             assert 0 <= j and j < 16
             assert j == (M // bits.two(col)) % 16
             assert before == M // bits.two(col + 4)
@@ -571,18 +581,18 @@ fn windowLoop[E: Number](
             assert col + 4 == 4 * (N - i)
             assert 16 * before + j == M // bits.two(4 * (N - (i + 1)))
             assert 16 * before + j >= 0
-        e = combPick(table, 0, j, c)
+        entry = combPick(table, 0, j, c)
         proof:
             assert len(table) == 16
-            assert e.x.value() == table[j].x.value()
-            assert e.y.value() == table[j].y.value()
-            assert e.x.modulus() == table[0].x.modulus()
-            assert e.y.modulus() == table[0].y.modulus()
+            assert entry.x.value() == table[j].x.value()
+            assert entry.y.value() == table[j].y.value()
+            assert entry.x.modulus() == table[0].x.modulus()
+            assert entry.y.modulus() == table[0].y.modulus()
             assert fits(table[0].x, c) and fits(table[0].y, c)
             assert fits(table[j].x, c) and fits(table[j].y, c)
-            assert e.x.modulus() == P and e.y.modulus() == P
-            assert fits(e.x, c) and fits(e.y, c)
-        d1 = doubleStep(t, before, base, c)
+            assert entry.x.modulus() == P and entry.y.modulus() == P
+            assert fits(entry.x, c) and fits(entry.y, c)
+        d1 = doubleStep(total, before, base, c)
         d2 = doubleStep(d1, 2 * before, base, c)
         d3 = doubleStep(d2, 4 * before, base, c)
         d4 = doubleStep(d3, 8 * before, base, c)
@@ -592,19 +602,21 @@ fn windowLoop[E: Number](
                 implies samePoint(
                     P, times(c, 16 * before, base), d4.x.value(), d4.y.value(), d4.z.value()
                 )
-        t = combChoose(d4, e, j, started, times(c, 16 * before, base), c)
+        total = combChoose(d4, entry, j, started, times(c, 16 * before, base), c)
         nz = combNonzeroMask(j)
         proof:
-            assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+            assert fits(total.x, c) and fits(total.y, c) and fits(total.z, c)
             assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
             assert 0 <= started and started <= 1
-            assert j == 0 or At(e.x.value(), e.y.value()) == times(c, j, base)
-            chosenKeeps(t, e, j, started, before, 16, j, base, c)
+            assert j == 0 or At(entry.x.value(), entry.y.value()) == times(c, j, base)
+            chosenKeeps(total, entry, j, started, before, 16, j, base, c)
             done = 16 * before + j
             assert done == M // bits.two(4 * (N - (i + 1)))
             assert done >= 0
-            assert unit(t.z.value(), P)
-                implies samePoint(P, times(c, done, base), t.x.value(), t.y.value(), t.z.value())
+            assert unit(total.z.value(), P)
+                implies samePoint(
+                    P, times(c, done, base), total.x.value(), total.y.value(), total.z.value()
+                )
         started = started | nz
         proof:
             assert started == was | nz
@@ -621,10 +633,12 @@ fn windowLoop[E: Number](
         assert done == M // bits.two(0)
         bits.divided(M, bits.two(0), M, 0)
         assert done == M
-        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-        assert unit(t.z.value(), P)
-            implies samePoint(P, times(c, M, base), t.x.value(), t.y.value(), t.z.value())
-    finished = finishTriple(t, times(c, M, base), c)
+        assert fits(total.x, c) and fits(total.y, c) and fits(total.z, c)
+        assert unit(total.z.value(), P)
+            implies samePoint(
+                P, times(c, M, base), total.x.value(), total.y.value(), total.z.value()
+            )
+    finished = finishTriple(total, times(c, M, base), c)
     match move finished:
         case Some(spot):
             proof:
@@ -634,9 +648,9 @@ fn windowLoop[E: Number](
         case None:
             return None
 
-fn window(k: bytes, i: int) -> int:
-    require 0 <= i and i < 2 * len(k)
-    byte = k[i // 2]
+fn window(scalar: bytes, i: int) -> int:
+    require 0 <= i and i < 2 * len(scalar)
+    byte = scalar[i // 2]
     shift = 4 * (1 - i % 2)
     return (byte >> shift) & 15
 
@@ -894,17 +908,19 @@ lemma windowSplit(M: int, e: int):
     assert q == 16 * (M // bits.two(e + 4)) + q % 16
 
 fn doubleStep[E: Number](
-    t: Triple[E], ghost h: int, ghost base: Point, ghost c: Curve
+    triple: Triple[E], ghost h: int, ghost base: Point, ghost c: Curve
 ) -> Triple[E]:
-    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-    require unit(t.z.value(), c.p)
-        implies samePoint(c.p, times(c, h, base), t.x.value(), t.y.value(), t.z.value())
+    require fits(triple.x, c) and fits(triple.y, c) and fits(triple.z, c)
+    require unit(triple.z.value(), c.p)
+        implies samePoint(
+            c.p, times(c, h, base), triple.x.value(), triple.y.value(), triple.z.value()
+        )
     ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
     ensure unit(result.z.value(), c.p)
         implies samePoint(
             c.p, times(c, 2 * h, base), result.x.value(), result.y.value(), result.z.value()
         )
-    out = twicePoint(t, times(c, h, base), c)
+    out = twicePoint(triple, times(c, h, base), c)
     proof:
         timesEven(c, h, base)
         assert sumOf(c, times(c, h, base), times(c, h, base)) == times(c, 2 * h, base)
@@ -927,34 +943,36 @@ lemma eitherBit(a: int, b: int):
             assert b == 1
             assert bits.either(1, 1) == 1
 
-fn finishTriple[E: Number](t: Triple[E], ghost target: Point, ghost c: Curve) -> Option[Spot[E]]:
-    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-    require unit(t.z.value(), c.p)
-        implies samePoint(c.p, target, t.x.value(), t.y.value(), t.z.value())
+fn finishTriple[E: Number](
+    triple: Triple[E], ghost target: Point, ghost c: Curve
+) -> Option[Spot[E]]:
+    require fits(triple.x, c) and fits(triple.y, c) and fits(triple.z, c)
+    require unit(triple.z.value(), c.p)
+        implies samePoint(c.p, target, triple.x.value(), triple.y.value(), triple.z.value())
     ensure result is None or within[E](result, c) and place[E](result) == target
-    z = t.z.clone()
-    inv = z.inverse()
-    prod = z.times(inv)
-    one = t.x.unit()
+    height = triple.z.clone()
+    inv = height.inverse()
+    prod = height.times(inv)
+    one = triple.x.unit()
     diff = prod.minus(one)
     check = diff.isZero()
     if check:
         proof:
             P = c.p
             assert P > 3 and P % 2 == 1
-            sameMod(t.x, inv, c)
-            sameMod(t.x, prod, c)
-            sameMod(t.x, one, c)
-            sameMod(t.x, diff, c)
+            sameMod(triple.x, inv, c)
+            sameMod(triple.x, prod, c)
+            sameMod(triple.x, one, c)
+            sameMod(triple.x, diff, c)
             assert one.value() == 1 and one.modulus() == P
             modular.smallRest(1, P)
             assert inv.modulus() == P
-            assert inv.value() == modular.inverse(z.value(), P)
-            modular.inverseUndoes(z.value(), P)
+            assert inv.value() == modular.inverse(height.value(), P)
+            modular.inverseUndoes(height.value(), P)
             assert 0 <= inv.value() and inv.value() < P
             assert fits(inv, c)
             assert prod.modulus() == P
-            assert prod.value() == z.value() * inv.value() % P
+            assert prod.value() == height.value() * inv.value() % P
             assert diff.modulus() == P
             assert diff.value() == (prod.value() - 1) % P
             assert check == (diff.value() == 0)
@@ -963,11 +981,11 @@ fn finishTriple[E: Number](t: Triple[E], ghost target: Point, ghost c: Curve) ->
             restOfDiff(prod.value(), 1, P)
             modular.smallRest(prod.value(), P)
             assert prod.value() == 1
-            assert z.value() * inv.value() % P == 1
-            modular.inverseNonzero(z.value(), inv.value(), P)
-            assert unit(z.value(), P)
-            assert samePoint(P, target, t.x.value(), t.y.value(), z.value())
-        spot = affineOf(t, inv, target, c)
+            assert height.value() * inv.value() % P == 1
+            modular.inverseNonzero(height.value(), inv.value(), P)
+            assert unit(height.value(), P)
+            assert samePoint(P, target, triple.x.value(), triple.y.value(), height.value())
+        spot = affineOf(triple, inv, target, c)
         proof:
             assert within[E](Some(spot), c)
             assert place[E](Some(spot)) == target

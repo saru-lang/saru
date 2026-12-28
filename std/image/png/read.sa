@@ -28,21 +28,21 @@ pub impl decodeHeader(s: bytes) -> Result[Header, Problem]:
         case None:
             return Err(Malformed)
 
-opaque fn lengthAt(s: bytes, at: int) -> r: Result[int, Problem]:
-    require 0 <= at <= len(s) and at <= 0x1000000000000
-    ensure r is Ok or chunkAt(s, at) == Err(r.why)
-    ensure r is Err or 0 <= r.value and at + 12 + r.value <= len(s)
+opaque fn lengthAt(file: bytes, at: int) -> r: Result[int, Problem]:
+    require 0 <= at <= len(file) and at <= 0x1000000000000
+    ensure r is Ok or chunkAt(file, at) == Err(r.why)
+    ensure r is Err or 0 <= r.value and at + 12 + r.value <= len(file)
     ensure r is Err
-        or chunkAt(s, at)
-            == Ok(Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + r.value], at + 12 + r.value))
-    if at + 12 > len(s):
+        or chunkAt(file, at)
+            == Ok(Chunk(file[at + 4:at + 8], file[at + 8:at + 8 + r.value], at + 12 + r.value))
+    if at + 12 > len(file):
         return Err(Truncated)
-    n = binary.readBig(s, at, 4)
+    n = binary.readBig(file, at, 4)
     if n < 0 or n >= 0x80000000:
         return Err(Malformed)
-    if at + 12 + n > len(s):
+    if at + 12 + n > len(file):
         return Err(Truncated)
-    if crc32.sum(s[at + 4:at + 8 + n]) != binary.readBig(s, at + 8 + n, 4):
+    if crc32.sum(file[at + 4:at + 8 + n]) != binary.readBig(file, at + 8 + n, 4):
         return Err(Damaged)
     return Ok(n)
 
@@ -52,29 +52,29 @@ pub impl decode(s: bytes, most: int) -> Result[image.Image, Problem]:
         headerSizes(s)
     if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
         return Err(TooLarge)
-    p = try parts(s)
-    if not isWhole(h, p):
+    held = try parts(s)
+    if not isWhole(h, held):
         return Err(Malformed)
     proof:
         bounded(h)
     length = startOf(h, passes(h))
-    match move zlib.decompress(p.packed, length):
+    match move zlib.decompress(held.packed, length):
         case Err(why):
             return Err(unpacked(why))
         case Ok(whole):
-            mut w = whole
-            if len(w.data) < length:
+            mut plain = whole
+            if len(plain.data) < length:
                 return Err(Truncated)
-            if not allFit(h, w.data):
+            if not allFit(h, plain.data):
                 return Err(Malformed)
-            raw = w.data.replace([])
+            raw = plain.data.replace([])
             mut out: bytes = []
             if h.isInterlaced:
-                out = laced(h, p, raw)
+                out = laced(h, held, raw)
             else:
-                out = straight(h, p, raw)
+                out = straight(h, held, raw)
             proof:
-                pixelsLength(h, p, raw, h.width * h.height)
+                pixelsLength(h, held, raw, h.width * h.height)
             return Ok(image.Image(h.width, h.height, out))
 
 lemma headerSizes(s: bytes):
@@ -198,24 +198,30 @@ lemma startsGrow(h: Header, k: int, n: int):
     decreases n
     pass
 
-fn allFit(h: Header, raw: bytes) -> b: bool:
-    require 0 <= h.width < 0x1000000 and 0 <= h.height < 0x1000000
-    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits)
-    ensure b == areAllWays(h, raw)
+fn allFit(header: Header, raw: bytes) -> b: bool:
+    require 0 <= header.width < 0x1000000 and 0 <= header.height < 0x1000000
+    require header.width * header.height < 0x100000000 and fits(header.kind, header.bits)
+    ensure b == areAllWays(header, raw)
     proof:
-        bounded(h)
-    for k in range(passes(h)):
+        bounded(header)
+    for turn in range(passes(header)):
         invariant all(
-            wide(h, j) <= 0 or areWays(raw, passStart(h, j), lineLength(h, wide(h, j)), high(h, j))
-            for j in range(k)
+            wide(header, j) <= 0
+                or areWays(
+                    raw, passStart(header, j), lineLength(header, wide(header, j)), high(header, j)
+                )
+            for j in range(turn)
         )
         proof:
-            passSize(h, k)
-            small(wide(h, k) * samples(h.kind), 0x4000000, h.bits, 16)
-            assert passStart(h, k) + passLength(h, k) <= passStart(h, passes(h))
-        w = wideOf(h, k)
-        if w > 0:
-            if not waysFit(raw, startOf(h, k), lengthOf(h, w), highOf(h, k)):
+            passSize(header, turn)
+            small(wide(header, turn) * samples(header.kind), 0x4000000, header.bits, 16)
+            assert passStart(header, turn) + passLength(header, turn)
+                <= passStart(header, passes(header))
+        across = wideOf(header, turn)
+        if across > 0:
+            if not waysFit(
+                raw, startOf(header, turn), lengthOf(header, across), highOf(header, turn)
+            ):
                 return false
     return true
 

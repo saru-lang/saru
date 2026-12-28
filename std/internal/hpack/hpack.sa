@@ -26,37 +26,38 @@ pub impl Reader:
                 n = numberAt(s, at, 7)
                 if n is None:
                     return None
-                h = self.ring.header(n.value.value)
-                if h is None:
+                field = self.ring.header(n.value.value)
+                if field is None:
                     return None
                 proof:
-                    roomLast(done, h.value)
+                    roomLast(done, field.value)
                 mut left = most - used
-                if len(h.value.name) > left or len(h.value.value) > left - len(h.value.name):
+                if len(field.value.name) > left
+                        or len(field.value.value) > left - len(field.value.name):
                     proof:
                         tooLong(
                             Table(self.ring.recent, self.ring.most),
                             s,
                             n.value.next,
-                            done + [h.value],
+                            done + [field.value],
                             most,
                             self.limit
                         )
                     return None
-                left -= len(h.value.name) + len(h.value.value)
+                left -= len(field.value.name) + len(field.value.value)
                 if left < 32:
                     proof:
                         tooLong(
                             Table(self.ring.recent, self.ring.most),
                             s,
                             n.value.next,
-                            done + [h.value],
+                            done + [field.value],
                             most,
                             self.limit
                         )
                     return None
                 used = most - (left - 32)
-                match move h:
+                match move field:
                     case Some(header):
                         done.push(header)
                     case None:
@@ -141,13 +142,13 @@ pub impl Reader:
             return None
         return Some(done)
 
-fn fieldOf(r: Ring, s: bytes, at: int, bits: int) -> f: Option[Placed]:
+fn fieldOf(ring: Ring, s: bytes, at: int, bits: int) -> f: Option[Placed]:
     require 0 <= at and 1 <= bits <= 8
-    ensure f == fieldAt(Table(r.recent, r.most), s, at, bits)
+    ensure f == fieldAt(Table(ring.recent, ring.most), s, at, bits)
     ensure f is None or at < f.value.next <= len(s)
     n = try numberAt(s, at, bits)
     if n.value > 0:
-        named = try r.header(n.value)
+        named = try ring.header(n.value)
         value = try textAt(s, n.next)
         if value.next <= at or value.next > len(s):
             return None
@@ -179,7 +180,7 @@ pub impl Writer:
         return Writer(Ring([], 0, 0, limit, []), limit)
 
     pub impl write(mut self, hs: List[Field], mut out: bytes):
-        mut w: bytes = ""
+        mut written: bytes = ""
         proof:
             most = roomOf(hs)
             t0 = Table(self.ring.recent, self.ring.most)
@@ -188,89 +189,96 @@ pub impl Writer:
             none: List[Field] = []
             assert hs[:0] == none
         if self.limit < self.ring.most:
-            putNumber(mut w, 32, 5, self.limit)
+            putNumber(mut written, 32, 5, self.limit)
             proof:
-                cutRead(t0, w, most, limit)
+                cutRead(t0, written, most, limit)
             self.ring.cut(self.limit)
         proof:
-            assert readFrom(t0, w, 0, [], most, limit)
+            assert readFrom(t0, written, 0, [], most, limit)
                 == Some(Read(hs[:0], Table(self.ring.recent, self.ring.most)))
         for i in range(len(hs)):
             invariant self.limit == old(self).limit == limit
             invariant self.limit <= self.ring.most
-            invariant readFrom(t0, w, 0, [], most, limit)
+            invariant readFrom(t0, written, 0, [], most, limit)
                 == Some(Read(hs[:i], Table(self.ring.recent, self.ring.most)))
             proof:
                 assert len(hs[i].name) < 0x100000 and len(hs[i].value) < 0x100000
                 roomPart(hs, i)
                 roomPart(hs, i + 1)
                 assert hs[:i] + [hs[i]] == hs[:i + 1]
-                was = w
-            writeOne(mut self.ring, hs[i], mut w, hs[:i], most, limit)
+                was = written
+            writeOne(mut self.ring, hs[i], mut written, hs[:i], most, limit)
             proof:
-                chunk = w[len(was):]
-                assert was + chunk == w
+                chunk = written[len(was):]
+                assert was + chunk == written
                 readStays(
                     t0, was, chunk, 0, [], most, limit, readFrom(t0, was, 0, [], most, limit).value
                 )
         proof:
             assert hs[:len(hs)] == hs
         start = len(out)
-        out.append(w)
+        out.append(written)
         proof:
-            assert out[start:] == w
+            assert out[start:] == written
 
     pub impl resize(mut self, limit: int):
         if limit < self.limit:
             self.limit = limit
 
 fn writeOne(
-    mut r: Ring, h: Field, mut w: bytes, ghost done: List[Field], ghost most: int, ghost limit: int
+    mut r: Ring,
+    field: Field,
+    mut out: bytes,
+    ghost done: List[Field],
+    ghost most: int,
+    ghost limit: int
 ):
-    require len(h.name) < 0x100000 and len(h.value) < 0x100000
-    require roomOf(done + [h]) <= most and roomOf(done) <= most
+    require len(field.name) < 0x100000 and len(field.value) < 0x100000
+    require roomOf(done + [field]) <= most and roomOf(done) <= most
     ensure r.most == old(r).most
-    ensure len(w) > len(old(w)) and w[:len(old(w))] == old(w)
-    ensure readFrom(Table(old(r).recent, old(r).most), w, len(old(w)), done, most, limit)
-        == Some(Read(done + [h], Table(r.recent, r.most)))
-    at = len(w)
+    ensure len(out) > len(old(out)) and out[:len(old(out))] == old(out)
+    ensure readFrom(Table(old(r).recent, old(r).most), out, len(old(out)), done, most, limit)
+        == Some(Read(done + [field], Table(r.recent, r.most)))
+    at = len(out)
     proof:
         t = Table(r.recent, r.most)
-    found = r.find(h)
+    found = r.find(field)
     if found.full > 0:
-        putNumber(mut w, 128, 7, found.full)
+        putNumber(mut out, 128, 7, found.full)
         proof:
-            assert readFrom(t, w, len(w), done + [h], most, limit) == Some(Read(done + [h], t))
+            assert readFrom(t, out, len(out), done + [field], most, limit)
+                == Some(Read(done + [field], t))
         return
-    need = len(h.name) + len(h.value) + 32
+    need = len(field.name) + len(field.value) + 32
     mut high = 64
     mut bits = 6
-    if isSecret(h.name):
+    if isSecret(field.name):
         high = 16
         bits = 4
     elif need > r.most // 2:
         high = 0
         bits = 4
-    putNumber(mut w, high, bits, found.named)
+    putNumber(mut out, high, bits, found.named)
     proof:
-        first = w
+        first = out
     if found.named == 0:
-        putText(mut w, h.name)
+        putText(mut out, field.name)
     proof:
-        second = w
-    putText(mut w, h.value)
+        second = out
+    putText(mut out, field.value)
     proof:
-        fieldRead(t, first, second, w, at, bits, h, found.named)
-        assert high <= w[at] < high + (1 << bits)
+        fieldRead(t, first, second, out, at, bits, field, found.named)
+        assert high <= out[at] < high + (1 << bits)
         assert roomOf(done) <= most
     if high == 64:
-        r.put(h.clone())
+        r.put(field.clone())
         proof:
-            assert readFrom(joined(t, h), w, len(w), done + [h], most, limit)
-                == Some(Read(done + [h], joined(t, h)))
+            assert readFrom(joined(t, field), out, len(out), done + [field], most, limit)
+                == Some(Read(done + [field], joined(t, field)))
     else:
         proof:
-            assert readFrom(t, w, len(w), done + [h], most, limit) == Some(Read(done + [h], t))
+            assert readFrom(t, out, len(out), done + [field], most, limit)
+                == Some(Read(done + [field], t))
 
 fn isSecret(name: bytes) -> bool:
     return name == "authorization"
