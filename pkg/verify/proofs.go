@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"crypto/sha256"
@@ -127,7 +128,7 @@ func (l *library) shelfOf(o *Obligation) string {
 		part = "std"
 	}
 	name := fmt.Sprintf("%x", sha256.Sum256([]byte(o.Fn)))
-	return filepath.Join(part, name[:2], name)
+	return filepath.Join(part, name[:2], name+".proofs") // without the end, versions until 0.5 keep theirs
 }
 
 const headSize = sha256.Size + 4 + 4 // the print, the day and the length of the proof
@@ -137,25 +138,51 @@ const mostPacked = 1032
 
 // readShelf gives the proofs in a file. With wanted, it gives those alone: a file
 // also has the proofs of earlier versions of a function and of others with its
-// name, which may be a hundred times as many.
+// name, which may be a hundred times as many. So the file begins with the number of its
+// proofs and the heads of all, in their order, and only behind that come the proofs, packed
+// together. Most often a check that finds nothing reads the heads alone.
 func readShelf(file string, wanted map[print]bool) map[print]*kept {
 	out := map[print]*kept{}
-	packed, err := os.ReadFile(file)
+	in, err := os.Open(file)
 	if err != nil {
 		return out
 	}
-	from := flate.NewReader(bytes.NewReader(packed))
-	for {
-		var head [headSize]byte
-		if _, err := io.ReadFull(from, head[:]); err != nil {
-			return out
+	defer in.Close()
+	is, err := in.Stat()
+	if err != nil {
+		return out
+	}
+	var count [4]byte
+	if _, err := io.ReadFull(in, count[:]); err != nil {
+		return out
+	}
+	n := int64(binary.LittleEndian.Uint32(count[:])) * headSize
+	size := is.Size() - n - int64(len(count))
+	if size < 0 {
+		return out // the file is damaged
+	}
+	heads := make([]byte, n)
+	if _, err := io.ReadFull(in, heads); err != nil {
+		return out
+	}
+	last := -1
+	for i := range len(heads) / headSize {
+		if wanted == nil || wanted[print(heads[i*headSize:])] {
+			last = i
 		}
-		n := int(binary.LittleEndian.Uint32(head[sha256.Size+4:]))
-		if n > mostPacked*len(packed) {
+	}
+	if last < 0 {
+		return out
+	}
+	from := flate.NewReader(bufio.NewReader(in))
+	for i := range last + 1 {
+		head := heads[i*headSize:][:headSize]
+		n := int64(binary.LittleEndian.Uint32(head[sha256.Size+4:]))
+		if n > mostPacked*size {
 			return out // the file is damaged
 		}
-		if wanted != nil && !wanted[print(head[:])] {
-			if _, err := io.CopyN(io.Discard, from, int64(n)); err != nil {
+		if wanted != nil && !wanted[print(head)] {
+			if _, err := io.CopyN(io.Discard, from, n); err != nil {
 				return out
 			}
 			continue
@@ -164,8 +191,9 @@ func readShelf(file string, wanted map[print]bool) map[print]*kept {
 		if _, err := io.ReadFull(from, proof); err != nil {
 			return out
 		}
-		out[print(head[:])] = &kept{binary.LittleEndian.Uint32(head[sha256.Size:]), proof}
+		out[print(head)] = &kept{binary.LittleEndian.Uint32(head[sha256.Size:]), proof}
 	}
+	return out
 }
 
 // open reads the file when the shelf is first asked. The caller has the lock.
@@ -345,18 +373,20 @@ func (s *shelf) save(today uint32) error {
 			all[p] = k
 		}
 	}
+	prints := slices.DeleteFunc(slices.SortedFunc(maps.Keys(all), func(a, b print) int { return bytes.Compare(a[:], b[:]) }), func(p print) bool {
+		return all[p].used+uint32(cache.Unused/(24*time.Hour)) < today
+	})
 	var b bytes.Buffer
+	b.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(prints))))
+	for _, p := range prints {
+		head := binary.LittleEndian.AppendUint32(p[:], all[p].used)
+		b.Write(binary.LittleEndian.AppendUint32(head, uint32(len(all[p].proof))))
+	}
 	w := packers.Get().(*flate.Writer)
 	defer packers.Put(w)
 	w.Reset(&b)
-	for _, p := range slices.SortedFunc(maps.Keys(all), func(a, b print) int { return bytes.Compare(a[:], b[:]) }) {
-		k := all[p]
-		if k.used+uint32(cache.Unused/(24*time.Hour)) < today {
-			continue
-		}
-		head := binary.LittleEndian.AppendUint32(p[:], k.used)
-		w.Write(binary.LittleEndian.AppendUint32(head, uint32(len(k.proof))))
-		w.Write(k.proof)
+	for _, p := range prints {
+		w.Write(all[p].proof)
 	}
 	if err := w.Close(); err != nil {
 		return err

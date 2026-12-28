@@ -68,6 +68,12 @@ func KeptAsRead() error {
 		}
 		return out == nil
 	})
+	everDeclared.Range(func(spec, names any) bool {
+		if !slices.Equal(names.([]string), namesIn(spec.(string))) {
+			out = fmt.Errorf("something has changed the names that a home declares: %q", names)
+		}
+		return out == nil
+	})
 	return out
 }
 

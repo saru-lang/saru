@@ -159,16 +159,20 @@ func (m *module) needsHomes(lib Library) {
 var everDeclared sync.Map // of string to []string
 
 // declaredBy gives the names that a spec.sa of a home declares, in the order of the text.
+// Every program gets the same list, so nobody may change it.
 func declaredBy(spec string) []string {
 	if found, ok := everDeclared.Load(spec); ok {
 		return found.([]string)
 	}
-	var out []string
+	found, _ := everDeclared.LoadOrStore(spec, namesIn(spec))
+	return found.([]string)
+}
+
+func namesIn(spec string) (out []string) {
 	for line := range strings.Lines(spec) {
 		out = append(out, declaredIn(line)...)
 	}
-	found, _ := everDeclared.LoadOrStore(spec, out)
-	return found.([]string)
+	return out
 }
 
 // declaredIn gives the names that a line of spec.sa declares, with the cases of a type.
