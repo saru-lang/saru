@@ -87,14 +87,14 @@ pub impl formatFixed(number: f64, places: int) -> string:
                         bits.len64Bounds(mant)
                         assert 1 <= b and b <= 64
                     sShift = 64 - b
-                    m = (mant << sShift) % word
-                    e = exp - sShift - 52
-                    assert -1137 <= e and e <= 971
-                    sh = fixedWidthFloat(m, e, estimate, places, true)
-                    d = sh.d
+                    mantissa = (mant << sShift) % word
+                    power = exp - sShift - 52
+                    assert -1137 <= power and power <= 971
+                    sh = fixedWidthFloat(mantissa, power, estimate, places, true)
+                    short = sh.d
                     p = sh.p
-                    if d != 0:
-                        appendDigitsOf(mut digits, d)
+                    if short != 0:
+                        appendDigitsOf(mut digits, short)
                         nd = len(digits)
                         dp = nd + p
                         while nd > 0 and digits[nd - 1] == '0':
@@ -116,7 +116,7 @@ pub impl formatFixed(number: f64, places: int) -> string:
                 floatIsText(out)
             return string.fromValid(out)
 
-fn splitFloat(x: f64) -> FloatParts:
+fn splitFloat(number: f64) -> FloatParts:
     ensure result is Zero
         or result is Inf
         or result is NaN
@@ -126,7 +126,7 @@ fn splitFloat(x: f64) -> FloatParts:
                 and -1022 <= result.exp
                 and result.exp <= 1023
         )
-    bits = f64.bits(x)
+    bits = f64.bits(number)
     neg = (bits & half) != 0
     expField = expFieldOf(bits)
     mut mant = bits & 0x000fffffffffffff
@@ -145,9 +145,9 @@ fn splitFloat(x: f64) -> FloatParts:
 
 fn expFieldOf(bits: u64) -> int:
     ensure 0 <= result and result <= 2047
-    u = (bits >> 52) & 2047
-    v: int = u
-    return v
+    field = (bits >> 52) & 2047
+    value: int = field
+    return value
 
 fn writeFixed(mut out: bytes, neg: bool, digits: bytes, nd: int, dp: int, prec: int):
     require all(bytes.isDigit(c) for c in digits)
@@ -591,7 +591,7 @@ fn log10Pow2(x: int) -> int:
         return (x * 78913) // 262144
     return -((-x * 78913 + 262143) // 262144)
 
-fn fixedWidthFloat(m: u64, e: int, n: int, prec: int, isFixed: bool) -> Short:
+fn fixedWidthFloat(mantissa: u64, e: int, n: int, prec: int, isFixed: bool) -> Short:
     require -1137 <= e and e <= 971 and 1 <= n and n <= 18 and 0 <= prec and prec <= 1000
     ensure -348 <= result.p and result.p <= 347
     mut p = n - 1 - log10Pow2(e + 63)
@@ -599,31 +599,31 @@ fn fixedWidthFloat(m: u64, e: int, n: int, prec: int, isFixed: bool) -> Short:
         fixedApprox(e + 63, n)
         assert -348 <= p and p <= 347
     lp = log2Pow10(p)
-    s = -(e + lp + 3)
+    shift = -(e + lp + 3)
     proof:
         assert p == n - 1 - log10Pow2(e + 63)
         log2Pow10Same(p, n - 1 - log10Pow2(e + 63))
         assert lp == log2Pow10(n - 1 - log10Pow2(e + 63))
-        assert 0 <= s and s < 64
+        assert 0 <= shift and shift < 64
     assert -348 <= p and p <= 347
     idx = p + 348
     assert 0 <= idx and idx < 696
     ten = tenAbove(idx)
     pmHi = ten.high
     pmLo = ten.low
-    mut u = uscale(m, pmHi, pmLo, s)
+    mut scaled = uscale(mantissa, pmHi, pmLo, shift)
     powN = pow10Small()[n]
-    if u >= unmin(powN):
-        u = unroundDiv(u, 10)
+    if scaled >= unmin(powN):
+        scaled = unroundDiv(scaled, 10)
         p -= 1
     if isFixed:
         if p > prec:
             while p > prec:
                 invariant prec <= p and p <= 347
                 decreases p - prec
-                u = unroundDiv(u, 10)
+                scaled = unroundDiv(scaled, 10)
                 p -= 1
-    return Short(unroundRound(u), -p)
+    return Short(unroundRound(scaled), -p)
 
 lemma fixedApprox(y: int, n: int):
     require -1074 <= y and y <= 1034 and 1 <= n and n <= 18
@@ -790,11 +790,11 @@ lemma digitsAreDigits(n: int):
     decreases n
     pass
 
-fn digitValue(u: u64) -> int:
-    require u < 10
+fn digitValue(digit: u64) -> int:
+    require digit < 10
     ensure 0 <= result and result < 10
-    v: int = u
-    return v
+    value: int = digit
+    return value
 
 fn appendFixed8(mut out: bytes, x: u64):
     require x < base
@@ -806,8 +806,8 @@ fn appendFixed8(mut out: bytes, x: u64):
         invariant out[:len(old(out))] == old(out)
         invariant all(bytes.isDigit(out[k]) for k in range(len(old(out)), len(out)))
         p = pow10Small()[7 - i]
-        d = (x // p) % 10
-        out.push('0' + digitValue(d))
+        digit = (x // p) % 10
+        out.push('0' + digitValue(digit))
 
 fn bigDec(mant: u64, e: int) -> Dec:
     require 0 < mant and mant < 0x0020000000000000 and -1074 <= e and e <= 971
@@ -890,10 +890,10 @@ fn mulSmall(mut limbs: List[u64], f: u64):
         mulBound(top, f, carry)
     val = top * f + carry
     q = val // base
-    r = val % base
-    limbs[n - 1] = r
+    rest = val % base
+    limbs[n - 1] = rest
     if q == 0:
-        assert r > 0
+        assert rest > 0
     else:
         q2 = q // base
         assert q2 < base
@@ -909,10 +909,10 @@ lemma mulBound(limb: u64, f: u64, carry: u64):
     ensure (limb * f + carry) // base < f
     pass
 
-fn pow2Chunk(k: int) -> u64:
-    require 1 <= k and k <= 37
+fn pow2Chunk(power: int) -> u64:
+    require 1 <= power and power <= 37
     ensure 0 < result and result <= maxFactor
-    return pow2Table()[k]
+    return pow2Table()[power]
 
 fn pow2Table() -> view List[u64]:
     ensure len(result) == 38
@@ -952,11 +952,11 @@ fn bigDigitsText(limbs: List[u64]) -> bytes:
             assert all(bytes.isDigit(out[k]) for k in range(len(out)))
     return out
 
-fn appendTop(mut out: bytes, x: u64):
-    require 0 < x and x < base
+fn appendTop(mut out: bytes, limb: u64):
+    require 0 < limb and limb < base
     ensure len(out) >= len(old(out)) + 1
     ensure all(bytes.isDigit(out[k]) for k in range(len(old(out)), len(out)))
-    n: int = x
+    n: int = limb
     proof:
         digitsAreDigits(n)
     int.appendTo(mut out, n)
@@ -980,10 +980,10 @@ fn mulPow5(mut limbs: List[u64], n: int):
         mulSmall(mut limbs, pow5Chunk(k))
         left -= k
 
-fn pow5Chunk(k: int) -> u64:
-    require 1 <= k and k <= 16
+fn pow5Chunk(power: int) -> u64:
+    require 1 <= power and power <= 16
     ensure 0 < result and result <= maxFactor
-    return pow5Table()[k]
+    return pow5Table()[power]
 
 fn pow5Table() -> view List[u64]:
     ensure len(result) == 17
@@ -1093,14 +1093,14 @@ pub impl formatExponent(number: f64, places: int) -> string:
                     bits.len64Bounds(mant)
                     assert 1 <= b and b <= 64
                 sShift = 64 - b
-                m = (mant << sShift) % word
-                e = exp - sShift - 52
-                assert -1137 <= e and e <= 971
-                sh = fixedWidthFloat(m, e, digitsNeeded, places, false)
-                d = sh.d
+                mantissa = (mant << sShift) % word
+                power = exp - sShift - 52
+                assert -1137 <= power and power <= 971
+                sh = fixedWidthFloat(mantissa, power, digitsNeeded, places, false)
+                short = sh.d
                 p = sh.p
-                if d != 0:
-                    appendDigitsOf(mut digits, d)
+                if short != 0:
+                    appendDigitsOf(mut digits, short)
                     nd = len(digits)
                     dp = nd + p
                     while nd > 0 and digits[nd - 1] == '0':
@@ -1237,20 +1237,20 @@ fn appendExpNumber(mut out: bytes, digits: bytes, nd: int, prec: int):
             assert out[:len(orig)] == orig
             assert out[:len(d1)] == d1
         p1 = len(out)
-        mut m = prec + 1
-        if nd < m:
-            m = nd
+        mut shown = prec + 1
+        if nd < shown:
+            shown = nd
         mut i = 1
-        if i < m:
-            assert 1 <= m and m <= nd
-            appendDigitPart(mut out, digits, 1, m)
+        if i < shown:
+            assert 1 <= shown and shown <= nd
+            appendDigitPart(mut out, digits, 1, shown)
             proof:
-                assert len(out) == p1 + m - 1
-                assert all(bytes.isDigit(out[k]) for k in range(p1, p1 + m - 1))
+                assert len(out) == p1 + shown - 1
+                assert all(bytes.isDigit(out[k]) for k in range(p1, p1 + shown - 1))
                 assert out[:len(orig)] == orig
                 assert out[:len(d1)] == d1
                 fracSnap = out
-            i = m
+            i = shown
         else:
             proof:
                 fracSnap = out
@@ -1611,15 +1611,15 @@ fn shortFloat(m: u64, e: int) -> Short:
             log2Pow10Same(p, -log10Pow2(e + z2))
             assert lp == log2Pow10(-log10Pow2(e + z2))
             assert 0 <= -(e + lp + 3) and -(e + lp + 3) < 64
-    s = -(e + lp + 3)
+    shift = -(e + lp + 3)
     assert -348 <= p and p <= 347
     idx = p + 348
     assert 0 <= idx and idx < 696
     ten = tenAbove(idx)
     pmHi = ten.high
     pmLo = ten.low
-    uMin = uscale(minv, pmHi, pmLo, s)
-    uMax = uscale(maxv, pmHi, pmLo, s)
+    uMin = uscale(minv, pmHi, pmLo, shift)
+    uMax = uscale(maxv, pmHi, pmLo, shift)
     negOdd: u64 = (0 - odd) % word
     dmin = unroundCeil(unroundNudge(uMin, odd))
     dmax = unroundFloor(unroundNudge(uMax, negOdd))
@@ -1628,7 +1628,7 @@ fn shortFloat(m: u64, e: int) -> Short:
         return Short(d, 1 - p)
     d = dmin
     if dmin < dmax:
-        d = unroundRound(uscale(m, pmHi, pmLo, s))
+        d = unroundRound(uscale(m, pmHi, pmLo, shift))
     return Short(d, -p)
 
 fn skewed(e: int) -> int:
