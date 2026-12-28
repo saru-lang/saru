@@ -1,11 +1,12 @@
+# What cannot be promised yet: somebody notices when a message was changed. Nothing here does. That
+# needs a tag of its own, such as that of std::crypto::hmac, which is checked before anything is
+# decrypted.
+
 use std::crypto::aes
 use std::encoding::binary
 use std::encoding::hex
-use std::internal::ghash
 
-# What cannot be promised yet: one key never takes the same count twice, and somebody notices when
-# the data was changed. That needs a tag of its own, such as that of std::crypto::hmac, which is
-# checked before anything is decrypted.
+# What cannot be promised yet: one key never takes the same count twice.
 type Ctr(key: bytes, start: bytes, ghost used: int):
     invariant len(self.key) == 16 or len(self.key) == 24 or len(self.key) == 32
     invariant len(self.start) == 16 and 0 <= self.used
@@ -17,42 +18,6 @@ type Ctr(key: bytes, start: bytes, ghost used: int):
     fn apply(mut self, mut data: bytes):
         ensure data == applied(self.key, self.start, old(self).used, old(data))
         ensure self == old(self).with(used = old(self).used + len(data))
-
-# What cannot be promised yet: one key never takes the same nonce for two messages.
-fn encryptGcm(key: aes.Key, nonce: bytes, open: bytes, data: bytes) -> bytes:
-    require len(nonce) == 12 and len(data) < 0x100000000 and len(open) < 0x100000000
-    hidden = aes.stream(key.raw, nonce, 2, data)
-    return hidden + tagOf(key.raw, nonce, open, hidden)
-
-pub law givesTheExampleOfGcm():
-    ensure hex.encode(
-        encryptGcm(
-            aes.newKey("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
-            "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-            "",
-            "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-        )
-    )
-        == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
-
-fn tagOf(key: bytes, nonce: bytes, open: bytes, hidden: bytes) -> bytes:
-    return aes.stream(key, nonce, 1, ghash.ghash(aes.block(key, zeros()), open, hidden))
-
-fn zeros() -> bytes:
-    return [0 for i in range(16)]
-
-fn decryptGcm(key: aes.Key, nonce: bytes, open: bytes, s: bytes) -> Option[bytes]:
-    require len(nonce) == 12 and len(s) < 0x100000000 and len(open) < 0x100000000
-    if len(s) < 16:
-        return None
-    hidden = s[:len(s) - 16]
-    if tagOf(key.raw, nonce, open, hidden) != s[len(hidden):]:
-        return None
-    return Some(aes.stream(key.raw, nonce, 2, hidden))
-
-pub law comesBack(key: aes.Key, nonce: bytes, open: bytes, data: bytes):
-    require len(nonce) == 12 and len(data) < 0x100000000 - 16 and len(open) < 0x100000000
-    ensure decryptGcm(key, nonce, open, encryptGcm(key, nonce, open, data)) == Some(data)
 
 pub fn applied(key: bytes, start: bytes, used: int, data: bytes) -> out: bytes:
     ensure len(out) == len(data)
@@ -66,8 +31,7 @@ fn counted(start: bytes, n: int) -> bytes:
         (binary.readBig(start, 0, 16) + n) % 0x100000000000000000000000000000000, 16
     )
 
-# What cannot be promised yet: nobody can foresee first, and somebody notices when the data was
-# changed, as with Ctr.
+# What cannot be promised yet: nobody can foresee first.
 pub fn chained(key: bytes, first: bytes, data: bytes, blocks: int) -> out: bytes:
     decreases blocks
     ensure blocks < 0 or len(out) == 16 * blocks

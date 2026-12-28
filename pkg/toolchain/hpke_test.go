@@ -73,7 +73,7 @@ fn suite(s: bytes) -> hpke.Suite:
 fn reads(mut r: hpke.Receiver, message: bytes, mut out: bytes):
     ensure true
     if len(message) < 1000000 and r.count < 100:
-        match r.decrypt("open", message):
+        match r.decrypt(message, "open"):
             case Some(data):
                 add(mut out, data)
             case None:
@@ -101,10 +101,10 @@ impl f(s: bytes) -> bytes:
             add(mut out, begun.start)
             mut w = begun.sender.clone()
             if w.count < 100:
-                one = w.encrypt("open", "from Saru")
+                one = w.encrypt("from Saru", "open")
                 add(mut out, one)
             if w.count < 100:
-                two = w.encrypt("open", "")
+                two = w.encrypt("", "open")
                 add(mut out, two)
             add(mut out, w.export("context", 40))
         case None:

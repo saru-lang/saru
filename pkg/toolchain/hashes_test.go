@@ -188,7 +188,7 @@ func alike(t *testing.T, code string, data, want []byte) {
 }
 
 const seals = `use std::crypto::aes
-use std::crypto::cipher
+use std::crypto::cipher::protocols
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -199,16 +199,16 @@ impl f(s: bytes) -> bytes:
     c = aes.newKey(s[:32].clone())
     for i in range(len(s)):
         out.append(a.encrypt(s[i % 80:i % 80 + 16]))
-        out.append(cipher.encryptGcm(a, s[40:52], s[:i // 3], s[:i]))
-        out.append(cipher.encryptGcm(b, s[41:53], s[:i // 2], s[:i]))
-        z = cipher.encryptGcm(c, s[42:54], s[:i], s[:i])
+        out.append(protocols.encryptGcm(a, s[40:52], s[:i // 3], s[:i]))
+        out.append(protocols.encryptGcm(b, s[41:53], s[:i // 2], s[:i]))
+        z = protocols.encryptGcm(c, s[42:54], s[:i], s[:i])
         out.append(z)
-        match cipher.decryptGcm(c, s[42:54], s[:i], z):
+        match protocols.decryptGcm(c, s[42:54], s[:i], z):
             case Some(d):
                 out.append(d)
             case None:
                 out.push(1)
-        match cipher.decryptGcm(c, s[41:53], s[:i], z):
+        match protocols.decryptGcm(c, s[41:53], s[:i], z):
             case Some(_):
                 out.push(2)
             case None:
@@ -254,13 +254,13 @@ func seal(t *testing.T) {
 }
 
 const modes = `use std::crypto::aes
-use std::crypto::cipher
+use std::crypto::cipher::legacy
 
 # Crosses s in pieces of n bytes.
 fn pieces(key: view bytes, start: view bytes, s: bytes, n: int) -> out: bytes:
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16 and n > 0
     ensure true
-    mut c = cipher.Ctr.new(key.clone(), start.clone())
+    mut c = legacy.Ctr.new(key.clone(), start.clone())
     mut done: bytes = []
     mut i = 0
     while i < len(s):
@@ -280,15 +280,15 @@ fn both(key: view bytes, s: bytes, mut out: bytes):
     first = s[32:48].clone()
     for i in range(1, 60):
         out.append(pieces(key, s[304:], s, i))
-        data = cipher.pad(s[:i].clone())
-        hidden = cipher.encryptCbc(k, first, data)
+        data = legacy.pad(s[:i].clone())
+        hidden = legacy.encryptCbc(k, first, data)
         out.append(hidden)
-        match cipher.unpad(cipher.decryptCbc(k, first, hidden)):
+        match legacy.unpad(legacy.decryptCbc(k, first, hidden)):
             case Some(d):
                 out.append(d)
             case None:
                 out.push(1)
-    out.append(cipher.decryptCbc(k, first, s))
+    out.append(legacy.decryptCbc(k, first, s))
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
