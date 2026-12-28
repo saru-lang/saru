@@ -130,6 +130,9 @@ impl f(s: bytes) -> int:
     nameless = process.find("")
     if known is None or directory is Some or nameless is Some:
         return 9
+    linked = process.command("./linked", ["-c", "exit 6"]).run()
+    if code(linked) != 6:
+        return 40
     match talks():
         case Err(_):
             return 10
@@ -159,6 +162,9 @@ func TestOtherPrograms(t *testing.T) {
 	exe := program(t, others, "fn f(s: bytes) -> int:\n    ensure true\n", "f")
 	t.Chdir(t.TempDir())
 	t.Setenv("SARU_WORD", "given")
+	if err := os.Symlink("/bin/sh", "linked"); err != nil {
+		t.Fatal(err)
+	}
 	for _, given := range [][]byte{bytes.Repeat([]byte("x"), 10), data} {
 		file := filepath.Join(t.TempDir(), "in")
 		if err := os.WriteFile(file, given, 0o644); err != nil {
