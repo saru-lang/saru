@@ -13,7 +13,7 @@ impl Wide:
     lo: u64
 
 pub impl ghash(key: bytes, open: bytes, hidden: bytes) -> bytes:
-    h: List[u64] = [binary.readBig64(key, 0), binary.readBig64(key, 8)]
+    factor: List[u64] = [binary.readBig64(key, 0), binary.readBig64(key, 8)]
     mut acc: List[u64] = [0, 0]
     if len(open) + len(hidden) <= 128:
         mut data: bytes = []
@@ -36,13 +36,13 @@ pub impl ghash(key: bytes, open: bytes, hidden: bytes) -> bytes:
         binary.appendBig64(mut data, 8 * len(hidden))
         proof:
             assert data == covered(open, hidden)
-        addUp(mut acc, h, data, len(data) // 16)
+        addUp(mut acc, factor, data, len(data) // 16)
         proof:
             bigSplit(key, 0, 8, 8)
             assert bits.two(8 * 8) == wide
-            mulRight(h[0], bits.two(8 * 8), wide)
+            mulRight(factor[0], bits.two(8 * 8), wide)
             H = binary.readBig(key, 0, 16)
-            assert H == h[0] * wide + h[1]
+            assert H == factor[0] * wide + factor[1]
             assert len(data) == len(covered(open, hidden))
             sameSum(H, 0, covered(open, hidden), data, len(data) // 16)
         data.clear()
@@ -52,19 +52,19 @@ pub impl ghash(key: bytes, open: bytes, hidden: bytes) -> bytes:
             assert data == binary.toBig(acc[0], 8) + binary.toBig(acc[1], 8)
             asBigPair(acc[0], acc[1])
         return data
-    addPadded(mut acc, h, open)
-    addPadded(mut acc, h, hidden)
+    addPadded(mut acc, factor, open)
+    addPadded(mut acc, factor, hidden)
     mut out: bytes = []
     out.reserve(16)
     binary.appendBig64(mut out, 8 * len(open))
     binary.appendBig64(mut out, 8 * len(hidden))
-    addUp(mut acc, h, out, 1)
+    addUp(mut acc, factor, out, 1)
     proof:
         bigSplit(key, 0, 8, 8)
         assert bits.two(8 * 8) == wide
-        mulRight(h[0], bits.two(8 * 8), wide)
+        mulRight(factor[0], bits.two(8 * 8), wide)
         H = binary.readBig(key, 0, 16)
-        assert H == h[0] * wide + h[1]
+        assert H == factor[0] * wide + factor[1]
         a = open + filling(len(open))
         b = hidden + filling(len(hidden))
         filled(open)
@@ -84,13 +84,13 @@ pub impl ghash(key: bytes, open: bytes, hidden: bytes) -> bytes:
         assert out == binary.toBig(acc[0], 8) + binary.toBig(acc[1], 8)
     return out
 
-fn addUp(mut acc: view List[u64], h: view List[u64], data: view bytes, n: int):
-    require len(acc) == 2 and len(h) == 2 and 0 <= n and 16 * n <= len(data)
+fn addUp(mut acc: view List[u64], factor: view List[u64], data: view bytes, n: int):
+    require len(acc) == 2 and len(factor) == 2 and 0 <= n and 16 * n <= len(data)
     ensure len(acc) == 2
     ensure acc[0] * wide + acc[1]
-        == sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], data, n)
-    hhi = h[0]
-    hlo = h[1]
+        == sumOf(factor[0] * wide + factor[1], old(acc)[0] * wide + old(acc)[1], data, n)
+    hhi = factor[0]
+    hlo = factor[1]
     mut ahi = acc[0]
     mut alo = acc[1]
     proof:
@@ -111,9 +111,9 @@ fn addUp(mut acc: view List[u64], h: view List[u64], data: view bytes, n: int):
         lo = binary.readBig64(data, 16 * i + 8)
         xhi = ahi ^ hi
         xlo = alo ^ lo
-        r = times128(xhi, xlo, hhi, hlo)
-        ahi = r.hi
-        alo = r.lo
+        product = times128(xhi, xlo, hhi, hlo)
+        ahi = product.hi
+        alo = product.lo
         proof:
             bigSplit(data, 16 * i, 8, 8)
             assert bits.two(64) == wide
@@ -126,7 +126,7 @@ fn addUp(mut acc: view List[u64], h: view List[u64], data: view bytes, n: int):
             xorSplit(oldAhi, oldAlo, hi, lo, 64)
             assert xhi * wide + xlo == (oldAhi * wide + oldAlo) ^ (hi * wide + lo)
             assert oldAhi * wide + oldAlo == sumOf(H, S, data, i)
-            assert r.hi * wide + r.lo == times(xhi * wide + xlo, H, 128)
+            assert product.hi * wide + product.lo == times(xhi * wide + xlo, H, 128)
             assert xhi * wide + xlo == sumOf(H, S, data, i) ^ binary.readBig(data, 16 * i, 16)
             assert i + 1 > 0
             assert sumOf(H, S, data, i + 1)
@@ -556,12 +556,12 @@ lemma mulSame(a: int, b: int, c: int):
     ensure a * c == b * c
     pass
 
-fn addPadded(mut acc: view List[u64], h: view List[u64], s: bytes):
-    require len(acc) == 2 and len(h) == 2
+fn addPadded(mut acc: view List[u64], factor: view List[u64], s: bytes):
+    require len(acc) == 2 and len(factor) == 2
     ensure len(acc) == 2
     ensure acc[0] * wide + acc[1]
         == sumOf(
-            h[0] * wide + h[1],
+            factor[0] * wide + factor[1],
             old(acc)[0] * wide + old(acc)[1],
             s + filling(len(s)),
             len(s + filling(len(s))) // 16
@@ -570,16 +570,16 @@ fn addPadded(mut acc: view List[u64], h: view List[u64], s: bytes):
         proof:
             assert filling(0) == []
             assert s + filling(0) == []
-            assert sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], [], 0)
+            assert sumOf(factor[0] * wide + factor[1], old(acc)[0] * wide + old(acc)[1], [], 0)
                 == old(acc)[0] * wide + old(acc)[1]
         return
     n = len(s) // 16
     proof:
-        H = h[0] * wide + h[1]
+        H = factor[0] * wide + factor[1]
         before = acc[0] * wide + acc[1]
         whole = s + filling(len(s))
         filled(s)
-    addUp(mut acc, h, s, n)
+    addUp(mut acc, factor, s, n)
     proof:
         sameSum(H, before, s, whole, n)
     if len(s) % 16 != 0:
@@ -591,7 +591,7 @@ fn addPadded(mut acc: view List[u64], h: view List[u64], s: bytes):
             invariant tail == s[16 * n:] + [0 for i in range(len(tail) - (len(s) - 16 * n))]
             decreases 16 - len(tail)
             tail.push(0)
-        addUp(mut acc, h, tail, 1)
+        addUp(mut acc, factor, tail, 1)
         proof:
             assert len(whole) == 16 * (n + 1)
             bits.divided(len(whole), 16, n + 1, 0)
