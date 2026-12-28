@@ -280,7 +280,7 @@ func TestOlderTLS(t *testing.T) {
 			}
 			shown, key = written("CERTIFICATE", guest.Certificate[0]), written("PRIVATE KEY", der)
 		}
-		got, err := output(t, client, file("address", []byte("localhost:"+port)), file("roots", written("CERTIFICATE", ca.Certificate[0])), file("shown", shown), file("key", key), only)
+		got, err := output(t, client, file("address", []byte("127.0.0.1:"+port)), file("roots", written("CERTIFICATE", ca.Certificate[0])), file("shown", shown), file("key", key), only)
 		if err != nil {
 			t.Fatal(got, err)
 		}

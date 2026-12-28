@@ -24,11 +24,12 @@ import (
 	"time"
 )
 
-// issue makes a certificate for localhost, which itself signs when by is nil.
+// issue makes a certificate for localhost and 127.0.0.1, which itself signs when by is nil.
+// The address stands there as a name too, because crypto::x509 reads only those.
 func issue(t *testing.T, key crypto.Signer, by *tls.Certificate, change func(*x509.Certificate)) tls.Certificate {
 	t.Helper()
 	c := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ours"}, DNSNames: []string{"localhost"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ours"}, DNSNames: []string{"localhost", "127.0.0.1"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -188,6 +189,7 @@ func TestHTTPS(t *testing.T) {
 		want  string
 	}{
 		"P-256":             {good, whole, same, false, string(body)},
+		"by name":           {good, whole, same, false, string(body)},
 		"P-384":             {issue(t, ecKey(elliptic.P384()), &ca, plain), whole, same, false, string(body)},
 		"RSA":               {issue(t, rsaKey, &ca, plain), whole, same, false, string(body)},
 		"Ed25519":           {issue(t, ed, &ca, plain), whole, same, false, string(body)},
@@ -197,7 +199,7 @@ func TestHTTPS(t *testing.T) {
 		"cut before length": {good, whole[:len(whole)-1], same, false, cut},
 		"expired":           {issue(t, p256, &ca, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-time.Minute) }), whole, same, false, refused},
 		"not yet":           {issue(t, p256, &ca, func(c *x509.Certificate) { c.NotBefore = time.Now().Add(time.Minute) }), whole, same, false, refused},
-		"other name":        {issue(t, p256, &ca, func(c *x509.Certificate) { c.DNSNames = []string{"example.com"} }), whole, same, false, refused},
+		"other name":        {issue(t, p256, &ca, func(c *x509.Certificate) { c.DNSNames, c.IPAddresses = []string{"example.com"}, nil }), whole, same, false, refused},
 		"nobody signed":     {issue(t, p256, nil, plain), whole, same, false, refused},
 		"stranger signed":   {issue(t, p256, &stranger, plain), whole, same, false, refused},
 		"changed greeting":  {good, whole, flip(300), false, broken},
@@ -205,7 +207,12 @@ func TestHTTPS(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			port := serve(t, c.cert, c.page, c.spoil, c.quiet)
-			out, code := runIn(t, t.TempDir(), fetch, "", "https://LocalHost:"+port+"/")
+			// To a name the client may go by IPv6 first, where the port can belong to another program.
+			host := "127.0.0.1"
+			if name == "by name" {
+				host = "LocalHost"
+			}
+			out, code := runIn(t, t.TempDir(), fetch, "", "https://"+host+":"+port+"/")
 			if out != c.want {
 				t.Errorf("got %d bytes, %.80q, and wanted %d bytes, %.80q", len(out), out, len(c.want), c.want)
 			}
@@ -218,7 +225,7 @@ func TestHTTPS(t *testing.T) {
 	// the first two at once, and one for the last when it is asked to.
 	for _, curve := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256} {
 		port := serve(t, good, whole, same, false, curve)
-		if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/"); out != string(body) || code != 0 {
+		if out, code := runIn(t, t.TempDir(), fetch, "", "https://127.0.0.1:"+port+"/"); out != string(body) || code != 0 {
 			t.Errorf("with %v came %d bytes, %.80q", curve, len(out), out)
 		}
 	}
@@ -249,14 +256,14 @@ func TestHTTPS(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			if out, code := runIn(t, t.TempDir(), fetch, "", "https://localhost:"+port+"/page"); out != string(body) || code != 0 {
+			if out, code := runIn(t, t.TempDir(), fetch, "", "https://127.0.0.1:"+port+"/page"); out != string(body) || code != 0 {
 				t.Errorf("with %s came %d bytes, %.80q", suite, len(out), out)
 			}
 			cmd.Process.Kill()
 			cmd.Wait()
 		}
 	}
-	if out, _ := runIn(t, t.TempDir(), fetch, "", "http://localhost:"+serveOnce(t, whole)+"/"); out != string(body) {
+	if out, _ := runIn(t, t.TempDir(), fetch, "", "http://127.0.0.1:"+serveOnce(t, whole)+"/"); out != string(body) {
 		t.Error("a page without TLS came as", len(out), "bytes")
 	}
 }

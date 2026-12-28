@@ -59,7 +59,7 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) == 0:
         return out
-    mut at: bytes = "localhost:"
+    mut at: bytes = "127.0.0.1:"
     at.append(s[1:])
     if s[0] == 's':
         talk(mut out, smtp.connectTls(at, "me.example", 3 * time.second))
