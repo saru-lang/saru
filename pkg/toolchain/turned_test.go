@@ -1,9 +1,12 @@
 package toolchain
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/native"
 )
 
@@ -88,8 +91,19 @@ impl f(xs: List[int]) -> List[int]:
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			code := head + body + "    return out\n"
+			// If nobody had said that turning a list changes its elements, the compiler would find
+			// it and make the program again.
+			unsaid := native.Options{CheckMemory: true, Target: tested(t), Trial: ir.Trial{Forgets: "turn", Repairs: true}}
+			if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, nil, false, unsaid); wrong != "" || !ran {
+				t.Errorf("with a word that is missing: %s", wrong)
+			}
+			prog := loaded(t, code, randomSpec)
+			if why := stops(t, prog, ir.Trial{Forgets: "turn"}); !strings.Contains(fmt.Sprint(why), "does not say so") {
+				t.Errorf("a missing word is not seen: %v", why)
+			}
 			for _, starves := range []bool{false, true} {
-				if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), head+body+"    return out\n", nil, starves, native.Options{CheckMemory: true, Target: tested(t), Starve: starves}); wrong != "" || !ran {
+				if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, nil, starves, native.Options{CheckMemory: true, Target: tested(t), Starve: starves}); wrong != "" || !ran {
 					t.Errorf("starves %v: %s", starves, wrong)
 				}
 			}

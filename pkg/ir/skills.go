@@ -47,7 +47,7 @@ var Skilled = map[string]int64{
 func (l *lowering) skill(f *core.Fn, in [][]*Value) (result []*Value, ok bool) {
 	name := f.Module + "." + f.Name[strings.LastIndexByte(f.Name, '.')+1:]
 	bit, ok := Skilled[name]
-	if !ok || l.bare {
+	if !ok || l.trial.Bare {
 		return nil, false
 	}
 	quick := func() {

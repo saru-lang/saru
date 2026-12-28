@@ -119,9 +119,11 @@ type callGraph struct {
 	sizes  map[string]int
 	sites  map[string]int
 	writes map[string]stores
-	// drops is what the functions that are called when a value is given up change, with those of
-	// the scheduler.
-	drops      stores
+	// ends has the drops that run when a function gives up what it has, and dropped those for the
+	// values of a type. No code of the program calls them, so they are not among the calls.
+	ends       map[string][]string
+	dropped    map[string][]string
+	endings    map[string]stores // by type, what these change
 	circles    map[string]bool
 	inside     map[string]bool
 	passes     map[string]int // words that a call gives and takes back
@@ -131,8 +133,8 @@ type callGraph struct {
 }
 
 // graph looks at everything that entry can call.
-func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]stores{}, stores{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, map[string]bool{}}
+func graph(prog *core.Program, entry *core.Fn, target string, forgets string) *callGraph {
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]stores{}, map[string][]string{}, map[string][]string{}, map[string]stores{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, map[string]bool{}}
 	talks := false
 	shapes := &layouts{prog, map[string]*shape{}, map[string]*spread{}}
 	var visit func(f *core.Fn)
@@ -143,6 +145,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		g.writes[f.Name] = stores{}
 		if f.Constant {
 			return // no code is made of it
+		}
+		gone := func(t *core.Type) {
+			if t != nil && prog.Owns(t) {
+				g.ends[f.Name] = append(g.ends[f.Name], g.drops(t)...)
+			}
 		}
 		size := 0
 		if f.Extern {
@@ -159,6 +166,9 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			size++
 			if s.Place != nil {
 				g.changes(f, s.Place)
+			}
+			for _, t := range prog.GivesUp(f, s) {
+				gone(t)
 			}
 		}, func(e *core.Expr) {
 			size++
@@ -180,6 +190,17 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			}
 			if e.Kind == core.Borrow && e.Mut {
 				g.changes(f, e.Args[0])
+			}
+			if e.Apart { // the Shared may get another address, whatever is changed behind it
+				g.changes(f, e.Args[0])
+				gone(e.Args[0].Type)
+			}
+			if gone(e.Empties()); e.Kind == core.Start { // it gives back the ends that it borrows
+				for _, p := range prog.Fn(e.Args[0].Name).Params {
+					if p.Mode == core.Ref && prog.Ends(p.Type) {
+						g.ends[f.Name] = append(g.ends[f.Name], g.drops(p.Type)...)
+					}
+				}
 			}
 		})
 		g.sizes[f.Name] = size
@@ -219,32 +240,8 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			visit(prog.Fn(prog.Coroutines + n))
 		}
 	}
-	for changed := true; changed; {
-		changed = false
-		for n, calls := range g.calls {
-			for _, m := range calls {
-				for _, by := range []*core.Fn{prog.Fn(m), g.gently(prog.Fn(m))} {
-					if by == nil {
-						continue
-					}
-					for k, t := range g.writes[by.Name] {
-						if g.writes[n][k] == nil {
-							g.writes[n][k], changed = t, true
-						}
-					}
-				}
-			}
-		}
-	}
-	for _, t := range prog.Types {
-		if t.Drop != "" {
-			maps.Copy(g.drops, g.writes[t.Drop])
-		}
-	}
-	for _, n := range slices.Concat(scheduling, talking, publishing) {
-		if !gentle[n] {
-			maps.Copy(g.drops, g.writes[prog.Coroutines+n])
-		}
+	if g.writes[forgets] != nil { // a test wants to see what comes of that
+		clear(g.writes[forgets])
 	}
 	for n := range g.writes {
 		seen := map[string]bool{}
@@ -290,6 +287,85 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	return g
 }
 
+// spread adds to what a function changes what those do that it calls, or that run when it gives
+// something up.
+func (g *callGraph) spread() {
+	clear(g.endings)
+	for changed := true; changed; {
+		changed = false
+		add := func(n string, more stores) {
+			for k, t := range more {
+				if g.writes[n][k] == nil {
+					g.writes[n][k], changed = t, true
+				}
+			}
+		}
+		for n, calls := range g.calls {
+			for _, m := range calls {
+				f := g.prog.Fn(m)
+				add(n, g.writes[m])
+				if other := g.gently(f); other != nil {
+					add(n, g.writes[other.Name])
+				}
+			}
+		}
+		for n, ends := range g.ends {
+			for _, m := range ends {
+				add(n, g.writes[m])
+			}
+		}
+	}
+}
+
+// drops lists the functions that run when a value of type t is given up, with all that is in it.
+// Those of the scheduler are not among them, as they change no elements.
+func (g *callGraph) drops(t *core.Type) []string {
+	key := t.String()
+	if out, ok := g.dropped[key]; ok {
+		return out
+	}
+	var out []string
+	seen := map[string]bool{}
+	var visit func(t *core.Type)
+	visit = func(t *core.Type) {
+		switch {
+		case t.Elem != nil:
+			visit(t.Elem)
+		case t.Kind == core.Named && !seen[t.String()]:
+			seen[t.String()] = true
+			d := g.prog.Type(t.Name)
+			if d.Drop != "" {
+				out = append(out, d.Drop)
+			}
+			for _, v := range d.Machine {
+				for _, f := range v.Fields {
+					visit(f.Type)
+				}
+			}
+			for _, a := range t.Args { // what a Shared has
+				visit(a)
+			}
+		}
+	}
+	visit(t)
+	g.dropped[key] = out
+	return out
+}
+
+// ending is what changes when a value of type t is given up.
+func (g *callGraph) ending(t *core.Type) stores {
+	key := t.String()
+	out := g.endings[key]
+	if out == nil {
+		out = stores{}
+		for _, n := range g.drops(t) {
+			maps.Copy(out, g.writes[n])
+		}
+		g.endings[key] = out
+	}
+	return out
+}
+
 // Every call of a small function is replaced by its code, and so is the only
 // call of another one, unless with all that this brings along it is so large
 // that a call is nothing beside it.
@@ -306,13 +382,11 @@ const (
 	largeFn = 4000
 )
 
-// changes records whose elements an assignment to a place writes.
+// changes records whose elements an assignment to a place writes. What leads to the place may
+// change as well, where that is Apart: graph sees to that for each expression by itself.
 func (g *callGraph) changes(f *core.Fn, e *core.Expr) {
 	for e.Kind == core.Field {
 		if in := g.prog.Type(e.Args[0].Type.Name); in.Machine[e.Variant].Fields[e.Index].Boxed {
-			if e.Apart { // the share may get another address
-				g.changes(f, e.Args[0])
-			}
 			break
 		}
 		e = e.Args[0]

@@ -318,7 +318,7 @@ func TestBitsOfFloats(t *testing.T) {
 		for i, w := range want.Parts {
 			if n, _ := strconv.ParseInt(got[i], 10, 64); got[i] != w.String() {
 				m, _ := strconv.ParseInt(w.String(), 10, 64)
-				t.Errorf("bare %v: number %d is %x, not %x", o.Bare, i, uint64(n), uint64(m))
+				t.Errorf("bare %v: number %d is %x, not %x", o.Trial.Bare, i, uint64(n), uint64(m))
 			}
 		}
 	}

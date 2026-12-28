@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"math/bits"
 	"slices"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -37,7 +38,6 @@ type compiler struct {
 	sites   int // of parallel calls
 	tidy    bool
 	target  string
-	bare    bool
 	signs   map[*core.Fn]*signs
 	// guards says that a coroutine may fail alone, and fragile whose drop needs
 	// what its invariants say.
@@ -46,11 +46,16 @@ type compiler struct {
 	copies  *Copies
 	// said has, for each piece of code that define or code made, what it changes.
 	said map[string]stores
+	// more has what was not said of such a piece when the program was made before, and lacks says
+	// that something was missing this time.
+	more  map[string]stores
+	lacks bool
+	trial Trial
 }
 
 // stores is of which types the elements are that some code may change, in memory that was there
 // before it. A load behind a call has to know that. So whoever makes code or a call says it, and
-// alters compares what was said with what the code does.
+// admits compares what was said with what the code does.
 type stores map[string]*core.Type
 
 var nothing = stores{}
@@ -93,9 +98,9 @@ type frame struct {
 // Compile lowers entry and all it needs. Its command line is that of
 // ~main, which reads the arguments and prints the result. With tidy, the
 // program frees all memory before it ends. Each function goes to made as soon as
-// all of its code is there. A bare one does all by the code of the library, as a processor
-// without the instructions in Skilled does. The places that may copy what a share has go to copies.
-func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, bare bool, copies *Copies, made func(*Func)) (funcs []*Func, err error) {
+// all of its code is there. It may be made more than once, and what is returned has the
+// functions of the program. The places that may copy what a share has go to copies.
+func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, trial Trial, copies *Copies, made func(*Func)) (funcs []*Func, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(Unsupported)
@@ -110,26 +115,51 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, bare 
 	prog = decided(prog, entry, target)
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
-		said:    map[string]stores{},
-		bare:    bare,
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
-		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
+		graph:   graph(prog, entry, target, trial.Forgets), target: target, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
+		more: map[string]stores{}, trial: trial,
 	}
+	for c.lacks = true; c.lacks; {
+		c.lowered(entry, made)
+	}
+	return c.funcs, nil
+}
+
+// Trial is what tests want otherwise. Bare does all by the code of the library, as a processor
+// without the instructions in Skilled does. Forgets is a function, or the kind of a piece of code,
+// of which nothing is said that it changes, and Repairs has that found and added also with
+// Careful.
+type Trial struct {
+	Bare    bool
+	Forgets string
+	Repairs bool
+}
+
+// lowered makes the code of all functions. If one changes more than was said of it, lacks is true
+// afterwards, and the code is of no use, since what calls that function counts on what was said.
+// So it is all made again, with what is known by then. That comes to an end: what is said only
+// grows, and a program has so many functions and types.
+func (c *compiler) lowered(entry *core.Fn, made func(*Func)) {
+	c.graph.spread()
+	c.lacks, c.funcs, c.queue, c.sites, c.copies.Places = false, nil, nil, 0, nil
+	c.said, c.queued, c.classes = map[string]stores{}, map[string]bool{}, map[string]int{}
 	told := 0
 	tell := func() {
 		for _, f := range c.funcs[told:] {
-			f.lead()
-			made(f)
+			if !c.lacks {
+				f.lead()
+				made(f)
+			}
 		}
 		told = len(c.funcs)
 	}
 	c.main(entry)
 	tell()
 	if c.graph.coroutines {
-		c.function(prog.Fn(prog.Coroutines + "begin"))
-		c.function(prog.Fn(prog.Coroutines + "thread"))
-		if guarded {
-			c.function(prog.Fn(prog.Coroutines + "mourn"))
+		c.function(c.prog.Fn(c.prog.Coroutines + "begin"))
+		c.function(c.prog.Fn(c.prog.Coroutines + "thread"))
+		if c.guards {
+			c.function(c.prog.Fn(c.prog.Coroutines + "mourn"))
 		}
 	}
 	for len(c.queue) > 0 {
@@ -138,7 +168,6 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, bare 
 		next()
 		tell()
 	}
-	return c.funcs, nil
 }
 
 // forget drops the parameters, fields and arguments that exist only in proofs.
@@ -383,13 +412,43 @@ func (l *lowering) altered(what stores, call *Value) {
 	}
 }
 
-// admits stops the compiler if the code of a function changes more than was said of it: whoever
-// calls it would go on with what it read before.
-func (l *lowering) admits(name string, said stores) {
-	for n := range l.changed {
-		if said[n] == nil {
+// admits compares what the code of a function changes with what was said of it. Whoever calls it
+// goes on with what it read before, unless that was said. What is missing is given back, and then
+// the program is made again. The tests want a failure instead, since a word that somebody forgot
+// would only make the compiler slow, and nobody would see it.
+func (l *lowering) admits(name string, said stores) (missing stores) {
+	for n, t := range l.changed {
+		if said[n] != nil {
+			continue
+		}
+		if Careful && !l.trial.Repairs {
 			panic(fmt.Sprintf("%s changes elements of type %s and does not say so", name, n))
 		}
+		if missing == nil {
+			missing = stores{}
+		}
+		missing[n], l.lacks = t, true
+	}
+	return missing
+}
+
+// says notes what a piece of code changes, with what was found when the program was made before.
+func (c *compiler) says(name string, changes stores) stores {
+	if more := c.more[name]; c.trial.Forgets != "" && strings.HasPrefix(name, c.trial.Forgets+" ") {
+		changes = more
+	} else if more != nil {
+		changes = maps.Clone(changes)
+		maps.Copy(changes, more)
+	}
+	c.said[name] = changes
+	return changes
+}
+
+// keeps is admits for a piece of code, of which more has what is missing.
+func (l *lowering) keeps(name string, said stores) {
+	if missing := l.admits(name, said); missing != nil {
+		maps.Copy(missing, l.more[name])
+		l.more[name] = missing
 	}
 }
 
@@ -1509,11 +1568,7 @@ func (c *compiler) function(f *core.Fn) {
 		if f.Result.Kind == core.Unit {
 			l.leave(nil)
 		}
-		if Careful {
-			said := maps.Clone(c.graph.writes[f.Name])
-			maps.Copy(said, c.graph.drops)
-			l.admits(f.Name, said)
-		}
+		maps.Copy(c.graph.writes[f.Name], l.admits(f.Name, c.graph.writes[f.Name]))
 	})
 }
 
@@ -1736,7 +1791,7 @@ func (l *lowering) define(name string, many, n int, changes stores, owned func(i
 
 func (l *lowering) code(name string, many, n int, changes stores, body func(l *lowering, in []*Value) []*Value) string {
 	in, out := many > Registers-1, n > Registers
-	l.said[name] = changes
+	changes = l.says(name, changes)
 	l.later(name, func() {
 		count := many
 		if in {
@@ -1762,7 +1817,7 @@ func (l *lowering) code(name string, many, n int, changes stores, body func(l *l
 			}
 		}
 		result := body(m, regs)
-		m.admits(name, changes)
+		m.keeps(name, changes)
 		if out {
 			for k, v := range result {
 				m.store(8, v, to, int64(8*k))
