@@ -31,7 +31,7 @@ import (
 // part, with a share of what it tries.
 var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves data database dial disk dns
 	exec expvar files fractions gaps gateways gif goes gpu hashes hpke html http2 https https_server image
-	jpeg jsontext keychain layouts letters library listen locks log lzw mldsa notations older_tls pages palette pieces png post
+	jpeg jsontext keychain layouts letters library listen locks log lzw mldsa notations older_tls pages palette pieces png post promised_elsewhere
 	regexp renewed routes rsa_keys scanner scraps search server service signals sockets sound
 	streams string_library suffixarray syslog system tar templates terminals times unpacking users uuid web websocket window
 	written xml zip`)
