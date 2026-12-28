@@ -303,7 +303,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 ## When a check fails
 
-Each line of `check` names the file, the line and the claim. If the package cannot be read, because of a wrong name or type, it names all such mistakes and proves nothing yet. This `largest` lacks an invariant:
+Each line of `check` names the file, the line and the claim. A wrong name or type is named as well, all of them at once, and then the function that has it waits, with those that go by what it gives, while everything else is proved. This `largest` lacks an invariant:
 
 ```python spec.sa
 fn largest(xs: List[int]) -> int:

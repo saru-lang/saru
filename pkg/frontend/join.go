@@ -412,6 +412,11 @@ func (m *module) joinFns() {
 				return
 			}
 			if done[f.Name] == nil && done[strings.Replace(f.Name, ".", stored+".", 1)] == nil {
+				if m.without[f.Pos] > 0 {
+					alone := *f
+					m.fns = append(m.fns, &alone)
+					return
+				}
 				core.Fail(f.Pos, unimplemented, "nothing implements %s", f.Name)
 			}
 		})
