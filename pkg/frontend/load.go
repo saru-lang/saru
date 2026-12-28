@@ -36,7 +36,13 @@ type Package struct {
 	Shown bool
 	// Lenient says that a name that nothing reads ends nothing. Unread has these, once loaded.
 	Lenient bool
-	Unread  []*core.Diagnostic
+	// Tests says that this is the directory TestsDir of another package, and Named has the
+	// tests, once loaded.
+	Tests bool
+	Named []Test
+	// looks says that this is about what modules offer, so it uses any of them.
+	looks  bool
+	Unread []*core.Diagnostic
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -113,7 +119,9 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	c.prog.Index()
 	first := &module{pkg: root, mistakes: c.mistakes}
 	first.read(root.Module(""))
-	if root.Program() {
+	if root.Tests {
+		first.tried(first.testing)
+	} else if root.Program() {
 		first.tried(first.entry)
 	}
 	order := []*module{first, language()}
@@ -141,6 +149,9 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 				outside := order[i].pkg != nil && !order[i].pkg.Std
 				if outside && u.text == syscallPath {
 					core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::fs and connections in std::net")
+				}
+				if outside {
+					root.fits(u)
 				}
 				pkg, path, found := order[i].pkg.find(u.text, lib)
 				mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
@@ -303,7 +314,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	c.quiet()
 	c.fixed()
 	c.borrows()
-	if root.Program() {
+	if root.Tests || root.Program() {
 		c.prog.Main = c.prog.Fn(begin)
 	}
 	return c.prog, "", nil

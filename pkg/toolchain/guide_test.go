@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/saru-lang/saru/guide"
+	"github.com/saru-lang/saru/pkg/packages"
 )
 
 // The guide shows programs as an agent would write them, and each of them is checked. What
@@ -160,6 +162,9 @@ func TestGuideExamples(t *testing.T) {
 			t.Run(p.at[len("guide/"):], func(t *testing.T) {
 				t.Parallel()
 				r := check(t, p.files)
+				if r.OK && slices.ContainsFunc(slices.Collect(maps.Keys(p.files)), func(n string) bool { return strings.HasPrefix(n, "tests/") }) {
+					r = checkedTests(t, p.files)
+				}
 				var said strings.Builder
 				for _, d := range r.Diagnostics {
 					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n  too weak: %s\n", d, d.Goal, d.Note, d.Counterexample, d.Weak)
@@ -192,6 +197,21 @@ func TestGuideExamples(t *testing.T) {
 			})
 		}
 	}
+}
+
+// checkedTests checks the tests of a package and runs none.
+func checkedTests(t *testing.T, files map[string]string) *Result {
+	t.Helper()
+	dir := write(t, files)
+	root, err := packages.Tests(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := checkTests(dir, root, hasMain(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func listing(files map[string]string) string {

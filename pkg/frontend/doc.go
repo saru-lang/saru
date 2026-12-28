@@ -41,7 +41,7 @@ func Exports(root *Package, use string, lib Library) (out []Export, diag *core.D
 // used is loaded, and a program would say what it uses.
 func (p *Package) using(modules ...string) *Package {
 	user := *p
-	user.Files = map[string]string{}
+	user.Files, user.looks = map[string]string{}, true
 	for n, text := range p.Files {
 		if strings.Contains(n, "/") {
 			user.Files[n] = text

@@ -51,10 +51,15 @@ func (m *module) entry() {
 	default:
 		m.uses[entryUse] = token{text: entryPath, pos: f.Pos}
 	}
-	p := &parser{toks: lex(EntryFile, "fn BEGIN(move args: List[bytes]) -> int:\n"+end), src: m}
+	m.begins(f.Pos, end)
+}
+
+// begins adds the function that the system calls, with the lines of its body.
+func (m *module) begins(at core.Pos, body string) {
+	p := &parser{toks: lex(at.File, "fn BEGIN(move args: List[bytes]) -> int:\n"+body), src: m}
 	names := strings.NewReplacer("BEGIN", begin, "ENTRY", entryUse)
 	for i := range p.toks {
-		p.toks[i].pos, p.toks[i].text = f.Pos, names.Replace(p.toks[i].text)
+		p.toks[i].pos, p.toks[i].text = at, names.Replace(p.toks[i].text)
 	}
 	m.fns = append(m.fns, p.function())
 }

@@ -23,7 +23,7 @@ func (a *adviser) ideas(t trouble) []idea {
 	case t.Code == "unread" && t.by == nil:
 		return a.keeps(s, in, t)
 	case t.Code == "unproved" || t.Code == "too-much":
-		out := slices.Concat(a.steps(t), a.keeps(s, in, t), a.requires(s, in, t), a.calls(s, in, t))
+		out := slices.Concat(a.checks(s, in, t), a.steps(t), a.keeps(s, in, t), a.requires(s, in, t), a.calls(s, in, t))
 		if g, ok := signed(in[0].head); ok && t.Measure != "" && len(clauses(s, in[0], "decreases")) == 0 {
 			out = append([]idea{{places: ahead(s.name, in[0].body, pad(in[0])+"decreases "+t.Measure), of: s.name + in[0].head}}, out...)
 		} else if ok && g.kind == "lemma" && len(clauses(s, in[0], "decreases")) == 0 {

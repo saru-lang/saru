@@ -40,6 +40,7 @@ var groupOfTest = map[string]string{
 	"TestDeclarations":             "language",
 	"TestEverydayTimes":            "language",
 	"TestExamplesAreProved":        "examples",
+	"TestExamplesPassTheirTests":   "examples",
 	"TestExamplesRunAsTheySay":     "examples",
 	"TestFetch":                    "library",
 	"TestMutants":                  "mutants",
@@ -135,7 +136,7 @@ func thatRun(texts map[string]string) map[string]bool {
 			}
 		}
 	}
-	out := map[string]bool{"hosted": true, "tested": true, "targets": true, "Command": true, "CommandContext": true, "TestDiskIsThatOfTheSystem": true}
+	out := map[string]bool{"hosted": true, "tested": true, "Test": true, "targets": true, "Command": true, "CommandContext": true, "TestDiskIsThatOfTheSystem": true}
 	for more := true; more; {
 		more = false
 		for f, to := range calls {
@@ -273,7 +274,7 @@ func TestGroups(t *testing.T) {
 	}
 	dirs := []string{"../../examples/json", "../../bench/programs/json/saru", "../../examples/words"}
 	runs := names("language,library,examples,runs", "", "")
-	for test, want := range map[string]bool{"TestExamplesRunAsTheySay": true, "TestChatter": true, "TestServiceSpeaksHTTP": true, "TestKeychains": true, "TestDiskIsThatOfTheSystem": true, "TestEffects": false, "TestExamplesAreProved": false, "TestRandomPrograms": false} {
+	for test, want := range map[string]bool{"TestExamplesRunAsTheySay": true, "TestTests": true, "TestChatter": true, "TestServiceSpeaksHTTP": true, "TestKeychains": true, "TestDiskIsThatOfTheSystem": true, "TestEffects": false, "TestExamplesAreProved": false, "TestRandomPrograms": false} {
 		if slices.Contains(all, test) && slices.Contains(runs, test) != want {
 			t.Errorf("runs has %s: %t", test, !want)
 		} else if !slices.Contains(all, test) {

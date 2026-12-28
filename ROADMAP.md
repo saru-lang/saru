@@ -53,5 +53,5 @@ It covers what Go's does, as [std/go.txt](std/go.txt) shows function by function
 - **A garbage collector.**
 - **Calling C libraries.** Code that no proof covers could break every promise of a program, and would bring a C compiler into its build. Protocols, formats and databases are written in Saru, and what only a system or a vendor can offer comes through the standard library.
 - **Locks.** Coroutines share nothing that can change. A coroutine that owns a value, a channel that holds it, or an `Atomic` that has it replaced as a whole does the work of a lock and cannot deadlock on one.
-- **A test command.** A `law` says more than a test, and it is proved.
+- **Tests of functions.** A `law` says more than a test, and it is proved. `saru test` looks at a program as a whole.
 - **Approval of promises by the compiler.** The repository decides who may change `spec.sa`.

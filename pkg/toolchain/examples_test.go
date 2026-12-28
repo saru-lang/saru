@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/style"
 )
 
@@ -177,4 +178,35 @@ func stepsOf(t *testing.T, example string) (steps []step) {
 		}
 	}
 	return steps
+}
+
+// The examples pass the tests that they show.
+func TestExamplesPassTheirTests(t *testing.T) {
+	t.Parallel()
+	var dirs []string
+	for _, dir := range examples(t) {
+		if _, err := os.Stat(filepath.Join(dir, frontend.TestsDir)); err == nil {
+			dirs = append(dirs, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		t.Fatal("no example has tests")
+	}
+	for _, dir := range changedOf(dirs, os.Getenv("CHANGED")) {
+		t.Run(strings.TrimPrefix(dir, "../../"), func(t *testing.T) {
+			t.Parallel()
+			r, err := Test(dir, TestOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Refused != nil {
+				t.Fatal(r.Refused.Diagnostics)
+			}
+			for _, o := range r.Tests {
+				if o.Outcome != Passed {
+					t.Errorf("%s: %s %v %s", o.Name, o.Outcome, o.Failures, o.Lacks)
+				}
+			}
+		})
+	}
 }

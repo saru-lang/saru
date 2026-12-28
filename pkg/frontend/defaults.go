@@ -98,6 +98,9 @@ func leftOut(e *core.Expr, out []*core.Expr, params []core.Param) (missing strin
 		if params[i].Default == nil {
 			return params[i].Name
 		}
+		if out[i] = placed(e, params[i]); out[i] != nil {
+			continue
+		}
 		out[i] = duplicate(params[i].Default)
 		visit(out[i], func(x *core.Expr) { x.Pos = e.Pos })
 	}
