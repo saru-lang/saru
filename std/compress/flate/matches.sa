@@ -1,21 +1,10 @@
 use std::encoding::binary
 use std::math::bits
 
-# Data as tokens: single bytes, and copies of what came before.
+const mostTokens = 32768
 
-const mostTokens = 32768  # in a block
-
-# So many bytes that stand at a place also stand dist before it. There is no
-# match if length is 0.
 type Match(length: int, dist: int)
 
-# How hard to look: tries candidates of a chain are compared, and a match of
-# nice bytes ends the search. One of 4 bytes counts only if it is at most near
-# away, as more would cost more than the bytes. The places inside a match of at
-# most inside bytes are remembered, and of a longer one only the last. One of
-# less than lazy bytes gives way to a longer one a byte later. After every 2 ** patience bytes
-# without a match one more is passed over at each step. With no tries at all
-# findFast does the work. width is how many places are remembered.
 type Search(tries: int, nice: int, inside: int, lazy: int, patience: int):
     invariant 0 <= self.patience <= 62
 
@@ -28,7 +17,6 @@ fn searchFor(effort: Effort) -> Search:
         case Best:
             return Search(1024, 258, 258, 258, 62)
 
-# The tokens of the next block, which begins at start and ends at the result.
 fn findTokens(
     data: bytes,
     start: int,
@@ -46,7 +34,7 @@ fn findTokens(
     n = len(data)
     begin(mut packed, mut tally, data, start)
     mut pos = start
-    mut held = Match(0, 0)  # at pos, unless the next place has a longer one
+    mut held = Match(0, 0)
     mut misses = 0
     mut passed = 0
     while pos < n and len(packed) + 1 < mostTokens:
@@ -100,7 +88,6 @@ fn findTokens(
             passed = 0
     return pos
 
-# packed and tally are of the data from start up to pos.
 fn covers(packed: List[int], tally: Tally, data: bytes, start: int, pos: int) -> bool:
     return 0 <= start <= pos <= len(data)
         and (len(packed) == 0) == (pos == start)
@@ -111,8 +98,6 @@ fn covers(packed: List[int], tally: Tally, data: bytes, start: int, pos: int) ->
         and tokensLen(tokensOf(packed)) == pos - start
         and decodeTokens(tokensOf(packed), data[:start]) == data[:pos]
 
-# A token in one number: a byte as it is, a copy with its distance less 1 in
-# the lowest 15 bits, its length less 3 above, and bit 23.
 fn isPacked(p: int) -> bool:
     return 0 <= p < 256 or 0x800000 <= p < 0x1000000
 
@@ -173,8 +158,6 @@ fn hash5(word: u64) -> int:
     ensure 0 <= result
     return ((((word % 0x10000000000) * 0xb185ebca87) % 0x10000000000000000) % 0x10000000000) >> 25
 
-# A match at pos of more than atLeast bytes. far and close are where to look, as
-# they were remembered.
 fn findMatch(
     data: bytes, pos: int, atLeast: int, far: int, n: int, before: List[u16], search: Search
 ) -> Match:
@@ -187,7 +170,6 @@ fn findMatch(
     mut best = atLeast if atLeast > 4 else 4
     mut dist = 0
     if best < maxL:
-        # A longer match has the same last four bytes.
         mut end = binary.readLittle32(data, pos + best - 3)
         mut d = (pos + 1 + 0x10000 - far) % 0x10000
         mut left = search.tries
@@ -219,7 +201,6 @@ fn findMatch(
             return Match(best, dist)
     return Match(0, 0)
 
-# How many bytes from a on are the same as from b on, of the first maxL.
 fn matchLen(data: bytes, a: int, b: int, maxL: int) -> int:
     require 0 <= a and a <= b and 0 <= maxL and b + maxL <= len(data)
     ensure 0 <= result and result <= maxL
@@ -453,11 +434,6 @@ lemma littleSplit(s: bytes, at: int, n: int, m: int):
             == s[at] + 256 * binary.readLittle(s, at + 1, n + m - 1)
         assert binary.readLittle(s, at, n) == s[at] + 256 * binary.readLittle(s, at + 1, n - 1)
 
-# Where to look for what has come before. near leads from the first four bytes
-# at a place to the last place where they stood, and head does so with five
-# bytes. before tells of a place how far back the one before it is that head led
-# to, or 0. All are only hints, so nothing has to be known of them. They are
-# small, as every step waits for them.
 fn remember(pos: int, word: u64, mut head: List[u16], mut before: List[u16]):
     require 0 <= pos < 0x1000000000000 and 0 < len(head) and 0 < len(before)
     ensure len(head) == len(old(head)) and len(before) == len(old(before))
@@ -742,7 +718,6 @@ lemma unpackedCopy(n: int, dist: int):
     assert val % 0x8000 + 1 == dist
     assert unpacked(val) == copyOf(n, dist)
 
-# The same in a hurry: only the last place that began alike is looked at.
 fn findFast(
     data: bytes,
     start: int,
@@ -798,7 +773,6 @@ fn findFast(
                 proof:
                     assert 0 <= pos + 7 and pos + 7 < n
                 word = ((word >> 8) + data[pos + 7] * 0x100000000000000) % 0x10000000000000000
-            # After 2 ** shift bytes without a match one more is passed over.
             mut passed = misses >> shift
             while passed > 0 and pos < n and len(packed) < mostTokens:
                 invariant start <= pos <= n and len(packed) <= mostTokens

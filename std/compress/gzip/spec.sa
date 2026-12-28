@@ -1,6 +1,3 @@
-# Compressed files, after RFC 1952. A file is one or more members, each with some
-# words about it, compressed data and the sum of what that holds.
-
 use std::compress::flate
 use std::encoding::binary
 use std::errors
@@ -8,28 +5,22 @@ use std::hash::crc32
 use std::io
 use std::time
 
-# What a member says of itself. modified is kept in whole seconds, and is
-# time.epoch if it is not known.
+# What cannot be promised yet: modified is time.epoch if it is not known.
 pub type Header(name: bytes, comment: bytes, modified: time.Time)
 
 pub type Member(header: Header, data: bytes, next: int)
 
-pub type Problem = Truncated  # the input ends too early
-    | Malformed  # it is not compressed data
-    | TooLong  # there is more than most
-    | Damaged  # the sum or the length is another one
+pub type Problem = Truncated | Malformed | TooLong | Damaged
 
 type Text(text: bytes, next: int)
 
 type Opened(header: Header, next: int)
 
-# Compresses all that is written to it, of which it holds no more than a piece at a
-# time. seen is what was written to it, and given what it has written in turn.
+# What cannot be promised yet: it holds no more than a piece of the data at a time.
 type Writer[W: io.Writer](to: W, ghost seen: bytes, ghost given: bytes) implements io.Writer:
     pub fn hasTaken(self, was: Writer[W], did: List[effects.Effect], data: bytes) -> bool:
         return self.seen == was.seen + data and self.passed(was, did)
 
-    # Whether these effects gave just what given has grown by to the writer.
     fn passed(self, was: Writer[W], did: List[effects.Effect]) -> bool:
         return len(was.given) <= len(self.given)
             and self.given[:len(was.given)] == was.given
@@ -41,15 +32,12 @@ type Writer[W: io.Writer](to: W, ghost seen: bytes, ghost given: bytes) implemen
     fn newWith(to: W, effort: flate.Effort) -> Writer[W]:
         ensure result == Writer(to, "", "")
 
-    # Where it writes to.
     fn inner(self) -> W:
         return self.to
 
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Err or self.seen == old(self).seen + data
 
-    # Writes what is left and ends the file. More that is written afterwards becomes
-    # another member of it.
     fn close(mut self) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure self.seen == old(self).seen
@@ -59,16 +47,13 @@ type Writer[W: io.Writer](to: W, ghost seen: bytes, ghost given: bytes) implemen
             or len(self.given) >= 0x1000000000000
             or decompress(self.given, len(self.seen)) == Ok(self.seen)
 
-# Reads what a file holds, all of its members, while the file comes from another
-# reader. It needs the same memory for a file of any length. A broken file gives
-# errors.Malformed, as does a header of more than a MiB, and one that ends too early
-# errors.Truncated. taken is all that it has read of the file, and given the data that it has
-# given of it.
+# What cannot be promised yet: it needs the same memory for a file of any length. A broken file
+# gives errors.Malformed, as does a header of more than a MiB, and one that ends too early
+# errors.Truncated.
 type Reader[R: io.Reader](from: R, ghost taken: bytes, ghost given: bytes) implements io.Reader:
     pub fn hasGiven(self, was: Reader[R], did: List[effects.Effect], got: bytes) -> bool:
         return self.given == was.given + got and self.grew(was, did)
 
-    # When the file has come to its end, all of its data has been given.
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.from.isOver(did)
             and (
@@ -77,7 +62,6 @@ type Reader[R: io.Reader](from: R, ghost taken: bytes, ghost given: bytes) imple
                     or decompress(self.taken, len(self.given)) == Ok(self.given)
             )
 
-    # Whether the reader gave just what taken has grown by in these effects.
     fn grew(self, was: Reader[R], did: List[effects.Effect]) -> bool:
         return len(was.taken) <= len(self.taken)
             and self.taken[:len(was.taken)] == was.taken
@@ -86,7 +70,6 @@ type Reader[R: io.Reader](from: R, ghost taken: bytes, ghost given: bytes) imple
     fn new(from: R) -> Reader[R]:
         ensure result == Reader(from, "", "")
 
-# The member that begins at a place. most is how long its data may get.
 fn decompressMember(s: bytes, at: int, most: int) -> Result[Member, Problem]:
     require 0 <= at <= len(s) and len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     head = try opened(s, at)
@@ -130,7 +113,6 @@ fn opened(s: bytes, at: int) -> Result[Opened, Problem]:
 fn textIf(there: bool, s: bytes, at: int) -> Result[Text, Problem]:
     return textAt(s, at) if there else Ok(Text("", at))
 
-# The bytes from at on, up to one that is 0.
 fn textAt(s: bytes, at: int) -> Result[Text, Problem]:
     decreases len(s) - at
     if at < 0 or at >= len(s):
@@ -143,8 +125,6 @@ fn textAt(s: bytes, at: int) -> Result[Text, Problem]:
 fn problem(why: flate.Problem) -> Problem:
     return Truncated if why is flate.Truncated else TooLong if why is flate.TooLong else Malformed
 
-# The data of all members. most is how long it may get, so that a few bytes
-# cannot fill the memory.
 fn decompress(s: bytes, most: int) -> Result[bytes, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     return members(s, 0, "", most)
@@ -164,8 +144,6 @@ fn compressWith(data: bytes, effort: flate.Effort) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure len(s) >= 0x1000000000000 or decompress(s, len(data)) == Ok(data)
 
-# A file whose only member has this header. t.floor(time.second) makes a time that it
-# can have.
 fn compressNamed(header: Header, data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
         and 0 <= header.modified.seconds < 0x100000000

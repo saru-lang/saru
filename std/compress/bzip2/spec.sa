@@ -1,32 +1,15 @@
-# Compressed files as bzip2 makes them. Only reading is here, for the files that
-# there are; what is new is better compressed with compress/gzip.
-#
-# A file is one or more streams, and a stream is a row of bits, the highest bit
-# of each byte first. It comes in blocks, whose bytes have been sorted so that
-# equal ones stand together, and then written as short codes.
-
 const longest = 20
 
-pub type Problem = Truncated  # the input ends too early
-    | Malformed  # it is not compressed data
-    | TooLong  # there is more than most
-    | Damaged  # a sum is another one
+pub type Problem = Truncated | Malformed | TooLong | Damaged
 
-# Something that was read, and where what follows it begins.
 type Read[T](value: T, next: int)
 
-# What the symbols of a block have given so far. known are its bytes, the one
-# used last ahead. The symbols 0 and 1 repeat that one: a series of them is a
-# number whose places count 1, 2, 4 and so on, and the digits are 1 and 2.
 type State(out: bytes, known: bytes, place: int)
 
-# The data of all streams. most is how long it may get, so that a few bytes
-# cannot fill the memory.
 fn decompress(s: bytes, most: int) -> Result[bytes, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     return streams(s, 0, "", most)
 
-# The stream that begins at a byte, and those after it.
 fn streams(s: bytes, at: int, out: bytes, most: int) -> Result[bytes, Problem]:
     decreases 8 * len(s) - 8 * at
     if at < 0 or at + 4 > len(s):
@@ -35,8 +18,6 @@ fn streams(s: bytes, at: int, out: bytes, most: int) -> Result[bytes, Problem]:
         return Err(Malformed)
     return blocks(s, 8 * at + 32, 100000 * (s[at + 3] - '0'), out, 0, most)
 
-# The blocks of a stream from at on. size is what a block may hold, and sum what
-# the sums of those before give.
 fn blocks(s: bytes, at: int, size: int, out: bytes, sum: int, most: int) -> Result[bytes, Problem]:
     decreases 8 * len(s) - at
     if at + 80 > 8 * len(s):
@@ -55,7 +36,6 @@ fn blocks(s: bytes, at: int, size: int, out: bytes, sum: int, most: int) -> Resu
         if one.next > at
         else Err(Malformed)
 
-# The number in n bits from at on, the highest bit first.
 fn bits(s: bytes, at: int, n: int) -> b: int:
     decreases n
     ensure b >= 0
@@ -67,12 +47,9 @@ fn bit(s: bytes, at: int) -> b: int:
     ensure 0 <= b <= 1
     return s[at // 8] // (1 << 7 - at % 8) % 2
 
-# A block after the number that says that it is one. size is how much it may hold
-# before the last step, and most how much after it.
 fn block(s: bytes, at: int, size: int, most: int) -> Result[Read[bytes], Problem]:
     if at + 57 > 8 * len(s):
         return Err(Truncated)
-    # The bit after the sum was for a way to stir the data that is long gone.
     if bit(s, at + 32) == 1:
         return Err(Malformed)
     first = bits(s, at + 33, 24)
@@ -114,8 +91,6 @@ fn bytesOf(s: bytes, at: int) -> Result[Read[bytes], Problem]:
         if end <= 8 * len(s)
         else Err(Truncated)
 
-# Which bytes a block has: 16 bits say which rows of 16 bytes it has some of, and
-# 16 more for each of these which ones.
 fn ones(s: bytes, at: int, n: int) -> c: int:
     decreases n
     ensure 0 <= c and (n < 0 or c <= n)
@@ -124,8 +99,6 @@ fn ones(s: bytes, at: int, n: int) -> c: int:
 fn has(s: bytes, at: int, c: int) -> bool:
     return bit(s, at + c // 16) == 1 and bit(s, at + 16 + 16 * ones(s, at, c // 16) + c % 16) == 1
 
-# Which code each group of 50 symbols has. codes are the numbers of the codes,
-# the one used last ahead.
 fn choices(s: bytes, at: int, codes: List[int], n: int) -> Result[Read[List[int]], Problem]:
     decreases n
     if n <= 0:
@@ -137,7 +110,6 @@ fn choices(s: bytes, at: int, codes: List[int], n: int) -> Result[Read[List[int]
     rest = try choices(s, k.next, now, n - 1)
     return Ok(Read([now[0]] + rest.value, rest.next))
 
-# The number of bits that are 1 before one that is 0, less than most.
 fn row(s: bytes, at: int, most: int) -> Result[Read[int], Problem]:
     decreases most
     if most <= 0:
@@ -149,7 +121,6 @@ fn row(s: bytes, at: int, most: int) -> Result[Read[int], Problem]:
     rest = try row(s, at + 1, most - 1)
     return Ok(Read(rest.value + 1, rest.next))
 
-# The one at a place comes to the front.
 fn toFront[T](xs: List[T], i: int) -> List[T]:
     require 0 <= i < len(xs)
     return [xs[i]] + xs[:i] + xs[i + 1:]
@@ -174,8 +145,6 @@ fn sizesFrom(s: bytes, at: int, size: int, n: int) -> Result[Read[List[int]], Pr
     rest = try sizesFrom(s, one.next, one.value, n - 1)
     return Ok(Read([one.value] + rest.value, rest.next))
 
-# How many bits a symbol takes: as many as the one before, but for one more or
-# one less as often as it says.
 fn sizeFrom(s: bytes, at: int, size: int) -> Result[Read[int], Problem]:
     decreases 8 * len(s) - at
     if size < 1 or size > longest:
@@ -191,8 +160,6 @@ fn sizeFrom(s: bytes, at: int, size: int) -> Result[Read[int], Problem]:
 fn isCode(sizes: List[int]) -> bool:
     return left(sizes, longest) is Some
 
-# How many numbers of size bits shorter codes have left. A code may not take more
-# than there are.
 fn left(sizes: List[int], size: int) -> n: Option[int]:
     decreases size
     ensure n is None or n.value >= 0
@@ -201,13 +168,9 @@ fn left(sizes: List[int], size: int) -> n: Option[int]:
     now = 2 * try left(sizes, size - 1) - howMany(sizes, size)
     return None if now < 0 else Some(now)
 
-# Codes. Shorter ones come first, then smaller symbols, and each takes the next
-# number.
-
 fn howMany(sizes: List[int], size: int) -> int:
     return sizes.count(size)
 
-# The symbols from number n on, up to the one that ends the block.
 fn sorted(
     s: bytes,
     at: int,
@@ -231,8 +194,6 @@ fn sorted(
         return Err(Malformed)
     return sorted(s, one.next, codes, choices, end, n + 1, now.value, most)
 
-# Reads one bit after another. number is what the bits before gave, twice, and
-# first the smallest number of size bits that is a code.
 fn symbolFrom(
     sizes: List[int], s: bytes, at: int, size: int, number: int, first: int
 ) -> Result[Read[int], Problem]:
@@ -247,7 +208,6 @@ fn symbolFrom(
         return Ok(Read(nth(sizes, size, now - first, 0), at + 1))
     return symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
 
-# The symbol that has k others of its size before it, among those from i on.
 fn nth(sizes: List[int], size: int, k: int, i: int) -> int:
     decreases len(sizes) - i
     if i >= len(sizes):
@@ -272,25 +232,20 @@ fn repeated(c: int, n: int) -> r: bytes:
     ensure len(r) == (n if n > 0 else 0)
     return repeated(c, n - 1) + [c] if n > 0 else []
 
-# After four equal bytes stands how often the same comes again. run is how many
-# equal ones came last.
-fn spread(t: bytes, i: int, last: int, run: int) -> bytes:
-    decreases len(t) - i
-    if i < 0 or i >= len(t):
+fn spread(sorted: bytes, i: int, last: int, run: int) -> bytes:
+    decreases len(sorted) - i
+    if i < 0 or i >= len(sorted):
         return ""
     if run == 4:
-        return repeated(last, t[i]) + spread(t, i + 1, -1, 0)
-    return [t[i]] + spread(t, i + 1, t[i], run + 1 if t[i] == last else 1)
+        return repeated(last, sorted[i]) + spread(sorted, i + 1, -1, 0)
+    return [sorted[i]] + spread(sorted, i + 1, sorted[i], run + 1 if sorted[i] == last else 1)
 
-# Before it was sorted, each byte of a block followed the one from which way
-# leads to it.
-fn unsorted(t: bytes, way: List[int], at: int, n: int) -> bytes:
+fn unsorted(sorted: bytes, way: List[int], at: int, n: int) -> bytes:
     decreases n
-    if n <= 0 or at < 0 or at >= len(t) or len(way) != len(t):
+    if n <= 0 or at < 0 or at >= len(sorted) or len(way) != len(sorted):
         return ""
-    return [t[at]] + unsorted(t, way, way[at], n - 1)
+    return [sorted[at]] + unsorted(sorted, way, way[at], n - 1)
 
-# The sum of a block. It is a crc32, but with the highest bit of each byte first.
 fn sumOf(data: bytes, n: int) -> int:
     decreases n
     if n <= 0:

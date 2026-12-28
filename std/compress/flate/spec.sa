@@ -1,32 +1,19 @@
-# Compressed data, after RFC 1951. It is a row of bits, the lowest bit of each
-# byte first, and comes in blocks. A block holds bytes as they are, or symbols,
-# each written with a code that is short if the symbol is frequent.
-
-# Codes. All that has to be known of a code is how many bits each symbol takes:
-# shorter ones come first, then smaller symbols, and each takes the next number.
-
 const longest = 15
 
-# The data, and how many bytes of the input it took.
 pub type Decompressed(data: bytes, used: int)
 
-pub type Problem = Truncated  # the input ends too early
-    | Malformed  # it is not compressed data
-    | TooLong  # there is more than most
+pub type Problem = Truncated | Malformed | TooLong
 
 type Found(symbol: int, next: int)
 
-# All the data so far, and where the next block begins.
 type Step(out: bytes, next: int)
 
 type Sizes(sizes: List[int], next: int)
 
-# How long to look for what has come before. Fast gives up soon, and Best looks
-# longest and gives the shortest result.
+# What cannot be promised yet: Fast gives up soon when it looks for what has come before, and Best
+# looks longest and gives the shortest result.
 pub type Effort = Fast | Default | Best
 
-# Reads data whose input comes in pieces. seen is the input so far, of which used
-# bytes have been taken, and given the data that came of it.
 type Decompressor(ghost seen: bytes, ghost given: bytes, ghost used: int, ended: bool):
     invariant 0 <= self.used <= len(self.seen)
     invariant self.ended
@@ -35,7 +22,6 @@ type Decompressor(ghost seen: bytes, ghost given: bytes, ghost used: int, ended:
     fn new() -> Decompressor:
         ensure result == Decompressor("", "", 0, false)
 
-    # Whether the last block has come to its end.
     fn isEnded(self) -> bool:
         ensure result == self.ended
 
@@ -45,8 +31,6 @@ type Decompressor(ghost seen: bytes, ghost given: bytes, ghost used: int, ended:
             and self.used == old(self).used
             and self.ended == old(self).ended
 
-    # Adds the data that comes next to into, at most so many bytes. The result is how
-    # many, and 0 if more input is needed or all has come.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and self.seen == old(self).seen
@@ -54,12 +38,10 @@ type Decompressor(ghost seen: bytes, ghost given: bytes, ghost used: int, ended:
         ensure result is Err or result.value == len(into) - len(old(into)) and result.value <= most
         ensure result is Ok or result.why is Malformed
 
-    # What has come after the end.
     fn rest(self) -> bytes:
         require self.ended
         ensure result == self.seen[self.used:]
 
-# The blocks from at on. The first bit of the last one is 1.
 fn blocks(s: bytes, at: int, out: bytes, most: int) -> Result[Decompressed, Problem]:
     decreases 8 * len(s) - at
     if at + 3 > 8 * len(s):
@@ -80,7 +62,6 @@ fn block(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
         return ownCodes(s, at + 3, out, most)
     return Err(Malformed)
 
-# The number in n bits from at on, the lowest bit first.
 fn bits(s: bytes, at: int, n: int) -> b: int:
     decreases n
     ensure b >= 0
@@ -88,8 +69,6 @@ fn bits(s: bytes, at: int, n: int) -> b: int:
         return 0
     return bit(s, at) + 2 * bits(s, at + 1, n - 1)
 
-# Bytes as they are start at a whole byte, with their number written twice, the
-# second time with all bits turned.
 fn plain(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
     start = (at + 7) // 8
     if start + 4 > len(s):
@@ -103,7 +82,6 @@ fn plain(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
         return Err(TooLong)
     return Ok(Step(out + s[start + 4:start + 4 + n], 8 * (start + 4 + n)))
 
-# The symbols of a block from at on, up to its end.
 fn symbols(
     s: bytes, at: int, lengths: List[int], distances: List[int], out: bytes, most: int
 ) -> Result[Step, Problem]:
@@ -139,8 +117,6 @@ fn symbols(
 fn symbol(sizes: List[int], s: bytes, at: int) -> Result[Found, Problem]:
     return symbolFrom(sizes, s, at, 1, 0, 0)
 
-# Reads one bit after another. number is what the bits before gave, twice, and
-# first the smallest number of size bits that is a code.
 fn symbolFrom(
     sizes: List[int], s: bytes, at: int, size: int, number: int, first: int
 ) -> Result[Found, Problem]:
@@ -158,7 +134,6 @@ fn symbolFrom(
 fn howMany(sizes: List[int], size: int) -> int:
     return count(sizes, size, len(sizes))
 
-# How many of the first n symbols take size bits.
 fn count(sizes: List[int], size: int, n: int) -> c: int:
     decreases n
     ensure 0 <= c and (n < 0 or c <= n)
@@ -166,7 +141,6 @@ fn count(sizes: List[int], size: int, n: int) -> c: int:
         return 0
     return count(sizes, size, n - 1) + (1 if sizes[n - 1] == size else 0)
 
-# The symbol that has k others of its size before it, among those from i on.
 fn nth(sizes: List[int], size: int, k: int, i: int) -> int:
     decreases len(sizes) - i
     if i >= len(sizes):
@@ -178,10 +152,6 @@ fn nth(sizes: List[int], size: int, k: int, i: int) -> int:
 fn lengthMore(symbol: int) -> int:
     k = symbol - 257
     return 0 if k < 8 or k == 28 else k // 4 - 1
-
-# A symbol below 256 is a byte, and 256 ends the block. A larger one is the
-# length of something that came before, and how far back it was follows. Both
-# may have more bits.
 
 fn lengthBase(symbol: int) -> int:
     k = symbol - 257
@@ -197,7 +167,6 @@ fn distanceMore(symbol: int) -> int:
 fn distanceBase(symbol: int) -> int:
     return symbol + 1 if symbol < 4 else 1 + (2 + symbol % 2 << symbol // 2 - 1)
 
-# What is copied may overlap with the copy.
 fn copied(out: bytes, distance: int, n: int) -> bytes:
     decreases n
     if n <= 0:
@@ -205,7 +174,6 @@ fn copied(out: bytes, distance: int, n: int) -> bytes:
     before = copied(out, distance, n - 1)
     return before + [before[len(before) - distance]]
 
-# The code that is used when a block has none of its own.
 fn fixedLengths() -> List[int]:
     return [8 if i < 144 else 9 if i < 256 else 7 if i < 280 else 8 for i in range(288)]
 
@@ -231,20 +199,15 @@ fn ownCodes(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
                 return Err(Malformed)
             return symbols(s, next, sizes[:n], sizes[n:], out, most)
 
-# The sizes of the third code after k of them have been read.
 fn third(s: bytes, at: int, k: int) -> List[int]:
     decreases k
     if k <= 0:
         return [0 for i in range(19)]
     return set(third(s, at, k - 1), order()[k - 1], bits(s, at + 3 * (k - 1), 3))
 
-# A block with codes of its own begins with the sizes of both, written with a
-# third code, whose sizes come first in this order.
 fn order() -> List[int]:
     return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
-# A code has to use every number. As an exception it may have no symbol at all,
-# or a single one of 1 bit.
 fn isCode(sizes: List[int]) -> bool:
     if not all(0 <= size <= longest for size in sizes):
         return false
@@ -252,8 +215,6 @@ fn isCode(sizes: List[int]) -> bool:
         or count(sizes, 0, len(sizes)) == len(sizes)
         or howMany(sizes, 1) == 1 and count(sizes, 0, len(sizes)) == len(sizes) - 1
 
-# How many numbers of size bits are left when shorter codes have taken theirs,
-# if there were enough.
 fn left(sizes: List[int], size: int) -> n: Option[int]:
     decreases size
     ensure n is None or n.value >= 0
@@ -262,8 +223,6 @@ fn left(sizes: List[int], size: int) -> n: Option[int]:
     now = 2 * try left(sizes, size - 1) - howMany(sizes, size)
     return None if now < 0 else Some(now)
 
-# Up to total sizes. A symbol up to 15 is a size, 16 repeats the last one, and
-# 17 and 18 stand for zeros.
 fn sizesFrom(
     s: bytes, at: int, code: List[int], done: List[int], total: int
 ) -> Result[Sizes, Problem]:
@@ -297,35 +256,34 @@ fn bit(s: bytes, at: int) -> b: int:
     ensure 0 <= b <= 1
     return s[at // 8] // (1 << at % 8) % 2
 
-# most is how long the data may get, so that a few bytes cannot fill the memory.
-opaque fn decompress(s: bytes, most: int) -> Result[Decompressed, Problem]:
-    require 0 <= most < 0x1000000000000 and len(s) < 0x1000000000000
-    return blocks(s, 0, "", most)
+opaque fn decompress(data: bytes, most: int) -> Result[Decompressed, Problem]:
+    require 0 <= most < 0x1000000000000 and len(data) < 0x1000000000000
+    return blocks(data, 0, "", most)
 
-pub law staysWithin(s: bytes, most: int) for decompress:
-    require 0 <= most < 0x1000000000000 and len(s) < 0x1000000000000
-    ensure decompress(s, most) is Err
-        or 0 < decompress(s, most).value.used <= len(s)
-            and len(decompress(s, most).value.data) <= most
+pub law staysWithin(data: bytes, most: int) for decompress:
+    require 0 <= most < 0x1000000000000 and len(data) < 0x1000000000000
+    ensure decompress(data, most) is Err
+        or 0 < decompress(data, most).value.used <= len(data)
+            and len(decompress(data, most).value.data) <= most
 
-# What comes after the data makes no difference, so formats can put more there.
 pub law readsNoMore(s: bytes, more: bytes, most: int):
     require 0 <= most < 0x1000000000000 and len(s) + len(more) < 0x1000000000000
     require decompress(s, most) is Ok
     ensure decompress(s + more, most) == decompress(s, most)
 
-# Nor does it that the data might be longer.
 pub law leavesRoom(s: bytes, most: int, room: int):
     require 0 <= most <= room < 0x1000000000000 and len(s) < 0x1000000000000
     require decompress(s, most) is Ok
     ensure decompress(s, room) == decompress(s, most)
 
-# Any way to write data is right if decompress gives the data back.
+pub law readsBothKindsOfBlocks():
+    ensure decompress("\x4b\x04\x00", 1) == Ok(Decompressed("a", 3))
+    ensure decompress("\x01\x01\x00\xfe\xffa", 1) == Ok(Decompressed("a", 6))
+
 fn compress(data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure blocks(s, 0, "", len(data)) == Ok(Decompressed(data, len(s)))
 
-# The same as compress, which makes the default effort.
 fn compressWith(data: bytes, effort: Effort) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure blocks(s, 0, "", len(data)) == Ok(Decompressed(data, len(s)))
@@ -350,10 +308,6 @@ pub law partsEnd(a: bytes, x: bytes, b: bytes, most: int):
             )
         )
 
-# Data in parts. Each part can be made without the others, and all of them, one after
-# the other and then what compress gives for the rest, are compressed data as a whole.
-
-# Blocks of which none is the last one, up to the end of s.
 fn part(s: bytes, at: int, out: bytes, most: int) -> Result[Step, Problem]:
     decreases 8 * len(s) - at
     if at >= 8 * len(s):

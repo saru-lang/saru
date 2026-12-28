@@ -1,50 +1,32 @@
-# Templates for web pages, written as those of std::template. Whatever a value
-# holds, it cannot add a tag, an attribute or a script to the page: each value is
-# escaped for the place where it stands.
-#
-#     <a href="{{.link}}" title="{{.title}}">{{.title}}</a>
-#     <script>show({{.data}});</script>
-#
-# A template with a value in a place where nothing makes it safe, such as the name of
-# a tag or an attribute that holds a script, is refused when it is read.
-
 use std::encoding::json
 use std::template
 
-# Made by parse or check, which see to all this.
+# What cannot be promised yet: a browser reads a page as Place follows it, so that no value adds a
+# tag, an attribute or a script to the page. What "trusted" gives stands there as it is.
 pub type Pages(templates: List[template.Template]):
     fn run(self, name: string, data: json.Value) -> Result[string, template.Problem]:
         return template.run(self.templates, name, data)
 
-pub type Problem = Syntax(at: int)  # at is where the text goes wrong
-    | Unsafe(template: string)  # a value stands where it could do harm
-    | Unclear(template: string)  # what stands in a place differs from case to case
+pub type Problem = Syntax(at: int) | Unsafe(template: string) | Unclear(template: string)
 
-# Places in a page
-
-# How a script goes on. Lost is where it takes more than this to tell, as after a
-# "/" that may divide or begin a pattern.
 type Script = Code | Quote(mark: int, escaped: bool) | Slash | Line | Block(star: bool) | Lost
 
-# How an address in an attribute starts. What comes before a ":" says how to reach
-# it, and some ways run code. Any is of all values that are no address.
 type Start = Empty | Way(name: bytes) | Known | Harmful | Any
 
 type Place = Plain
-    | Tag(name: bytes)  # after "<", with what the name has so far
-    | Within(tag: bytes)  # between attributes
-    | Naming(tag: bytes, name: bytes)  # in the name of an attribute
-    | Named(tag: bytes, name: bytes)  # after one
-    | Before(tag: bytes, name: bytes)  # after "="
-    | Value(tag: bytes, name: bytes, mark: int, start: Start)  # mark is the quote around it, or 0
-    | Filled(tag: bytes)  # after a value that a quote cannot follow, so that a space has to
-    | Broken  # where that is missing
-    | Comment(dashes: int)  # how much of "-->" came last, and 3 after "--!"
-    | Raw(tag: bytes, last: bytes, script: Script)  # in an element that holds no tags
+    | Tag(name: bytes)
+    | Within(tag: bytes)
+    | Naming(tag: bytes, name: bytes)
+    | Named(tag: bytes, name: bytes)
+    | Before(tag: bytes, name: bytes)
+    | Value(tag: bytes, name: bytes, mark: int, start: Start)
+    | Filled(tag: bytes)
+    | Broken
+    | Comment(dashes: int)
+    | Raw(tag: bytes, last: bytes, script: Script)
 
 type Walked(nodes: List[template.Node], place: Place)
 
-# The templates of texts, each of which begins and ends between the tags of a page.
 fn check(ts: List[template.Template]) -> Result[Pages, Problem]:
     return Ok(Pages(try guardedFirst(ts, len(ts))))
 
@@ -59,8 +41,6 @@ fn guardedFirst(ts: List[template.Template], n: int) -> Result[List[template.Tem
         if w.place is Plain
         else Err(Unclear(t.name))
 
-# loop is the place of the innermost {{range}}, where {{break}} and {{continue}}
-# have to stand as well. Outside of one they end a template, as its last node does.
 fn walked(
     name: string, nodes: List[template.Node], n: int, p: Place, loop: Place
 ) -> Result[Walked, Problem]:
@@ -71,127 +51,129 @@ fn walked(
     last = try one(name, nodes[n - 1], before.place, loop)
     return Ok(Walked(before.nodes + last.nodes, last.place))
 
-fn one(name: string, node: template.Node, p: Place, loop: Place) -> Result[Walked, Problem]:
+fn one(name: string, node: template.Node, spot: Place, loop: Place) -> Result[Walked, Problem]:
     decreases size(node), 0
     match node:
         case template.Text(value):
-            return Ok(Walked([node], afterText(p, value, len(value.bytes))))
+            return Ok(Walked([node], afterText(spot, value, len(value.bytes))))
         case template.Show(value):
-            match guarded(p, value):
+            match guarded(spot, value):
                 case Some(e):
                     return Ok(
-                        Walked([template.Show(e)], try joined(name, afterValue(p), afterValue(p)))
+                        Walked(
+                            [template.Show(e)], try joined(name, afterValue(spot), afterValue(spot))
+                        )
                     )
                 case None:
                     return Err(Unsafe(name))
         case template.If(var, test, then, otherwise):
-            a = try walked(name, then, len(then), p, loop)
-            b = try walked(name, otherwise, len(otherwise), p, loop)
+            a = try walked(name, then, len(then), spot, loop)
+            b = try walked(name, otherwise, len(otherwise), spot, loop)
             place = try joined(name, a.place, b.place)
             return Ok(Walked([template.If(var, test, a.nodes, b.nodes)], place))
         case template.With(var, value, then, otherwise):
-            a = try walked(name, then, len(then), p, loop)
-            b = try walked(name, otherwise, len(otherwise), p, loop)
+            a = try walked(name, then, len(then), spot, loop)
+            b = try walked(name, otherwise, len(otherwise), spot, loop)
             place = try joined(name, a.place, b.place)
             return Ok(Walked([template.With(var, value, a.nodes, b.nodes)], place))
         case template.Range(index, item, over, body, otherwise):
-            from = try joined(name, p, p)
+            from = try joined(name, spot, spot)
             a = try walked(name, body, len(body), from, from)
-            b = try walked(name, otherwise, len(otherwise), p, loop)
+            b = try walked(name, otherwise, len(otherwise), spot, loop)
             once = try joined(name, a.place, from)
             place = try joined(name, once, b.place)
             return Ok(Walked([template.Range(index, item, over, a.nodes, b.nodes)], place))
         case template.Use(_, _):
-            return Ok(Walked([node], p)) if p is Plain else Err(Unsafe(name))
+            return Ok(Walked([node], spot)) if spot is Plain else Err(Unsafe(name))
         case template.Break:
-            _ = try joined(name, p, loop)
-            return Ok(Walked([node], p))
+            _ = try joined(name, spot, loop)
+            return Ok(Walked([node], spot))
         case template.Continue:
-            _ = try joined(name, p, loop)
-            return Ok(Walked([node], p))
+            _ = try joined(name, spot, loop)
+            return Ok(Walked([node], spot))
         case _:
-            return Ok(Walked([node], p))
+            return Ok(Walked([node], spot))
 
-fn afterText(p: Place, s: bytes, n: int) -> Place:
+fn afterText(place: Place, s: bytes, n: int) -> Place:
     decreases n
-    return p if n <= 0 or n > len(s) else step(afterText(p, s, n - 1), s[n - 1])
+    return place if n <= 0 or n > len(s) else step(afterText(place, s, n - 1), s[n - 1])
 
-fn step(p: Place, c: int) -> Place:
-    match p:
+fn step(place: Place, code: int) -> Place:
+    match place:
         case Plain:
-            return Tag("") if c == '<' else Plain
+            return Tag("") if code == '<' else Plain
         case Tag(name):
-            return inTag(name, c)
+            return inTag(name, code)
         case Within(tag):
-            return p
-                if isSpace(c) or c == '/'
+            return place
+                if isSpace(code) or code == '/'
                 else opened(tag)
-                if c == '>'
-                else Naming(tag, [lower(c)])
+                if code == '>'
+                else Naming(tag, [lower(code)])
         case Naming(tag, name):
-            if c == '>':
+            if code == '>':
                 return opened(tag)
             return Named(tag, name)
-                if isSpace(c)
+                if isSpace(code)
                 else Within(tag)
-                if c == '/'
+                if code == '/'
                 else Before(tag, name)
-                if c == '='
-                else Naming(tag, name + [lower(c)])
+                if code == '='
+                else Naming(tag, name + [lower(code)])
         case Named(tag, name):
-            if c == '>':
+            if code == '>':
                 return opened(tag)
-            return p
-                if isSpace(c)
+            return place
+                if isSpace(code)
                 else Within(tag)
-                if c == '/'
+                if code == '/'
                 else Before(tag, name)
-                if c == '='
-                else Naming(tag, [lower(c)])
+                if code == '='
+                else Naming(tag, [lower(code)])
         case Before(tag, name):
-            if c == '>':
+            if code == '>':
                 return opened(tag)
-            return p
-                if isSpace(c)
-                else Value(tag, name, c, begin(name))
-                if c == '"' or c == '\''
-                else Value(tag, name, 0, further(begin(name), c))
+            return place
+                if isSpace(code)
+                else Value(tag, name, code, begin(name))
+                if code == '"' or code == '\''
+                else Value(tag, name, 0, further(begin(name), code))
         case Value(tag, name, mark, start):
-            if mark == 0 and c == '>':
+            if mark == 0 and code == '>':
                 return opened(tag)
-            isEnd = isSpace(c) if mark == 0 else c == mark
-            return Within(tag) if isEnd else Value(tag, name, mark, further(start, c))
+            isEnd = isSpace(code) if mark == 0 else code == mark
+            return Within(tag) if isEnd else Value(tag, name, mark, further(start, code))
         case Filled(tag):
-            return opened(tag) if c == '>' else Within(tag) if isSpace(c) else Broken
+            return opened(tag) if code == '>' else Within(tag) if isSpace(code) else Broken
         case Broken:
             return Broken
         case Comment(dashes):
-            if c == '>' and dashes >= 2:
+            if code == '>' and dashes >= 2:
                 return Plain
             return Comment(dashes + 1 if dashes < 2 else 2)
-                if c == '-' and dashes < 3
+                if code == '-' and dashes < 3
                 else Comment(3)
-                if c == '!' and dashes == 2
-                else Comment(1 if c == '-' else 0)
+                if code == '!' and dashes == 2
+                else Comment(1 if code == '-' else 0)
         case Raw(tag, last, script):
-            return inRaw(tag, last, script, c)
+            return inRaw(tag, last, script, code)
 
-fn inTag(name: bytes, c: int) -> Place:
+fn inTag(name: bytes, code: int) -> Place:
     if name == "":
-        if c == '<':
+        if code == '<':
             return Tag("")
-        return Tag([lower(c)])
-            if 'a' <= lower(c) <= 'z' or c == '/' or c == '!' or c == '?'
+        return Tag([lower(code)])
+            if 'a' <= lower(code) <= 'z' or code == '/' or code == '!' or code == '?'
             else Plain
-    if c == '>':
+    if code == '>':
         return opened(name)
     if name[0] == '!' or name[0] == '?':
-        longer = name + [c]
+        longer = name + [code]
         return Comment(2) if longer == "!--" else Tag(longer) if len(name) < 3 else Tag(name)
-    return Within(name) if isSpace(c) or c == '/' else Tag(name + [lower(c)])
+    return Within(name) if isSpace(code) or code == '/' else Tag(name + [lower(code)])
 
-fn isSpace(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 12
+fn isSpace(code: int) -> bool:
+    return code == ' ' or code == '\t' or code == '\n' or code == '\r' or code == 12
 
 fn opened(tag: bytes) -> Place:
     return Raw(tag, "", Code)
@@ -215,8 +197,6 @@ fn lower(c: int) -> int:
 fn begin(name: bytes) -> Start:
     return Empty if isLink(name) else Any
 
-# Values in their places
-
 fn isLink(name: bytes) -> bool:
     return name
         in [
@@ -239,83 +219,85 @@ fn isLink(name: bytes) -> bool:
             "xlink:href"
         ]
 
-fn further(start: Start, c: int) -> Start:
+fn further(start: Start, code: int) -> Start:
     match start:
         case Empty:
             return Known
-                if c == '/' or c == '?' or c == '#'
+                if code == '/' or code == '?' or code == '#'
                 else Harmful
-                if c == ':'
-                else Way([lower(c)])
+                if code == ':'
+                else Way([lower(code)])
         case Way(name):
-            if c == ':':
+            if code == ':':
                 return Known if name in ["http", "https", "mailto", "tel"] else Harmful
-            return Known if c == '/' or c == '?' or c == '#' else Way(name + [lower(c)])
+            return Known if code == '/' or code == '?' or code == '#' else Way(name + [lower(code)])
         case _:
             return start
 
-fn inRaw(tag: bytes, last: bytes, script: Script, c: int) -> Place:
-    if ends(last, tag) and (isSpace(c) or c == '/' or c == '>'):
-        return Plain if c == '>' else Within("/" + tag)
-    next = last + [lower(c)]
-    # In a script "<!--" changes how it ends.
+fn inRaw(tag: bytes, last: bytes, script: Script, code: int) -> Place:
+    if ends(last, tag) and (isSpace(code) or code == '/' or code == '>'):
+        return Plain if code == '>' else Within("/" + tag)
+    next = last + [lower(code)]
     lost = script is Lost or next.trimSuffix("<!--") != next
-    return Raw(tag, next[1:] if len(next) > 11 else next, Lost if lost else inScript(script, c))
+    return Raw(tag, next[1:] if len(next) > 11 else next, Lost if lost else inScript(script, code))
 
 fn ends(last: bytes, tag: bytes) -> bool:
     return last.trimSuffix("</" + tag) != last
 
-fn inScript(p: Script, c: int) -> Script:
-    match p:
+fn inScript(place: Script, code: int) -> Script:
+    match place:
         case Code:
-            return Quote(c, false)
-                if c == '"' or c == '\''
+            return Quote(code, false)
+                if code == '"' or code == '\''
                 else Slash
-                if c == '/'
+                if code == '/'
                 else Lost
-                if c == '`'
+                if code == '`'
                 else Code
         case Quote(mark, escaped):
             if escaped:
                 return Quote(mark, false)
             return Quote(mark, true)
-                if c == '\\'
+                if code == '\\'
                 else Code
-                if c == mark
+                if code == mark
                 else Lost
-                if c == '\n' or c == '\r'
-                else p
+                if code == '\n' or code == '\r'
+                else place
         case Slash:
-            return Line if c == '/' else Block(false) if c == '*' else Lost
+            return Line if code == '/' else Block(false) if code == '*' else Lost
         case Line:
-            return Code if c == '\n' or c == '\r' else Lost if c == 0xe2 else Line
+            return Code if code == '\n' or code == '\r' else Lost if code == 0xe2 else Line
         case Block(star):
-            return Code if star and c == '/' else Block(c == '*')
+            return Code if star and code == '/' else Block(code == '*')
         case Lost:
             return Lost
 
-# What to show in place of e, or None where no value may stand.
-fn guarded(p: Place, e: template.Expression) -> Option[template.Expression]:
+fn guarded(p: Place, given: template.Expression) -> Option[template.Expression]:
     match p:
         case Plain:
-            return Some(inPage(e))
+            return Some(inPage(given))
         case Before(_, name):
             if isCode(name):
                 return None
             return Some(
                 call(
                     "quoted",
-                    call("link", e) if isLink(name) else call("css", e) if name == "style" else e
+                    call("link", given)
+                        if isLink(name)
+                        else call("css", given)
+                        if name == "style"
+                        else given
                 )
             )
         case Value(_, name, mark, start):
             if isCode(name) or start is Harmful or mark == 0 and start is Empty:
                 return None
             if isLink(name):
-                return Some(call("html", call("link", e)))
+                return Some(call("html", call("link", given)))
                     if start is Empty
-                    else Some(call("urlquery", e))
-            shown = call("css", e) if name == "style" else e
+                    else Some(call("urlquery", given))
+            shown = call("css", given) if name == "style" else given
             return Some(
                 call("bare", shown)
                     if mark == 0
@@ -325,46 +307,41 @@ fn guarded(p: Place, e: template.Expression) -> Option[template.Expression]:
             )
         case Raw(tag, _, script):
             if tag == "title" or tag == "textarea":
-                return Some(call("html", e))
+                return Some(call("html", given))
             if tag == "style":
-                return Some(call("css", e))
+                return Some(call("css", given))
             if tag != "script":
                 return None
             match script:
                 case Code:
-                    return Some(e if calls(e, "json") else call("json", e))
+                    return Some(given if calls(given, "json") else call("json", given))
                 case Quote(_, escaped):
-                    return None if escaped else Some(call("jstext", e))
+                    return None if escaped else Some(call("jstext", given))
                 case _:
                     return None
         case _:
             return None
 
-# "trusted" says that a value is a part of a page already.
-fn inPage(e: template.Expression) -> template.Expression:
-    return e if calls(e, "html") or calls(e, "trusted") else call("html", e)
+fn inPage(shown: template.Expression) -> template.Expression:
+    return shown if calls(shown, "html") or calls(shown, "trusted") else call("html", shown)
 
 fn isCode(name: bytes) -> bool:
     return name[:2] == "on" or name in ["srcdoc", "srcset", "imagesrcset"]
 
-fn call(name: string, e: template.Expression) -> template.Expression:
-    return template.Call(name, [e])
+fn call(name: string, shown: template.Expression) -> template.Expression:
+    return template.Call(name, [shown])
 
-fn calls(e: template.Expression, name: string) -> bool:
-    match e:
+fn calls(shown: template.Expression, name: string) -> bool:
+    match shown:
         case template.Call(f, _):
             return f == name
         case _:
             return false
 
-# A value between tags is escaped, so that it opens none, unless the template says
-# that it is trusted.
 pub law noTags(e: template.Expression):
     ensure calls(e, "trusted")
         or guarded(Plain, e) == Some(e if calls(e, "html") else template.Call("html", [e]))
 
-# The place that two ways through a template lead to. An address may start in two
-# ways that do no harm.
 fn joined(name: string, a: Place, b: Place) -> Result[Place, Problem]:
     match loose(a):
         case Some(place):
@@ -381,10 +358,8 @@ fn joined(name: string, a: Place, b: Place) -> Result[Place, Problem]:
         case None:
             return Err(Unclear(name))
 
-# The place after something that may stand there or not, or that comes any number
-# of times.
-fn loose(p: Place) -> Option[Place]:
-    match p:
+fn loose(place: Place) -> Option[Place]:
+    match place:
         case Value(tag, name, mark, start):
             return Some(
                 Value(tag, name, mark, unsure() if start is Empty or start is Way else start)
@@ -392,25 +367,24 @@ fn loose(p: Place) -> Option[Place]:
         case Raw(tag, last, script):
             return None if '<' in last else Some(Raw(tag, "", script))
         case _:
-            return Some(p)
+            return Some(place)
 
-# "%" is in no name of a way.
 fn unsure() -> Start:
     return Way("%")
 
-fn isStartOf(tag: bytes, attribute: bytes, mark: int, p: Place) -> bool:
-    match p:
+fn isStartOf(tag: bytes, attribute: bytes, mark: int, place: Place) -> bool:
+    match place:
         case Value(t, n, m, start):
             return t == tag and n == attribute and m == mark and not (start is Harmful)
         case _:
             return false
 
-fn afterValue(p: Place) -> Place:
-    match p:
+fn afterValue(place: Place) -> Place:
+    match place:
         case Before(tag, _):
             return Filled(tag)
         case _:
-            return p
+            return place
 
 fn parse(name: string, s: bytes) -> Result[Pages, Problem]:
     match template.parse(name, s):
