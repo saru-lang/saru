@@ -58,6 +58,8 @@ type lowering struct {
 	held    []hold
 	holds   int
 	answers func(param int, word func(*Value) Word) []Word
+	// comparing has the types whose values are being compared in place.
+	comparing []string
 }
 
 // frame is one activation of a function that is being lowered.
@@ -1922,6 +1924,17 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 		}
 		l.branch(r, yes, no)
 	default:
+		// One that is part of itself has code of its own, which can come back to itself.
+		pair := t.String() + " and " + u.String()
+		if slices.Contains(l.comparing, pair) {
+			r := l.helper("same value "+t.String()+" and", u, 1, func(l *lowering, in []*Value) []*Value {
+				return []*Value{l.either(func(yes, no *Block) { l.equal(t, u, in[:len(v)], in[len(v):], yes, no) }, func(yes bool) *Value { return l.num(truth(yes)) })}
+			}, append(slices.Clone(v), w...)...)[0]
+			l.branch(r, yes, no)
+			return
+		}
+		l.comparing = append(l.comparing, pair)
+		defer func() { l.comparing = l.comparing[:len(l.comparing)-1] }()
 		d := l.prog.Type(t.Name)
 		fields := func(k int) {
 			for i := range d.Machine[k].Fields {
