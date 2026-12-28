@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -504,6 +505,9 @@ type Def struct {
 	Lent bool
 	// Constant says that it is the value of a constant.
 	Constant bool
+	// Offered says that others may use it although nothing at hand does: it has pub, or
+	// is a method of a type that has pub or implements an interface.
+	Offered bool
 	// Gathers says that it was written for a sum or a list made with for.
 	Gathers bool
 	// Circular has the defs in the invariants of its parameters that rest on it in turn, so
@@ -823,6 +827,14 @@ func (p *Program) AddFn(f *Fn) {
 func (p *Program) Replace(i int, f *Fn) { p.Fns[i], p.fns[f.Name] = f, f }
 
 // Lemma makes f known by name, though it is no part of the program.
+// Closed says that a module in the directory home cannot name all fields of the type, and
+// knows its values by what they stand for.
+func (d *TypeDecl) Closed(home string) bool {
+	return d.Model != nil && path.Dir(d.Pos.File) != home && slices.ContainsFunc(d.Logic, func(v Variant) bool {
+		return slices.ContainsFunc(v.Fields, func(f Param) bool { return f.Private })
+	})
+}
+
 func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
 
 // Meaning says what a value of type t, named self, stands for. It gives nil if
@@ -1143,6 +1155,9 @@ func Fail(pos Pos, code, format string, args ...any) {
 	}
 	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
 }
+
+// StringName names the type of a text.
+const StringName = "string"
 
 // Void names the type of the value in an Ok that has nothing to tell, and
 // that value, which no program writes.

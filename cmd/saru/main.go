@@ -440,6 +440,19 @@ func sum(w io.Writer, r *toolchain.Result) error {
 	for _, u := range r.Unsaid {
 		fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
 	}
+	for _, o := range r.Outside {
+		fmt.Fprintf(w, "outside: %s\n", toolchain.OutsideText(o))
+	}
+	if n := len(r.Unmade); n > 0 {
+		names, more, have := r.Unmade, "", "functions of spec.sa cannot run and have"
+		if n == 1 {
+			have = "function of spec.sa cannot run and has"
+		}
+		if n > 4 {
+			names, more = names[:3], fmt.Sprintf(" and %d more", n-3)
+		}
+		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s%s\n", n, have, strings.Join(names, ", "), more)
+	}
 	for _, h := range r.Style {
 		fmt.Fprintf(w, "%s:%d: style: %s\n", h.Pos.File, h.Pos.Line, h.Text)
 	}

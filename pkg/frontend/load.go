@@ -240,6 +240,10 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		}
 	}
 	c.work()
+	if c.mistakes != nil && c.mistakes.idle != nil {
+		c.idleOnes()
+		return c.prog, "", nil
+	}
 	if c.mistakes != nil {
 		if c.unusedOnes(first); len(c.mistakes.left)+len(c.mistakes.unused) > 0 {
 			return c.prog, "", nil // what follows takes the package for whole
@@ -612,6 +616,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 				c.specOnly(t.Pos, p.Type)
 			}
 		}
+		d.Offered = c.offers(t)
 		c.prog.AddDef(d)
 		check := func() {
 			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)

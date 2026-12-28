@@ -24,7 +24,7 @@ import (
 // value: a List[string] is no List[bytes], and no method is found by the other name.
 
 const (
-	stringType = "string"
+	stringType = core.StringName
 	charType   = "char"
 	// stringUse stands for the module that declares them.
 	stringUse  = "\"string"

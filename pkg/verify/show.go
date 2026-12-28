@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -34,6 +35,10 @@ type writer struct {
 	names map[string]string
 	binds []string
 	used  map[string]bool
+	// outsider replaces what a value stands for by the value, and inside says that a field
+	// was written that the function at hand cannot name.
+	outsider *outsider
+	inside   bool
 }
 
 // show leaves out the inner parts of long values. A list after a few updates
@@ -75,6 +80,9 @@ func (e *writer) sides(a, b *kernel.Term) (string, string) {
 }
 
 func (e *writer) show(t *kernel.Term) string {
+	if x := e.outsider.of(t); x != nil {
+		return e.show(x)
+	}
 	if t.Sort != kernel.Bool && e.size(t) > shortText {
 		if e.left == 0 {
 			return "…"
@@ -193,17 +201,39 @@ func (e *writer) show(t *kernel.Term) string {
 		return "size(" + s(0) + ")"
 	case kernel.OpCon:
 		name := core.Plain(e.Data[t.Sort].Variants[t.Variant].Name)
+		if e.names != nil && !e.exact && t.Sort == core.StringName {
+			if text, ok := readable(t.Args[0]); ok {
+				return strconv.Quote(text)
+			}
+		}
 		in := join(t.Args, ", ")
 		if len(t.Args) == 0 || in == core.Void { // Ok alone is how programs write it
 			return name
 		}
 		return name + "(" + in + ")"
 	case kernel.OpField:
+		e.inside = e.inside || e.outsider.hides(t)
 		return s(0) + "." + e.Data[t.Args[0].Sort].Variants[t.Variant].Names[t.Index]
 	case kernel.OpEmpty, kernel.OpPush, kernel.OpConcat:
 		return e.list(t)
 	}
 	return t.String()
+}
+
+// readable gives a list of bytes that all can be read.
+func readable(t *kernel.Term) (string, bool) {
+	var text []byte
+	for _, p := range kernel.Parts(t) {
+		if p.Op != kernel.OpPush || p.Args[1].Op != kernel.OpNum || !p.Args[1].Num.IsInt64() {
+			return "", false
+		}
+		n := p.Args[1].Num.Int64()
+		if n < 32 || n > 126 || len(text) == shown {
+			return "", false
+		}
+		text = append(text, byte(n))
+	}
+	return string(text), true
 }
 
 // untyped leaves out the type arguments at the end of a name.

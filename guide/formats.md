@@ -91,7 +91,7 @@ pub type Value(text: bytes):
 ```python spec.sa
 pub interface Coded by Value:
     fn toYaml(self) -> Value
-    fn fromYaml(v: Value) -> Result[Self, encoding.Mismatch]
+    fn fromYaml(value: Value) -> Result[Self, encoding.Mismatch]
     ghost fn isKeptInYaml(self) -> bool
 
     law yamlComesBack(self):
