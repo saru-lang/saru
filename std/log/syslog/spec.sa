@@ -1,6 +1,3 @@
-# Lines for the log of the system, or for a computer that collects those of
-# others, after RFC 5424.
-
 use std::errors
 use std::net
 use std::time
@@ -74,25 +71,22 @@ fn rank(severity: Severity) -> int:
         case Debug:
             return 7
 
-# Writes lines. tag is the name of the program.
 type Writer(facility: Facility, tag: string):
     invariant isTag(self.tag)
 
-    # If the connection was lost, it connects once more.
+    # What cannot be promised yet: if the connection was lost, it connects once more.
     fn write(mut self, severity: Severity, text: string) -> Result[Void, errors.Problem]:
         ensure self == old(self) and (result is Ok or result.why.isPossible())
         ensure effects.connects() <= 1
             and (result is Err or effects != [])
             and len(effects.sent()) <= 2
 
-# Whether s can say which program or computer a line is from.
 fn isTag(s: bytes) -> bool:
     return 0 < len(s) <= 48 and all(isSign(c) for c in s)
 
-fn isSign(c: int) -> bool:
-    return '!' <= c <= '~' and c != '[' and c != ']' and c != ':'
+fn isSign(byte: int) -> bool:
+    return '!' <= byte <= '~' and byte != '[' and byte != ']' and byte != ':'
 
-# What the log of the system gets, which knows the time and the computer itself.
 fn formatLocal(facility: Facility, severity: Severity, tag: string, id: int, text: string) -> bytes:
     require isTag(tag)
     return "<"
@@ -104,12 +98,12 @@ fn formatLocal(facility: Facility, severity: Severity, tag: string, id: int, tex
         + "]: "
         + plain(text)
 
-# A line has no other line within, whatever the text says.
 fn plain(text: bytes) -> bytes:
     return [' ' if c < 32 or c == 127 else c for c in text]
 
-# What another computer gets. The time has microseconds at most, because RFC 5424 allows
-# no more than six digits after the second.
+pub law isOneLine(text: bytes):
+    ensure all(32 <= c != 127 for c in plain(text))
+
 fn formatRemote(
     facility: Facility,
     severity: Severity,
@@ -133,15 +127,19 @@ fn formatRemote(
         + " - - "
         + plain(text)
 
-# For the log of this computer.
+pub law writesAnExampleOfRfc5424():
+    at = time.Moment(time.Date(2003, 8, 24), 5, 14, 15, 3999, time.Duration(-25200000000000))
+    text = "%% It's time to make the do-nuts."
+    ensure formatRemote(Local(4), Notice, at, "192.0.2.1", "myproc", 8710, text)
+        == "<165>1 2003-08-24T05:14:15.000003-07:00 192.0.2.1 myproc 8710 - - %% It's time to make the do-nuts."
+
 fn open(facility: Facility, tag: string) -> Result[Writer, errors.Problem]:
     require isTag(tag)
     ensure result is Err or result.value == Writer(facility, tag)
     ensure (result is Ok or result.why.isPossible()) and all(a is effects.Other for a in effects)
 
-# For the computer at an address as net.connect takes it, whose usual port is 514.
-# With datagrams nobody knows whether a line arrives, and with a connection each
-# one ends with '\n'.
+# What cannot be promised yet: address is as net.connect takes it, whose usual port is 514.
+# With datagrams nobody knows whether a line arrives.
 fn connectDatagram(
     address: bytes, facility: Facility, tag: string
 ) -> Result[Writer, errors.Problem]:
