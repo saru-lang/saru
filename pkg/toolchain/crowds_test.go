@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math/rand"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -178,16 +177,9 @@ func TestProgramsFromOneLoad(t *testing.T) {
 
 // output runs a program that has to end soon.
 func output(t *testing.T, exe string, args ...string) (string, error) {
-	return outputWith(t, nil, exe, args...)
-}
-
-// outputWith does so with more variables in its environment.
-func outputWith(t *testing.T, more []string, exe string, args ...string) (string, error) {
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(), more...)
-	out, err := cmd.CombinedOutput()
+	out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
 	return string(out), err
 }
 

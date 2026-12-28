@@ -41,7 +41,10 @@ fn part(mut out: bytes, x: bytes):
 
 func TestKeysOfRSA(t *testing.T) {
 	t.Parallel()
-	exe := program(t, keyMaker, bytesToBytes, "f")
+	inEachWay(t, keyMaker, bytesToBytes, "f", keysOfRSA)
+}
+
+func keysOfRSA(t *testing.T, exe string) {
 	for i := range 4 {
 		digest := sha256.Sum256([]byte{byte(i)})
 		digest[0] = byte(i)

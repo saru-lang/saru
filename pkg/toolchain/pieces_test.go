@@ -100,6 +100,10 @@ impl f(s: bytes) -> bytes:
 
 func TestMessagesHiddenWithRSA(t *testing.T) {
 	t.Parallel()
+	inEachWay(t, hidden, bytesToBytes, "f", messagesHiddenWithRSA)
+}
+
+func messagesHiddenWithRSA(t *testing.T, exe string) {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +132,7 @@ func TestMessagesHiddenWithRSA(t *testing.T) {
 	if err := os.WriteFile(in, []byte(strings.Join(words, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, hidden, bytesToBytes, "f"), in)
+	out, err := output(t, exe, in)
 	if err != nil {
 		t.Fatal(err, out)
 	}

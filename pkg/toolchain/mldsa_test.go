@@ -46,13 +46,16 @@ impl f(s: bytes) -> bytes:
 // Go gives the same signatures, and refuses the same ones that were changed in one place.
 func TestLatticeSignaturesAreThoseOfGo(t *testing.T) {
 	t.Parallel()
+	inEachWay(t, latticeSignatures, bytesToBytes, "f", latticeSignaturesAreThoseOfGo)
+}
+
+func latticeSignaturesAreThoseOfGo(t *testing.T, exe string) {
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(6)).Read(data)
 	file := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, latticeSignatures, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	text, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)

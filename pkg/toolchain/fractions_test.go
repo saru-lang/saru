@@ -70,6 +70,10 @@ impl f(s: bytes) -> bytes:
 
 func TestFractionsAreThoseOfGo(t *testing.T) {
 	t.Parallel()
+	inEachWay(t, fractions, bytesToBytes, "f", fractionsAreThoseOfGo)
+}
+
+func fractionsAreThoseOfGo(t *testing.T, exe string) {
 	r := rand.New(rand.NewSource(13))
 	digits := func(most int) string {
 		s := ""
@@ -137,7 +141,7 @@ func TestFractionsAreThoseOfGo(t *testing.T) {
 			show(new(big.Rat).Quo(a, b))
 		}
 	}
-	exe, in := program(t, fractions, bytesToBytes, "f"), filepath.Join(t.TempDir(), "in")
+	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
