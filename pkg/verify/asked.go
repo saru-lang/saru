@@ -113,7 +113,7 @@ func (s *settled) chosen(t *kernel.Term, done map[*kernel.Term]*kernel.Term) *ke
 		return out
 	}
 	out := t
-	if t.Op == kernel.OpIte {
+	if t.Op == kernel.OpIte && howLong(t.Args[0], mostWritten) <= mostWritten {
 		yes, known := s.truth(t.Args[0])
 		if !known && s.holds != nil {
 			if yes = s.holds(t.Args[0]); yes || s.holds(kernel.Not(t.Args[0])) {

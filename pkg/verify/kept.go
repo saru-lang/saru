@@ -40,7 +40,11 @@ func (r *ranging) tells(some []guess) {
 	}
 	var holds []string
 	for _, x := range some {
-		if says := r.inWords(tidy(r.says(x, at)), heads); says != "" && !slices.Contains(holds, says) {
+		f := r.says(x, at)
+		if howLong(f, mostWritten) > mostWritten {
+			continue
+		}
+		if says := r.inWords(tidy(f), heads); says != "" && !slices.Contains(holds, says) {
 			holds = append(holds, says)
 		}
 	}

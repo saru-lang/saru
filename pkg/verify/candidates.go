@@ -62,8 +62,11 @@ func (c *candidates) speaks(name string) bool { return c.given[name] || c.heads[
 
 // add takes a claim if it is about what the loop changes and only about what is known there.
 func (c *candidates) add(f *kernel.Term) {
+	if len(c.out) == mostFollows || howLong(f, mostWritten) > mostWritten {
+		return
+	}
 	f = tidy(f)
-	if len(c.out) == mostFollows || c.seen[f.Key()] || f.Op == kernel.OpTrue || chooses(f) || howLong(f) > mostParts {
+	if c.seen[f.Key()] || f.Op == kernel.OpTrue || chooses(f) || howLong(f, mostParts) > mostParts {
 		return
 	}
 	about := false
@@ -103,14 +106,17 @@ func (c *candidates) goals(asked []question) (out []*kernel.Term) {
 		by := settledBy(q.hyps, c.speaks)
 		by.holds = func(f *kernel.Term) bool { return g.loops.effort.Left > enough && g.holds(q.hyps, f) }
 		for _, goal := range truths(by.plainly(q.goal)) {
+			if howLong(goal, mostWritten) > mostWritten {
+				continue
+			}
 			parts := equations(goal)
 			out = append(append(out, parts...), eachSaid(goal)...)
-			if f := g.writtenOut(goal); f != nil && len(parts) == 1 { // else its parts say more
+			if f := g.writtenOut(goal); f != nil && len(parts) == 1 && howLong(f, mostWritten) <= mostWritten { // else its parts say more
 				for _, f := range truths(by.plainly(f)) {
 					later = append(later, equations(f)...)
 				}
 			}
-			if f := g.stepped(goal); f != nil {
+			if f := g.stepped(goal); f != nil && howLong(f, mostWritten) <= mostWritten {
 				for _, f := range truths(by.plainly(kernel.Reduce(tidy(f)))) {
 					out = append(out, equations(f)...)
 				}
@@ -181,7 +187,7 @@ func (g *gen) stepped(f *kernel.Term) *kernel.Term {
 	var in func(t *kernel.Term) *kernel.Term
 	in = func(t *kernel.Term) *kernel.Term {
 		if t.Op == kernel.OpApp && slices.ContainsFunc(t.Args, func(a *kernel.Term) bool { return next(a) != nil }) {
-			if d := g.env.Defs[t.Name]; d != nil && d.Body != nil && d.Body.Op == kernel.OpIte {
+			if d := g.env.Defs[t.Name]; d != nil && d.Body != nil && d.Body.Op == kernel.OpIte && howLong(d.Body, mostWritten) <= mostWritten {
 				m := map[string]*kernel.Term{}
 				for i, p := range d.Params {
 					m[p.Name] = t.Args[i]
@@ -284,7 +290,7 @@ func (g *gen) writtenOut(f *kernel.Term) *kernel.Term {
 	var in func(t *kernel.Term, deep int) *kernel.Term
 	in = func(t *kernel.Term, deep int) *kernel.Term {
 		if deep > 0 && t.Op == kernel.OpApp {
-			if d := g.env.Defs[t.Name]; d != nil && d.Body != nil && len(d.Params) == len(t.Args) {
+			if d := g.env.Defs[t.Name]; d != nil && d.Body != nil && len(d.Params) == len(t.Args) && howLong(d.Body, mostWritten) <= mostWritten {
 				itself := false
 				d.Body.Calls(func(name string) { itself = itself || name == t.Name })
 				if !itself {
@@ -292,8 +298,10 @@ func (g *gen) writtenOut(f *kernel.Term) *kernel.Term {
 					for i, p := range d.Params {
 						m[p.Name] = t.Args[i]
 					}
-					changed = true
-					return in(kernel.Reduce(d.Body.Subst(m)), deep-1)
+					if out := kernel.Reduce(d.Body.Subst(m)); howLong(out, mostWritten) <= mostWritten {
+						changed = true
+						return in(out, deep-1)
+					}
 				}
 			}
 		}

@@ -26,6 +26,8 @@ const (
 	mostFollows = 60
 	// mostParts is how many parts such a question has at most.
 	mostParts = 100
+	// mostWritten is how many parts a claim has at most that is taken apart for questions.
+	mostWritten = 2000
 )
 
 // claimed runs something and gives the goals of the claims that it states. Neither these nor

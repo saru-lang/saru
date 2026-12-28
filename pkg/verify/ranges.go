@@ -394,11 +394,15 @@ func (r *ranging) inOrder(some []guess) (out []guess) {
 	return append(out, rest...)
 }
 
-// howLong is how many parts a term has.
-func howLong(t *kernel.Term) int {
+// howLong is how many parts a term has when it is written out, up to one more than most. Terms
+// share parts, so without a limit a small one could take for ever.
+func howLong(t *kernel.Term, most int) int {
 	n := 1
 	for _, a := range t.Args {
-		n += howLong(a)
+		if n > most {
+			break
+		}
+		n += howLong(a, most-n)
 	}
 	return n
 }
@@ -414,7 +418,7 @@ func (r *ranging) needed(some []guess) []guess {
 	for i, x := range some {
 		says[i], order[i] = r.says(x, r.at), i
 	}
-	slices.SortStableFunc(order, func(a, b int) int { return howLong(says[b]) - howLong(says[a]) })
+	slices.SortStableFunc(order, func(a, b int) int { return howLong(says[b], mostWritten) - howLong(says[a], mostWritten) })
 	gone := make([]bool, len(some))
 	for _, i := range order {
 		hyps := slices.Clone(r.start.hyps)
