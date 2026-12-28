@@ -1,32 +1,34 @@
 use std::encoding::binary
 
-fn startOf(h: Header, k: int) -> c: int:
-    require 0 <= k <= passes(h) and 0 <= h.width < 0x1000000 and 0 <= h.height < 0x1000000
-    require h.width * h.height < 0x100000000 and fits(h.kind, h.bits)
-    ensure c == passStart(h, k)
+fn startOf(file: Header, turn: int) -> c: int:
+    require 0 <= turn <= passes(file)
+        and 0 <= file.width < 0x1000000
+        and 0 <= file.height < 0x1000000
+    require file.width * file.height < 0x100000000 and fits(file.kind, file.bits)
+    ensure c == passStart(file, turn)
     proof:
-        bounded(h)
+        bounded(file)
     mut at = 0
-    for j in range(k):
-        invariant at == passStart(h, j) and 0 <= at <= 0x1000000000000
+    for j in range(turn):
+        invariant at == passStart(file, j) and 0 <= at <= 0x1000000000000
         proof:
-            passSize(h, j)
-            assert passStart(h, j + 1) == passStart(h, j) + passLength(h, j)
-            assert passStart(h, j) + passLength(h, j) <= passStart(h, passes(h))
-        w = wideOf(h, j)
-        if w > 0:
-            length = lengthOf(h, w)
-            n = highOf(h, j)
+            passSize(file, j)
+            assert passStart(file, j + 1) == passStart(file, j) + passLength(file, j)
+            assert passStart(file, j) + passLength(file, j) <= passStart(file, passes(file))
+        wide = wideOf(file, j)
+        if wide > 0:
+            length = lengthOf(file, wide)
+            n = highOf(file, j)
             proof:
                 small(n, 0x1000000, length + 1, 0x8000001)
             at += n * (length + 1)
     return at
 
-fn wideOf(h: Header, k: int) -> c: int:
-    require 0 <= h.width < 0x1000000
-    ensure c == wide(h, k) and 0 <= c <= h.width
-    its = passOf(h.isInterlaced, k)
-    return countOf(h.width, its.x, its.right)
+fn wideOf(header: Header, turn: int) -> c: int:
+    require 0 <= header.width < 0x1000000
+    ensure c == wide(header, turn) and 0 <= c <= header.width
+    its = passOf(header.isInterlaced, turn)
+    return countOf(header.width, its.x, its.right)
 
 fn countOf(n: int, start: int, every: int) -> c: int:
     require 0 <= n < 0x1000000 and 0 <= start < 8 and 0 < every <= 8
@@ -45,11 +47,11 @@ fn lengthOf(h: Header, n: int) -> c: int:
         small(n * samples(h.kind), n * 4, h.bits, 16)
     return (n * samples(h.kind) * h.bits + 7) // 8
 
-fn highOf(h: Header, k: int) -> c: int:
-    require 0 <= h.height < 0x1000000
-    ensure c == high(h, k) and 0 <= c <= h.height
-    its = passOf(h.isInterlaced, k)
-    return countOf(h.height, its.y, its.down)
+fn highOf(header: Header, turn: int) -> c: int:
+    require 0 <= header.height < 0x1000000
+    ensure c == high(header, turn) and 0 <= c <= header.height
+    its = passOf(header.isInterlaced, turn)
+    return countOf(header.height, its.y, its.down)
 
 fn stepOf(h: Header) -> c: int:
     require fits(h.kind, h.bits)
@@ -61,16 +63,16 @@ fn stepOf(h: Header) -> c: int:
         small(1, samples(h.kind), 8, h.bits)
     return samples(h.kind) * h.bits // 8
 
-fn nearer(left: int, up: int, corner: int) -> c: int:
+fn nearer(left: int, up: int, corner: int) -> byCorner: int:
     require 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
-    ensure c == nearest(left, up, corner) and 0 <= c < 256
+    ensure byCorner == nearest(left, up, corner) and 0 <= byCorner < 256
     p = left + up - corner
     a = p - left if p > left else left - p
     b = p - up if p > up else up - p
-    c = p - corner if p > corner else corner - p
-    if a <= b and a <= c:
+    byCorner = p - corner if p > corner else corner - p
+    if a <= b and a <= byCorner:
         return left
-    return up if b <= c else corner
+    return up if b <= byCorner else corner
 
 fn whichPass(x: int, y: int) -> k: int:
     require 0 <= x and 0 <= y
@@ -87,65 +89,65 @@ fn whichPass(x: int, y: int) -> k: int:
         return 2
     return 1 if x % 8 == 4 else 0
 
-fn pixelInto(mut out: bytes, h: Header, p: Parts, s: bytes, start: int, x: int):
+fn pixelInto(mut out: bytes, header: Header, parts: Parts, s: bytes, start: int, x: int):
     require 0 <= start <= 0x1000000000000
         and 0 <= x < 0x1000000
-        and fits(h.kind, h.bits)
-        and isWhole(h, p)
-    ensure out == old(out) + pixel(h, p, s, start, x)
+        and fits(header.kind, header.bits)
+        and isWhole(header, parts)
+    ensure out == old(out) + pixel(header, parts, s, start, x)
     proof:
-        small(x, 0x1000000, samples(h.kind), 4)
-    first = x * samples(h.kind)
-    a = sampleAt(s, start, h.bits, first)
+        small(x, 0x1000000, samples(header.kind), 4)
+    first = x * samples(header.kind)
+    a = sampleAt(s, start, header.bits, first)
     proof:
-        four(h, p, s, start, x)
-    match h.kind:
+        four(header, parts, s, start, x)
+    match header.kind:
         case Gray:
-            one = scaledOf(a, h.bits)
+            one = scaledOf(a, header.bits)
             mut clear = 255
-            if len(p.clear) != 0:
-                if a == binary.readBig(p.clear, 0, 2):
+            if len(parts.clear) != 0:
+                if a == binary.readBig(parts.clear, 0, 2):
                     clear = 0
             out.push(one)
             out.push(one)
             out.push(one)
             out.push(clear)
         case Rgb:
-            b = sampleAt(s, start, h.bits, first + 1)
-            c = sampleAt(s, start, h.bits, first + 2)
+            b = sampleAt(s, start, header.bits, first + 1)
+            level = sampleAt(s, start, header.bits, first + 2)
             mut clear = 255
-            if len(p.clear) != 0:
-                if a == binary.readBig(p.clear, 0, 2)
-                        and b == binary.readBig(p.clear, 2, 2)
-                        and c == binary.readBig(p.clear, 4, 2):
+            if len(parts.clear) != 0:
+                if a == binary.readBig(parts.clear, 0, 2)
+                        and b == binary.readBig(parts.clear, 2, 2)
+                        and level == binary.readBig(parts.clear, 4, 2):
                     clear = 0
-            out.push(scaledOf(a, h.bits))
-            out.push(scaledOf(b, h.bits))
-            out.push(scaledOf(c, h.bits))
+            out.push(scaledOf(a, header.bits))
+            out.push(scaledOf(b, header.bits))
+            out.push(scaledOf(level, header.bits))
             out.push(clear)
         case Palette:
             mut clear = 255
-            if a < len(p.clear):
-                clear = p.clear[a]
-            out.push(byteOf(p.colors, a * 3))
-            out.push(byteOf(p.colors, a * 3 + 1))
-            out.push(byteOf(p.colors, a * 3 + 2))
+            if a < len(parts.clear):
+                clear = parts.clear[a]
+            out.push(byteOf(parts.colors, a * 3))
+            out.push(byteOf(parts.colors, a * 3 + 1))
+            out.push(byteOf(parts.colors, a * 3 + 2))
             out.push(clear)
         case GrayAlpha:
-            one = scaledOf(a, h.bits)
-            b = sampleAt(s, start, h.bits, first + 1)
+            one = scaledOf(a, header.bits)
+            b = sampleAt(s, start, header.bits, first + 1)
             out.push(one)
             out.push(one)
             out.push(one)
-            out.push(scaledOf(b, h.bits))
+            out.push(scaledOf(b, header.bits))
         case RgbAlpha:
-            b = sampleAt(s, start, h.bits, first + 1)
-            c = sampleAt(s, start, h.bits, first + 2)
-            d = sampleAt(s, start, h.bits, first + 3)
-            out.push(scaledOf(a, h.bits))
-            out.push(scaledOf(b, h.bits))
-            out.push(scaledOf(c, h.bits))
-            out.push(scaledOf(d, h.bits))
+            b = sampleAt(s, start, header.bits, first + 1)
+            level = sampleAt(s, start, header.bits, first + 2)
+            alpha = sampleAt(s, start, header.bits, first + 3)
+            out.push(scaledOf(a, header.bits))
+            out.push(scaledOf(b, header.bits))
+            out.push(scaledOf(level, header.bits))
+            out.push(scaledOf(alpha, header.bits))
 
 fn sampleAt(s: bytes, start: int, bits: int, k: int) -> v: int:
     require 0 <= start <= 0x1000000000000
