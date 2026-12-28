@@ -1,12 +1,3 @@
-# Addresses of the web, after RFC 3986.
-#
-#   https://ann@example.com:8080/a/b?x=1#top
-#
-# has the scheme "https", the user "ann", the host "example.com", the port 8080,
-# the path "/a/b", the query "x=1" and the fragment "top". No part has its
-# percent signs decoded, so each is a text of ASCII, while what the percent signs
-# stand for can be any bytes.
-
 use std::encoding::hex
 use std::path
 
@@ -30,7 +21,6 @@ pub type Url(
             + ("?" + self.query if self.query != "" else "")
             + ("#" + self.fragment if self.fragment != "" else "")
 
-    # Whether u can be asked for: it has a host and a path.
     fn isValid(self) -> bool:
         return self.host != ""
             and isClean(self.host)
@@ -39,8 +29,6 @@ pub type Url(
             and isClean(self.query)
             and (self.port is None or 0 <= self.port.value < 65536)
 
-    # What an address means in a page or an answer that came from base. It may
-    # leave out the parts that are those of base, as "../b?x=1" does.
     fn resolve(self, s: bytes) -> Option[Url]:
         if not isWritten(s):
             return None
@@ -79,6 +67,12 @@ pub law resolvedIsSound(base: Url, s: bytes, address: Url):
     require base.isValid() and base.resolve(s) == Some(address)
     ensure address.isValid()
 
+pub law resolvesAsInRfc3986(base: Url):
+    require base == Url("http", "", "a", None, "/b/c/d;p", "q", "")
+    ensure base.resolve("../g") == Some(base.with(path = "/b/g", query = ""))
+    ensure base.resolve("?y") == Some(base.with(query = "y"))
+    ensure base.resolve("../../../g") == Some(base.with(path = "/g", query = ""))
+
 fn isWritten(s: bytes) -> bool:
     return all(isAllowed(c) for c in s)
         and all(
@@ -112,7 +106,6 @@ fn before(s: bytes, byte: int) -> bytes:
 fn after(s: bytes, byte: int) -> bytes:
     return s[find(s, byte, 0) + 1:] if find(s, byte, 0) < len(s) else ""
 
-# The fields of a query such as "name=Ann+Lee&age=30", in order.
 pub type Field(name: bytes, value: bytes)
 
 pub fn find(s: bytes, byte: int, i: int) -> at: int:
@@ -122,7 +115,6 @@ pub fn find(s: bytes, byte: int, i: int) -> at: int:
         return len(s)
     return i if s[i] == byte else find(s, byte, i + 1)
 
-# Only addresses with a host, as those of the web have.
 fn parse(s: bytes) -> Option[Url]:
     if not isWritten(s):
         return None
@@ -141,7 +133,10 @@ pub law partsAreClean(s: bytes, address: Url):
     require parse(s) == Some(address)
     ensure address.isValid()
 
-# server is what stands between "//" and the path: [user@]host[:port]
+pub law readsEachPart():
+    ensure parse("https://ann@example.com:8080/a/b?x=1#top")
+        == Some(Url("https", "ann", "example.com", Some(8080), "/a/b", "x=1", "top"))
+
 fn withServer(
     scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes
 ) -> Option[Url]:
@@ -172,14 +167,10 @@ fn withServer(
         )
     )
 
-# A host in brackets is an address of version 6, whose colons begin no port.
 fn hostEnd(s: bytes) -> Option[int]:
     if len(s) > 0 and s[0] == '[':
         return Some(find(s, ']', 0) + 1) if find(s, ']', 0) < len(s) else None
     return Some(find(s, ':', 0))
-
-# Any bytes as a part of an address: all but plain characters become "%" and two
-# capital hexadecimal digits.
 
 pub fn capital(n: int) -> int:
     return '0' + n if n < 10 else 'A' + n - 10
@@ -194,9 +185,6 @@ pub fn encodeFirst(s: bytes, n: int) -> bytes:
 fn encode(s: bytes) -> string:
     return string.fromValid(encodeFirst(s, len(s)))
 
-# What s stands for from i on. A percent sign without two digits stands for
-# itself, and '+' for a blank if the text is a part of a query. These are any
-# bytes, as "%FF" shows, and string.of says whether they are text.
 pub fn decodeFrom(s: bytes, plus: bool, i: int) -> bytes:
     decreases len(s) - i
     if i >= len(s):
@@ -222,14 +210,16 @@ pub fn field(s: bytes) -> Field:
 fn parseQuery(query: bytes) -> List[Field]:
     return [field(part) for part in query.split("&") if part != ""]
 
-# The first one with a name.
+pub law readsPercentSigns():
+    ensure decode("a%2Fb+c%F", false) == "a/b+c%F" and decode("a+b", true) == "a b"
+    ensure parseQuery("name=Ann+Lee&age=30") == [Field("name", "Ann Lee"), Field("age", "30")]
+
 fn get(fs: List[Field], name: bytes) -> Option[bytes]:
     decreases len(fs)
     if len(fs) == 0:
         return None
     return Some(fs[0].value) if fs[0].name == name else get(fs[1:], name)
 
-# Nothing in an address can end a word or a line where it is written down.
 fn isClean(s: bytes) -> bool:
     return all('!' <= c <= '~' for c in s)
 
@@ -237,13 +227,10 @@ pub law belowIsSound(address: Url, way: bytes):
     require address.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
     ensure address.joinPath(way).isValid()
 
-# path begins with '/'.
 fn withoutDots(path: bytes) -> bytes:
     parts = path[1:].split("/")
     return "/" + bytes.join(walked(parts, len(parts)), "/")
 
-# The first n parts of a path, where "." means the same place and ".." the one
-# above it. A path that ends with one of them ends with '/'.
 fn walked(parts: List[bytes], n: int) -> List[bytes]:
     decreases n
     if n <= 0:
@@ -255,7 +242,6 @@ fn walked(parts: List[bytes], n: int) -> List[bytes]:
     kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
     return kept + [""] if n == len(parts) else kept
 
-# path up to its last '/'.
 fn folder(path: bytes) -> bytes:
     decreases len(path)
     if len(path) == 0 or path[len(path) - 1] == '/':

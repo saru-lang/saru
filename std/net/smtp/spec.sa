@@ -1,14 +1,11 @@
-# Sending mail to a server, after RFC 5321.
-
 use std::encoding::base64
 use std::errors
 use std::net::header
 use std::net::mail
 use std::time
 
-pub const resetCommand = "RSET\r\n"  # forgets the mail that was begun
+pub const resetCommand = "RSET\r\n"
 
-# What went wrong: the connection, or the server said no.
 pub type Problem = Lost(why: errors.Problem) | Refused(code: int, text: bytes):
     fn text(self) -> string:
         match self:
@@ -21,19 +18,15 @@ pub type Reply(code: int, lines: List[bytes], next: int)
 
 pub type Text(lines: List[bytes], next: int)
 
-# A server at work. host is its name, can is what it offers, and secret says that
-# nobody else can read along. No step may take longer than limit. open says
-# that the connection has not been given up.
+# What cannot be promised yet: secret says that nobody else can read along, and no step takes longer
+# than limit. The server has to show a certificate for host in startTls.
 type Client(host: bytes, can: List[bytes], secret: bool, limit: time.Duration, ghost open: bool):
-    # Whether the server offers something, such as "STARTTLS", or something of a
-    # kind, such as "AUTH" and "PLAIN".
     fn hasExtension(self, word: bytes, kind: bytes) -> bool:
         return offered(self.can, word, kind)
 
     fn isEncrypted(self) -> bool:
         return self.secret
 
-    # Goes on with TLS. The server must show a certificate for its name.
     fn startTls(mut self) -> Result[Void, Problem]:
         ensure self.limit == old(self).limit
             and self.host == old(self).host
@@ -41,14 +34,11 @@ type Client(host: bytes, can: List[bytes], secret: bool, limit: time.Duration, g
         ensure effects.connects() == 0
         ensure result is Err or any(a is effects.Greeted and a.host == self.host for a in effects)
 
-    # A password only goes where nobody can read along.
     fn login(mut self, name: bytes, password: bytes) -> Result[Void, Problem]:
         require self.secret
         ensure self == old(self) and effects.isSecret() and effects.connects() == 0
         ensure effects.sent() == ([login(name, password)] if self.open else [])
 
-    # Sends one message to all of these. The addresses in its headers mean nothing
-    # here.
     fn send(mut self, from: string, to: List[string], message: bytes) -> Result[Void, Problem]:
         require (from == "" or mail.isEmail(from))
             and len(to) > 0
@@ -57,7 +47,6 @@ type Client(host: bytes, can: List[bytes], secret: bool, limit: time.Duration, g
         ensure effects.sent() == mailOf(from, to, message)
             if result is Ok
             else isCutMail(effects.sent(), mailOf(from, to, message))
-        # It tries unless it cannot.
         ensure effects.sent() != []
             or not self.open
             or isUnicodeNeeded(from, to) and not offered(self.can, "SMTPUTF8", "")
@@ -121,8 +110,6 @@ fn hello(name: bytes) -> bytes:
 fn isWide(at: bytes) -> bool:
     return any(c >= 128 for c in at)
 
-# from may be "", for a message that nobody is to answer, such as one that tells
-# that another could not be delivered.
 fn sender(from: bytes, wide: bool) -> bytes:
     return "MAIL FROM:<" + from + ">" + (" BODY=8BITMIME SMTPUTF8" if wide else "") + "\r\n"
 
@@ -134,8 +121,6 @@ fn login(name: bytes, password: bytes) -> bytes:
         + base64.encode([0] + name + [0] + password, base64.Standard, true)
         + "\r\n"
 
-# A command is one line, so that what is sent as an address or a name cannot be
-# another command.
 pub law eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: bytes):
     require from == "" or mail.isEmail(from)
     require mail.isEmail(to) and all(0 <= c < 256 for c in name + password)
@@ -147,9 +132,11 @@ pub law eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password:
 fn withoutEnd(line: bytes) -> bytes:
     return line.trimSuffix("\n").trimSuffix("\r")
 
-# A message as it follows the command DATA. No line of it can end it too early.
 fn encodeMessage(message: bytes) -> bytes:
     return encodeText([withoutEnd(line) for line in message.linesWithEnds()])
+
+pub law noLineEndsAMessage():
+    ensure encodeMessage("a\n.\nb") == "a\r\n..\r\nb\r\n.\r\n"
 
 fn offered(can: List[bytes], word: bytes, kind: bytes) -> bool:
     return any(says(line, word, kind) for line in can)
@@ -160,25 +147,19 @@ fn says(line: bytes, word: bytes, kind: bytes) -> bool:
         and words[0].isSameIgnoringAsciiCase(word)
         and (kind == "" or any(w.isSameIgnoringAsciiCase(kind) for w in words[1:]))
 
-# Whether a mail to and from these needs a server that offers SMTPUTF8.
 fn isUnicodeNeeded(from: string, to: List[string]) -> bool:
     return isWide(from) or any(isWide(at) for at in to)
 
-# All that is sent for one mail, in order.
 pub fn mailOf(from: string, to: List[string], message: bytes) -> List[bytes]:
     return [sender(from, isUnicodeNeeded(from, to))]
         + [receiver(at) for at in to]
         + ["DATA\r\n", encodeMessage(message)]
 
-# Whether a mail that failed was sent up to some place and no further, after which the
-# server may have been told to forget it.
 pub fn isCutMail(sent: List[bytes], whole: List[bytes]) -> bool:
     n = len(sent)
     return sent == whole[:n] or n > 0 and sent == whole[:n - 1] + [resetCommand]
 
-# Connects to an address such as "mail.example.com:587" and says hello as name,
-# which is that of this computer, or "localhost". connectTls has TLS from the
-# start, as servers have it at port 465.
+# What cannot be promised yet: connectTls has TLS from the start, as servers have it at port 465.
 fn connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     require header.isText(name)
     ensure result is Err or result.value.limit == limit and result.value.open
