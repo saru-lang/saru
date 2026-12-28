@@ -50,7 +50,7 @@ func (g *gen) agree(a, b *kernel.Term, t, u *core.Type, within []string) (out []
 	if t.IsSeq() {
 		return []*kernel.Term{kernel.Eq(kernel.Len(a), kernel.Len(b))}
 	}
-	if t.Kind != core.Named || t.Name != u.Name || slices.Contains(within, t.Name) {
+	if t.Kind != core.Named || t.Name != u.Name || slices.Contains(within, t.Name) || g.liftedAs(t) != nil {
 		return nil
 	}
 	within = append(slices.Clip(within), t.Name)
