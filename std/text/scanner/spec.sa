@@ -1,12 +1,7 @@
-# The words, numbers, texts and signs that a text is made of, for reading small
-# languages and files with settings. Numbers, texts and comments are written as in
-# Go.
-
 pub type Kind = Name | Integer | Float | Char | String | RawString | Comment | Sign | End
 
 pub type Token(kind: Kind, start: int, end: int, isValid: bool)
 
-# Where a place in a text is, counted from 1. A character is one column.
 pub type Position(line: int, column: int)
 
 fn next(s: bytes, at: int, comments: bool = false) -> t: Token:
@@ -24,6 +19,13 @@ pub law oddTextsAreWrong():
         and not next("'ab'", 0).isValid
         and not next("\"\\q\"", 0).isValid
     ensure next("'a'", 0).isValid and next("\"\\n\"", 0).isValid
+
+pub law readsAsGo():
+    ensure next(" /* a */ 1", 0) == Token(Integer, 9, 10, true)
+    ensure next(" /* a */ 1", 0, true) == Token(Comment, 1, 8, true)
+    ensure next("0x1F_f+", 0) == Token(Integer, 0, 6, true)
+    ensure next("1.5e-3 ", 0) == Token(Float, 0, 6, true)
+    ensure next("089 ", 0) == Token(Integer, 0, 3, false)
 
 fn tokenAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s)
@@ -48,7 +50,6 @@ fn commentAt(s: bytes, at: int) -> t: Token:
     end = blockEnd(s, at + 2)
     return Token(Comment, at, end, end >= at + 4 and s[end - 2:end] == "*/")
 
-# A name, or a sign, which is one character.
 fn wordAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s)
     ensure t.start == at < t.end <= len(s) and not (t.kind is End)
@@ -80,14 +81,17 @@ fn position(s: bytes, at: int) -> p: Position:
         return Position(before.line + 1, 1)
     return before if 0x80 <= s[at - 1] < 0xc0 else before.with(column = before.column + 1)
 
+pub law countsFromOne():
+    ensure position("a\n\xc3\xa9b", 4) == Position(2, 2)
+
 fn afterSpaces(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure at <= end <= len(s)
     return afterSpaces(s, at + 1) if at < len(s) and isSpace(s[at]) else at
 
-fn isSpace(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+fn isSpace(code: int) -> bool:
+    return code == ' ' or code == '\t' or code == '\n' or code == '\r'
 
 fn textAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s)
@@ -102,7 +106,6 @@ fn closed(kind: Kind, s: bytes, at: int, end: int, quote: int) -> t: Token:
     ends = end >= at + 2 and s[end - 1] == quote and not isOpen(s, at + 1, end, quote)
     return Token(kind, at, end, ends and isWritten(kind, s, at + 1, end - 1, quote))
 
-# Whether no quote ends the text that goes on at a place, up to end.
 fn isOpen(s: bytes, at: int, end: int, quote: int) -> bool:
     decreases end - at
     require 0 <= at and end <= len(s)
@@ -155,20 +158,14 @@ fn hasDigits(s: bytes, at: int, count: int, base: int) -> bool:
     require 0 <= at <= len(s) and 0 <= count <= 8
     return at + count <= len(s) and all(worth(s[i]) < base for i in range(at, at + count))
 
-# What a digit is worth, and 99 if it is none.
 fn worth(c: int) -> int:
     if '0' <= c <= '9':
         return c - '0'
     return lower(c) - 'a' + 10 if 'a' <= lower(c) <= 'f' else 99
 
-# Numbers
-
 fn lower(c: int) -> int:
     return c + 32 if 'A' <= c <= 'Z' else c
 
-# Texts
-
-# After the quote that ends a text, or where the line or all ends without one.
 fn quoteEnd(s: bytes, at: int, quote: int) -> end: int:
     decreases len(s) - at
     require 0 <= at <= len(s)
@@ -181,7 +178,6 @@ fn quoteEnd(s: bytes, at: int, quote: int) -> end: int:
         if s[at] == '\\' and at + 1 < len(s) and s[at + 1] != '\n'
         else quoteEnd(s, at + 1, quote)
 
-# Names have letters, digits and "_", and begin with no digit.
 fn nameEnd(s: bytes, start: int, at: int) -> end: int:
     decreases len(s) - at
     require 0 <= start <= at <= len(s)
@@ -233,7 +229,6 @@ fn blockEnd(s: bytes, at: int) -> end: int:
         return at
     return at + 2 if s[at] == '*' and byteAt(s, at + 1) == '/' else blockEnd(s, at + 1)
 
-# After digits below a limit and "_".
 fn digitsEnd(s: bytes, at: int, limit: int) -> end: int:
     decreases len(s) - at
     require 0 <= at <= len(s)
@@ -242,8 +237,6 @@ fn digitsEnd(s: bytes, at: int, limit: int) -> end: int:
         if at < len(s) and (worth(s[at]) < limit or s[at] == '_')
         else at
 
-# Whether there is a digit, and each "_" stands between two. before says whether
-# one may be the first, as after 0x.
 fn areDigits(s: bytes, start: int, end: int, base: int, before: bool) -> bool:
     require 0 <= start <= end <= len(s)
     return end > start
@@ -259,7 +252,6 @@ fn numberAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s) and ('0' <= s[at] <= '9' or s[at] == '.')
     ensure t.start == at < t.end <= len(s) and (t.kind is Integer or t.kind is Float)
     base = baseAt(s, at)
-    # Digits that are too large for the base belong to the number, which is wrong.
     limit = 16 if base == 16 else 10
     start = at if base == 10 else at + 2
     whole = digitsEnd(s, start, limit)
@@ -289,9 +281,8 @@ fn baseAt(s: bytes, at: int) -> int:
     c = lower(byteAt(s, at + 1)) if byteAt(s, at) == '0' else 0
     return 16 if c == 'x' else 8 if c == 'o' else 2 if c == 'b' else 10
 
-# An exponent comes after "p" where the digits are those of 16, and else after "e".
-fn isPower(c: int) -> bool:
-    return lower(c) == 'e' or lower(c) == 'p'
+fn isPower(code: int) -> bool:
+    return lower(code) == 'e' or lower(code) == 'p'
 
-fn isPowerOf(c: int, base: int) -> bool:
-    return lower(c) == ('p' if base == 16 else 'e')
+fn isPowerOf(code: int, base: int) -> bool:
+    return lower(code) == ('p' if base == 16 else 'e')
