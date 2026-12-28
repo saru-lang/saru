@@ -4,7 +4,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 
 ## How to work
 
-1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
+1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it. Run `saru check DIR` on it alone: under `to write` it lists each type, function and law that needs an `impl` or a `proof`, why, and the lines that they begin with.
 2. Write all of the code beside it. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
 3. Write all of the proofs with it, before the first check: the invariants of each loop, each step that you would write on paper as an `assert`, the cases, and the calls of lemmas with what they are given (`saru doc guide proofs`). A proof may be longer than its code. One that leaves out steps passes only if the search finds them, and nobody knows that beforehand.
 4. Run `saru check DIR`, read all that it says, and repair all of it at once, together with whatever has the same cause elsewhere. Then check again, until it ends with `0 failed`. Checking after each line, or trying forms in a small package, takes many times as many checks.
@@ -357,7 +357,7 @@ With `invariant low in xs and high in xs` as the first line of the loop it passe
 1. `with these lines it passes` shows lines that `check` has tried. The numbers are those of the files as they are, before any of them. In `check --json` they are the `edits` of each problem, and `enough` says that the package passes with all of them. Lines under `all of these, or none` are one edit, and in `check --json` these have the same number as `together`: a part of them does not pass. Read a `require` among them: whoever calls the function has to show it.
 2. With a `counterexample`, the code is wrong for that input. Repair the code.
 3. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
-4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.
+4. `to write` lists all that `spec.sa` needs and that is not there yet, and how it begins. `cannot run` names a line that a promise may say and code may not, and `runs only if` one that code can run for some inputs alone. Begin a proof with `pass`.
 5. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
 6. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. A note says what was found of the loops ahead of it, where `round` counts the rounds that are done, and `check --json` has all of that under `loops`. What is missing there is an invariant.
 7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. With `within the limit of steps`, move the claim into a `lemma`, whose proof sees only what it requires. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.

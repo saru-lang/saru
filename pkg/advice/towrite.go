@@ -1,0 +1,215 @@
+package advice
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// Part is something that a spec still needs: how a type is stored, or an impl or a proof.
+type Part struct {
+	Name string
+	At   core.Pos
+	Type bool
+	// Opens says that other modules see the values of the type.
+	Opens bool
+	// Marks has the words ahead of the parameters, and Shows says that the result is a view.
+	Marks []string
+	Shows bool
+}
+
+var (
+	promises = regexp.MustCompile(`^\s*(require|ensure|decreases|invariant)\b`)
+	aliased  = regexp.MustCompile(`^\s*(?:pub )?(?:opaque )?type (\w+(?:\[[^\]]*\])?) = (.*?)(?: implements .*)?:?$`)
+)
+
+// function is one of a spec that says what it gives, as the text has it.
+type function struct {
+	name      string
+	line      int
+	pub       bool
+	says, has string // its clauses, and its body
+}
+
+// functions finds those of a spec, with what they promise and what they say that they give.
+func (s *source) functions() (out []function) {
+	var find func(from, to int, of string)
+	find = func(from, to int, of string) {
+		for i := from; i < to; {
+			if blank(s.lines[i]) {
+				i++
+				continue
+			}
+			p := s.piece(i)
+			m := marks.FindStringSubmatch(p.head)
+			switch {
+			case m != nil && m[3] == "type" && p.body < p.to:
+				of := aType.FindStringSubmatch(p.head)
+				find(p.body, p.to, of[1]+".")
+			case m != nil && m[3] == "fn":
+				f := function{name: of + word.FindString(p.head[len(m[0]):]), line: p.from, pub: m[1] != ""}
+				clause, indent := false, 0
+				for _, l := range s.lines[p.body:p.to] {
+					in := len(l) - len(strings.TrimLeft(l, " "))
+					if clause = promises.MatchString(l) || clause && in > indent; clause {
+						if promises.MatchString(l) {
+							indent = in
+						}
+						f.says += l + "\n"
+					} else {
+						f.has += l + "\n"
+					}
+				}
+				out = append(out, f)
+			}
+			i = max(p.to, i+1)
+		}
+	}
+	find(0, len(s.lines), "")
+	return out
+}
+
+var aType = regexp.MustCompile(`^\s*(?:pub )?(?:opaque )?type (\w+)`)
+
+// Wanted names the functions of a spec that code calls once it is written: those that are there
+// for other modules, the methods of types, those of asked, and all that these speak of where they
+// say what they give. A function that only promises speak of never runs, so it is none of them, and
+// neither is what one speaks of that has an impl already, as that has other ways.
+func Wanted(files map[string]string, spec string, has, asked map[string]bool) map[string]bool {
+	fs := (&source{spec, strings.Split(files[spec], "\n")}).functions()
+	short := func(f function) string { return f.name[strings.LastIndexByte(f.name, '.')+1:] }
+	said, used := map[string]bool{}, map[string]bool{}
+	for _, f := range fs {
+		for _, w := range word.FindAllString(f.says, -1) {
+			said[w] = true
+		}
+		for _, w := range word.FindAllString(f.has, -1) {
+			used[w] = used[w] || w != short(f)
+		}
+	}
+	// from gives a function and all that it speaks of, and what that speaks of, where goes says so.
+	from := func(into map[string]bool, f function, goes func(f function) bool) {
+		var visit func(f function)
+		visit = func(f function) {
+			if into[f.name] {
+				return
+			}
+			if into[f.name] = true; goes(f) {
+				for _, g := range fs {
+					if names(f.has, short(g)) {
+						visit(g)
+					}
+				}
+			}
+		}
+		visit(f)
+	}
+	wanted, replaced := map[string]bool{}, map[string]bool{}
+	unwritten := func(f function) bool { return !has[f.name] }
+	for _, f := range fs {
+		if f.pub || strings.Contains(f.name, ".") || asked[f.name] || !said[short(f)] && !used[short(f)] {
+			from(wanted, f, unwritten)
+		}
+		if has[f.name] {
+			from(replaced, f, func(function) bool { return true })
+		}
+	}
+	for _, f := range fs {
+		if !said[short(f)] && !replaced[f.name] { // these call each other, and nothing else does
+			from(wanted, f, unwritten)
+		}
+	}
+	return wanted
+}
+
+// Block writes how the impls and proofs begin that some parts of a spec need, in the order of
+// the spec and with those of a type together. body gives what stands in one that begins so, and
+// storage what stands in the impl of a type that is another one, and both may give nothing.
+func Block(files map[string]string, parts []*Part, body func(head string) string, storage func(of string) []string) string {
+	type block struct {
+		head  string
+		lines []string
+	}
+	var blocks []*block
+	of := map[string]*block{}
+	within := func(head string) *block {
+		if of[head] == nil {
+			of[head] = &block{head: head}
+			blocks = append(blocks, of[head])
+		}
+		return of[head]
+	}
+	parts = slices.Clone(parts)
+	slices.SortStableFunc(parts, func(a, b *Part) int { return a.At.Line - b.At.Line })
+	for _, p := range parts {
+		if p.Type {
+			m := aliased.FindStringSubmatch(strings.Split(files[p.At.File], "\n")[p.At.Line-1])
+			if m == nil {
+				continue
+			}
+			b := within("impl " + m[1] + ":")
+			if p.Opens {
+				b.head = "pub " + b.head
+			}
+			for _, l := range storage(m[2]) {
+				b.lines = append(b.lines, "    "+l)
+			}
+			continue
+		}
+		s := Stub(files, p.At)
+		if s == "" {
+			continue
+		}
+		b, lines, in := &block{}, strings.Split(s, "\n"), "    "
+		if first := strings.TrimPrefix(lines[0], "pub "); strings.HasPrefix(first, "impl ") && !strings.Contains(first, "(") {
+			b, lines, in = within(first), lines[1:], "        "
+		} else {
+			blocks = append(blocks, b)
+		}
+		head := p.marked(strings.Join(lines, "\n"))
+		b.lines = append(b.lines, head)
+		if w := body(head); w != "" {
+			b.lines = append(b.lines, in+w)
+		}
+	}
+	var out []string
+	for _, b := range blocks {
+		if b.head != "" {
+			out = append(out, b.head)
+		}
+		out = append(out, b.lines...)
+	}
+	return strings.Join(out, "\n")
+}
+
+// marked puts the words of an interface into the head of a method.
+func (p *Part) marked(head string) string {
+	from := strings.IndexByte(head, '(') + 1
+	depth, to := 1, from
+	var starts []int
+	for start := true; to < len(head) && depth > 0; to++ {
+		switch c := head[to]; {
+		case strings.IndexByte("([{", c) >= 0:
+			depth++
+		case strings.IndexByte(")]}", c) >= 0:
+			depth--
+		case depth == 1 && c == ',':
+			start = true
+		case start && c != ' ' && c != '\n':
+			starts, start = append(starts, to), false
+		}
+	}
+	if p.Shows {
+		if at := strings.Index(head[to:], "-> "); at >= 0 && !strings.HasPrefix(head[to+at+3:], "view ") {
+			head = head[:to+at+3] + "view " + head[to+at+3:]
+		}
+	}
+	for i := len(starts) - 1; i >= 0; i-- {
+		if at := starts[i]; i < len(p.Marks) && !strings.HasPrefix(head[at:], p.Marks[i]) {
+			head = head[:at] + p.Marks[i] + head[at:]
+		}
+	}
+	return head
+}
