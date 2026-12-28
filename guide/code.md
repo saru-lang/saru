@@ -136,9 +136,19 @@ fn oldest(ages: Map[string, int]) -> int:
         invariant all(e.value <= most for e in ages[:i])
         most = max(most, age)
     return most
+
+fn addLine(mut notes: Map[string, string], name: string, line: string):
+    match notes.index(name):
+        case Some(at):
+            mut text = notes.replaceValue(at, "")
+            text.append(line)
+            notes.setValue(at, text)
+        case None:
+            notes.put(name.clone(), line.clone())
 ```
 
 - To promises, a `Map` is the list of its entries, each with `key` and `value`, and a `Set` the list of its values. `==` asks for the same order too, and `m.isSame(b)` compares the entries alone.
+- `m.replaceValue(at, value)` gives the value that was there, so that it can be changed without a copy and put back, as in `addLine`. `m.index(key)` says where it is.
 - `m.remove(k)` puts the last entry in the place of the one that goes. `s.add(x)` and `s.remove(x)` say whether something changed.
 - In braces no key can be there twice, and where keys are no literals that has to be proved. Where it cannot be known, use `put` or `Set.from(xs)`.
 - `{}` could be a `Map` or a `Set`, so an empty one takes its types from its place or names them: `Set[int].new()`. A key or a value is moved in, so one that is only lent needs `clone()`.
