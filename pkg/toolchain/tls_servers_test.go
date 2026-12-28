@@ -51,7 +51,7 @@ func tlsServer(t *testing.T, name string, how int, files ...string) *exec.Cmd {
 	target, s := tested(t), &tlsServers
 	s.once.Do(func() {
 		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{
-			"safely.sa": strings.Replace(site, "use std::net\n", "use std::crypto::tls\nuse std::net\n", 1) + safeSite,
+			"safely.sa": strings.Replace(site, "use std::net\n", "use std::crypto::tls\nuse std::net\n", 1) + safeSite + openFiles,
 			"both.sa":   both, "renewed.sa": renewed, "welcoming.sa": welcoming, "start.sa": tlsServersStart, "spec.sa": siteSpec + tlsServersSpec,
 		}, Std: true, Shown: true}, std.Module)
 		if d != nil {

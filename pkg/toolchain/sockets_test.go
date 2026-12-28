@@ -25,6 +25,21 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
+// openFiles is for programs that look whether they leave a file open.
+const openFiles = `
+# How many files are open. It sleeps first, so that those are there which the scheduler opens
+# once, and asks no library, which may open some and keep them.
+fn openFiles() -> int:
+    _ = time.sleep(time.millisecond)
+    mut n = 0
+    for file in range(1024):
+        copy = syscall.duplicate(file)
+        if copy >= 0:
+            _ = syscall.close(copy)
+            n += 1
+    return n
+`
+
 // sockets has servers and clients. A server says its port first, sends back
 // what comes, and stops taking connections when a client sends "quit". It gives
 // how many connections it had, or -1000 if it left a file open.
@@ -42,11 +57,6 @@ fn sayPort(l: net.Listener):
     int.appendTo(mut out, a.port)
     out.push('\n')
     say(out)
-# The number that the next file gets.
-fn nextFile() -> int:
-    file = syscall.openTo("/dev/null\0", 0, 0)
-    _ = syscall.close(file)
-    return file
 fn server(limit: int, rest: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
@@ -138,19 +148,34 @@ fn textOf(a: net.Address) -> bytes:
     return a.text()
 # All kinds of address, with a server and a client in one program.
 fn kinds(path: bytes) -> int:
-    first = nextFile()
-    mut n = 0
-    hosts: List[bytes] = ["127.0.0.1:0", "[::1]:0", "localhost:0"]
-    for i in range(3):
-        match net.listen(hosts[i]):
-            case Ok(l):
-                t = spawn serveOne(l)
-                to = textOf(l.address())
-                n += both(to, 100000)
-                n += t.wait()
-            case Err(_):
-                return -10
-    match net.listen("[::]:0"):
+    before = openFiles()
+    n = opened(path)
+    if openFiles() != before:
+        return -1000
+    return n + echoed("localhost:0")
+fn echoed(host: bytes) -> int:
+    match net.listen(host):
+        case Ok(l):
+            t = spawn serveOne(l)
+            n = both(textOf(l.address()), 100000)
+            return n + t.wait()
+        case Err(_):
+            return -10
+# Listens at [::] with a port that nobody has at 127.0.0.1. macOS gives one of [::] also if
+# somebody has it there, and then who connects to 127.0.0.1 comes to them.
+fn listenToBoth() -> Result[net.Listener, errors.Problem]:
+    for _ in range(20):
+        port = try freePort()
+        made = net.listen(f"[::]:{port}")
+        if made is Ok:
+            return made
+    return Err(errors.InUse)
+fn freePort() -> Result[int, errors.Problem]:
+    l = try net.listen("127.0.0.1:0")
+    return Ok(l.address().port)
+fn opened(path: bytes) -> int:
+    mut n = echoed("127.0.0.1:0") + echoed("[::1]:0")
+    match listenToBoth():
         case Ok(l):
             port = l.address().port
             t = spawn serveOne(l)
@@ -187,10 +212,7 @@ fn kinds(path: bytes) -> int:
         case Err(why):
             if not why is NotFound:
                 return -16
-    n += datagrams("127.0.0.1:0") + datagrams("[::1]:0") + datagrams("0.0.0.0:0") + posts("127.0.0.1:0") + posts("[::1]:0")
-    if nextFile() < first + 1000 and nextFile() > first + 3:
-        return -1000
-    return n
+    return n + datagrams("127.0.0.1:0") + datagrams("[::1]:0") + datagrams("0.0.0.0:0") + posts("127.0.0.1:0") + posts("[::1]:0")
 fn serveOne(l: net.Listener) -> int:
     match l.accept():
         case Ok(c):
@@ -290,7 +312,6 @@ fn shutBetween(ms: int) -> int:
             return -3
 # Many clients that this program has itself.
 fn crowd(n: int, rounds: int) -> int:
-    _ = nextFile()
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             address = textOf(l.address())
@@ -327,9 +348,9 @@ fn asks(address: bytes, i: int, rounds: int) -> int:
             return -1
 impl sockets(kind: int, a: int, b: int, path: bytes) -> int:
     if kind == 0:
-        first = nextFile()
+        before = openFiles()
         n = server(a, b)
-        return n if nextFile() <= first + 3 else -1000
+        return n if openFiles() == before else -1000
     if kind == 1:
         return plain(a)
     if kind == 2:
@@ -344,7 +365,7 @@ const socketsSpec = "fn sockets(kind: int, a: int, b: int, path: bytes) -> int:\
 // socketed makes the program, which also looks for memory that is left.
 func socketed(t *testing.T) string {
 	target := tested(t)
-	files := map[string]string{"a.sa": sockets, "spec.sa": socketsSpec}
+	files := map[string]string{"a.sa": sockets + openFiles, "spec.sa": socketsSpec}
 	exe := filepath.Join(t.TempDir(), "sockets")
 	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
