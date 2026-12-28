@@ -65,12 +65,12 @@ func (g *gen) wants() []*wanted {
 // wantPromises adds what the function promises of its result, which is the variable of this
 // name.
 func (g *gen) wantPromises(result string) {
-	needs, first := []string{result}, g.entry.with(result, kernel.Var(result, sortOf(g.fn.Result)))
+	needs, first := []string{result}, g.entry.with(result, kernel.Var(result, g.sortOf(g.fn.Result)))
 	for _, p := range g.fn.Params {
 		needs = append(needs, p.Name)
 	}
 	if g.canTell(g.fn) {
-		needs, first[core.EffectsName] = append(needs, core.EffectsName), kernel.Empty(sortOf(g.prog.Effects))
+		needs, first[core.EffectsName] = append(needs, core.EffectsName), kernel.Empty(g.sortOf(g.prog.Effects))
 	}
 	promises := func(st *state) []contract {
 		final := env{}

@@ -228,7 +228,7 @@ func (g *gen) helper(f *core.Fn) *helper {
 	in := env{}
 	k := &kernel.Lemma{}
 	for _, p := range f.Params {
-		in[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		in[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 		k.Params = append(k.Params, in[p.Name])
 	}
 	facts := func(cs []contract) (out []*kernel.Term) {

@@ -123,6 +123,8 @@ func (g *gen) learn(st *state, v *kernel.Term, t *core.Type, what func(*kernel.T
 
 type gen struct {
 	prog *core.Program
+	// same says which types are one to proofs.
+	same *sameness
 	// leads has for each def the opaque ones that it leads to.
 	leads map[string]map[string]bool
 	env   *kernel.Env
@@ -268,7 +270,7 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 			if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil {
 				for i, f := range d.Machine[0].Fields {
 					if !f.Ghost {
-						add(field(v, 0, i, sortOf(f.Type)), f.Type)
+						add(g.part(v, t, 0, i, f.Type), f.Type)
 					}
 				}
 			}
@@ -393,7 +395,7 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		var out []*kernel.Term
 		for i, f := range d.Machine[0].Fields {
 			if !f.Ghost {
-				out = append(out, g.stored(field(v, 0, i, sortOf(f.Type)), f.Type)...)
+				out = append(out, g.stored(g.part(v, t, 0, i, f.Type), f.Type)...)
 			}
 		}
 		return out
@@ -474,8 +476,8 @@ func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kern
 		var out *kernel.Term
 		for i := len(e.Arms) - 1; i >= 0; i-- {
 			a := e.Arms[i]
-			c := hasTag(t, a.Variant)
-			r := under(a.Result, g.bind(a, t, in), c)
+			c := g.is(t, e.Args[0].Type, a.Variant)
+			r := under(a.Result, g.bind(a, t, e.Args[0].Type, in), c)
 			if out == nil {
 				out = r
 			} else {
@@ -494,12 +496,21 @@ func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kern
 		visit(e, guard, args)
 	}
 	if e.Kind == core.Model { // what a value stands for may take calls as well
+		if g.same.one(e.Args[0].Type) {
+			return args[0]
+		}
 		return g.term(g.prog.Type(e.Args[0].Type.Name).Model, env{"self": args[0]}, guard, visit)
 	}
 	return g.apply(e, args, in)
 }
 
-func (g *gen) bind(a *core.Arm, t *kernel.Term, in env) env {
+func (g *gen) bind(a *core.Arm, t *kernel.Term, of *core.Type, in env) env {
+	if g.thin(of) {
+		if a.Binds[0] != "_" {
+			in = in.with(a.Binds[0], t)
+		}
+		return in
+	}
 	for i, f := range g.env.Data[t.Sort].Variants[a.Variant].Fields {
 		if a.Binds[i] != "_" {
 			in = in.with(a.Binds[i], field(t, a.Variant, i, f))
@@ -589,17 +600,17 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 		}
 		return kernel.Concat(args[0], args[1])
 	case core.ListOf:
-		t := kernel.Empty(sortOf(e.Type))
+		t := kernel.Empty(g.sortOf(e.Type))
 		for _, a := range args {
 			t = kernel.Push(t, a)
 		}
 		return t
 	case core.Make:
-		return kernel.Con(sortOf(e.Type), e.Variant, args...)
+		return g.made(e.Type, e.Variant, args)
 	case core.Field:
-		return field(args[0], e.Variant, e.Index, sortOf(e.Type))
+		return g.part(args[0], e.Args[0].Type, e.Variant, e.Index, e.Type)
 	case core.Is:
-		return hasTag(args[0], e.Variant)
+		return g.is(args[0], e.Args[0].Type, e.Variant)
 	case core.Hash:
 		// Values that proofs take for equal may be stored in different ways, such
 		// as [u8] and [i64], and only equal values of one stored type hash alike.
@@ -611,7 +622,10 @@ func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	case core.Holds:
 		return kernel.And(g.meanings(g.prog.Type(e.Args[0].Type.Name).Always, env{"self": args[0]})...)
 	case core.Call:
-		return kernel.App(e.Name, sortOf(e.Type), args...)
+		if g.itself(g.prog.Def(e.Name)) || g.listItself(e, args) {
+			return args[len(args)-1]
+		}
+		return kernel.App(g.named(e.Name), g.sortOf(e.Type), args...)
 	case core.Fit, core.Shown:
 		return args[0]
 	}

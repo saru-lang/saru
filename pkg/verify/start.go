@@ -19,7 +19,7 @@ func (g *gen) start(st *state, e *core.Expr) (out *kernel.Term, due []*kernel.Te
 	if f.Acts != core.Quiet && g.prog.Effects != nil {
 		g.did(st, g.began())
 	}
-	out = g.fresh(f.Name, sortOf(f.Result))
+	out = g.fresh(f.Name, g.sortOf(f.Result))
 	result := out
 	if f.Result.Kind == core.Unit {
 		result = nil
@@ -67,7 +67,7 @@ func (g *gen) result(st *state, e *core.Expr) *kernel.Term {
 	if of := coroutine.Type.Elem; of.Kind != core.Unit {
 		due = append(due, g.stored(given, of)...)
 	}
-	out := g.fresh("result", sortOf(e.Type))
+	out := g.fresh("result", g.sortOf(e.Type))
 	well := kernel.Eq(out, g.meaning(e.Arms[0].Result, env{core.Got: given}))
 	st.assume(kernel.Or(
 		kernel.And(append([]*kernel.Term{well}, due...)...),
@@ -103,7 +103,7 @@ func (g *gen) plain(v *kernel.Term, t *core.Type) []*kernel.Term {
 	var out []*kernel.Term
 	for i, f := range d.Machine[0].Fields {
 		if !f.Ghost {
-			out = append(out, g.plain(field(v, 0, i, sortOf(f.Type)), f.Type)...)
+			out = append(out, g.plain(g.part(v, t, 0, i, f.Type), f.Type)...)
 		}
 	}
 	return out

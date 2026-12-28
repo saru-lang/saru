@@ -38,7 +38,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 	if len(e.Args) > at {
 		g.run(st, e.Args[at])
 	}
-	out := g.fresh(e.Name, sortOf(e.Type))
+	out := g.fresh(e.Name, g.sortOf(e.Type))
 	g.learn(st, out, e.Type, g.stored)
 	var ways []*kernel.Term
 	for _, a := range e.Arms {
@@ -59,7 +59,7 @@ func (g *gen) publish(st *state, e *core.Expr) *kernel.Term {
 		g.run(st, e.Args[1])
 		return nil
 	}
-	out := g.fresh(e.Name, sortOf(e.Type))
+	out := g.fresh(e.Name, g.sortOf(e.Type))
 	g.learn(st, out, e.Type, g.stored)
 	return out
 }

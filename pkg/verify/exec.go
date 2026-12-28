@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
@@ -34,13 +35,16 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 		p := g.place(st, e.Args[0])
 		d := g.prog.Type(e.Args[0].Type.Name)
 		if !d.Struct {
-			is := hasTag(p.term, e.Variant)
+			is := g.is(p.term, e.Args[0].Type, e.Variant)
 			g.prove(st, e.Pos, "the value is "+core.Plain(d.Logic[e.Variant].Name), is)
 			st.assume(is)
 		}
-		t := field(p.term, e.Variant, e.Index, sortOf(e.Type))
+		t := g.part(p.term, e.Args[0].Type, e.Variant, e.Index, e.Type)
 		if d.Machine == nil || !d.Machine[e.Variant].Fields[e.Index].Ghost {
 			g.learn(st, t, e.Type, g.stored)
+		}
+		if g.thin(e.Args[0].Type) {
+			return spot{p.root, p.path, t}
 		}
 		return spot{p.root, append(p.path[:len(p.path):len(p.path)], hop{field: e.Index}), t}
 	}
@@ -225,7 +229,7 @@ func (g *gen) lend(st *state, e *core.Expr, self *kernel.Term) {
 	for i, p := range f.Params {
 		v := self
 		if i > 0 {
-			v = g.fresh(p.Name, sortOf(p.Type))
+			v = g.fresh(p.Name, g.sortOf(p.Type))
 		}
 		side.env[p.Name], side.env["old "+p.Name] = v, v
 		g.learn(side, v, p.Type, g.stored)
@@ -328,7 +332,7 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 // it. So the whole is what the promise says of the whole.
 func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 	whole, means := e.Means[0], e.Means[1:]
-	stored := e.Kind == core.Each && sortOf(whole.Type) != sortOf(e.Type) // the promise gives what the elements stand for
+	stored := e.Kind == core.Each && g.sortOf(whole.Type) != g.sortOf(e.Type) // the promise gives what the elements stand for
 	bodies := len(e.Args) - 1
 	side := st.fork()
 	i := g.fresh(e.Name, kernel.Int)
@@ -374,7 +378,7 @@ func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 		if stored {
 			// The promise gives the list of what the elements stand for, and that says all there is
 			// to know of those that the program has.
-			made := g.fresh("list", sortOf(e.Type))
+			made := g.fresh("list", g.sortOf(e.Type))
 			st.assume(kernel.Eq(g.modelled(made, e.Type), out))
 			out = made
 		}
@@ -388,7 +392,7 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	f := g.prog.Fn(e.Name)
 	in, final := g.calls(st, e)
 	if g.canTell(f) {
-		final[core.EffectsName] = kernel.Empty(sortOf(g.prog.Effects))
+		final[core.EffectsName] = kernel.Empty(g.sortOf(g.prog.Effects))
 		if f.Acts != core.Quiet {
 			final[core.EffectsName] = g.unknownEffects()
 			g.did(st, final[core.EffectsName])
@@ -396,7 +400,7 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	}
 	var result *kernel.Term
 	if f.Result.Kind != core.Unit {
-		result = g.fresh(f.Name, sortOf(f.Result))
+		result = g.fresh(f.Name, g.sortOf(f.Result))
 		if is := g.exactly(result, g.ensures(f, in, final, result, true)); is != nil && len(is.Free()) == 0 {
 			result = is
 		}
@@ -446,7 +450,7 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		next := g.meanings(f.Decreases, in)
 		making := g.making
 		g.making = false
-		g.prove(st, e.Pos, "the recursion of "+f.Name+" ends", smaller(next, g.rank))
+		g.prove(st, e.Pos, "the recursion of "+f.Name+" ends"+g.asLarge(append(slices.Clip(g.fn.Params), f.Params...), next), smaller(next, g.rank))
 		g.making = making
 	}
 	for i, p := range f.Params {
