@@ -49,6 +49,8 @@ type Result struct {
 	// and Costliest has the functions that took the most of it.
 	Steps     int           `json:"steps"`
 	Costliest []verify.Cost `json:"costliest"`
+	// Loops has what was found of the loops whose invariants are not enough for all claims.
+	Loops []verify.Kept `json:"loops,omitempty"`
 	// Over has the functions that needed what the list of the library allows them.
 	Over map[string]int `json:"-"`
 	// Recalled has the functions of which some proof was kept, so Over may lack them.
@@ -177,6 +179,8 @@ type Options struct {
 	// allowed is how many steps some functions may take, for tests. Else only the library
 	// has such functions.
 	allowed map[string]int
+	// credulous lets the search take all guesses about loops for true, for a test.
+	credulous bool
 }
 
 // begin says how what a promise asks for begins, if that is what is missing.
@@ -355,8 +359,10 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if o.part {
 		part = o.among
 	}
+	root.Lenient = true
 	prog, d := frontend.Part(root, std.Module, part)
 	r.declared = root.Declared
+	unread := root.Unread // which another look at the package begins anew
 	wrong := d != nil
 	needs := func() error {
 		if own || o.again || fn != "" || o.First || o.Entry != "" || o.among != nil {
@@ -392,7 +398,6 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.program, r.loaded = prog, len(prog.Fns)
 	}
 	r.Took.Loading = time.Since(start)
-	r.Diagnostics = append(r.Diagnostics, root.Unread...)
 	if fn != "" && !wrong && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
@@ -426,7 +431,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		unused <- left{}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun,
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun, Credulous: o.credulous,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
@@ -459,7 +464,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
 	r.Steps, r.Costliest, r.Over, r.spent, r.Recalled = report.Steps, report.Costliest, report.Over, report.Took, report.Recalled
-	r.Trusted = report.Trusted
+	r.Trusted, r.Loops = report.Trusted, report.Loops
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" && !wrong {
@@ -475,7 +480,8 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 	}
 	if len(r.Diagnostics) == 0 {
-		r.Diagnostics = append(r.Diagnostics, unfixed(prog, own)...)
+		// A name that nothing reads may be what a proof still needs.
+		r.Diagnostics = append(append(r.Diagnostics, unread...), unfixed(prog, own)...)
 		tell(r.Diagnostics...)
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {

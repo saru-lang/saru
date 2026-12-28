@@ -50,8 +50,8 @@ func TestNamesThatNothingReads(t *testing.T) {
 			}
 		})
 	}
-	refusedFor(t, map[string]string{"spec.sa": "fn f(x: int) -> int:\n    y = x\n    return x\n"}, "unread", "nothing reads y")
-	refusedFor(t, map[string]string{"spec.sa": "law f(x: int):\n    y = x\n    ensure x == x\n"}, "unread", "nothing reads y")
+	refusedFor(t, map[string]string{"spec.sa": "fn f(x: int) -> int:\n    y = x\n    return x\n", "a.sa": "impl f(x: int) -> int:\n    return x\n"}, "unread", "nothing reads y")
+	refusedFor(t, map[string]string{"spec.sa": "law f(x: int):\n    y = x\n    ensure x == x\n", "a.sa": "proof f(x: int):\n    pass\n"}, "unread", "nothing reads y")
 	accepted(t, map[string]string{"a.sa": `fn made(n: int) -> List[int]:
     ensure len(result) == 3
     mut out: List[int] = []

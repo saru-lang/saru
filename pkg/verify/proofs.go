@@ -232,6 +232,7 @@ const notesHead = "ranges "
 type note struct {
 	Ranges        [][]guess
 	Search, Spent int
+	Following     bool `json:",omitempty"`
 }
 
 func (l *library) storeNote(c *claim, n *note) error {

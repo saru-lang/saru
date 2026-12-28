@@ -21,7 +21,14 @@ const (
 // from one that stands for them all.
 func (g *gen) split(st *state, run func(end func(*state)), rest func(*state)) {
 	var ends []*state
-	run(func(st *state) { ends = append(ends, st) })
+	asked := g.asked()
+	run(func(st *state) {
+		if g.asked() > asked { // a loop in here asks what is claimed after it, and waits for no other way
+			rest(st)
+			return
+		}
+		ends = append(ends, st)
+	})
 	if len(ends) < 2 || len(ends)*(st.splits+1) <= g.ways {
 		for _, end := range ends {
 			end.splits = len(ends)*(st.splits+1) - 1
@@ -32,6 +39,14 @@ func (g *gen) split(st *state, run func(end func(*state)), rest func(*state)) {
 	one := g.joined(st, ends)
 	one.splits = st.splits
 	rest(one)
+}
+
+// asked is how many questions about what follows are open.
+func (g *gen) asked() int {
+	if g.loops == nil {
+		return 0
+	}
+	return g.loops.asking
 }
 
 // renew gives a variable a value of which only its type is known.

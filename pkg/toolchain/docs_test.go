@@ -23,7 +23,7 @@ func TestProvingPage(t *testing.T) {
 		return out
 	}
 	programs, failures := blocks("python"), blocks("text")
-	if len(programs) != 2 || len(failures) != 2 {
+	if len(programs) != 2 || len(failures) != 1 {
 		t.Fatalf("the page has %d programs and %d failures", len(programs), len(failures))
 	}
 	spec, code := programs[0], programs[1]
@@ -49,7 +49,7 @@ func TestProvingPage(t *testing.T) {
 	twin := change(next, "impl next(s: bytes) -> Next:\n", "fn twin(s: bytes) -> Next:\n    ensure result == next(s)\n")
 	for _, c := range []struct{ name, code, want string }{
 		{"swapped bytes", change(code, "s[0] * 256 + s[1]", "s[1] * 256 + s[0]"), strings.TrimSpace(failures[0])},
-		{"no invariant", regexp.MustCompile(`(?m)^ +invariant.*\n`).ReplaceAllString(code, ""), strings.TrimSpace(failures[1])},
+		{"a wrong sum", change(code, "total += message[i]", "total = message[i]"), "result equals spec checksum"},
 		{"a few inputs", change(code, head, head+"    if len(s) == 9 and s[2] == 0xde:\n        return More\n"), "result equals spec next"},
 		{"a proved twin", twin + head + "    good = twin(s)\n    if good is Got:\n        return More\n    return good\n\n" + checksum, "result equals spec next"},
 		{"a require", change(code, head, head+"    require len(s) < 2\n"), "cannot add a require"},
