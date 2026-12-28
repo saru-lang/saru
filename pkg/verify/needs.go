@@ -23,7 +23,7 @@ func (o *Obligation) takesInduction() (measure, note string) {
 	}
 	g.fn, g.entry = f, env{}
 	for _, p := range f.Params {
-		g.entry[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		g.entry[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 	}
 	calls, w := g.recursive(f), o.reads()
 	for _, t := range calls {
@@ -70,7 +70,7 @@ func (g *gen) parameter(f *core.Fn, measure *kernel.Term) string {
 func (g *gen) widened(t *kernel.Term, calls []*kernel.Term) (wide *kernel.Term, any []string) {
 	for _, c := range calls {
 		d := g.prog.Def(c.Name)
-		own, moves := variables(d), g.moves(d)
+		own, moves := g.variables(d), g.moves(d)
 		measure := g.meaning(d.Decreases[0], own)
 		for i, p := range d.Params {
 			text := own[p.Name]
@@ -99,10 +99,10 @@ func (g *gen) widened(t *kernel.Term, calls []*kernel.Term) (wide *kernel.Term, 
 	return nil, nil
 }
 
-func variables(d *core.Def) env {
+func (g *gen) variables(d *core.Def) env {
 	own := env{}
 	for _, p := range d.Params {
-		own[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		own[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 	}
 	return own
 }
@@ -115,7 +115,7 @@ func (g *gen) moves(d *core.Def) map[string]bool {
 		if x.Group != d.Group || x.Body == nil {
 			continue
 		}
-		g.term(x.Body, variables(x), nil, func(e *core.Expr, _, args []*kernel.Term) {
+		g.term(x.Body, g.variables(x), nil, func(e *core.Expr, _, args []*kernel.Term) {
 			to := g.prog.Def(e.Name)
 			if to == nil || to.Group != d.Group {
 				return

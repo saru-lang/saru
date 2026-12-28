@@ -19,7 +19,9 @@ func (g *gen) canTell(f *core.Fn) bool {
 }
 
 // unknownEffects gives a list of effects of which nothing is known.
-func (g *gen) unknownEffects() *kernel.Term { return g.fresh(core.EffectsName, sortOf(g.prog.Effects)) }
+func (g *gen) unknownEffects() *kernel.Term {
+	return g.fresh(core.EffectsName, g.sortOf(g.prog.Effects))
+}
 
 // did adds effects to those of the function at hand. The first ones are the list, so
 // that a promise about them reads as the callee has made it.
@@ -49,12 +51,12 @@ func (g *gen) maybeDid(st *state, when *kernel.Term, side *state) {
 // began gives the act that starts a coroutine. What the coroutine does is no
 // act of the function that started it, as nobody knows how far it is.
 func (g *gen) began() *kernel.Term {
-	s := sortOf(g.prog.Effects.Elem)
+	s := g.sortOf(g.prog.Effects.Elem)
 	i := slices.IndexFunc(g.prog.Type(g.prog.Effects.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
 	if i < 0 {
 		panic("std::builtin::effects has none for a coroutine that begins")
 	}
-	return kernel.Push(kernel.Empty(sortOf(g.prog.Effects)), kernel.Con(s, i))
+	return kernel.Push(kernel.Empty(g.sortOf(g.prog.Effects)), kernel.Con(s, i))
 }
 
 // act says that some statement may do something outside of the program.

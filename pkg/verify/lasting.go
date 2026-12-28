@@ -61,7 +61,7 @@ func (g *gen) lasting(v *kernel.Term, t, declared *core.Type, depth int) []contr
 // its laws alone, as that a string is text. No proof looks into that, so whoever needs it asks
 // for it.
 func (g *gen) closed(t *core.Type) (out []bool) {
-	for _, f := range g.always(kernel.Var("self", sortOf(t)), t) {
+	for _, f := range g.always(kernel.Var("self", g.sortOf(t)), t) {
 		closed := false
 		f.Calls(func(name string) {
 			d := g.prog.Def(name)
@@ -116,7 +116,7 @@ func (g *gen) inside(v *kernel.Term, t *core.Type, depth int, within []string) (
 	within = append(slices.Clip(within), t.Name)
 	for i, f := range cases[0].Fields {
 		if !f.Ghost {
-			out = append(out, whole(field(v, 0, i, sortOf(f.Type)), f.Type, depth, within)...)
+			out = append(out, whole(g.part(v, t, 0, i, f.Type), f.Type, depth, within)...)
 		}
 	}
 	return out

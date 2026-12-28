@@ -528,6 +528,8 @@ type Lemma struct {
 	// has it, which comes last of those that the fact speaks of. List then names the def that
 	// gives the list.
 	About, List string
+	// Through names the def that goes through that list itself.
+	Through string
 }
 
 // Spec states what an implementation must do, either by computing the answer

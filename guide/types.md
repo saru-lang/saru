@@ -44,7 +44,7 @@ pub impl Queue:
         return self.items[self.taken - 1]
 ```
 
-- `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. A type that holds such values, as `Option[Queue]`, needs no `impl` for that, and may contain itself, as `type Value = Null | Object(members: Map[string, Value])` does.
+- `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. A type that holds such values, as `Option[Queue]`, needs no `impl` for that, and may contain itself, as `type Value = Null | Object(members: Map[string, Value])` does. If a type has one field and stands for what is in it, also in a `Share`, proofs take the two for one, so it costs nothing to prove.
 - `invariant` is true of every value outside its methods. It is proved wherever a value is made, may be used wherever code has one, and lets only methods change a field. A `lemma`, a `law` and its `proof` know it of their parameters and of the elements of a list, as `slots: List[Slot]`. In turn, whoever calls one for a value that a proof puts together, as `Slot(n, n + 1)`, has to show it. What they need of a field, of the value in an `Option` or of the bytes of a `string`, they say in `require`. A lemma that is true of any value takes the fields it speaks of, and not the whole.
 - Without `represents` the `impl` has the fields of its type, which it may store in other sizes, as `count: u32`. Other modules read those that have `pub`.
 - `Queue.new()` calls a method without `self`, and `T.start()` one of a type parameter. A method that `spec.sa` does not have is an `fn` of the `impl`, for its module only.

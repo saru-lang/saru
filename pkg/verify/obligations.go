@@ -22,7 +22,11 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 // and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
 	g := &gen{prog: prog, leads: opaquely(prog), most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+	g.same = sameIn(prog)
 	for _, t := range prog.Types {
+		if g.same != nil && g.same.has(t.Name) {
+			continue
+		}
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
 			continue
@@ -31,7 +35,7 @@ func claims(prog *core.Program, stdProved bool, allowed map[string]int, among fu
 		for _, v := range t.Logic {
 			w := kernel.Variant{Name: v.Name}
 			for _, f := range v.Fields {
-				w.Fields, w.Names = append(w.Fields, sortOf(f.Type)), append(w.Names, f.Name)
+				w.Fields, w.Names = append(w.Fields, g.sortOf(f.Type)), append(w.Names, f.Name)
 			}
 			d.Variants = append(d.Variants, w)
 		}
@@ -104,14 +108,14 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 		}
 		k, at := &kernel.Lemma{Whole: true}, env{}
 		for _, p := range s.Params {
-			at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+			at[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 			k.Params = append(k.Params, at[p.Name])
 		}
 		k.Claim = kernel.And(g.meanings(s.Checks, at)...)
 		if when := append(claimsOf(g.lastingOf(s.Params, at, s.Name)), g.meanings(s.Requires, at)...); len(when) > 0 {
 			k.Claim = kernel.Implies(kernel.And(when...), k.Claim)
 		}
-		admit(out.Defs, s.About, k)
+		admit(out.Defs, g.named(s.About), k)
 	}
 	for _, d := range g.prog.Defs {
 		if of := out.Defs[d.Name]; d.Opaque && d.Module != module && of != nil {
@@ -247,11 +251,16 @@ func (g *gen) apartFromClaims() {
 func (g *gen) defs(ds []*core.Def) {
 	made := map[string]*kernel.Def{}
 	for _, d := range ds {
+		if g.itself(d) {
+			continue
+		}
+		claimed, doubted := len(g.out), len(g.doubts)
 		g.name, g.count, g.skip = d.Name, 0, d.Instance || !d.Asked && g.shown(d.Pos)
+		promises := len(d.Checks) > 0
 		params := env{}
-		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result), Means: strings.HasPrefix(strings.TrimPrefix(d.Name, "["), core.Meaning)}
+		def := &kernel.Def{Name: d.Name, Sort: g.sortOf(d.Result), Means: strings.HasPrefix(strings.TrimPrefix(d.Name, "["), core.Meaning)}
 		for _, p := range d.Params {
-			v := kernel.Var(p.Name, sortOf(p.Type))
+			v := kernel.Var(p.Name, g.sortOf(p.Type))
 			params[p.Name] = v
 			def.Params = append(def.Params, v)
 		}
@@ -266,7 +275,7 @@ func (g *gen) defs(ds []*core.Def) {
 		// a smaller case, so its promise may be used for this one.
 		var learned []lesson
 		if d.Body == nil {
-			if len(d.Checks) > 0 {
+			if promises {
 				def.Out = kernel.Var(d.ResultName, def.Sort)
 				def.Promise = promise(d, params, def.Out)
 				if d.Steady {
@@ -286,7 +295,7 @@ func (g *gen) defs(ds []*core.Def) {
 			}
 			if e.Kind == core.Make {
 				if to := g.lends(e.Type); to != nil && to.Group == d.Group {
-					g.term(to.Body, g.whichever(to, kernel.Con(sortOf(e.Type), e.Variant, args...)), guard, met)
+					g.term(to.Body, g.whichever(to, g.made(e.Type, e.Variant, args)), guard, met)
 				}
 				return
 			}
@@ -319,9 +328,9 @@ func (g *gen) defs(ds []*core.Def) {
 			if of, ok := strings.CutPrefix(d.Name, core.Meaning); ok {
 				what = "what a " + core.PlainName(of) + " stands for is made from its parts alone, as it has to be where it holds others of its type"
 			}
-			g.prove(st, e.Pos, what, smaller(next, rank))
+			g.prove(st, e.Pos, what+g.asLarge(append(slices.Clip(d.Params), to.Params...), next), smaller(next, rank))
 			if len(to.Checks) > 0 && len(names) == 0 {
-				call := kernel.App(to.Name, sortOf(to.Result), args...)
+				call := kernel.App(g.named(to.Name), g.sortOf(to.Result), args...)
 				learned = append(learned, lesson{guard, promise(to, at, call)})
 			}
 		}
@@ -343,17 +352,22 @@ func (g *gen) defs(ds []*core.Def) {
 			if len(within) > 0 {
 				shows([]*kernel.Term{kernel.Not(kernel.And(within...))}, outside)
 			}
-			def.Out = kernel.Var(d.ResultName, def.Sort)
-			def.Promise = promise(d, params, def.Out)
+			if promises {
+				def.Out = kernel.Var(d.ResultName, def.Sort)
+				def.Promise = promise(d, params, def.Out)
+			}
+		}
+		if !slices.ContainsFunc(ds, func(o *core.Def) bool { return o != d && !g.itself(o) }) && g.merged(d, def) {
+			g.out, g.doubts = g.out[:claimed], g.doubts[:doubted]
+			g.lemmas(d, false)
+			return
 		}
 		made[d.Name] = def
 	}
 	g.apartFromClaims()
 	maps.Copy(g.env.Defs, made)
 	for _, d := range ds {
-		for _, l := range d.Lemmas {
-			g.lemma(d, l)
-		}
+		g.lemmas(d, !g.itself(d))
 	}
 }
 
@@ -415,7 +429,7 @@ func says(e *core.Expr, name string) bool {
 func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
 	of, params := map[string]bool{}, env{}
 	for _, p := range d.Params {
-		params[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		params[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 	}
 	if d.Body == nil {
 		return of, false
@@ -424,7 +438,7 @@ func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
 	met = func(e *core.Expr, _, args []*kernel.Term) {
 		if e.Kind == core.Make {
 			if to := g.lends(e.Type); to != nil && to.Group == d.Group {
-				g.term(to.Body, g.whichever(to, kernel.Con(sortOf(e.Type), e.Variant, args...)), nil, met)
+				g.term(to.Body, g.whichever(to, g.made(e.Type, e.Variant, args)), nil, met)
 			}
 			return
 		}
@@ -464,7 +478,7 @@ func (g *gen) whichever(d *core.Def, self *kernel.Term) env {
 	out := env{}
 	for i, p := range d.Params {
 		if out[p.Name] = self; i > 0 {
-			out[p.Name] = g.fresh(p.Name, sortOf(p.Type))
+			out[p.Name] = g.fresh(p.Name, g.sortOf(p.Type))
 		}
 	}
 	return out
@@ -558,7 +572,7 @@ func (g *gen) fit(d *core.Def) (out []*kernel.Term) {
 		}
 	}
 	for i, p := range params {
-		out = append(out, g.fits(kernel.Var(d.Params[i].Name, sortOf(p.Type)), p.Type, 0)...)
+		out = append(out, g.fits(kernel.Var(d.Params[i].Name, g.sortOf(p.Type)), p.Type, 0)...)
 	}
 	return out
 }
@@ -587,7 +601,7 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 	}
 	for i, w := range shape {
 		for k, f := range w.Fields {
-			for _, x := range g.fits(field(v, i, k, sortOf(f.Type)), f.Type, depth) {
+			for _, x := range g.fits(g.part(v, t, i, k, f.Type), f.Type, depth) {
 				if len(shape) > 1 {
 					x = kernel.Implies(hasTag(v, i), x)
 				}
@@ -598,8 +612,21 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 	return out
 }
 
+// lemmas states what is known of a def, or without its own only what is about others.
+func (g *gen) lemmas(d *core.Def, own bool) {
+	for _, l := range d.Lemmas {
+		if own || l.List != "" {
+			g.lemma(d, l)
+		}
+	}
+}
+
 // lemma proves a fact about a def and then admits it.
 func (g *gen) lemma(d *core.Def, l *core.Lemma) {
+	one := g.each(g.prog.Def(l.List)) // then it is about two defs that go through one list
+	if one && g.named(l.About) == g.named(l.Through) {
+		return
+	}
 	// What speaks of several defs was perhaps not proved with any of them.
 	if g.skip = false; l.About != "" || d.Asked || !g.shown(d.Pos) {
 		g.function(l.Fn)
@@ -608,16 +635,26 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add, List: l.List}
 	at := env{}
 	for _, p := range l.Fn.Params {
-		at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		at[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 		k.Params = append(k.Params, at[p.Name])
 	}
+	if one { // all of it, and not only the start
+		n := len(k.Params) - 1
+		at[l.Fn.Params[n].Name] = kernel.Len(k.Params[l.Arg])
+		k.Params, k.Whole = k.Params[:n], true
+	}
 	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
+	if one {
+		g.apartFromClaims()
+		admit(g.env.Defs, g.named(l.Through), k)
+		return
+	}
 	g.apartFromClaims()
 	about := d.Name
 	if l.About != "" {
 		about = l.About
 	}
-	admit(g.env.Defs, about, k)
+	admit(g.env.Defs, g.named(about), k)
 }
 
 // lesson is a fact that holds where guard does.
@@ -659,7 +696,7 @@ func (g *gen) results(e *core.Expr, in env, guard []*kernel.Term, emit func(guar
 	case core.Case:
 		t := g.meaning(e.Args[0], in)
 		for _, a := range e.Arms {
-			g.results(a.Result, g.bind(a, t, in), under(hasTag(t, a.Variant)), emit)
+			g.results(a.Result, g.bind(a, t, e.Args[0].Type, in), under(g.is(t, e.Args[0].Type, a.Variant)), emit)
 		}
 	default:
 		emit(guard, g.meaning(e, in))
@@ -712,7 +749,7 @@ func (g *gen) specInputs(f *core.Fn, in env) env {
 
 // modelled gives what a value stands for in specifications.
 func (g *gen) modelled(v *kernel.Term, t *core.Type) *kernel.Term {
-	if m := g.prog.Meaning(t); m != nil {
+	if m := g.prog.Meaning(t); m != nil && !g.same.one(t) {
 		return g.meaning(m, env{"self": v})
 	}
 	return v
@@ -754,7 +791,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 			for i, p := range s.Params {
 				args[i] = at[p.Name]
 			}
-			answer = kernel.App(d.Name, sortOf(d.Result), args...)
+			answer = kernel.App(g.named(d.Name), g.sortOf(d.Result), args...)
 		} else {
 			answer = g.meaning(s.Returns, at)
 		}
@@ -768,7 +805,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 		for i, p := range s.Params {
 			args[i] = at[p.Name]
 		}
-		answer := kernel.App(s.Name, sortOf(s.Result.Type), args...)
+		answer := kernel.App(g.named(s.Name), g.sortOf(s.Result.Type), args...)
 		out = append(out, contract{pos: s.Pos, what: s.Name + " gives the same each time", f: same(result, answer)})
 	}
 	for _, e := range s.Checks {
@@ -829,7 +866,7 @@ func (g *gen) function(f *core.Fn) {
 	st := &state{env: env{}}
 	in := env{}
 	for _, p := range f.Params {
-		v := kernel.Var(p.Name, sortOf(p.Type))
+		v := kernel.Var(p.Name, g.sortOf(p.Type))
 		in[p.Name], st.env[p.Name], st.env["old "+p.Name] = v, v, v
 		switch {
 		case f.Proof || p.Ghost:
@@ -843,7 +880,7 @@ func (g *gen) function(f *core.Fn) {
 	g.entry = in
 	g.admits(f, in)
 	if g.canTell(f) {
-		st.env[core.EffectsName] = kernel.Empty(sortOf(g.prog.Effects))
+		st.env[core.EffectsName] = kernel.Empty(g.sortOf(g.prog.Effects))
 	}
 	for _, c := range g.requires(f, in) {
 		st.takes(c)
@@ -929,7 +966,7 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		rest(st)
 	case core.Let:
 		if s.Later {
-			st.env[s.Name] = g.fresh(s.Name, sortOf(s.Type))
+			st.env[s.Name] = g.fresh(s.Name, g.sortOf(s.Type))
 		} else if s.Ghost {
 			st.env[s.Name] = g.meaning(s.Expr, st.env)
 		} else {
@@ -1024,8 +1061,8 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 	}
 	for _, a := range s.Arms {
 		arm := st.fork()
-		arm.assume(hasTag(t, a.Variant))
-		arm.env = g.bind(a, t, arm.env)
+		arm.assume(g.is(t, s.Expr.Type, a.Variant))
+		arm.env = g.bind(a, t, s.Expr.Type, arm.env)
 		if !g.ghost {
 			for i, f := range g.prog.Type(s.Expr.Type.Name).Machine[a.Variant].Fields {
 				if a.Binds[i] != "_" {

@@ -513,7 +513,7 @@ func (c *checker) throughMeanings(in circles, w, of *writer, arg int, all *core.
 		same(run(of.d, n, means), of.after(run(of.d, before, means), map[string]*core.Expr{round: before, list.Name: means})),
 		same(run(w.d, n, a), w.after(run(w.d, before, a), at(round, before))),
 	}}}
-	last.Lemmas = append(last.Lemmas, &core.Lemma{Fn: f, Arg: arg, Form: core.Call, About: of.d.Name, List: all.Name})
+	last.Lemmas = append(last.Lemmas, &core.Lemma{Fn: f, Arg: arg, Form: core.Call, About: of.d.Name, List: all.Name, Through: w.d.Name})
 	for _, d := range three {
 		if d != last {
 			c.calls[last.Name] = append(c.calls[last.Name], d.Name)

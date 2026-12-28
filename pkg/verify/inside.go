@@ -29,7 +29,7 @@ func (o *Obligation) outsider() *outsider {
 	for _, t := range s.g.prog.Types {
 		if t.Closed(s.home) {
 			s.closed[kernel.Sort(t.Name)] = t
-			s.speaks[sortOf(t.Model.Type)] = true
+			s.speaks[s.g.sortOf(t.Model.Type)] = true
 		}
 	}
 	return s
@@ -48,7 +48,7 @@ func (s *outsider) of(t *kernel.Term) *kernel.Term {
 		}
 		if in.Op == kernel.OpField {
 			x := in.Args[0]
-			if d := s.closed[x.Sort]; d != nil && sortOf(d.Model.Type) == t.Sort && s.g.meaning(d.Model, env{"self": x}).Key() == t.Key() {
+			if d := s.closed[x.Sort]; d != nil && s.g.sortOf(d.Model.Type) == t.Sort && s.g.meaning(d.Model, env{"self": x}).Key() == t.Key() {
 				return x
 			}
 		}
