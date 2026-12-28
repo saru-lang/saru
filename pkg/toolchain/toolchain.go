@@ -74,6 +74,9 @@ type Result struct {
 	// impl, and that nothing uses, which is why no check asks for one.
 	Unmade []string `json:"unmade,omitempty"`
 
+	// NotCode has the helpers that cannot be code and that no proof uses.
+	NotCode []NotCode `json:"notCode,omitempty"`
+
 	// Outside has the places where a function of spec.sa that nothing uses yet reads
 	// outside of a list, so that no impl could be shown to do the same.
 	Outside []interp.Outside `json:"outside,omitempty"`
@@ -457,7 +460,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 		r.Idle = root.Idle
 		still := <-unused
-		r.Unmade, r.Outside = still.unmade, still.outside
+		r.Unmade, r.Outside, r.NotCode = still.unmade, still.outside, still.notCode
 	}
 	return r, nil
 }

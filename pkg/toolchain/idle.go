@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
@@ -19,16 +18,31 @@ import (
 type left struct {
 	unmade  []string         // those that cannot run as they are
 	outside []interp.Outside // where they read outside of a list
+	notCode []NotCode
+}
+
+// NotCode is a helper that cannot be code and that no proof uses either. A check reads one
+// that nobody calls for promises where it cannot read it as code, so whoever wrote it for code
+// would hear of that only once it is called.
+type NotCode struct {
+	Function string           `json:"function"`
+	Why      *core.Diagnostic `json:"why"`
 }
 
 func leftOf(root *frontend.Package, prog *core.Program) (out left) {
-	names := unusedDefs(prog)
-	if len(names) == 0 {
+	names, helpers := unusedDefs(prog), unusedHelpers(prog)
+	if len(names)+len(helpers) == 0 {
 		return out
 	}
-	again, idle := frontend.IdleOnes(root, std.Module, names)
+	again, idle := frontend.IdleOnes(root, std.Module, slices.Concat(names, helpers))
 	var said []interp.Promise
 	for _, x := range idle {
+		if slices.Contains(helpers, x.Name) {
+			if x.Why != nil {
+				out.notCode = append(out.notCode, NotCode{verify.Plain(core.PlainName(x.Name)), x.Why})
+			}
+			continue
+		}
 		if !x.Runs {
 			out.unmade = append(out.unmade, verify.Plain(core.PlainName(x.Name)))
 		}
@@ -43,9 +57,26 @@ func leftOf(root *frontend.Package, prog *core.Program) (out left) {
 // unusedDefs names the functions of the package at hand that say in spec.sa what they give,
 // that no code computes, and that neither code nor what others may use speaks of. That
 // a law or a lemma does is no use of them.
-func unusedDefs(prog *core.Program) (out []string) {
+func unusedDefs(prog *core.Program) []string {
+	return unused(prog, func(d *core.Def) bool { return path.Base(d.Pos.File) == "spec.sa" },
+		func(f *core.Fn) bool { return !f.Proof || f.Implements != nil && f.Implements.Public },
+		func(d *core.Def) bool {
+			return d.Offered || d.Constant || path.Base(d.Pos.File) != "spec.sa" && !core.Foreign(d.Pos.File) && !d.Ghost
+		})
+}
+
+// unusedHelpers names the functions beside spec.sa that are no code and that no proof uses.
+func unusedHelpers(prog *core.Program) []string {
+	return unused(prog, func(d *core.Def) bool { return path.Base(d.Pos.File) != "spec.sa" },
+		func(f *core.Fn) bool { return true },
+		func(d *core.Def) bool { return d.Offered || d.Constant || path.Base(d.Pos.File) == "spec.sa" })
+}
+
+// unused names those of some defs of the package at hand that no code computes and that
+// neither the functions nor the defs that count speak of.
+func unused(prog *core.Program, among func(*core.Def) bool, fns func(*core.Fn) bool, defs func(*core.Def) bool) (out []string) {
 	of := func(d *core.Def) bool {
-		return d.Body != nil && !d.Instance && !d.Constant && !d.Gathers && !d.Lent && !core.Foreign(d.Pos.File) && path.Base(d.Pos.File) == "spec.sa" && prog.Fn(d.Name) == nil
+		return d.Body != nil && !d.Instance && !d.Constant && !d.Gathers && !d.Lent && !core.Foreign(d.Pos.File) && among(d) && prog.Fn(d.Name) == nil
 	}
 	if !slices.ContainsFunc(prog.Defs, of) {
 		return nil
@@ -117,7 +148,7 @@ func unusedDefs(prog *core.Program) (out []string) {
 		}
 	}
 	for _, f := range prog.Fns {
-		if !f.Proof || f.Implements != nil && f.Implements.Public {
+		if fns(f) {
 			fn(f)
 		}
 	}
@@ -126,7 +157,7 @@ func unusedDefs(prog *core.Program) (out []string) {
 		all(t.Always)
 	}
 	for _, d := range prog.Defs {
-		if d.Offered || d.Constant || !strings.HasSuffix(d.Pos.File, "spec.sa") && !core.Foreign(d.Pos.File) && !d.Ghost {
+		if defs(d) {
 			def(d.Name)
 		}
 	}
