@@ -1,5 +1,7 @@
+use std::encoding::binary
 use std::internal::objc
 use std::internal::syscall
+use std::math::bits
 use std::time
 
 pub impl Sound:
@@ -68,38 +70,36 @@ pub impl encodeWave(samples: List[f64], rate: int) -> bytes:
     size = 2 * len(samples)
     mut out: bytes = []
     out.reserve(header + size)
-    out.append("RIFF")
-    put(mut out, header - 8 + size, 4)
-    out.append("WAVEfmt ")
-    put(mut out, 16, 4)
-    put(mut out, 1, 2)
-    put(mut out, 1, 2)
-    put(mut out, rate, 4)
-    put(mut out, 2 * rate, 4)
-    put(mut out, 2, 2)
-    put(mut out, 16, 2)
-    out.append("data")
-    put(mut out, size, 4)
+    out.append(headOf(size, rate))
     for i, sample in samples:
-        invariant len(out) == header + 2 * i
+        invariant out == headOf(size, rate) + levels(samples, i)
+        proof:
+            before = out
         n = level(sample)
-        out.push(n & 255)
-        out.push(n >> 8)
+        word = n if n >= 0 else n + 0x10000
+        out.push(word % 256)
+        out.push(word // 256)
+        proof:
+            bits.divided(n, 0x10000, 0 if n >= 0 else -1, word)
+            assert word == n % 0x10000
+            assert word // 256 < 256
+            assert binary.toLittle(word // 256, 1) == [word // 256]
+            assert binary.toLittle(word, 2) == [word % 256, word // 256]
+            assert out == before + binary.toLittle(word, 2)
     return out
 
-fn put(mut out: bytes, n: int, count: int):
-    require 0 <= n and 0 <= count <= 8 and len(out) <= 1000000000
-    ensure len(out) == len(old(out)) + count
-    before = len(out)
-    for k in range(count):
-        invariant len(out) == before + k
-        out.push((n >> (8 * k)) & 255)
-
-fn level(x: f64) -> int:
-    ensure 0 <= result < 65536
-    if f64.isNan(x):
-        return 0
-    n = 32767 if x >= 1.0 else -32767 if x <= -1.0 else f64.trunc(x * 32767.0)
-    if n >= 0:
-        return n if n < 32768 else 32767
-    return n + 65536 if n > -32768 else 32769
+impl headOf(size: int, rate: int) -> bytes:
+    mut out: bytes = []
+    out.append("RIFF")
+    out.append(binary.toLittle64(header - 8 + size, 4))
+    out.append("WAVEfmt ")
+    out.append(binary.toLittle64(16, 4))
+    out.append(binary.toLittle64(1, 2))
+    out.append(binary.toLittle64(1, 2))
+    out.append(binary.toLittle64(rate, 4))
+    out.append(binary.toLittle64(2 * rate, 4))
+    out.append(binary.toLittle64(2, 2))
+    out.append(binary.toLittle64(16, 2))
+    out.append("data")
+    out.append(binary.toLittle64(size, 4))
+    return out
