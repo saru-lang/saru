@@ -12,7 +12,7 @@ import (
 // kept gives a type of a name that stands for a value of another one and stores it in a Shared.
 func kept(name, of string) (spec, code string) {
 	r := strings.NewReplacer("NAME", name, "OF", of)
-	return r.Replace("\ntype NAME = OF:\n    fn of(whole: OF) -> NAME:\n        ensure result == whole\n"),
+	return r.Replace("\ntype NAME = OF implements Clone:\n    fn of(whole: OF) -> NAME:\n        ensure result == whole\n"),
 		r.Replace("impl NAME:\n    shared: Shared[OF]\n\n    represents self.shared.value\n\n    impl of(move whole: OF) -> NAME:\n        return NAME(Shared.new(whole))\n\n    fn change(mut self, move whole: OF):\n        self.shared.value = whole\n\n")
 }
 
@@ -26,16 +26,16 @@ func TestCodeForTypesThatContainThemselves(t *testing.T) {
 	back, storesBack := kept("Back", "B")
 	const inMap = "    mut below: Map[string, A] = Map.new()\n    below.put(\"a\", made(n - 1))\n"
 	for name, c := range map[string]struct{ spec, code, end, more string }{
-		"a List":                    {"type A = End | More(of: List[A])\n", "", "End", "    return More([made(n - 1)])\n"},
-		"a Map":                     {"type A = End | More(of: Map[string, A])\n", "", "End", inMap + "    return More(below)\n"},
-		"an Option":                 {"type A(next: Option[A])\n", "", "A(None)", "    return A(Some(made(n - 1)))\n"},
-		"a Shared":                  {"type A = End | More(of: Part)\n" + part, storesPart, "End", "    return More(Part.of(made(n - 1)))\n"},
-		"a Shared in an Option":     {"type A(next: Option[Part])\n" + part, storesPart, "A(None)", "    return A(Some(Part.of(made(n - 1))))\n"},
-		"a Shared of a List":        {"type A = End | More(of: Items)\n" + items, storesItems, "End", "    return More(Items.of([made(n - 1)]))\n"},
-		"a Shared of a Map":         {"type A = End | More(of: Members)\n" + members, storesMembers, "End", inMap + "    return More(Members.of(below))\n"},
-		"another type":              {"type A = End | More(of: List[B])\ntype B(one: A, two: A)\n", "", "End", "    return More([B(made(n - 1), End)])\n"},
-		"another type in a Shared":  {"type A = End | More(of: Back)\ntype B(one: A, two: A)\n" + back, storesBack, "End", "    return More(Back.of(B(made(n - 1), End)))\n"},
-		"two ways, one in a Shared": {"type A = End | More(of: List[A], one: Part)\n" + part, storesPart, "End", "    return More([made(n - 1)], Part.of(made(n - 1)))\n"},
+		"a List":                    {"type A = End | More(of: List[A]) implements Clone\n", "", "End", "    return More([made(n - 1)])\n"},
+		"a Map":                     {"type A = End | More(of: Map[string, A]) implements Clone\n", "", "End", inMap + "    return More(below)\n"},
+		"an Option":                 {"type A(next: Option[A]) implements Clone\n", "", "A(None)", "    return A(Some(made(n - 1)))\n"},
+		"a Shared":                  {"type A = End | More(of: Part) implements Clone\n" + part, storesPart, "End", "    return More(Part.of(made(n - 1)))\n"},
+		"a Shared in an Option":     {"type A(next: Option[Part]) implements Clone\n" + part, storesPart, "A(None)", "    return A(Some(Part.of(made(n - 1))))\n"},
+		"a Shared of a List":        {"type A = End | More(of: Items) implements Clone\n" + items, storesItems, "End", "    return More(Items.of([made(n - 1)]))\n"},
+		"a Shared of a Map":         {"type A = End | More(of: Members) implements Clone\n" + members, storesMembers, "End", inMap + "    return More(Members.of(below))\n"},
+		"another type":              {"type A = End | More(of: List[B]) implements Clone\ntype B(one: A, two: A) implements Clone\n", "", "End", "    return More([B(made(n - 1), End)])\n"},
+		"another type in a Shared":  {"type A = End | More(of: Back) implements Clone\ntype B(one: A, two: A) implements Clone\n" + back, storesBack, "End", "    return More(Back.of(B(made(n - 1), End)))\n"},
+		"two ways, one in a Shared": {"type A = End | More(of: List[A], one: Part) implements Clone\n" + part, storesPart, "End", "    return More([made(n - 1)], Part.of(made(n - 1)))\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

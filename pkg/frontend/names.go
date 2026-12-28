@@ -803,7 +803,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			})
 		}
 		if out[i] = solved[p.name]; out[i] == nil {
-			c.unowned(args, machine)
+			if machine {
+				c.unowned(args)
+			}
 			if owned[e.Name] {
 				core.Fail(e.Pos, "type", "the type %s of %s is not known here; give the value a name with its type, as in x: Option[int] = None", p.name, e.Name)
 			}

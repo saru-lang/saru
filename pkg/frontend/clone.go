@@ -228,12 +228,12 @@ func (c *checker) clonesOf(pos core.Pos, params []typeParam, args []*core.Type) 
 
 // unowned fails with what is wrong with an argument if it is about owners. The type of such a
 // one is not known either, but to say that would hide the reason.
-func (c *checker) unowned(args []*core.Expr, machine bool) {
+func (c *checker) unowned(args []*core.Expr) {
 	for _, a := range args {
 		if a.Kind == core.Lambda {
 			continue
 		}
-		if _, bad := c.attempt(duplicate(a), machine); bad != nil && (bad.Code == "owner" || bad.Code == "moved") {
+		if _, bad := c.attempt(duplicate(a), true); bad != nil && (bad.Code == "owner" || bad.Code == "moved") {
 			core.Fail(bad.Pos, bad.Code, "%s", bad.Message)
 		}
 	}
