@@ -1,21 +1,14 @@
-# The binary form of ASN.1 that certificates and signatures have, after X.690.
-# Everything is an item: a byte that says its kind, a length and as many bytes,
-# which for some kinds are items themselves.
-
 use std::encoding::binary
 
 pub const numberKind = 0x02
 pub const bitsKind = 0x03
 pub const bytesKind = 0x04
-pub const nameKind = 0x06  # an object identifier
-pub const rowKind = 0x30  # a sequence of items
+pub const nameKind = 0x06
+pub const rowKind = 0x30
 pub const setKind = 0x31
 
-type Item(kind: int, whole: bytes, body: bytes)  # whole is the item with its kind and length
+type Item(kind: int, whole: bytes, body: bytes)
 
-# How many bytes say the length of the item that begins at at. A length below
-# 128 is one byte. Otherwise the first byte says how many follow, which must be
-# as few as possible.
 fn width(s: bytes, at: int) -> n: Option[int]:
     ensure n is None or 1 <= n.value <= 4 and at + 1 + n.value <= len(s)
     if at < 0 or at + 2 > len(s):
@@ -27,7 +20,6 @@ fn width(s: bytes, at: int) -> n: Option[int]:
         return None
     return None if count == 1 and s[at + 2] < 128 else Some(1 + count)
 
-# Where the item that begins at at ends.
 fn itemEnd(s: bytes, at: int) -> end: Option[int]:
     ensure end is None or at + 2 <= end.value <= len(s)
     n = try width(s, at)
@@ -36,13 +28,18 @@ fn itemEnd(s: bytes, at: int) -> end: Option[int]:
     end = at + 1 + n + length(s, at, n)
     return Some(end) if end <= len(s) else None
 
-# The length that these bytes say.
 fn length(s: bytes, at: int, width: int) -> int:
     return s[at + 1] if width == 1 else binary.readBig(s, at + 2, width - 1)
 
-# The items that s consists of. None if it is not made of whole items.
 fn decode(s: bytes) -> Option[List[Item]]:
     return itemsFrom(s, 0)
+
+pub law readsTheExampleOfX690():
+    ensure decode([0x06, 0x03, 0x81, 0x34, 0x03])
+        == Some([Item(nameKind, [0x06, 0x03, 0x81, 0x34, 0x03], [0x81, 0x34, 0x03])])
+
+pub law lengthsAreShort():
+    ensure decode([bytesKind, 0x81, 0x01, 0x00]) is None and decode([bytesKind, 0x02, 0x00]) is None
 
 fn itemsFrom(s: bytes, at: int) -> Option[List[Item]]:
     decreases len(s) - at
@@ -52,13 +49,11 @@ fn itemsFrom(s: bytes, at: int) -> Option[List[Item]]:
     more = try itemsFrom(s, end)
     return Some([Item(s[at], s[at:end], s[at + 1 + try width(s, at):end])] + more)
 
-# The items within the only item of s, which must be of a certain kind.
 fn decodeWithin(s: bytes, kind: int) -> Option[List[Item]]:
     if itemEnd(s, 0) != Some(len(s)) or s[0] != kind:
         return None
     return decode(s[1 + try width(s, 0):])
 
-# An item with this kind and body.
 fn encode(kind: int, body: bytes) -> bytes:
     require 0 <= kind < 256 and len(body) < 0x1000000
     return [kind] + sized(len(body)) + body

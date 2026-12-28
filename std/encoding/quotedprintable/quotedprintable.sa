@@ -44,7 +44,9 @@ pub impl encode(data: bytes, binary: bool) -> string:
         allIsText(data, 0, "")
     return string.fromValid(out)
 
-# Writes one line of the text, broken where it gets too long.
+proof writesAsRfc2045():
+    pass
+
 fn putLine(mut out: bytes, line: bytes):
     require all(0 <= b < 256 for b in line)
     ensure out == old(out) + written(line)
@@ -113,6 +115,34 @@ lemma allIsText(s: bytes, i: int, line: bytes):
             string.joinedIsText(written(line) + "\r\n", writtenFrom(s, i + n, ""))
         else:
             allIsText(s, i + 1, line + [s[i]])
+
+proof writesPlainly(data: bytes, binary: bool):
+    if binary:
+        rowIsPrinted(data, len(data))
+    else:
+        restIsPrinted(data, 0, "")
+
+lemma rowIsPrinted(line: bytes, n: int):
+    require all(0 <= b < 256 for b in line) and 0 <= n <= len(line)
+    ensure all(isPrinted(c) for c in row(line, n).out)
+    decreases n
+    if n > 0:
+        rowIsPrinted(line, n - 1)
+        assert all(isPrinted(c) for c in cell(line, n - 1))
+
+lemma restIsPrinted(s: bytes, i: int, line: bytes):
+    require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in line) and 0 <= i
+    ensure all(isPrinted(c) for c in writtenFrom(s, i, line))
+    decreases len(s) - i
+    rowIsPrinted(line, len(line))
+    if i < len(s):
+        if lineEnd(s, i) > 0:
+            rest = writtenFrom(s, i + lineEnd(s, i), "")
+            restIsPrinted(s, i + lineEnd(s, i), "")
+            assert all(isPrinted(c) for c in written(line) + "\r\n")
+            assert writtenFrom(s, i, line) == written(line) + "\r\n" + rest
+        else:
+            restIsPrinted(s, i + 1, line + [s[i]])
 
 impl lineEnd(s: bytes, i: int) -> int:
     if s[i] == '\n':
@@ -268,7 +298,6 @@ lemma rowReads(data: bytes, n: int):
             assert data[m:n - 1] + [data[n - 1]] == data[m:n]
             assert (b + c)[len(b + c) - 1] == c[len(c) - 1]
 
-# No "=" of it lacks its two digits.
 fn whole(a: bytes) -> bool:
     return all(
         a[k] != '='
@@ -346,7 +375,6 @@ lemma softRead(b: bytes):
     assert "\r\n".bytes.trimStart(" \t") == "\r\n"
     assert bare[:n] == b
 
-# Of a line that goes on, only its end is taken off.
 lemma softTrim(x: bytes, these: bytes, n: int):
     require 0 <= n and len(x) == n + 3 and x[n] == '=' and x[n + 1] == '\r' and x[n + 2] == '\n'
     require '\r' in these and '\n' in these and not '=' in these
@@ -387,7 +415,6 @@ lemma softTrim(x: bytes, these: bytes, n: int):
     assert r == n + 1
     assert y == x[:n + 1]
 
-# Where the bytes at the start of s that are among these end.
 fn lead(s: bytes, these: bytes, i: int) -> at: int:
     require 0 <= i <= len(s) and all(s[k] in these for k in range(i))
     ensure i <= at <= len(s) and all(s[k] in these for k in range(at))
@@ -397,7 +424,6 @@ fn lead(s: bytes, these: bytes, i: int) -> at: int:
         return i
     return lead(s, these, i + 1)
 
-# What trimLeft gives is the end of what it is given.
 lemma leftEnd(y: bytes, these: bytes, kept: bytes):
     require y.trimStart(these) == kept
     ensure len(kept) <= len(y)
@@ -468,7 +494,6 @@ lemma bytesAfter(a: bytes, t: bytes, i: int):
 fn joinedReads(a: Option[bytes], b: Option[bytes]) -> Option[bytes]:
     return None if a is None or b is None else Some(a.value + b.value)
 
-# What is read after a text is read as it is alone.
 lemma bytesShift(a: bytes, t: bytes, j: int):
     require 0 <= j <= len(t)
     ensure bytesFrom(a + t, len(a) + j) == bytesFrom(t, j)
@@ -485,7 +510,6 @@ lemma bytesShift(a: bytes, t: bytes, j: int):
         if j + 3 <= len(t):
             bytesShift(a, t, j + 3)
 
-# The full lines of what is written for the first n bytes, without their "\n".
 fn heads(data: bytes, n: int) -> List[bytes]:
     decreases n
     if n <= 0:
@@ -494,7 +518,6 @@ fn heads(data: bytes, n: int) -> List[bytes]:
         return heads(data, n - 1) + [body(data, n - 1) + "=\r"]
     return heads(data, n - 1)
 
-# The line that is not full yet.
 fn body(data: bytes, n: int) -> bytes:
     decreases n
     if n <= 0:
@@ -503,7 +526,6 @@ fn body(data: bytes, n: int) -> bytes:
         return cell(data, n - 1)
     return body(data, n - 1) + cell(data, n - 1)
 
-# How many bytes stand in the full lines.
 fn full(data: bytes, n: int) -> r: int:
     decreases n
     ensure n < 0 or 0 <= r <= n
@@ -537,6 +559,9 @@ lemma plainRead(b: bytes):
     assert not b.endsWith("\n")
     assert b + "" == b
 
+proof linesGoOnAfterEquals():
+    pass
+
 lemma splitSome(s: bytes, n: int):
     require 0 <= n <= len(s)
     ensure len(s.splitFirst('\n', n)) >= 1
@@ -548,7 +573,6 @@ lemma lineCut(s: bytes, start: int, e: int):
     ensure s[start:e + 1] == s[start:e] + "\n"
     pass
 
-# Reads a line with its end, and says whether it could.
 fn putRead(mut out: bytes, line: bytes) -> bool:
     ensure result == (lineRead(line) is Some)
     ensure result implies out == old(out) + lineRead(line).value
@@ -642,7 +666,6 @@ lemma endsFrom(bare: bytes, ends: bytes, i: int):
             if rest is Some:
                 assert [c] + (rest.value + ends) == ([c] + rest.value) + ends
 
-# A line that does not go on is read with the end that it has.
 lemma lineKept(line: bytes, ends: bytes):
     require len(line.trimEnd(" \t\r\n")) == 0
         or line.trimEnd(" \t\r\n")[len(line.trimEnd(" \t\r\n")) - 1] != '='
@@ -650,7 +673,6 @@ lemma lineKept(line: bytes, ends: bytes):
     ensure lineRead(line) == bytesFrom(line.trimEnd(" \t\r\n") + ends, 0)
     pass
 
-# Reads a text that stands on one line, and says whether it could.
 fn putBytes(mut out: bytes, s: bytes) -> bool:
     ensure result == (bytesFrom(s, 0) is Some)
     ensure result implies out == old(out) + bytesFrom(s, 0).value
@@ -698,7 +720,6 @@ fn putBytes(mut out: bytes, s: bytes) -> bool:
     assert out + "" == out
     return true
 
-# What was read, and then what is left.
 fn joinedBytes(done: bytes, rest: Option[bytes]) -> Option[bytes]:
     return None if rest is None else Some(done + rest.value)
 

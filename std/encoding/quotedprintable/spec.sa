@@ -1,20 +1,16 @@
-# Text for mail, where lines are short and have only ASCII, after RFC 2045. Most
-# characters stand for themselves, and others are written as "=" and two digits,
-# as in "caf=C3=A9". "=" at the end of a line says that the line goes on.
-
 use std::encoding::hex
 
-const width = 75  # of a line without the "=" at its end
+const width = 75
 
-# What is written for the first bytes of a line, and how much of that stands
-# in the line of the text that is not full yet.
 type Row(out: bytes, used: int)
 
-# Text keeps its lines, which all end with "\r\n" then. In binary data the ends
-# of lines are bytes like others.
+# What cannot be promised yet: no line of the result has more than 76 characters.
 fn encode(data: bytes, binary: bool) -> string:
     require all(0 <= b < 256 for b in data)
     return string.fromValid(written(data) if binary else writtenFrom(data, 0, ""))
+
+pub law writesAsRfc2045():
+    ensure encode("caf\xc3\xa9 = 1 \r\n", false) == "caf=C3=A9 =3D 1=20\r\n"
 
 fn written(line: bytes) -> bytes:
     return row(line, len(line)).out
@@ -29,7 +25,6 @@ fn row(line: bytes, n: int) -> Row:
         return Row(before.out + "=\r\n" + c, len(c))
     return Row(before.out + c, before.used + len(c))
 
-# How the byte at i is written. Nobody would see a space at the end of a line.
 fn cell(line: bytes, i: int) -> bytes:
     require 0 <= i < len(line)
     c = line[i]
@@ -40,7 +35,6 @@ fn cell(line: bytes, i: int) -> bytes:
 fn capital(n: int) -> int:
     return '0' + n if n < 10 else 'A' + n - 10
 
-# What is written from i on, where line has what came before on the same line.
 fn writtenFrom(s: bytes, i: int, line: bytes) -> bytes:
     decreases len(s) - i
     if i < 0 or i >= len(s):
@@ -50,12 +44,17 @@ fn writtenFrom(s: bytes, i: int, line: bytes) -> bytes:
         return written(line) + "\r\n" + writtenFrom(s, i + n, "")
     return writtenFrom(s, i + 1, line + [s[i]])
 
-# How many bytes at i are the end of a line, which may be "\r\n", "\n" or "\r".
+fn isPrinted(byte: int) -> bool:
+    return ' ' <= byte <= '~' or byte == '\t' or byte == '\r' or byte == '\n'
+
+pub law writesPlainly(data: bytes, binary: bool):
+    require all(0 <= b < 256 for b in data)
+    ensure all(isPrinted(c) for c in encode(data, binary).bytes)
+
 fn lineEnd(s: bytes, i: int) -> int:
     require 0 <= i < len(s)
     return 2 if s[i:i + 2] == "\r\n" else 1 if s[i] == '\n' or s[i] == '\r' else 0
 
-# None if a "=" is not where it may be, or a character that cannot be printed.
 fn decode(s: bytes) -> Option[bytes]:
     lines = s.splitAfter("\n")
     return linesRead(lines, len(lines))
@@ -63,6 +62,9 @@ fn decode(s: bytes) -> Option[bytes]:
 pub law comesBack(data: bytes):
     require all(0 <= b < 256 for b in data)
     ensure decode(encode(data, true)) == Some(data)
+
+pub law linesGoOnAfterEquals():
+    ensure decode("a=\r\nb") == Some("ab") and decode("a \r\nb") == Some("a\r\nb")
 
 fn linesRead(lines: List[bytes], n: int) -> Option[bytes]:
     decreases n
@@ -72,7 +74,6 @@ fn linesRead(lines: List[bytes], n: int) -> Option[bytes]:
     last = lineRead(lines[n - 1])
     return None if before is None or last is None else Some(before.value + last.value)
 
-# A line with its end. Spaces ahead of the end are no part of it.
 fn lineRead(line: bytes) -> Option[bytes]:
     bare = line.trimEnd(" \t\r\n")
     end = line[len(bare):].trimStart(" \t")
@@ -83,7 +84,6 @@ fn lineRead(line: bytes) -> Option[bytes]:
         return None
     return bytesFrom(bare[:len(bare) - 1], 0)
 
-# The bytes from i on. A "=" that no two digits follow stands for itself.
 fn bytesFrom(s: bytes, i: int) -> Option[bytes]:
     decreases len(s) - i
     if i < 0 or i >= len(s):
