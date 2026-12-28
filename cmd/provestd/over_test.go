@@ -1,24 +1,16 @@
 package main
 
 import (
-	"strings"
+	"os"
+	"slices"
 	"testing"
-)
 
-const some = `std::a 1000000 List[T].f
-std::a 2000000 g
-std::b 3000000 f
-`
+	"github.com/saru-lang/saru/std"
+)
 
 func TestListOnlyShrinks(t *testing.T) {
 	took := map[string]int{"g": 800000}
-	l, err := readList(some)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if of := l.of("std::a"); len(of) != 2 || of["List[T].f"] != 1000000 {
-		t.Errorf("std::a may take %v", of)
-	}
+	l := &list{entries: []std.Allowance{{Module: "std::a", Fn: "List[T].f", Most: 1000000}, {Module: "std::a", Fn: "g", Most: 2000000}, {Module: "std::b", Fn: "f", Most: 3000000}}}
 	kept := map[string]bool{"List[T].f": true, "g": true}
 	if out := l.compare("std::a", took, kept, true); len(out) != 0 || l.changed {
 		t.Errorf("proofs were kept, so nobody knows, and this is said: %q", out)
@@ -35,16 +27,21 @@ func TestListOnlyShrinks(t *testing.T) {
 }
 
 func TestListIsInOrder(t *testing.T) {
-	l, err := readList(overText)
+	entries, err := std.Allowances()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.String() != overText {
+	text, err := os.ReadFile("../../std/" + std.OverFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := (&list{entries: entries}); l.String() != string(text) {
 		t.Error("the entries are not in order")
 	}
-	for _, e := range l.entries {
-		if !strings.HasPrefix(e.module, "std::") {
-			t.Errorf("%s is no module of the library", e.module)
+	modules := std.Modules()
+	for _, e := range entries {
+		if !slices.Contains(modules, e.Module) {
+			t.Errorf("%s is no module of the library", e.Module)
 		}
 	}
 }

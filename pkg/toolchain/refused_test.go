@@ -137,7 +137,7 @@ func TestAProofThatTheKernelRefusesInASecondSearch(t *testing.T) {
 			}
 			return proof
 		}
-		r, err := CheckWith(dir, Options{Allowed: map[string]int{"triple": 20 * verify.FunctionLimit}})
+		r, err := CheckWith(dir, Options{allowed: map[string]int{"triple": 20 * verify.FunctionLimit}})
 		verify.Spoil = nil
 		if err != nil {
 			t.Fatal(err)

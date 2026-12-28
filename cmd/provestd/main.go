@@ -4,7 +4,7 @@
 //
 //	go run ./cmd/provestd [-less] [std::MODULE ...]
 //
-// The functions in over.txt may take more steps than the limits of a check. With -less,
+// The functions in std/over.txt may take more steps than the limits of a check. With -less,
 // entries that are not needed go, and numbers that are too high get smaller. Otherwise
 // these fail.
 package main
@@ -23,14 +23,15 @@ import (
 )
 
 func main() {
-	less := flag.Bool("less", false, "take out of over.txt what is not needed")
+	less := flag.Bool("less", false, "take out of std/over.txt what is not needed")
 	flag.Parse()
 	modules := flag.Args()
-	over, err := readList(overText)
+	allowed, err := std.Allowances()
 	if err != nil {
 		fmt.Println("FAIL:", err)
 		os.Exit(1)
 	}
+	over := &list{entries: allowed}
 	if len(modules) == 0 {
 		modules = std.Modules()
 	}
@@ -42,7 +43,7 @@ func main() {
 		wg.Go(func() {
 			for m := range todo {
 				start := time.Now()
-				r, err := toolchain.CheckWith(m, toolchain.Options{Allowed: over.of(m)})
+				r, err := toolchain.Check(m)
 				took := time.Since(start).Seconds()
 				mu.Lock()
 				switch {
@@ -57,7 +58,7 @@ func main() {
 					failed = true
 				default:
 					for _, line := range over.compare(m, r.Over, r.Recalled, *less) {
-						fmt.Printf("FAIL %s, so provestd -less has to change %s\n", line, overFile)
+						fmt.Printf("FAIL %s, so provestd -less has to change %s\n", line, overFile())
 						failed = true
 					}
 					fmt.Printf("ok %s %.1fs, %d proved, %d reused\n", m, took, r.Proved, r.Reused)

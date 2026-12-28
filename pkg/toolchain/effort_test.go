@@ -258,7 +258,7 @@ func TestAllowedIsTakenWhereNeeded(t *testing.T) {
 		t.Helper()
 		o := Options{}
 		if allowed > 0 {
-			o.Allowed = map[string]int{"run": allowed}
+			o.allowed = map[string]int{"run": allowed}
 		}
 		r, err := CheckWith(write(t, program(n)), o)
 		if err != nil {
