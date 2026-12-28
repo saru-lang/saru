@@ -47,6 +47,8 @@ type Obligation struct {
 	// tooMany says that this stands for all claims of the function, whose facts alone
 	// are more than its search may take.
 	tooMany bool
+	// broken says why the claims of the function could not be stated, which is a fault of Saru.
+	broken string
 }
 
 func (o *Obligation) all() kernel.Sequent {
@@ -267,7 +269,7 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 		case t.IsSeq() && t.Elem.Unsigned() > 0:
 			lists[v.Key()] = t.Elem.Most()
 		case t.Kind == core.Named:
-			if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil {
+			if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil && !g.veiled(t) {
 				for i, f := range d.Machine[0].Fields {
 					if !f.Ghost {
 						add(g.part(v, t, 0, i, f.Type), f.Type)
@@ -356,7 +358,20 @@ func (g *gen) always(v *kernel.Term, t *core.Type) []*kernel.Term {
 	if t.Kind != core.Named {
 		return nil
 	}
-	return g.meanings(g.prog.Type(t.Name).Always, env{"self": v})
+	says := g.prog.Type(t.Name).Always
+	if !g.veiled(t) {
+		return g.meanings(says, env{"self": v})
+	}
+	var out []*kernel.Term
+	for _, e := range says {
+		tell := func() { out = append(out, g.meaning(e, env{"self": v})) }
+		if inSpec(e) {
+			tell()
+		} else {
+			g.unlessVeiled(tell)
+		}
+	}
+	return out
 }
 
 // open says that the function at hand may be in the middle of changing its own
@@ -388,6 +403,12 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 	case core.Sender, core.Receiver, core.Latest:
 		return nil
 	case core.Named:
+		if g.veiled(t) {
+			if v.Sort.Elem() != "" { // the list is in one of the fields, or made from one
+				return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
+			}
+			return nil
+		}
 		d := g.prog.Type(t.Name)
 		if !d.Struct || d.Machine == nil {
 			return nil
@@ -458,6 +479,9 @@ type seen func(e *core.Expr, guard, args []*kernel.Term)
 func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kernel.Term {
 	under := func(a *core.Expr, in env, extra ...*kernel.Term) *kernel.Term {
 		return g.term(a, in, append(guard[:len(guard):len(guard)], extra...), visit)
+	}
+	if x := g.lifts(e); x != nil {
+		return under(x, in)
 	}
 	switch e.Kind {
 	case core.And:

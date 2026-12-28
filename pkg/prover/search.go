@@ -335,13 +335,15 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if e.Left <= 0 {
 			return nil
 		}
-		if t.mode >= withLaws && 2*t.near > len(sq.Hyps) {
-			t.near, t.effort = 0, t.effort/6 // these are few, so what a law tells of them is found soon
+		// Few facts are soon looked at, but what a law of Map or Set tells of them leads to more.
+		ofTable := t.mode >= withLaws && t.near > 0 && slices.ContainsFunc(n.helpers, func(h *Helper) bool { return h.Foreign && h.OfTable && h.about(sq.Goal) })
+		if t.mode >= withLaws && 2*t.near > len(sq.Hyps) && !ofTable {
+			t.near, t.effort = 0, t.effort/6
 		}
 		if t.mode == outward && 2*t.near > len(sq.Hyps) {
 			t.near = 0
 		}
-		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) ||
+		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) && !ofTable ||
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
 		}
@@ -446,6 +448,9 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	as := sq.Assumptions()
 	s.next = len(as)
 	order := n.order(env, as, t.near)
+	if m >= withLaws && t.near > 0 {
+		order = withOrigins(as, order)
+	}
 	var end *result
 	for _, i := range order {
 		h := as[i]

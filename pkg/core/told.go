@@ -140,6 +140,25 @@ func partByPart(d *TypeDecl) bool {
 		})
 }
 
+// Fills gives what stands in e in the place of self in what, if the two say the same but for
+// that, or nil.
+func (e *Expr) Fills(what *Expr) (self *Expr) {
+	var fills func(e, what *Expr) bool
+	fills = func(e, what *Expr) bool {
+		if what.Kind == Var && what.Name == "self" {
+			if self == nil {
+				self = e
+			}
+			return alike(self, e)
+		}
+		return likewise(e, what) && slices.EqualFunc(e.Args, what.Args, fills)
+	}
+	if !fills(e, what) {
+		return nil
+	}
+	return self
+}
+
 // Unmeant gives the value of which e says what it stands for, or e.
 func Unmeant(e *Expr) *Expr {
 	for e.Kind == Model || e.Kind == Call && strings.HasPrefix(e.Name, Meaning) {
@@ -156,9 +175,12 @@ func ofWhole(e *Expr) bool {
 	return len(e.Args) == 2 && e.Args[0].Kind == Len && alike(e.Args[0].Args[0], e.Args[1])
 }
 
-func alike(a, b *Expr) bool {
-	return a.Kind == b.Kind && a.Name == b.Name && a.Variant == b.Variant && a.Index == b.Index && slices.EqualFunc(a.Args, b.Args, alike) && len(a.Arms)+len(b.Arms) == 0 &&
-		(a.Kind == Var || a.Kind == Field || a.Kind == Model)
+// alike says that two expressions are the same word for word.
+func alike(a, b *Expr) bool { return likewise(a, b) && slices.EqualFunc(a.Args, b.Args, alike) }
+
+func likewise(a, b *Expr) bool {
+	return a.Kind == b.Kind && a.Name == b.Name && a.Variant == b.Variant && a.Index == b.Index && len(a.Arms)+len(b.Arms) == 0 &&
+		(a.Num == nil) == (b.Num == nil) && (a.Num == nil || a.Num.Cmp(b.Num) == 0)
 }
 
 // reading follows what a value stands for back to its fields.

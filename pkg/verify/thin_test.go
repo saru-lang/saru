@@ -81,7 +81,7 @@ func TestThinTypes(t *testing.T) {
 				prog.AddType(d)
 			}
 			got := ""
-			if s := sameIn(prog); s != nil {
+			if s := sameIn(prog, func(*core.TypeDecl) bool { return false }); s != nil {
 				got = strings.Join(slices.Sorted(maps.Keys(mapsOf(s.thin, s.model))), " ")
 			}
 			if got != c.want {

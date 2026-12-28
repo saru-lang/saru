@@ -106,6 +106,9 @@ func (g *gen) inside(v *kernel.Term, t *core.Type, depth int, within []string) (
 		return nil
 	}
 	d := g.prog.Type(t.Name)
+	if g.veiled(t) {
+		return g.inside(v, d.Model.Type, depth, append(slices.Clip(within), t.Name))
+	}
 	cases := d.Logic
 	if t.Spec != "" && d.Machine != nil {
 		cases = d.Machine

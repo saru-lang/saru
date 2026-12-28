@@ -22,7 +22,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 // and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
 	g := &gen{prog: prog, leads: opaquely(prog), most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
-	g.same = sameIn(prog)
+	g.same = sameIn(prog, func(t *core.TypeDecl) bool { return g.shown(t.Pos) })
 	for _, t := range prog.Types {
 		if g.same != nil && g.same.has(t.Name) {
 			continue
@@ -46,7 +46,11 @@ func claims(prog *core.Program, stdProved bool, allowed map[string]int, among fu
 		for j < len(prog.Defs) && prog.Defs[j].Group == prog.Defs[i].Group {
 			j++
 		}
-		g.defs(prog.Defs[i:j])
+		if ds := prog.Defs[i:j]; slices.ContainsFunc(ds, func(d *core.Def) bool { return !g.shown(d.Pos) }) {
+			g.orBroken(ds[0], func() { g.defs(ds) })
+		} else {
+			g.unlessVeiled(func() { g.defs(ds) })
+		}
 		i = j
 	}
 	g.skip = false
@@ -595,6 +599,9 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 		return g.held(v, t)
 	}
 	out := g.always(v, t)
+	if g.veiled(t) {
+		return append(out, g.held(v, t)...)
+	}
 	shape := g.prog.Type(t.Name).Machine
 	if shape == nil {
 		shape = g.prog.Type(t.Name).Logic
@@ -616,7 +623,7 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 func (g *gen) lemmas(d *core.Def, own bool) {
 	for _, l := range d.Lemmas {
 		if own || l.List != "" {
-			g.lemma(d, l)
+			g.unlessVeiled(func() { g.lemma(d, l) }) // which nobody has then
 		}
 	}
 }
@@ -771,7 +778,12 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 		if at[core.EffectsName] == nil && e.Reads(core.EffectsName) {
 			continue // the caller does not know which effects were those of this call
 		}
-		out = append(out, contract{pos: e.Pos, what: "a promise of " + f.Name, f: g.meaning(e, at)})
+		tell := func() { out = append(out, contract{pos: e.Pos, what: "a promise of " + f.Name, f: g.meaning(e, at)}) }
+		if caller && g.shown(e.Pos) && !inSpec(e) {
+			g.unlessVeiled(tell)
+		} else {
+			tell()
+		}
 	}
 	s := f.Implements
 	if s == nil {
@@ -845,6 +857,11 @@ func (g *gen) functionWithin(f *core.Fn, first int) *way {
 	return &way{g, f, g.env, 1, 0}
 }
 
+// broken stands for the claims of a function that cannot be stated, by a fault of Saru.
+func (g *gen) broken(name string, pos core.Pos, why string) *Obligation {
+	return &Obligation{Fn: name, Pos: pos, broken: why, Env: g.env, Sequent: kernel.Sequent{Goal: kernel.False()}}
+}
+
 // states says whether the claims of a function keep to what they may take.
 func (g *gen) states(f *core.Fn) (kept bool) {
 	defer func() {
@@ -852,6 +869,9 @@ func (g *gen) states(f *core.Fn) (kept bool) {
 		case nil:
 		case tooMany:
 			kept = false
+		case behindTheVeil:
+			g.out = append(g.out, g.broken(f.Name, f.Pos, lookedBehind))
+			kept = true
 		default:
 			panic(why)
 		}

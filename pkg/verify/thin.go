@@ -38,6 +38,8 @@ type sameness struct {
 	model map[string]*core.Type // what the types stand for that are the same as that
 	// unlike has those that are thin and whose field stands for a value of another type than it has itself.
 	unlike map[string]bool
+	// veiled has the types of modules that were proved before whose values are what they stand for.
+	veiled map[string]bool
 	// lists has the defs that say what each element of a list stands for.
 	lists map[string]bool
 	// concerned has the sorts of all these and of what they stand for.
@@ -48,8 +50,8 @@ type sameness struct {
 }
 
 // sameIn finds these types, or gives nil if a program has none.
-func sameIn(prog *core.Program) *sameness {
-	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, unlike: map[string]bool{}, lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
+func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
+	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, unlike: map[string]bool{}, veiled: veiledIn(prog, before), lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
 	for _, t := range prog.Types {
 		of := &core.Type{Kind: core.Named, Name: t.Name}
 		for { // of a list of these, of a list of such lists, and so on
@@ -62,11 +64,15 @@ func sameIn(prog *core.Program) *sameness {
 		}
 	}
 	for _, t := range prog.Types {
+		if s.veiled[t.Name] {
+			s.model[t.Name] = t.Model.Type
+			continue
+		}
 		if !onlyParts(t) {
 			continue
 		}
 		switch {
-		case onlyField(t) && (t.Shared || t.Struct && t.Model != nil && tellsByField(prog, t)):
+		case onlyField(t) && (t.Shared || t.Struct && t.Model != nil && s.tellsByField(prog, t)):
 			s.thin[t.Name] = t.Logic[0].Fields[0].Type
 		case !t.Shared && t.Model != nil && tellsByAll(prog, t):
 			s.model[t.Name] = t.Model.Type
@@ -76,8 +82,10 @@ func sameIn(prog *core.Program) *sameness {
 		return nil
 	}
 	for name := range measured(prog) {
-		delete(s.thin, name)
-		delete(s.model, name)
+		if !s.veiled[name] { // a size that is spoken of is that of what it stands for
+			delete(s.thin, name)
+			delete(s.model, name)
+		}
 	}
 	thin := maps.Clone(s.thin)
 	maps.DeleteFunc(thin, func(name string, of *core.Type) bool { return s.endless(of, []string{name}) })
@@ -194,6 +202,9 @@ func (s *sameness) endless(t *core.Type, within []string) bool {
 
 // agrees says whether a type is what it was taken for if all others are.
 func (s *sameness) agrees(prog *core.Program, t *core.TypeDecl) bool {
+	if s.veiled[t.Name] {
+		return true
+	}
 	if of := s.thin[t.Name]; of != nil {
 		sort := s.sort(of)
 		parts := sort.Elem() != "" || prog.Type(string(sort)) != nil && !prog.Type(string(sort)).Opaque
@@ -245,13 +256,16 @@ func held(t *core.Type) *core.Type {
 // tellsByField says that what a value stands for is in its field, or in the field of that, and
 // so on, each of which is all there is of what it is in. That it is told by this alone is what
 // the program goes by when it compares two values.
-func tellsByField(prog *core.Program, t *core.TypeDecl) bool {
+func (s *sameness) tellsByField(prog *core.Program, t *core.TypeDecl) bool {
 	parts, how := prog.Telling(t)
 	if how != core.ByParts || len(parts) != 1 || parts[0].Each != nil {
 		return false
 	}
 	of := &core.Type{Kind: core.Named, Name: t.Name}
 	for i := range parts[0].Path {
+		if s.isVeiled(of) {
+			return true // it leads on to what that one stands for
+		}
 		if of.Kind != core.Named || !onlyField(prog.Type(of.Name)) {
 			return false
 		}
@@ -287,6 +301,9 @@ func (g *gen) part(v *kernel.Term, t *core.Type, variant, index int, of *core.Ty
 	if g.thin(t) {
 		return v
 	}
+	if g.veiled(t) {
+		panic(behindTheVeil{})
+	}
 	return field(v, variant, index, g.sortOf(of))
 }
 
@@ -294,6 +311,9 @@ func (g *gen) part(v *kernel.Term, t *core.Type, variant, index int, of *core.Ty
 func (g *gen) made(t *core.Type, variant int, args []*kernel.Term) *kernel.Term {
 	if g.thin(t) {
 		return args[0]
+	}
+	if g.veiled(t) {
+		panic(behindTheVeil{})
 	}
 	return kernel.Con(g.sortOf(t), variant, args...)
 }

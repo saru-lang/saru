@@ -231,3 +231,16 @@ func speaks(f *kernel.Term) []int {
 	in(f)
 	return out
 }
+
+// withOrigins adds to some facts those that say what the variables of the goal were made with,
+// as m == Map.put(old, k, v) does. A law says something of the goal only together with these.
+func withOrigins(facts []*kernel.Term, near []int) []int {
+	free := facts[len(facts)-1].Free()
+	out := slices.Clone(near)
+	for i, f := range facts {
+		if f.Op == kernel.OpEq && f.Args[0].Op == kernel.OpVar && f.Args[1].Op == kernel.OpApp && free[f.Args[0].Name] && !slices.Contains(out, i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}

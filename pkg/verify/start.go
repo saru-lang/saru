@@ -97,7 +97,7 @@ func (g *gen) plain(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return g.held(v, t)
 	}
 	d := g.prog.Type(t.Name)
-	if !d.Struct || d.Machine == nil {
+	if !d.Struct || d.Machine == nil || g.veiled(t) {
 		return nil
 	}
 	var out []*kernel.Term
