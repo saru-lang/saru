@@ -37,10 +37,11 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
           list what is out of place and change nothing
   run     [--check-memory] [--without PASSES] DIR [ARGUMENTS]
           prove the program in DIR, then run it
-  test    [--json] [--only TEST] [--strict] DIR
+  test    [--json] [--only TEST] [--program FILE] [--strict] DIR
           prove the package in DIR and what stands in its tests/, run the tests,
           and say where the program does something else than they want; with
-          --strict, fail if a test is skipped
+          --program, start FILE and build no program; with --strict, fail if a
+          test is skipped
   build   [--json] [--check-memory] [--target SYSTEM] [--without PASSES]
           [-o FILE] DIR
           prove the program in DIR, then write an executable
@@ -193,12 +194,13 @@ func run(args []string) error {
 		return show(os.Stderr, r, err, false)
 	case "test":
 		only := flags.String("only", "", "run one test")
+		program := flags.String("program", "", "test this file in place of a program that is built")
 		strict := flags.Bool("strict", false, "fail if a test is skipped")
 		rest, err := parse(1, 1)
 		if err != nil {
 			return err
 		}
-		o := toolchain.TestOptions{Only: *only}
+		o := toolchain.TestOptions{Only: *only, Program: *program}
 		if !*asJSON {
 			o.Found = func(t *toolchain.Outcome) { showTest(os.Stdout, t) }
 		}

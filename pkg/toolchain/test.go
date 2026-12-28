@@ -31,6 +31,9 @@ type Tested struct {
 	Failed  int        `json:"failed"`
 	Skipped int        `json:"skipped"`
 	Tests   []*Outcome `json:"tests"`
+	// Program is the file that the tests started in place of a program that was built for them.
+	// It is taken as it is, so nothing says whether it uses memory rightly.
+	Program string `json:"program,omitempty"`
 	// Refused is what is wrong with a program or with the tests, of which none has run then.
 	Refused *Result `json:"refused,omitempty"`
 }
@@ -73,9 +76,10 @@ type Failure struct {
 
 // TestOptions say which tests run, and who hears of each.
 type TestOptions struct {
-	Only  string         // the name of one test, or "" for all
-	Limit time.Duration  // of each test, or 0 for a minute
-	Found func(*Outcome) // is told of the tests in their order
+	Only    string         // the name of one test, or "" for all
+	Program string         // what the tests of a program start, or "" to build it
+	Limit   time.Duration  // of each test, or 0 for a minute
+	Found   func(*Outcome) // is told of the tests in their order
 }
 
 const testLimit = time.Minute
@@ -96,24 +100,36 @@ func Test(dir string, o TestOptions) (*Tested, error) {
 	if err != nil {
 		return nil, err
 	}
+	isProgram := hasMain(dir)
+	given := ""
+	if o.Program != "" {
+		if !isProgram {
+			return nil, fmt.Errorf("%s is a library, whose tests start its examples, so --program has no use for it", dir)
+		}
+		if given, err = startable(o.Program); err != nil {
+			return nil, err
+		}
+	}
 	making, err := newMaker()
 	if err != nil {
 		return nil, err
 	}
 	refused := func(r *Result) *Tested { return &Tested{Tests: []*Outcome{}, Refused: r} }
-	isProgram := hasMain(dir)
 	type answer struct {
 		exe   string
 		wrong *Result
 		err   error
 	}
 	build := func(name string) (a answer) {
+		if given != "" {
+			return answer{exe: given}
+		}
 		a.exe, a.wrong, a.err = making.program(dir, name)
 		return a
 	}
 	// The tests of a program start that, so it is made while they are looked at. Whether there
 	// is a test of some name, and what that starts, shows only then.
-	ahead := isProgram && o.Only == ""
+	ahead := isProgram && o.Only == "" && given == ""
 	own := make(chan answer, 1)
 	if ahead {
 		go func() { own <- build(".") }()
@@ -156,7 +172,35 @@ func Test(dir string, o TestOptions) (*Tested, error) {
 			return refused(m.wrong), nil
 		}
 	}
-	return runTests(exe, base, tests, o)
+	r, err := runTests(exe, base, tests, o)
+	if err == nil {
+		r.Program = o.Program
+	}
+	return r, err
+}
+
+// startable gives the whole path of a file that the system can start. It is started for that, but
+// ended before the first of its instructions, because what is traced stops there.
+func startable(file string) (string, error) {
+	at, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(at)
+	if err != nil {
+		return "", fmt.Errorf("there is no program %s to test: %w", file, errors.Unwrap(err))
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%s is a directory, so it is no program to test", file)
+	}
+	c := exec.Command(at)
+	c.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+	if err := c.Start(); err != nil {
+		return "", fmt.Errorf("%s cannot be started: %w", file, errors.Unwrap(err))
+	}
+	c.Process.Kill()
+	c.Wait()
+	return at, nil
 }
 
 // tests proves the tests and gives the program that they are, or what is wrong with them.

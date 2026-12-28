@@ -42,6 +42,9 @@ func showTests(w io.Writer, r *toolchain.Tested, asJSON, strict bool) error {
 		return show(w, r.Refused, nil, false)
 	default:
 		fmt.Fprintf(w, "%d passed, %d failed, %d skipped\n", r.Passed, r.Failed, r.Skipped)
+		if r.Program != "" {
+			fmt.Fprintf(w, "%s was tested as it is, so nothing says whether it uses its memory rightly\n", r.Program)
+		}
 	}
 	if !r.OK || strict && r.Skipped > 0 {
 		return errRejected
