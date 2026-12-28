@@ -320,7 +320,6 @@ func (j *job) within(most int) error {
 	for _, c := range j.claims {
 		j.spent += c.spent()
 	}
-	const following = 11
 	stages := []func() error{
 		func() error { return j.with(byNote) },
 		func() error { return j.with(byNoteOfFollowing) },
@@ -333,18 +332,19 @@ func (j *job) within(most int) error {
 		func() error { return j.try(helpedSoon, patience) },
 		func() error { return j.try(helpedWithTables, patience) },
 		func() error { return j.with(byRanges) },
-		func() error { return j.with(byFollowing) },
+	}
+	late := []func() error{
 		func() error { return j.try(ofLists, patience) },
 		func() error { return j.try(helpedOfLists, patience) },
 		func() error { return j.try(knowing(briefly), patience) },
 	}
 	if !j.opt.Quick {
-		stages = append(stages,
+		late = append(late,
 			func() error { return j.try(rest, patience) },
 			func() error { return j.try(helped, patience) },
 		)
 	}
-	stages = append(stages,
+	late = append(late,
 		func() error { return j.try(knowing(atOnce), patience) },
 		func() error { return j.try(knowing(fromGoal), patience) },
 		func() error { return j.try(knowing(soon), patience) },
@@ -353,20 +353,35 @@ func (j *job) within(most int) error {
 		func() error { return j.try(knowing(helpedOfLists), patience) },
 	)
 	if !j.opt.Quick {
-		stages = append(stages,
+		late = append(late,
 			func() error { return j.try(knowing(rest), patience) },
 			func() error { return j.try(knowing(helped), patience) },
 		)
 	}
-	for i, stage := range stages {
-		if len(j.open()) == 0 || j.spent > most && i > following {
-			break
+	run := func(stages []func() error) error {
+		for _, stage := range stages {
+			if j.spent > most || len(j.open()) == 0 {
+				return nil
+			}
+			if err := stage(); err != nil {
+				return err
+			}
 		}
-		if j.spent > most && i != following { // which has an allowance of its own
-			continue
-		}
-		if err := stage(); err != nil {
+		return nil
+	}
+	if err := run(append(stages, late...)); err != nil {
+		return err
+	}
+	// What the claims ask of the heads of loops comes last, so what is proved without it is
+	// proved as if it were not there. It has an allowance of its own.
+	if len(j.open()) > 0 {
+		if err := j.with(byFollowing); err != nil {
 			return err
+		}
+		if slices.ContainsFunc(j.open(), func(c *claim) bool { return c.under != nil && c.under.Following }) {
+			if err := run(late); err != nil {
+				return err
+			}
 		}
 	}
 	err := j.end(j.spent > most)
@@ -807,6 +822,9 @@ func (j *job) with(what widening) error {
 		}
 		x := j.claim(o, left)
 		x.plain, x.under = c, n
+		for own && x.plain.plain != nil { // the note is looked for under the claim as it was stated first
+			x.plain = x.plain.plain
+		}
 		wider = append(wider, x)
 	}
 	all, before := slices.Concat(found, wider), j.spent

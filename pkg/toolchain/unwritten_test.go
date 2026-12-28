@@ -269,6 +269,35 @@ func TestWrittenInvariantsAreWelcome(t *testing.T) {
 	}
 }
 
+// What a variable was ahead of a loop is told apart from what it is in it, and so are the rounds
+// of a loop from those of one around it.
+func TestWhatIsToldOfLoops(t *testing.T) {
+	t.Parallel()
+	const spec = `fn swapped(mut xs: List[int]):
+    ensure len(xs) == len(old(xs)) and all(x in old(xs) for x in xs)
+`
+	const code = `impl swapped(mut xs: List[int]):
+    for i in range(len(xs) - 1):
+        xs.swap(i, i + 1)
+`
+	var told []string
+	for _, files := range []map[string]string{{"spec.sa": spec, "a.sa": code}, {"spec.sa": unwritten["nested"].spec, "a.sa": unwritten["nested"].code}} {
+		for _, l := range check(t, files).Loops {
+			told = append(told, l.Holds...)
+		}
+	}
+	for _, says := range told {
+		if a, b, ok := strings.Cut(says, " == "); ok && a == b {
+			t.Error("the same words on both sides:", says)
+		}
+	}
+	for _, want := range []string{"len(xs) == len(old(xs))", "round <= len(rows[(outer round)])"} {
+		if !slices.Contains(told, want) {
+			t.Errorf("%q is not among %q", want, told)
+		}
+	}
+}
+
 func sameKept(a, b verify.Kept) bool {
 	return a.Pos == b.Pos && a.Function == b.Function && slices.Equal(a.Holds, b.Holds)
 }

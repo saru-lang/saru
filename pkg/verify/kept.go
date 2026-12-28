@@ -26,19 +26,21 @@ var ofHidden = regexp.MustCompile(`\.at\d+(@\d+)?`)
 // tells keeps for messages what was found of a loop. Where many ways lead to it, that is what
 // holds on all of them.
 func (r *ranging) tells(some []guess) {
-	at := r.at
-	if at == nil {
-		at = maps.Clone(r.start.env)
-		eachAssigned(r.loop.Then, func(name string) {
-			if v := at[name]; v != nil {
-				at[name] = kernel.Var(name, v.Sort)
-			}
-		})
+	at := maps.Clone(r.start.env)
+	heads := map[string]string{} // what the loop changes, as the head has it
+	change := func(name string) {
+		if v := at[name]; v != nil {
+			at[name] = kernel.Var(name+"@head", v.Sort)
+			heads[name+"@head"] = name
+		}
+	}
+	eachAssigned(r.loop.Then, change)
+	for _, n := range r.names {
+		change(n)
 	}
 	var holds []string
 	for _, x := range some {
-		says := ofRound.ReplaceAllString(ofHidden.ReplaceAllString(show(r.env, tidy(r.says(x, at))), "round"), "$1")
-		if !slices.Contains(holds, says) {
+		if says := r.inWords(tidy(r.says(x, at)), heads); says != "" && !slices.Contains(holds, says) {
 			holds = append(holds, says)
 		}
 	}
@@ -106,6 +108,54 @@ func tidy(t *kernel.Term) *kernel.Term {
 		put(kernel.BigNum(p.Const))
 	}
 	return out
+}
+
+// inWords writes a claim with the names of the program. What a variable was ahead of the loop is
+// told apart from what it is at the head, and where two values would still read alike it gives "".
+func (r *ranging) inWords(f *kernel.Term, heads map[string]string) string {
+	changes := map[string]bool{}
+	for _, n := range heads {
+		changes[n] = true
+	}
+	names := map[string]*kernel.Term{}
+	taken := map[string]bool{}
+	sorts := map[string]kernel.Sort{}
+	var in func(t *kernel.Term)
+	in = func(t *kernel.Term) {
+		if t.Op == kernel.OpVar {
+			sorts[t.Name] = t.Sort
+		}
+		for _, a := range t.Args {
+			in(a)
+		}
+	}
+	in(f)
+	for n := range f.Free() {
+		word := heads[n]
+		if word == "" {
+			if word = ofRound.ReplaceAllString(n, "$1"); changes[word] {
+				if e := r.entry[word]; e != nil && e.Op == kernel.OpVar && e.Name == n {
+					word = "old(" + word + ")"
+				} else {
+					word = "(" + word + " ahead of the loop)"
+				}
+			}
+		}
+		if ofHidden.MatchString(word) {
+			if word = "round"; heads[n] == "" {
+				word = "(outer round)"
+			}
+		}
+		if taken[word] {
+			return ""
+		}
+		taken[word], names[n] = true, kernel.Var(word, sorts[n])
+	}
+	words := func(t *kernel.Term) string { return ofRound.ReplaceAllString(show(r.env, t), "$1") }
+	if f = f.Subst(names); f.Op == kernel.OpEq && words(f.Args[0]) == words(f.Args[1]) { // long values are cut
+		return ""
+	}
+	return words(f)
 }
 
 // told is how many loops a message speaks of, and of how many claims about each.
