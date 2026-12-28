@@ -55,7 +55,7 @@ func (c *checker) effectsType(pos core.Pos) *core.Type {
 // acting finds out which functions do something outside of the program: those
 // that say so themselves, and all that call one. Of a function that only an
 // interface promises, nobody knows, and neither of one that may give up a value
-// whose drop calls such a function.
+// whose drop does something, or a value of any type.
 func (c *checker) acting() {
 	callers := map[string][]*core.Fn{}
 	var next []*core.Fn
@@ -87,30 +87,16 @@ func (c *checker) acting() {
 	}
 	spread()
 	// A drop may itself give up such a value, so this goes on until nothing changes.
-	drops := map[*core.Fn]bool{}
-	for {
-		acts := c.dropsThatAct()
-		if len(acts) == 0 {
-			break
-		}
+	for c.prog.SpreadLeaves() {
 		for _, f := range c.prog.Fns {
-			if !f.Proof && !drops[f] && mayGiveUp(f, acts) {
-				drops[f] = true
-				if f.Acts == core.Quiet {
-					f.Acts = core.MayAct
-					next = append(next, f)
-				}
+			if f.Acts == core.Quiet && !f.Proof && !f.Extern && c.prog.LeavesIn(f, f.Body) {
+				f.Acts = core.MayAct
+				next = append(next, f)
 			}
-		}
-		if len(next) == 0 {
-			break
 		}
 		spread()
 	}
 	for _, f := range c.prog.Fns {
-		if drops[f] && (says(f) || readsEffects(f.Body)) {
-			core.Fail(f.Pos, "effects", "%s has a value that may do something outside of the program when it is given up, so nothing can be said of effects here", f.Name)
-		}
 		// A parameter that only proofs see is no local.
 		if f.Acts != core.Quiet && !f.Proof {
 			_, taken := f.Locals[core.EffectsName]
@@ -119,71 +105,10 @@ func (c *checker) acting() {
 			}
 		}
 	}
-	for _, t := range c.prog.Types {
-		if f := c.prog.Fn(t.Drop); t.Drop != "" && f != nil && f.Acts == core.DoesAct && !f.Instance {
-			core.Fail(f.Pos, "effects", "%s runs wherever a value is given up, and no promise tells of that, so it cannot add to effects", f.Name)
-		}
-	}
-}
-
-// dropsThatAct gives the types whose values may do something outside of the
-// program when they are given up, alone or as a part of another value.
-func (c *checker) dropsThatAct() map[string]bool {
-	out := map[string]bool{}
-	for _, t := range c.prog.Types {
-		if f := c.prog.Fn(t.Drop); t.Drop != "" && f != nil && f.Acts != core.Quiet {
-			out[t.Name] = true
-		}
-	}
-	for more := len(out) > 0; more; {
-		more = false
-		for _, t := range c.prog.Types {
-			if !out[t.Name] && slices.ContainsFunc(slices.Concat(t.Logic, t.Machine), func(v core.Variant) bool {
-				return slices.ContainsFunc(v.Fields, func(p core.Param) bool { return !p.Ghost && within(p.Type, out) })
-			}) {
-				out[t.Name], more = true, true
-			}
-		}
-	}
-	return out
-}
-
-// within says that a value of type t can own one of these types.
-func within(t *core.Type, types map[string]bool) bool {
-	return t != nil && (t.Kind == core.Named && types[t.Name] || within(t.Elem, types) ||
-		slices.ContainsFunc(t.Args, func(a *core.Type) bool { return within(a, types) }))
-}
-
-// mayGiveUp says that such a value may be given up in f. It is content with any
-// value of these types that f can see.
-func mayGiveUp(f *core.Fn, types map[string]bool) bool {
-	var expr func(e *core.Expr) bool
-	var block func(b []*core.Stmt) bool
-	expr = func(e *core.Expr) bool {
-		return e != nil && (within(e.Type, types) || slices.ContainsFunc(e.Args, expr) ||
-			slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return expr(a.Result) || block(a.Body) }))
-	}
-	block = func(b []*core.Stmt) bool {
-		return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-			return !s.Ghost && (expr(s.Expr) || expr(s.Place) || block(s.Then) || block(s.Else) ||
-				slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return expr(a.Result) || block(a.Body) }))
-		})
-	}
-	return !f.Extern && (within(f.Result, types) || block(f.Body) ||
-		slices.ContainsFunc(f.Params, func(p core.Param) bool { return !p.Ghost && within(p.Type, types) }))
 }
 
 func says(f *core.Fn) bool {
 	return slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.EffectsName) })
-}
-
-// readsEffects says that a proof within some code speaks of effects.
-func readsEffects(b []*core.Stmt) bool {
-	reads := func(e *core.Expr) bool { return e.Reads(core.EffectsName) }
-	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-		return reads(s.Expr) || slices.ContainsFunc(s.Invariants, reads) || readsEffects(s.Then) || readsEffects(s.Else) ||
-			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return readsEffects(a.Body) })
-	})
 }
 
 // adds says that some statement adds to effects.

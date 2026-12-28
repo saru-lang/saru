@@ -664,6 +664,7 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 		if c.prog.Type(name) == nil {
 			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Owned: bound != nil})
 			c.opaque[name] = bound
+			c.promisedFn(named(name), core.GivenUp)
 		}
 		out[i] = &core.Type{Kind: core.Named, Name: name}
 	}

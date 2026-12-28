@@ -48,6 +48,33 @@ func (m *module) home() string {
 // With mut self it can take out what goes on elsewhere, and the rest is freed.
 const dropping = "drop"
 
+// parting reads what an interface promises with drop.
+func (p *parser) parting(f *fnDecl) {
+	if f.Proof || len(f.Params) != 1 || f.Params[0].Name != "self" || f.Params[0].Mode != unsettled || f.Result.Kind != core.Unit || len(f.Requires) > 0 || len(f.Ensures) == 0 {
+		core.Fail(f.Pos, "signature", "drop of an interface takes self and nothing else, requires nothing, and says with ensure what is done when a value is given up")
+	}
+	f.Name, f.Params[0].Mode = core.GivenUp, core.Own
+}
+
+// givenUp makes the function of a type that gives up a value and does nothing else, which has
+// to show what an interface promises of that.
+func (c *checker) givenUp(d *typeDecl) {
+	name := d.Name + "." + core.GivenUp
+	if c.fns[d.mod.full(name)] != nil {
+		return
+	}
+	if m := c.methodOf(c.types[d.mod.full(d.Name)], dropping); m != nil && !m.stores {
+		core.Fail(m.Pos, "syntax", "a drop that %s has itself never runs; what an interface promises with drop is shown of the values in it, so leave this one out", d.Name)
+	}
+	self := named(d.Name)
+	for _, p := range d.params {
+		self.Args = append(self.Args, named(p.name))
+	}
+	f := &fnDecl{decl: d.decl, stores: true, Fn: &core.Fn{Pos: d.Pos, Name: name, Self: d.Name, Result: nothing, Params: []core.Param{{Name: "self", Type: self, Mode: core.Own}}}}
+	c.fns[d.mod.full(name)] = f
+	c.fn(f, c.anyTypes(d.params, c.at))
+}
+
 // drops requires that such a method can run anywhere.
 func (p *parser) drops(f *fnDecl) {
 	p.system(f.Pos)

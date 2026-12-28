@@ -1181,6 +1181,11 @@ func (p *parser) interfaces() {
 			proof := p.is("ghost")
 			f := p.function()
 			common(f)
+			if f.Name == dropping {
+				p.parting(f)
+				d.fns = append(d.fns, f)
+				return
+			}
 			changes := f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
 			if !proof && (changes || len(f.Requires)+len(f.Ensures) > 0) {
 				d.fns = append(d.fns, f)

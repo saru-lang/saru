@@ -771,7 +771,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 		if at[core.EffectsName] == nil && e.Reads(core.EffectsName) {
 			continue // the caller does not know which effects were those of this call
 		}
-		out = append(out, contract{pos: e.Pos, what: "a promise of " + f.Name, f: g.meaning(e, at)})
+		out = append(out, contract{pos: e.Pos, what: g.promiseOf(f), f: g.meaning(e, at)})
 	}
 	s := f.Implements
 	if s == nil {
@@ -882,6 +882,9 @@ func (g *gen) function(f *core.Fn) {
 	g.admits(f, in)
 	if g.canTell(f) {
 		st.env[core.EffectsName] = kernel.Empty(g.sortOf(g.prog.Effects))
+		if !asksForEffects(f) {
+			st.env[core.EffectsName] = kernel.Var("effects that nobody asks for", g.sortOf(g.prog.Effects))
+		}
 	}
 	for _, c := range g.requires(f, in) {
 		st.takes(c)
@@ -964,6 +967,7 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	}
 	switch s.Kind {
 	case core.Free:
+		g.left(st, s.Drops)
 		rest(st)
 	case core.Let:
 		if s.Later {
@@ -972,6 +976,9 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 			st.env[s.Name] = g.meaning(s.Expr, st.env)
 		} else {
 			g.give(st, s.Name, s.Expr)
+			if g.prog.LeavesIn(g.fn, s.Runs) {
+				g.didSome(st)
+			}
 		}
 		rest(st)
 	case core.Assign:
@@ -990,7 +997,12 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		if s.Counts && g.anyType && s.Place.Kind == core.Var {
 			st.counted = env{s.Place.Name: st.env[s.Place.Name]}
 		}
-		g.write(st, g.place(st, s.Place), v)
+		at := g.place(st, s.Place)
+		g.left(st, s.Drops)
+		if s.DropOld {
+			g.gone(st, s.Place.Type, at.term, nil)
+		}
+		g.write(st, at, v)
 		rest(st)
 	case core.Do:
 		if s.Ghost {
@@ -1022,14 +1034,17 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	case core.Match:
 		g.split(st, func(end func(*state)) { g.match(s, st, end) }, rest)
 	case core.Break:
+		g.left(st, s.Drops)
 		g.rounds[len(g.rounds)-1].end(st)
 	case core.Continue:
+		g.left(st, s.Drops)
 		g.rounds[len(g.rounds)-1].next(st)
 	case core.Return:
 		var r *kernel.Term
 		if s.Expr != nil {
 			r = g.run(st, s.Expr)
 		}
+		g.left(st, s.Drops)
 		g.finish(st, s.Pos, r)
 	case core.While:
 		g.loop(s, st, rest)

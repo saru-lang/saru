@@ -265,6 +265,9 @@ func (g *gen) finished(st *state, pos core.Pos, v *kernel.Term, t *core.Type) {
 }
 
 func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
+	if g.prog.Leaves(e.Empties()) {
+		defer g.didSome(st)
+	}
 	if e.Name == "wait" {
 		return g.wait(st, e)
 	}

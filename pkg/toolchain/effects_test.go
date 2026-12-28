@@ -61,7 +61,7 @@ impl ask(place: bytes, data: bytes) -> bool:
 		{"a program that sets the effects", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    _ = net.connect(place)\n    proof:\n        effects = [effects.CoroutineStarted]\n    return 1\n", "effects"},
 		{"a parameter that hides them", "use std::net\n\nfn ask(effects: bytes) -> int:\n    ensure effects == \"\" or effects != \"\"\n", "impl ask(effects: bytes) -> int:\n    return 1 if net.connect(effects) is Ok else 0\n", "effects"},
 		{"a parameter of proofs that hides them", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: bytes, ghost effects: int) -> int:\n    ensure result >= 0\n    return 1 if net.connect(place) is Ok else 0\n", "effects"},
-		{"a value that acts when it is given up", "use std::sql\nuse std::sql::driver\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure effects == []\n", "use std::sql\nuse std::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", "effects"},
+		{"a value that acts when it is given up, and is only lent", "use std::sql\nuse std::sql::driver\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure effects == []\n", "use std::sql\nuse std::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", ""},
 		{"a require", "fn ask() -> int:\n    require effects == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"nothing outside, in a program without the network", "fn ask() -> int:\n    ensure effects == []\n", "impl ask() -> int:\n    return 1\n", ""},
 		{"a list of something else", "fn ask(xs: List[int]) -> int:\n    ensure result == xs.connectCount()\n", "impl ask(xs: List[int]) -> int:\n    return 0\n", "unknown-name"},
@@ -132,11 +132,13 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 	// These modules are the system itself, what the library asks it for its own sake, and what
 	// runs a program before and beside its functions.
 	apart := []string{"std::internal::syscall", "std::internal::own", "std::internal::coroutines", "std::internal::machine", "std::internal::entry"}
-	// A value that is given up tells of nothing yet, and these give up values that call another
-	// library, so none of their calls is told.
+	// These give up values that call another library, which no line tells yet.
 	untold := []string{"std::internal::objc", "std::window", "std::gpu", "std::sound"}
-	// Neither does what closes a file by hand. The others ask nobody, and nothing follows an exit.
-	computes := []string{"close", "here", "ended", "place", "placeOfFile", "addressIn", "portIn", "entryKind", "userOne", "userTwo", "exit"}
+	// The directories that std::fs goes through by itself are opened and closed without a line,
+	// and connections and listeners do not tell of their end yet.
+	quiet := []string{"Folder.drop", "Listener.drop", "Connection.drop", "DatagramSocket.drop"}
+	// These ask nobody, and nothing follows an exit.
+	computes := []string{"here", "ended", "place", "placeOfFile", "addressIn", "portIn", "entryKind", "userOne", "userTwo", "exit"}
 	for _, m := range std.Modules() {
 		if slices.Contains(apart, m) || slices.Contains(untold, m) {
 			continue
@@ -171,6 +173,13 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 					}
 				}
 				return ""
+			}
+			for _, of := range prog.Types {
+				if f := prog.Fn(of.Drop); f != nil && !strings.HasPrefix(f.Pos.File, "std/") && !slices.Contains(quiet, f.Name) {
+					if at := silent(f); at != "" {
+						t.Errorf("%s does not say what it does: %s", f.Name, at)
+					}
+				}
 			}
 			for _, f := range prog.Fns {
 				if strings.HasPrefix(f.Pos.File, "std/") || f.Implements == nil &&

@@ -990,6 +990,10 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		}
 	}
 	for _, f := range of.fns {
+		if f.Name == core.GivenUp {
+			c.givenUp(d)
+			continue
+		}
 		what := "fn"
 		if f.Proof {
 			what = "proof"

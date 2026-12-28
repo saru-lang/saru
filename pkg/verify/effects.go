@@ -62,7 +62,7 @@ func (g *gen) began() *kernel.Term {
 // act says that some statement may do something outside of the program.
 func (g *gen) act(b []*core.Stmt) bool {
 	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-		return !s.Ghost && (g.acts(s.Expr) || g.acts(s.Place) || g.act(s.Then) || g.act(s.Else) ||
+		return !s.Ghost && (g.prog.LeavesIn(g.fn, []*core.Stmt{s}) || g.acts(s.Expr) || g.acts(s.Place) || g.act(s.Then) || g.act(s.Else) ||
 			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return g.act(a.Body) }))
 	})
 }

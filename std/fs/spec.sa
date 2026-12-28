@@ -10,7 +10,7 @@ use std::time
 pub type Lock = Read | Write
 
 # What cannot be promised yet: which bytes come from a file or stay in it, since others can change
-# what it holds at any time. It is closed when its owner gives it up.
+# what it holds at any time.
 pub type File(id: int) implements io.Reader, io.ReaderAt, io.Writer:
     pub fn hasGiven(self, was: File, did: List[effects.Effect], got: bytes) -> bool:
         return self == was and did.read(self.id) == Some(got)
@@ -162,7 +162,7 @@ fn isListing(
 # directory when somebody renames it, and path is what it was opened as.
 pub type Root(path: bytes, id: int) implements tree.Files:
     fn open(self, path: bytes) -> Result[File, errors.Problem]:
-        ensure result is Ok or result.why.isPossible()
+        ensure 2 < result.value.id if result is Ok else result.why.isPossible()
         ensure isInside(
             self.path,
             path,
@@ -173,7 +173,7 @@ pub type Root(path: bytes, id: int) implements tree.Files:
 
     fn create(self, path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
         require 0 <= permissions < 4096
-        ensure result is Ok or result.why.isPossible()
+        ensure 2 < result.value.id if result is Ok else result.why.isPossible()
         ensure isInside(
             self.path,
             path,
@@ -183,14 +183,14 @@ pub type Root(path: bytes, id: int) implements tree.Files:
         )
 
     fn openToAppend(self, path: bytes) -> Result[File, errors.Problem]:
-        ensure result is Ok or result.why.isPossible()
+        ensure 2 < result.value.id if result is Ok else result.why.isPossible()
         ensure isInside(
             self.path, path, result, effects, opened(placeIn(self.path, path), disk.Append, result)
         )
 
     fn createNew(self, path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
         require 0 <= permissions < 4096
-        ensure result is Ok or result.why.isPossible()
+        ensure 2 < result.value.id if result is Ok else result.why.isPossible()
         ensure isInside(
             self.path,
             path,
@@ -200,7 +200,7 @@ pub type Root(path: bytes, id: int) implements tree.Files:
         )
 
     fn openToEdit(self, path: bytes) -> Result[File, errors.Problem]:
-        ensure result is Ok or result.why.isPossible()
+        ensure 2 < result.value.id if result is Ok else result.why.isPossible()
         ensure isInside(
             self.path,
             path,
@@ -346,6 +346,9 @@ pub type TemporaryFile(path: bytes, file: File)
 pub type Owner(user: int, group: int):
     invariant 0 <= self.user < 0x100000000 and 0 <= self.group < 0x100000000
 
+pub fn closing(file: int) -> List[effects.Effect]:
+    return [effects.FileAccessed(disk.Closed(file))] if file > 2 else []
+
 # Taken for granted: a link in this path is followed.
 fn openRoot(path: bytes) -> Result[Root, errors.Problem]:
     ensure result is Err or result.value.path == path and path != ""
@@ -358,25 +361,25 @@ fn openRoot(path: bytes) -> Result[Root, errors.Problem]:
         )
 
 fn open(path: bytes) -> Result[File, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.id if result is Ok else result.why.isPossible()
     ensure effects == opened(path, disk.ReadOnly, result)
 
 fn create(path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
     require 0 <= permissions < 4096
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.id if result is Ok else result.why.isPossible()
     ensure effects == opened(path, disk.CreateOrTruncate(permissions), result)
 
 fn openToAppend(path: bytes) -> Result[File, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.id if result is Ok else result.why.isPossible()
     ensure effects == opened(path, disk.Append, result)
 
 fn createNew(path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
     require 0 <= permissions < 4096
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.id if result is Ok else result.why.isPossible()
     ensure effects == opened(path, disk.CreateNew(permissions), result)
 
 fn openToEdit(path: bytes) -> Result[File, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.id if result is Ok else result.why.isPossible()
     ensure effects == opened(path, disk.ReadWrite, result)
 
 fn read(path: bytes) -> Result[bytes, errors.Problem]:
@@ -499,7 +502,7 @@ fn removeAll(path: bytes) -> Result[Void, errors.Problem]:
 
 # Taken for granted: it is in temporaryDirectory(), and nobody removes it but who made it.
 fn createTemporaryFile(prefix: bytes) -> Result[TemporaryFile, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
+    ensure 2 < result.value.file.id if result is Ok else result.why.isPossible()
     ensure result is Err
         or isTemporary(prefix, result.value.path)
             and hasTried(
@@ -538,5 +541,15 @@ fn absolute(place: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or path.isAbsolute(result.value)
     ensure path.isAbsolute(place) implies result == Ok(path.clean(place))
-    ensure effects
-        == ([] if path.isAbsolute(place) else [effects.Unspecified("read current directory")])
+    ensure effects == [] if path.isAbsolute(place) else isBelowCurrent(place, result, effects)
+
+fn isBelowCurrent(
+    place: bytes, found: Result[bytes, errors.Problem], did: List[effects.Effect]
+) -> bool:
+    return len(did) == 1
+        and did[0] is effects.SystemRead
+        and did[0].name == "current directory"
+        and (
+            found is Ok
+                implies did[0].value is Some and found.value == path.join(did[0].value.value, place)
+        )

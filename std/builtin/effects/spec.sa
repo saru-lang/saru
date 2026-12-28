@@ -3,7 +3,8 @@ use std::time
 
 # What cannot be promised yet: all that a program does outside. The list leaves out:
 #
-# - what a value does that is given up, such as closing its file
+# - the end of connections, listeners and sockets, when their value is given up
+# - the directories that std::fs opens on the way to a file, and that it closes them
 # - what windows, sound and the graphics processor do
 # - what the library asks the system for itself, which std::internal::own does: the clock for
 #   deadlines, pauses, the age of cookies, the lines of syslog, and how long certificates and tickets
@@ -30,6 +31,7 @@ pub type Effect = ConnectStarted(peer: Peer)
     | RandomRead(data: bytes)
     | VariableRead(name: bytes, value: Option[bytes])
     | EnvironmentRead(variables: List[bytes])
+    | SystemRead(name: string, value: Option[bytes])
 
 pub fn plain(address: bytes) -> Peer:
     return Peer(address, false, "", "")
@@ -173,6 +175,7 @@ pub fn changes(effects: List[Effect]) -> List[Effect]:
             and a is not RandomRead
             and a is not VariableRead
             and a is not EnvironmentRead
+            and a is not SystemRead
     ]
 
 pub law changesJoined(a: List[Effect], b: List[Effect]):
@@ -203,6 +206,34 @@ pub law aboutFileAccesses(done: List[disk.Step]):
         and not hasLost(fileAccesses(done))
         and not hasSent(fileAccesses(done))
     ensure sent(fileAccesses(done)) == [] and isSecret(fileAccesses(done))
+
+pub fn hasOnlyRead(effects: List[Effect], path: bytes, data: bytes) -> bool:
+    return isUse(effects, path, disk.ReadOnly)
+        and effects[1] is FileAccessed
+        and effects[1].step is disk.Read
+        and isOn(effects, effects[1].step.file)
+        and effects[1].step.data == data
+
+fn isUse(effects: List[Effect], path: bytes, mode: disk.OpenMode) -> bool:
+    return len(effects) == 3
+        and effects[0] is FileAccessed
+        and effects[0].step is disk.Opened
+        and effects[0].step.path == path
+        and effects[0].step.mode == mode
+
+fn isOn(effects: List[Effect], file: int) -> bool:
+    require len(effects) == 3
+    return effects[0] is FileAccessed
+        and effects[0].step is disk.Opened
+        and effects[0].step.file == file
+        and effects[2] == FileAccessed(disk.Closed(file))
+
+pub fn hasOnlyWritten(effects: List[Effect], path: bytes, mode: disk.OpenMode, data: bytes) -> bool:
+    return isUse(effects, path, mode)
+        and effects[1] is FileAccessed
+        and effects[1].step is disk.Written
+        and isOn(effects, effects[1].step.file)
+        and effects[1].step.data == data
 
 pub fn hasNoFileAccesses(effects: List[Effect]) -> bool:
     return all(a is not FileAccessed for a in effects)
