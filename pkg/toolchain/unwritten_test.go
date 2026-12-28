@@ -3,6 +3,9 @@ package toolchain
 import (
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -200,28 +203,69 @@ func renamed(code string, against bool) string {
 	return ofLoops.ReplaceAllStringFunc(code, func(n string) string { return by[n] })
 }
 
+// foundIn names a file for what TestInvariantsNeedNotBeWritten found, in a process of its own.
+const foundIn = "SARU_TEST_FOUND_IN"
+
 // A loop needs no invariant that its promise or what stands within it already asks for. Which
 // ones are found depends on no name, or a new name would lose the proof of a line that nobody
-// sees.
+// sees, and neither on what is in the cache nor on the machine: the search counts steps.
 // [spec: proving/invariants-are-found]
 func TestInvariantsNeedNotBeWritten(t *testing.T) {
+	var found strings.Builder
+	full, alone := t.TempDir(), os.Getenv(foundIn)
 	for _, name := range slices.Sorted(maps.Keys(unwritten)) {
-		for how, code := range map[string]string{
-			"as it is": unwritten[name].code, "renamed": renamed(unwritten[name].code, false), "renamed against": renamed(unwritten[name].code, true),
-		} {
-			t.Run(name+" "+how, func(t *testing.T) {
+		p := unwritten[name]
+		for _, c := range [][2]string{{"as it is", p.code}, {"renamed", renamed(p.code, false)}, {"renamed against", renamed(p.code, true)}} {
+			if alone != "" && c[0] != "as it is" {
+				continue
+			}
+			t.Run(name+" "+c[0], func(t *testing.T) {
+				files := map[string]string{"spec.sa": p.spec, "a.sa": c[1]}
 				t.Setenv("SARU_CACHE", t.TempDir()) // or a proof under other names would do
-				files := map[string]string{"spec.sa": unwritten[name].spec, "a.sa": code}
 				first := check(t, files)
 				if !first.OK {
-					t.Fatalf("%s\n%v", code, first.Diagnostics)
+					t.Fatalf("%s\n%v", c[1], first.Diagnostics)
 				}
 				again := check(t, files)
 				if !again.OK || again.Reused != again.Proved || !slices.EqualFunc(first.Loops, again.Loops, sameKept) {
 					t.Errorf("%d of %d proofs are reused, with %v and not %v", again.Reused, again.Proved, again.Loops, first.Loops)
 				}
+				t.Setenv("SARU_CACHE", full) // with the proofs of all the others
+				if r := check(t, files); !r.OK || !slices.EqualFunc(first.Loops, r.Loops, sameKept) {
+					t.Errorf("with a full cache %v is found and not %v: %v", r.Loops, first.Loops, r.Diagnostics)
+				}
+				if c[0] == "as it is" {
+					fmt.Fprintln(&found, name, first.Proved, first.Steps, first.Loops)
+				}
 			})
 		}
+	}
+	if alone != "" {
+		if err := os.WriteFile(alone, []byte(found.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, processors := range []string{"1", "16"} {
+		file := filepath.Join(t.TempDir(), "found")
+		run := exec.Command(os.Args[0], "-test.run=^TestInvariantsNeedNotBeWritten$")
+		run.Env = append(os.Environ(), "GOMAXPROCS="+processors, foundIn+"="+file)
+		if said, err := run.CombinedOutput(); err != nil {
+			t.Fatalf("on %s processors: %v\n%s", processors, err, said)
+		}
+		if now, err := os.ReadFile(file); err != nil || string(now) != found.String() {
+			t.Errorf("on %s processors it found\n%s\nand not\n%s", processors, now, &found)
+		}
+	}
+}
+
+// An invariant that would be found may be written, and nothing is said against it.
+func TestWrittenInvariantsAreWelcome(t *testing.T) {
+	t.Parallel()
+	p := unwritten["longest"]
+	code := strings.NewReplacer("for _, path", "for i, path", "        best =", "        invariant best == longest(paths, i)\n        best =").Replace(p.code)
+	if r := check(t, map[string]string{"spec.sa": p.spec, "a.sa": code}); !r.OK || len(r.Style) > 0 {
+		t.Errorf("%v, %v", r.Diagnostics, r.Style)
 	}
 }
 

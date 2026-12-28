@@ -6,7 +6,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 
 1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
 2. Write all of the code beside it. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
-3. Write all of the proofs with it, before the first check: what a loop keeps and its promise does not say, each step that you would write on paper as an `assert`, the cases, and the calls of lemmas with what they are given (`saru doc guide proofs`). A proof may be longer than its code. One that leaves out steps passes only if the search finds them, and nobody knows that beforehand.
+3. Write all of the proofs with it, before the first check: the invariants of each loop, each step that you would write on paper as an `assert`, the cases, and the calls of lemmas with what they are given (`saru doc guide proofs`). A proof may be longer than its code. One that leaves out steps passes only if the search finds them, and nobody knows that beforehand.
 4. Run `saru check DIR`, read all that it says, and repair all of it at once, together with whatever has the same cause elsewhere. Then check again, until it ends with `0 failed`. Checking after each line, or trying forms in a small package, takes many times as many checks.
 5. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, `not code` is a helper that could not be called, with the reason, `style` is code that is hard to read, and `slow` is a function that takes far more steps than it needs.
 6. If people run it, write a test for each thing that somebody does with it (`saru doc guide testing`), and run `saru test DIR`.
@@ -49,7 +49,8 @@ impl total(orders: List[Order]) -> Result[int, Problem]:
     if len(orders) > most:
         return Err(TooMany)
     mut total = 0
-    for order in orders:
+    for i, order in orders:
+        invariant total == sum(o.price * o.count for o in orders[:i])
         total += order.price * order.count
     return Ok(total)
 
@@ -173,7 +174,9 @@ fn commonDivisor(a: int, b: int) -> int:
 ```python code.sa
 impl warmest(readings: List[Reading]) -> int:
     mut most = readings[0].degrees
-    for reading in readings:
+    for i, reading in readings:
+        invariant all(r.degrees <= most for r in readings[:i])
+        invariant any(r.degrees == most for r in readings)
         if reading.degrees > most:
             most = reading.degrees
     return most
@@ -182,14 +185,15 @@ impl commonDivisor(a: int, b: int) -> int:
     mut large = a
     mut small = b
     while small > 0:
+        invariant large >= 0 and small >= 0
+        invariant commonDivisor(large, small) == commonDivisor(a, b)
         decreases small
         large, small = (small, large % small)
     return large
 ```
 
 - `name = value` names a value for good, and `mut name = value` makes a variable for `=`, `+=` and the like. A name ends with its block. One that nothing reads is an error, so write `_` for it.
-- After a loop its negated condition is known, and what is true ahead of each round. `check` finds that by asking what the claims behind the loop say of the part that is done: from `result == total(xs, len(xs))` it comes to `out == total(xs, i)`. An `invariant` at the top of the loop says what is true of the part that is done, `xs[:i]`, where no claim speaks of it, such as how a table that the code fills belongs to the list (`saru doc guide performance`).
-- A `while` has `decreases`, and so has a function that calls itself.
+- After a loop its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. Write all of them. One that is forgotten is often found, since `check` asks what the claims behind the loop say of that part. Of two lists, `xs[:i] == ys[:i]` says that they are equal so far. A `while` has `decreases`, and so has a function that calls itself.
 - `for x in xs`, `for i, x in xs`, `for i in range(a, b)`, `for i, key, value in map`. What a loop goes through cannot change in it, and only the loop changes `i`. There are `break`, `continue`, `elif` and `pass`.
 - `sum(…)` and `+` for lists belong to promises. Code adds in a loop and joins with `xs.append(ys)`. `all`, `any`, `in` and `[f(x) for x in xs if p(x)]` run as they are written.
 - `//` rounds down, `%` is never negative, and what divides has to be above 0. `/` is for floats. There is no `null`, no exception and no inheritance.

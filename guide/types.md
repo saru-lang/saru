@@ -121,7 +121,8 @@ impl cheapest[T: Priced](things: List[T]) -> int:
     mut least = things[0].price()
     proof:
         things[0].isNeverFree()
-    for thing in things:
+    for i, thing in things:
+        invariant least > 0 and all(least <= t.price() for t in things[:i])
         proof:
             thing.isNeverFree()
         least = min(least, thing.price())
@@ -265,7 +266,8 @@ fn countBetween(xs: List[int], low: int, high: int) -> int:
 ```python count.sa
 impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:
     mut found = 0
-    for x in xs:
+    for i, x in xs:
+        invariant found == countIf(xs[:i], wanted) and 0 <= found <= i
         if wanted(x):
             found += 1
     return found

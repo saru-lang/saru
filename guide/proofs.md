@@ -1,6 +1,6 @@
 # Proofs
 
-A caller knows only what `require` and `ensure` say, not the body. The one exception is an `fn` outside of `spec.sa` that has neither and does no more than compute a value: that value is known. After a loop, its invariants, those that `check` found and the negated condition are known of the variables that it changed, and nothing else.
+A caller knows only what `require` and `ensure` say, not the body. The one exception is an `fn` outside of `spec.sa` that has neither and does no more than compute a value: that value is known. After a loop, its invariants, what `check` found besides them, such as ranges (see below), and the negated condition are known of the variables that it changed, and nothing else.
 
 ## Steps
 
@@ -104,7 +104,7 @@ A lemma tells of the smaller case only what it says of every one. If a function 
 
 ## Ranges in loops
 
-How large the numbers of a loop get is found like what it computes:
+An invariant says what a loop computes, and leaves out how large its numbers get:
 
 ```python spec.sa
 type Line(price: int, count: int):
@@ -118,7 +118,8 @@ fn total(lines: List[Line]) -> int:
 ```python total.sa
 impl total(lines: List[Line]) -> int:
     mut out = 0
-    for line in lines:
+    for i, line in lines:
+        invariant out == sum(x.price * x.count for x in lines[:i])
         out += line.price * line.count
     return out
 ```
@@ -146,6 +147,7 @@ impl writeAll[W: io.Writer](mut out: W, parts: List[bytes]) -> Result[Void, erro
     proof:
         out.tookNone()
     for i, part in parts:
+        invariant out.hasTaken(old(out), effects, joined(parts, i))
         proof:
             before = out
             did = effects
@@ -192,4 +194,4 @@ For a helper outside of `spec.sa`, add to its `ensure` lines what the message sh
 3. If a step needs induction, write a lemma.
 4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. Move the step into a lemma first: its proof sees only what it requires, and neither the other facts nor what the values in the function are made of, such as a heap. An `assert` on the way to the claim also makes two short proofs of it.
 5. If the proofs of a function `need more than one check can spend`, move a part of it into a function or a lemma of its own, first the claim that the message names. A function with many branches splits best along the functions of its promise. Each path is proved apart, so paths multiply.
-6. An invariant is found where a claim behind the loop says the same of all that the loop goes through. If the promise is put another way, or the code keeps something that no claim speaks of, write it: what is true of the part that is done, or what joins that with what is left, `f(xs) == done + f(xs[i:])`.
+6. A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left: `f(xs) == done + f(xs[i:])`.
