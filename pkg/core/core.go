@@ -1124,6 +1124,11 @@ type Diagnostic struct {
 	Raw string `json:"-"`
 	// Measure is what an induction for it would go by.
 	Measure string `json:"-"`
+	// Said is what the goal says with a function that an interface promises, and after it what
+	// is known of the same interface. Calls has the calls ahead of which a variable had
+	// another value than now.
+	Said  []Said `json:"-"`
+	Calls []Pos  `json:"-"`
 	// Note is what the library says about the goal.
 	Note           string   `json:"note,omitempty"`
 	Facts          []string `json:"facts,omitempty"`
@@ -1136,6 +1141,16 @@ type Diagnostic struct {
 	Edits []Edit `json:"edits,omitempty"`
 }
 
+// Said is a claim that calls a function of an interface, which is declared at At. Args begins
+// with the value that it is a method of. Each is written as the program can write it at the
+// place of the claim, with {x 2} for what the variable x held ahead of the call 2, or is "" if
+// it has no words for it.
+type Said struct {
+	At   Pos
+	Name string
+	Args []string
+}
+
 // Edit is text to put ahead of a line, or in its place. Lines count as they are before any
 // edit.
 type Edit struct {
@@ -1144,6 +1159,9 @@ type Edit struct {
 	Text string `json:"text"`
 	// Instead says that the line goes.
 	Instead bool `json:"instead,omitempty"`
+	// Together is the same number for all that make one edit, and 0 for one that stands
+	// alone. A part of them is of no use, and may be wrong.
+	Together int `json:"together,omitempty"`
 }
 
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }

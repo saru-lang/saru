@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +110,13 @@ func proposed(w io.Writer, r *toolchain.Result) {
 	} else {
 		fmt.Fprintln(w, "these lines repair a part of it:")
 	}
+	slices.SortStableFunc(edits, func(a, b core.Edit) int { return a.Together - b.Together })
+	last := 0
 	for _, e := range edits {
+		if e.Together != last {
+			fmt.Fprintln(w, "  all of these, or none, as they belong together:")
+		}
+		last = e.Together
 		where := "ahead of"
 		if e.Instead {
 			where = "in place of"

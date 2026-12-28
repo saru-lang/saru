@@ -106,3 +106,12 @@ Feature: Proving a package
     Then lines are proposed that were tried
     And the package passes with them
     And no line is proposed where the code is wrong or a promise is too weak
+
+  @proving/steps-that-help
+  Scenario: A check shows the calls of an interface's laws that a claim needs
+    Given a loop that writes, reads or does something else that an interface promises
+    And no proof in it, or only a part of one
+    When it is checked
+    Then the calls of the laws are proposed, with names for what variables held before
+    And all of these lines are one edit, with which the package passes
+    And nothing is proposed where the invariant is wrong or no law shows it

@@ -39,6 +39,8 @@ type writer struct {
 	// was written that the function at hand cannot name.
 	outsider *outsider
 	inside   bool
+	// words has the text of some terms by their keys.
+	words map[int]string
 }
 
 // show leaves out the inner parts of long values. A list after a few updates
@@ -80,6 +82,9 @@ func (e *writer) sides(a, b *kernel.Term) (string, string) {
 }
 
 func (e *writer) show(t *kernel.Term) string {
+	if text := e.words[t.Key()]; text != "" {
+		return text
+	}
 	if x := e.outsider.of(t); x != nil {
 		return e.show(x)
 	}

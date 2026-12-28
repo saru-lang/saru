@@ -331,7 +331,7 @@ with these lines it passes:
             invariant all(x <= most for x in xs[:i])
 ```
 
-1. `with these lines it passes` shows lines that `check` has tried. The numbers are those of the files as they are, before any of them. In `check --json` they are the `edits` of each problem, and `enough` says that the package passes with all of them. Read a `require` among them: whoever calls the function has to show it.
+1. `with these lines it passes` shows lines that `check` has tried. The numbers are those of the files as they are, before any of them. In `check --json` they are the `edits` of each problem, and `enough` says that the package passes with all of them. Lines under `all of these, or none` are one edit, and in `check --json` these have the same number as `together`: a part of them does not pass. Read a `require` among them: whoever calls the function has to show it.
 2. With a `counterexample`, the code is wrong for that input. Repair the code.
 3. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
 4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.

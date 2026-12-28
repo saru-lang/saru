@@ -213,6 +213,10 @@ func (m *module) mistake(pos core.Pos, code, format string, args ...any) {
 		core.Fail(pos, code, format, args...)
 	}()
 	if m.mistakes == nil {
+		if code == "unread" && m.pkg != nil && m.pkg.Lenient {
+			m.pkg.Unread = append(m.pkg.Unread, bad)
+			return
+		}
 		panic(bad)
 	}
 	m.mistakes.passes(bad)

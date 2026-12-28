@@ -206,6 +206,7 @@ func failure(o *Obligation, facts bool) *core.Diagnostic {
 		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: bare(as.write(o.Sequent.Goal)), Raw: show(o.Env, o.Sequent.Goal),
 		Message: "cannot prove that " + o.What,
 	}
+	d.Said, d.Calls = o.said()
 	if !facts {
 		return d
 	}

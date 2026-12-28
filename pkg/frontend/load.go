@@ -34,6 +34,9 @@ type Package struct {
 	// Shown says that the standard library was proved before, so that its proofs
 	// are taken at their word.
 	Shown bool
+	// Lenient says that a name that nothing reads ends nothing. Unread has these, once loaded.
+	Lenient bool
+	Unread  []*core.Diagnostic
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -98,6 +101,7 @@ func Part(root *Package, lib Library, among func(core.Pos) bool) (*core.Program,
 // load does it. With past it goes on past each mistake.
 func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, among func(core.Pos) bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
+	root.Unread = nil
 	c := &checker{
 		mistakes: past, chosen: among,
 		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},

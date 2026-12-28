@@ -863,6 +863,7 @@ func (g *gen) states(f *core.Fn) (kept bool) {
 func (g *gen) function(f *core.Fn) {
 	g.facts, g.met, g.sought, g.wanted = 0, false, 0, nil
 	g.fn, g.ghost, g.name, g.count, g.places = f, f.Proof, f.Name, 0, map[string]string{}
+	g.anyType = !g.skip && slices.ContainsFunc(f.Params, func(p core.Param) bool { return g.prog.Generic(p.Type) })
 	st := &state{env: env{}}
 	in := env{}
 	for _, p := range f.Params {
@@ -986,6 +987,9 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 			return
 		}
 		v := g.run(st, s.Expr)
+		if s.Counts && g.anyType && s.Place.Kind == core.Var {
+			st.counted = env{s.Place.Name: st.env[s.Place.Name]}
+		}
 		g.write(st, g.place(st, s.Place), v)
 		rest(st)
 	case core.Do:
