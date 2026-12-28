@@ -1,6 +1,7 @@
 use std::crypto::sha3
 
 const prime = 8380417
+const noChance: bytes = "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
 
 pub type Kind = Dsa44 | Dsa65 | Dsa87:
     fn publicSize(self) -> int:
@@ -8,6 +9,12 @@ pub type Kind = Dsa44 | Dsa65 | Dsa87:
 
     fn signatureSize(self) -> int:
         return markWidth(self) + 32 * maskBits(self) * columns(self) + mostHints(self) + rows(self)
+
+    fn newPrivateKey(self) -> PrivateKey:
+        ensure len(effects) == 1
+            and effects[0] is effects.RandomRead
+            and len(effects[0].data) == 32
+            and result == self.privateKey(effects[0].data)
 
     fn privateKey(self, seed: bytes) -> PrivateKey:
         require len(seed) == 32
@@ -300,31 +307,30 @@ fn placeFrom(s: bytes, at: int, most: int) -> i: int:
     return at if at >= len(s) or s[at] <= most else placeFrom(s, at + 1, most)
 
 # What cannot be promised yet: what a key signs is verified, because that rests on how polynomials
-# are multiplied, which the laws here do not go into. Nobody can foresee the seed, and not chance in
-# sign either, though 32 zeros in its place give the same signature each time and do no harm. A
-# signature "" is what a key gives if all turns fail, which never happens.
+# are multiplied, which the laws here do not go into. A signature "" is what a key gives if all turns
+# fail, which never happens.
 type PrivateKey(kind: Kind, seed: bytes):
     invariant len(self.seed) == 32
 
     fn publicKey(self) -> bytes:
         return publicOf(self.kind, self.seed)
 
-    fn sign(self, data: bytes, context: bytes, chance: bytes) -> s: bytes:
-        require len(context) < 256 and len(chance) == 32
+    fn sign(self, data: bytes, context: bytes) -> s: bytes:
+        require len(context) < 256
         meant = meaning(publicOf(self.kind, self.seed), data, context)
         return signedFrom(
             self.kind,
             self.seed,
             meant,
-            sha3.shake256(grown(self.kind, self.seed)[96:] + chance + meant, 64),
+            sha3.shake256(grown(self.kind, self.seed)[96:] + noChance + meant, 64),
             0
         )
 
-pub law shape(k: Kind, seed: bytes, data: bytes, context: bytes, chance: bytes):
-    require len(seed) == 32 and len(context) < 256 and len(chance) == 32
+pub law shape(k: Kind, seed: bytes, data: bytes, context: bytes):
+    require len(seed) == 32 and len(context) < 256
     ensure len(PrivateKey(k, seed).publicKey()) == k.publicSize()
-    ensure PrivateKey(k, seed).sign(data, context, chance) == ""
-        or len(PrivateKey(k, seed).sign(data, context, chance)) == k.signatureSize()
+    ensure PrivateKey(k, seed).sign(data, context) == ""
+        or len(PrivateKey(k, seed).sign(data, context)) == k.signatureSize()
 
 fn publicOf(kind: Kind, seed: bytes) -> s: bytes:
     ensure len(s) == kind.publicSize()

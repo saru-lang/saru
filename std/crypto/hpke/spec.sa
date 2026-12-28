@@ -5,6 +5,8 @@ use std::crypto::sha256
 use std::crypto::sha3
 use std::crypto::sha512
 use std::encoding::binary
+use std::internal::ecdh as curves
+use std::internal::mlkem as lattices
 use std::internal::suites
 
 pub const largest = 0xffffff00
@@ -45,45 +47,50 @@ pub type Kind = Curve(kind: ecdh.Kind)
             case _:
                 return 32
 
-    fn chanceSize(self) -> int:
-        match self:
-            case Curve(kind):
-                return kind.size()
-            case MlKem(_):
-                return 32
-            case _:
-                return 32 + partOf(self).curve.size()
+    fn newPrivateKey(self) -> PrivateKey:
+        ensure result.kind == self
+        ensure len(effects) > 0
+            and all(a is effects.RandomRead and len(a.data) == self.keySize() for a in effects)
+            and effects[len(effects) - 1] is effects.RandomRead
+            and result.secret == secretFrom(self, effects[len(effects) - 1].data)
 
-    fn publicKey(self, secret: bytes) -> Option[bytes]:
-        require len(secret) == self.keySize()
-        match self:
-            case Curve(kind):
-                return kind.publicKey(secret)
-            case MlKem(kind):
-                return Some(kind.privateKey(secret).publicKey())
-            case _:
-                both = bothOf(self, secret)
-                return Some(
-                    partOf(self).kem.privateKey(both.kem).publicKey()
-                        + try partOf(self).curve.publicKey(both.curve)
-                )
+    fn privateKey(self, secret: bytes) -> Option[PrivateKey]:
+        if len(secret) != self.keySize():
+            return None
+        return Some(PrivateKey(self, secret, try publicOf(self, secret)))
 
-type Mix(kem: mlkem.Kind, curve: ecdh.Kind, label: bytes)
+pub type PrivateKey(kind: Kind, secret: bytes, public: bytes):
+    invariant len(self.secret) == self.kind.keySize()
+        and publicOf(self.kind, self.secret) == Some(self.public)
+
+pub law keyIsReadAgain(key: PrivateKey):
+    ensure key.kind.privateKey(key.secret) == Some(key)
+
+type Mix(kem: lattices.Kind, curve: curves.Kind, label: bytes)
 
 type Both(kem: bytes, curve: bytes)
 
 pub type Suite(kind: Kind, hash: Hash, cipher: Cipher):
-    # What cannot be promised yet: nobody can foresee chance, which is new each time. The result is
-    # None if public is no key, or in one of 2**32 cases for the curves of NIST, where other bytes
-    # will do.
-    fn newSender(self, public: bytes, info: bytes, chance: bytes) -> Option[Opening]:
-        require len(chance) == self.kind.chanceSize()
-        one = try agreed(self.kind, public, chance)
-        return Some(Opening(one.start, Sender(stateOf(self, one.shared, info), 0)))
+    # What cannot be promised yet: the result is None if public is no key, and in one of 2**32 cases
+    # for the curves of NIST, where another call will do.
+    fn newSender(self, public: bytes, info: bytes) -> Option[Opening]:
+        ensure len(effects) == 1
+            and effects[0] is effects.RandomRead
+            and len(effects[0].data) == chanceSize(self.kind)
+            and result == openingOf(self, public, info, effects[0].data)
 
-    fn newReceiver(self, secret: bytes, start: bytes, info: bytes) -> Option[Receiver]:
-        require len(secret) == self.kind.keySize()
-        return Some(Receiver(stateOf(self, try found(self.kind, secret, start), info), 0))
+    fn newReceiver(self, key: PrivateKey, start: bytes, info: bytes) -> Option[Receiver]:
+        require key.kind == self.kind
+        return Some(Receiver(stateOf(self, try found(key, start), info), 0))
+
+fn chanceSize(kind: Kind) -> int:
+    match kind:
+        case Curve(curve):
+            return curve.size()
+        case MlKem(_):
+            return 32
+        case _:
+            return 32 + partOf(kind).curve.size()
 
 type Sender(state: State, count: int):
     invariant 0 <= self.count and isState(self.state)
@@ -124,14 +131,51 @@ pub type State(suite: Suite, key: suites.Key, nonce: bytes, exports: bytes):
 
 type Common(start: bytes, shared: bytes)
 
+fn publicOf(kind: Kind, secret: bytes) -> Option[bytes]:
+    require len(secret) == kind.keySize()
+    match kind:
+        case Curve(curve):
+            return curveOf(curve).publicKey(secret)
+        case MlKem(lattice):
+            return Some(latticeOf(lattice).privateKey(secret).publicKey())
+        case _:
+            both = bothOf(kind, secret)
+            return Some(
+                partOf(kind).kem.privateKey(both.kem).publicKey()
+                    + try partOf(kind).curve.publicKey(both.curve)
+            )
+
+fn curveOf(kind: ecdh.Kind) -> curves.Kind:
+    match kind:
+        case ecdh.X25519:
+            return curves.X25519
+        case ecdh.P256:
+            return curves.P256
+        case ecdh.P384:
+            return curves.P384
+        case ecdh.P521:
+            return curves.P521
+
+fn latticeOf(kind: mlkem.Kind) -> lattices.Kind:
+    return lattices.Kem768 if kind is mlkem.Kem768 else lattices.Kem1024
+
+fn secretFrom(kind: Kind, chance: bytes) -> bytes:
+    require len(chance) == kind.keySize()
+    return curveOf(kind.kind).newSecret(chance) if kind is Curve else chance
+
+fn openingOf(suite: Suite, public: bytes, info: bytes, chance: bytes) -> Option[Opening]:
+    require len(chance) == chanceSize(suite.kind)
+    one = try agreed(suite.kind, public, chance)
+    return Some(Opening(one.start, Sender(stateOf(suite, one.shared, info), 0)))
+
 fn partOf(kind: Kind) -> Mix:
     match kind:
         case MlKemP256:
-            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256")
+            return Mix(lattices.Kem768, curves.P256, "MLKEM768-P256")
         case MlKemP384:
-            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384")
+            return Mix(lattices.Kem1024, curves.P384, "MLKEM1024-P384")
         case _:
-            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\")
+            return Mix(lattices.Kem768, curves.X25519, "\\.//^\\")
 
 fn bothOf(kind: Kind, secret: bytes) -> Both:
     require len(secret) == 32
@@ -198,18 +242,15 @@ fn curveNumber(kind: ecdh.Kind) -> int:
             return 0x20
 
 fn agreed(keys: Kind, public: bytes, chance: bytes) -> Option[Common]:
-    require len(chance) == keys.chanceSize()
+    require len(chance) == chanceSize(keys)
     match keys:
         case Curve(kind):
-            secret = kind.newSecret(chance)
-            start = try kind.publicKey(secret)
-            return Some(
-                Common(
-                    start, sharedSecret(kind, try kind.sharedSecret(secret, public), start, public)
-                )
-            )
+            secret = curveOf(kind).newSecret(chance)
+            start = try curveOf(kind).publicKey(secret)
+            both = try curveOf(kind).sharedSecret(secret, public)
+            return Some(Common(start, sharedSecret(kind, both, start, public)))
         case MlKem(kind):
-            sent = try kind.encapsulate(public, chance)
+            sent = try latticeOf(kind).encapsulate(public, chance)
             return Some(Common(sent.ciphertext, sent.shared))
         case _:
             its = partOf(keys)
@@ -258,17 +299,16 @@ fn sharedSecret(kind: ecdh.Kind, agreed: bytes, start: bytes, public: bytes) -> 
         h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", start + public, h.size()
     )
 
-fn found(keys: Kind, secret: bytes, start: bytes) -> Option[bytes]:
-    require len(secret) == keys.keySize()
-    match keys:
+fn found(key: PrivateKey, start: bytes) -> Option[bytes]:
+    match key.kind:
         case Curve(kind):
-            public = try kind.publicKey(secret)
-            return Some(sharedSecret(kind, try kind.sharedSecret(secret, start), start, public))
+            both = try curveOf(kind).sharedSecret(key.secret, start)
+            return Some(sharedSecret(kind, both, start, key.public))
         case MlKem(kind):
-            return kind.privateKey(secret).decapsulate(start)
+            return latticeOf(kind).privateKey(key.secret).decapsulate(start)
         case _:
-            its = partOf(keys)
-            both = bothOf(keys, secret)
+            its = partOf(key.kind)
+            both = bothOf(key.kind, key.secret)
             at = its.kem.ciphertextSize()
             theirs = start[at:]
             public = try its.curve.publicKey(both.curve)

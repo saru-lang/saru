@@ -33,13 +33,11 @@ pub type PublicKey(n: bytes, e: bytes):
             and block[sizeOf - 33] == 1
             and code == sha256.sha256([0, 0, 0, 0, 0, 0, 0, 0] + digest + salt)
 
-    # What cannot be promised yet: nobody can foresee seed.
-    fn encrypt(self, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
-        require len(seed) == 32
-        if not self.isValid() or len(message) > len(self.n) - 66:
-            return None
-        whole = block(len(self.n), message, label, seed)
-        return Some(opened(self, whole)) if isSound(self, whole) else None
+    fn encrypt(self, message: bytes, label: bytes) -> Option[bytes]:
+        ensure len(effects) == 1
+            and effects[0] is effects.RandomRead
+            and len(effects[0].data) == 32
+            and result == hiddenWith(self, message, label, effects[0].data)
 
 fn kind(sizeOf: int) -> bytes:
     if sizeOf == 32:
@@ -77,18 +75,12 @@ fn mask(seed: bytes, n: int) -> m: bytes:
         return ""
     return mask(seed, n - 1) + sha256.sha256(seed + binary.toBig(n - 1, 4))
 
-fn block(size: int, message: bytes, label: bytes, seed: bytes) -> bytes:
-    require 66 <= size and len(message) <= size - 66 and len(seed) == 32
-    data = sha256.sha256(label) + [0 for i in range(size - 66 - len(message))] + [1] + message
-    masked = mixed(data, mask(seed, (size - 2) // 32))
-    return [0] + mixed(seed, mask(masked, 1)) + masked
-
 # What cannot be promised yet: what the code does, and how long that takes, does not depend on the
 # primes. One signature that is wrong in one of them gives both away, so none leaves that has not
-# been checked. Nobody can foresee salt.
+# been checked.
 pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes, inverse: bytes):
-    fn signPss(self, digest: bytes, salt: bytes) -> Option[bytes]:
-        require len(digest) == 32 and len(salt) == 32
+    fn signPss(self, digest: bytes) -> Option[bytes]:
+        require len(digest) == 32
         ensure result is None or self.public.verifyPss(digest, result.value)
 
     fn sign(self, digest: bytes) -> Option[bytes]:
@@ -100,7 +92,7 @@ pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes,
     fn decrypt(self, hidden: bytes, label: bytes) -> Option[Plain]:
         ensure result is None
             or len(result.value.seed) == 32
-                and self.public.encrypt(result.value.message, label, result.value.seed)
+                and hiddenWith(self.public, result.value.message, label, result.value.seed)
                     == Some(hidden)
 
     # What cannot be promised yet: p and q are primes.
@@ -135,6 +127,19 @@ pub law undoes(k: PrivateKey):
         == 1
 
 pub type Plain(message: bytes, seed: bytes)
+
+fn hiddenWith(key: PublicKey, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
+    require len(seed) == 32
+    if not key.isValid() or len(message) > len(key.n) - 66:
+        return None
+    whole = block(len(key.n), message, label, seed)
+    return Some(opened(key, whole)) if isSound(key, whole) else None
+
+fn block(size: int, message: bytes, label: bytes, seed: bytes) -> bytes:
+    require 66 <= size and len(message) <= size - 66 and len(seed) == 32
+    data = sha256.sha256(label) + [0 for i in range(size - 66 - len(message))] + [1] + message
+    masked = mixed(data, mask(seed, (size - 2) // 32))
+    return [0] + mixed(seed, mask(masked, 1)) + masked
 
 pub fn isSound(key: PublicKey, signature: bytes) -> bool:
     return key.isValid()
