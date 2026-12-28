@@ -826,7 +826,6 @@ func (p *Program) AddFn(f *Fn) {
 // Replace puts f in the place of the function at i, which has its name.
 func (p *Program) Replace(i int, f *Fn) { p.Fns[i], p.fns[f.Name] = f, f }
 
-// Lemma makes f known by name, though it is no part of the program.
 // Closed says that a module in the directory home cannot name all fields of the type, and
 // knows its values by what they stand for.
 func (d *TypeDecl) Closed(home string) bool {
@@ -835,6 +834,7 @@ func (d *TypeDecl) Closed(home string) bool {
 	})
 }
 
+// Lemma makes f known by name, though it is no part of the program.
 func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
 
 // Meaning says what a value of type t, named self, stands for. It gives nil if
@@ -1078,7 +1078,6 @@ func (p *Program) Holds(t *Type, is func(*Type) bool) bool {
 	return p.within(t, is, map[string]bool{})
 }
 
-// Root returns the variable a place starts from, or nil when e is no place.
 // PartOf stands between a variable and its field in the name of a part.
 const PartOf = "/"
 
@@ -1095,6 +1094,7 @@ func (p *Program) Part(f *Fn, name string) (root string, fields []int, t *Type) 
 	return path[0], fields, t
 }
 
+// Root returns the variable a place starts from, or nil when e is no place.
 func Root(e *Expr) *Expr {
 	for e.Kind == Field || e.Kind == Index || e.Kind == Shown {
 		e = e.Args[0]
