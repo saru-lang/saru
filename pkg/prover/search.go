@@ -72,6 +72,8 @@ type search struct {
 	limit  int
 	// splits says that it uses the lemmas that tell all of a list by its parts.
 	splits bool
+	// sought has the defs that the goal speaks of, if splits is on.
+	sought map[string]bool
 	// outward says that defs are taken apart from the goal on.
 	outward bool
 	// around has the values that what the goal measures is a part of.
@@ -159,7 +161,7 @@ type try struct {
 var (
 	atOnce = []try{{folded, 1, 8000, 0, false}, {plainOnly, 1, 2000, 0, false}}
 	soon   = []try{
-		{ofParts, 2, 6000, 0, false}, {usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
+		{ofParts, 2, 16000, 6, false}, {ofParts, 2, 6000, 0, false}, {usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
 		{thorough, 2, 8000, 28, false}, {ofParts, 2, 30000, 0, false},
 	}
 	rest = []try{
@@ -349,11 +351,7 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
 		}
-		if t.mode == ofParts && !has(sq.Goal, func(t *kernel.Term) bool {
-			return t.Op == kernel.OpApp && env.Defs[t.Name] != nil && slices.ContainsFunc(env.Defs[t.Name].Lemmas, func(l *kernel.Lemma) bool {
-				return l.Tells && t.Args[l.Arg].Op == kernel.OpConcat
-			})
-		}) {
+		if t.mode == ofParts && !joinsLists(env, sq.Goal) {
 			continue
 		}
 		if t.mode >= withHelpers && !slices.ContainsFunc(n.helpers, func(h *Helper) bool {
@@ -453,6 +451,15 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	s.ofLists = has(sq.Goal, func(t *kernel.Term) bool {
 		return t.Op == kernel.OpAt || t.Op == kernel.OpEq && t.Args[0].Sort.Elem() != ""
 	})
+	if s.splits {
+		s.sought = map[string]bool{}
+		has(sq.Goal, func(t *kernel.Term) bool {
+			if t.Op == kernel.OpApp {
+				s.sought[t.Name] = true
+			}
+			return false
+		})
+	}
 	s.asked = map[int]bool{sq.Goal.Key(): true}
 	for _, a := range sq.Goal.Args {
 		s.asked[a.Key()] = true
@@ -462,6 +469,11 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	order := n.order(env, as, t.near)
 	if m >= withLaws && t.near > 0 {
 		order = withOrigins(as, order)
+	}
+	if m == ofParts && t.near > 0 {
+		if order = aboutParts(env, as, t.near); order == nil {
+			return nil, false, false, 0
+		}
 	}
 	var end *result
 	for _, i := range order {
@@ -1044,6 +1056,13 @@ func (s *search) run() *result {
 				continue
 			}
 			if added, end := s.byTag(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
+		}
+		if s.splits {
+			if added, end := s.byNothing(); end != nil {
 				return s.wrap(mark, end)
 			} else if added {
 				continue
