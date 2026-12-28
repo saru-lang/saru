@@ -1,10 +1,3 @@
-# Lines about what a program does, with the time ahead of each, as in
-#
-#   2026-12-24T07:30:05.123Z INFO listening port=8080
-#
-# Each line is written at once, so those of several coroutines do not mix. That a line cannot
-# be written stops nobody and is not told.
-
 use std::encoding::hex
 use std::encoding::json
 use std::errors
@@ -62,14 +55,12 @@ fn pairsFirst(ahead: string, members: List[json.Member], n: int) -> bytes:
     m = members[n - 1]
     return pairsFirst(ahead, members, n - 1) + pairs(ahead + m.name, m.value)
 
-# The members of an object come one by one, with the names of both and "." between them.
-# Arrays are texts of JSON.
-fn pairs(name: string, v: json.Value) -> bytes:
-    decreases size(v), 0
-    match v:
-        case String(value): return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
+fn pairs(name: string, value: json.Value) -> bytes:
+    decreases size(value), 0
+    match value:
+        case String(text): return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(text)
         case Object(members): return pairsFirst(name + ".", members, len(members))
-        case _: return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(json.written(v))
+        case _: return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(json.written(value))
 
 fn indented(s: bytes) -> bytes:
     return indentedFirst(s, len(s))
@@ -85,28 +76,26 @@ fn quotedIfNeeded(s: bytes) -> bytes:
         if s != "" and all(c > ' ' and c != '"' and c != '=' for c in s) and isHarmless(s)
         else json.quotes(s)
 
+# What cannot be promised yet: print and the others write each line at once to the standard
+# error, or to the end of the file, which is closed with the last logger that writes to it. A
+# line that cannot be written stops nobody and is not told.
 type Logger(form: Form, least: Level, fields: List[json.Member]):
     fn new(form: Form = Plain, least: Level = Info) -> Logger:
         ensure result == Logger(form, least, [])
 
-    # Saru cannot promise yet that lines go to the end of the file, nor that it is closed with the
-    # last logger that writes to it.
     fn open(path: bytes, form: Form = Plain, least: Level = Info) -> Result[Logger, errors.Problem]:
         ensure result is Err or result.value == Logger(form, least, [])
         ensure result is Ok or result.why.isPossible()
 
-    # Saru cannot promise yet that the new logger writes to the same file and opens none.
     fn withFields(self, fields: List[json.Member]) -> Logger:
         ensure result == self.with(fields = self.fields + fields)
 
-    # Whether lines of a level are written, for whoever has work with one.
     fn canPrint(self, level: Level) -> bool:
         return rank(level) >= rank(self.least)
 
     fn print(self, message: string, fields: List[json.Member] = [], level: Level = Info):
         ensure true
 
-    # The same for one level each.
     fn debug(self, message: string, fields: List[json.Member] = []):
         ensure true
 
@@ -144,11 +133,9 @@ pub law hasNoControls(
     line = form.formatLine(at, level, message, fields).bytes
     ensure isHarmless(line)
 
-# Whether two spaces follow each line feed.
 pub fn isIndented(s: bytes) -> bool:
     return all(s[i] != '\n' or s[i + 1:i + 3] == "  " for i in range(len(s)))
 
-# One of Plain can go on, and each further line begins with two spaces.
 pub law goesOnIndented(at: time.Moment, level: Level, message: string, fields: List[json.Member]):
     require at.isValid()
     line = Plain.formatLine(at, level, message, fields).bytes
@@ -157,21 +144,18 @@ pub law goesOnIndented(at: time.Moment, level: Level, message: string, fields: L
 fn fitted(fields: List[json.Member]) -> List[json.Member]:
     return [json.Member(m.name, fitting(m.value)) for m in fields]
 
-fn fitting(v: json.Value) -> json.Value:
-    decreases size(v)
-    match v:
-        case Number(digits): return v if v.isValid(0) else json.String(digits)
+fn fitting(value: json.Value) -> json.Value:
+    decreases size(value)
+    match value:
+        case Number(digits): return value if value.isValid(0) else json.String(digits)
         case Array(items): return json.Array([fitting(x) for x in items])
         case Object(members):
             return json.Object([json.Member(m.name, fitting(m.value)) for m in members])
-        case _: return v
+        case _: return value
 
-# Writes a line to the standard error, as Logger.new() does. Bytes from outside, such as the
-# path of a request, stand in a text as b.quote() writes them.
 fn print(message: string, fields: List[json.Member] = []):
     ensure true
 
-# A field with any value that JSON has: log.field("port", 8080), log.field("took", d).
 fn field[T: json.Coded](name: string, value: T) -> json.Member:
     return json.Member(name, value.toJson())
 
@@ -185,7 +169,13 @@ law linesLookSo():
     ensure Json.formatLine(at, Warn, "slow answer", fields)
         == "{\"time\":\"2026-12-24T07:30:05.123Z\",\"level\":\"WARN\",\"msg\":\"slow answer\",\"ms\":120}\n"
 
-# Fields that belong together. Json writes an object with the name, and the others
-# request.method=GET request.path=/. A group can be within another one.
 fn group(name: string, fields: List[json.Member]) -> json.Member:
     return json.Member(name, json.Object(fields))
+
+law groupsLookSo():
+    at = time.Moment(time.Date(2026, 12, 24), 7, 30, 5, 123000000, time.zero)
+    fields = [group("request", [field("method", "GET"), field("path", "/")])]
+    ensure Pairs.formatLine(at, Info, "answered", fields)
+        == "time=2026-12-24T07:30:05.123Z level=INFO msg=answered request.method=GET request.path=/\n"
+    ensure Json.formatLine(at, Info, "answered", fields)
+        == "{\"time\":\"2026-12-24T07:30:05.123Z\",\"level\":\"INFO\",\"msg\":\"answered\",\"request\":{\"method\":\"GET\",\"path\":\"/\"}}\n"
