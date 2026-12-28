@@ -255,7 +255,7 @@ func tellsByField(prog *core.Program, t *core.TypeDecl) bool {
 		if of.Kind != core.Named || !onlyField(prog.Type(of.Name)) {
 			return false
 		}
-		of, _ = prog.At(of, parts[0].Path[i:i+1])
+		of = prog.At(of, parts[0].Path[i:i+1])
 	}
 	return true
 }

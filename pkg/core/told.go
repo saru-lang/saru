@@ -90,9 +90,9 @@ func (p *Program) unclear(t *Type, seen map[string]bool) *Type {
 		return t
 	case ByParts:
 		for _, x := range parts {
-			of, _ := p.At(t, x.Path)
+			of := p.At(t, x.Path)
 			if x.Each != nil {
-				of, _ = p.At(of.Elem, x.Each)
+				of = p.At(of.Elem, x.Each)
 			}
 			if u := p.unclear(of, seen); u != nil {
 				return u
@@ -110,15 +110,17 @@ func (p *Program) unclear(t *Type, seen map[string]bool) *Type {
 	return nil
 }
 
-// At gives the type of the field of a t to which a path leads.
-func (p *Program) At(t *Type, path []int) (*Type, bool) {
+// At gives the type of the field of a t to which a path leads. A nameless function that is
+// kept is no type of code, and has the fields that promises see.
+func (p *Program) At(t *Type, path []int) *Type {
 	for _, i := range path {
-		if t.Kind != Named || len(p.Type(t.Name).Machine) != 1 {
-			return nil, false
+		of := p.Type(t.Name).Machine
+		if of == nil {
+			of = p.Type(t.Name).Logic
 		}
-		t = p.Type(t.Name).Machine[0].Fields[i].Type
+		t = of[0].Fields[i].Type
 	}
-	return t, true
+	return t
 }
 
 // partByPart says that a value stands for one of the same case that holds what its parts stand
