@@ -16,7 +16,8 @@ import (
 // equal says what is known if the program compares two values.
 func (g *gen) equal(st *state, e *core.Expr, a, b *kernel.Term) *kernel.Term {
 	t, u := e.Args[0].Type, e.Args[1].Type
-	if !g.prog.Tells(t) && !g.prog.Tells(u) {
+	computed := g.hidesComputed(t) || g.hidesComputed(u)
+	if !g.prog.Tells(t) && !g.prog.Tells(u) && !computed {
 		return same(a, b) // all that is stored counts
 	}
 	if g.prog.Unclear(t) == nil && g.prog.Meaning(t) != nil && g.prog.Meaning(u) != nil {
@@ -24,7 +25,7 @@ func (g *gen) equal(st *state, e *core.Expr, a, b *kernel.Term) *kernel.Term {
 	}
 	is := g.fresh("equal", kernel.Bool)
 	st.assume(kernel.Implies(is, kernel.And(g.agree(a, b, t, u, nil)...)))
-	if core.Same(t.Logic(), u.Logic()) {
+	if core.Same(t.Logic(), u.Logic()) && !computed {
 		st.assume(kernel.Implies(same(a, b), is))
 	}
 	return is
@@ -67,4 +68,16 @@ func (g *gen) agree(a, b *kernel.Term, t, u *core.Type, within []string) (out []
 		out = append(out, kernel.Iff(g.is(a, t, i), g.is(b, t, i)), kernel.Implies(g.is(a, t, i), kernel.And(parts...)))
 	}
 	return out
+}
+
+// hidesComputed says that a value is or has a veiled one for which represents computes something.
+// Two that differ may stand for the same then, and to a claim they are what they stand for.
+func (g *gen) hidesComputed(t *core.Type) bool {
+	return g.prog.Holds(t, func(t *core.Type) bool {
+		if !g.veiled(t) {
+			return false
+		}
+		_, how := g.prog.Telling(g.prog.Type(unlent(t).Logic().Name))
+		return how == core.Unclear
+	})
 }

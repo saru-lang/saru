@@ -14,10 +14,11 @@ import (
 	"github.com/saru-lang/saru/pkg/native"
 )
 
-// typesProgram makes up to three types that hold each other, directly, in lists and maps, and
-// in a Shared, and in types that stand for one of these and store it in a Shared. For each it makes values of a
-// few seeds, each in two ways, which differ only in the order in which its maps are filled, and
-// compares them all. It gives the types and the code.
+// typesProgram makes up to three types that hold each other, directly, in lists and maps, in a
+// Shared, and in types that stand for one of these and store it in a Shared. A Deque and a Heap
+// stand for what represents computes. For each it makes values of a few seeds, each in two ways,
+// which differ only in the order in which its maps are filled, and compares them all. It gives the
+// types and the code.
 func typesProgram(r *rand.Rand) (spec, code string) {
 	var types, impls, makers, run strings.Builder
 	wrapped := map[string]string{}
@@ -45,7 +46,7 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 				list = "[" + made(1) + "]"
 			}
 			kind, value := "int", "seed % 2"
-			switch r.Intn(10) {
+			switch r.Intn(12) {
 			case 0:
 			case 1:
 				kind, value = other, made(1)
@@ -62,6 +63,12 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 				value = kind + ".of(" + list + ")"
 			case 6:
 				kind, value = "Shared["+other+"]", "Shared.new("+made(1)+")"
+			case 7:
+				kind, value = "deque.Deque["+other+"]", fmt.Sprintf("ring%d", k)
+				fmt.Fprintf(&before, strings.ReplaceAll("    mut RING = deque.Deque[%s].new()\n    if back:\n        for more in range(5):\n            RING.pushBack(made%s(0, more, false))\n        for _ in range(5):\n            _ = RING.popFront()\n    RING.pushBack(%s)\n    RING.pushBack(%s)\n", "RING", value), other, other, made(1), made(2))
+			case 8:
+				kind, value = "heap.Heap[int]", fmt.Sprintf("heap%d", k)
+				before.WriteString(strings.ReplaceAll("    mut HEAP = heap.Heap[int].new()\n    HEAP.push(1 if back else seed)\n    HEAP.push(seed if back else 1)\n    HEAP.push(2)\n", "HEAP", value))
 			default:
 				kind, value = "Map[int, "+other+"]", fmt.Sprintf("map%d", k)
 				fmt.Fprintf(&before, strings.ReplaceAll("    mut MAP: Map[int, %s] = Map.new()\n    MAP.put(1, %s)\n    if back:\n        for more in range(9):\n            MAP.put(100 + more, made%s(0, more, false))\n        for more in range(9):\n            _ = MAP.remove(108 - more)\n    MAP.put(2, %s)\n", "MAP", value), other, made(1), other, made(2))
@@ -82,7 +89,8 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 		}
 		fmt.Fprintf(&run, "madeT%d(0, 1, true)]\n    for left in all%d:\n        again = left.clone()\n        for right in all%d:\n            out.push(1 if again == right else 0)\n            out.push(1 if again != right or hash(again) == hash(right) else 0)\n", i, i, i)
 	}
-	return types.String() + "\n", impls.String() + makers.String() + "impl f(xs: List[int]) -> List[int]:\n    mut out: List[int] = []\n" + run.String() + "    return out\n"
+	const uses = "use std::collections::deque\nuse std::collections::heap\n\n"
+	return uses + types.String() + "\n", uses + impls.String() + makers.String() + "impl f(xs: List[int]) -> List[int]:\n    mut out: List[int] = []\n" + run.String() + "    return out\n"
 }
 
 // Two values of any type are equal in a program where they are for the interpreter, and the

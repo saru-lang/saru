@@ -162,7 +162,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 	case core.Hash:
 		if t := e.Args[0].Type; g.prog.Meaning(t) != nil && g.prog.Unclear(t) == nil {
 			args[0] = g.modelled(args[0], t)
-		} else if g.prog.Tells(t) {
+		} else if g.prog.Tells(t) || g.hidesComputed(t) {
 			out := g.fresh("hash", kernel.Int) // of a part it takes only what this stands for
 			st.assume(between(0, math.MaxInt64, out))
 			return out
