@@ -1,6 +1,11 @@
 package native
 
-import "github.com/saru-lang/saru/pkg/ir"
+import (
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/ir"
+)
 
 const (
 	ExitBadArguments = ir.ExitBadArguments
@@ -26,9 +31,10 @@ const (
 	heapEnd   = classes + 1
 	heapLive  = classes + 2
 	HeapStack = classes + 3
-	heapSeed  = classes + 4 // and what the processor can do
-	heapKept  = classes + 6 // address and size of the pages that are kept
-	heapWords = heapKept + 2*keptPages
+	heapSeed  = classes + 4            // and what the processor can do
+	heapKept  = classes + 6            // address and size of the pages that are kept
+	heapMain  = heapKept + 2*keptPages // address and size of the stack of main, if it has one of its own
+	heapWords = heapMain + 2
 	// The rest is there in a program with coroutines.
 	heapPool  = heapWords
 	heapSpare = heapWords + 1
@@ -44,8 +50,14 @@ const (
 	keptPages = 4
 	keptSize  = 1 << 24 // larger ones go back to the system at once
 
-	// stackSize is what a program may use of the 8 MB that macOS gives it.
-	stackSize = 7 << 20
+	// The stack of main is mainStack bytes long, or half of that and so on down to leastStack
+	// if the system gives no more. Only the pages in use take memory. The last stackSpare bytes
+	// are for what does not look whether there is room.
+	mainStack  = 512 << 20
+	leastStack = 8 << 20
+	stackSpare = 1 << 20
+	// systemStack is what the system gives a thread on macOS, and mostly on Linux.
+	systemStack = 8 << 20
 )
 
 // start is where the program begins: x0 counts its arguments, x1 points at them.
@@ -74,9 +86,12 @@ func (c *Compiler) start() {
 		c.Str(0, 28, heapPool)
 	}
 	c.Strict()
-	c.Load(9, stackSize)
+	c.Load(9, systemStack-stackSpare)
 	c.SubSP(9, SP, 9)
 	c.Str(9, 28, HeapStack)
+	if c.recursive() {
+		c.stack()
+	}
 	c.Addi(0, 28, 8*heapSeed)
 	c.Load(1, 8)
 	c.Load(2, 0)
@@ -108,6 +123,47 @@ func (c *Compiler) start() {
 	c.Bl("fn ~main")
 }
 
+// recursive says that some function looks whether the stack has room. Without one, the program
+// needs no more of it than its calls within each other, and the system's stack is enough.
+func (c *Compiler) recursive() bool {
+	for _, f := range c.funcs {
+		if f.Deep {
+			return true
+		}
+	}
+	return false
+}
+
+// stack gets the stack for main. A program without coroutines goes on there, and otherwise the
+// scheduler runs main on it.
+func (c *Compiler) stack() {
+	c.Load(9, mainStack)
+	c.Str(9, 28, heapMain+1)
+	c.Label("ask for a stack")
+	c.Ldr(1, 28, heapMain+1)
+	c.mapped("a smaller stack", true)
+	c.Str(0, 28, heapMain)
+	c.B("a stack")
+	c.Label("a smaller stack")
+	c.Ldr(9, 28, heapMain+1)
+	c.Lsri(9, 9, 1)
+	c.Str(9, 28, heapMain+1)
+	c.Load(10, leastStack)
+	c.Cmp(9, 10)
+	c.Bcond(Hs, "ask for a stack")
+	c.B("no memory")
+	c.Label("a stack")
+	if c.HasCoroutines {
+		return
+	}
+	c.Load(9, stackSpare)
+	c.Add(9, 0, 9)
+	c.Str(9, 28, HeapStack)
+	c.Ldr(9, 28, heapMain+1)
+	c.Add(9, 0, 9)
+	c.Addi(SP, 9, 0)
+}
+
 func (c *Compiler) heapWords() int {
 	if c.HasCoroutines {
 		return heapPeer + 1 + c.Extra // an even number
@@ -128,6 +184,76 @@ func (c *Compiler) quit(label string, code int) {
 // LeftMemory is what a program that checks its memory says on the standard error when some of
 // it is left at the end. No program can do that by a mistake of its own.
 const LeftMemory = "memory is left that nothing frees\n"
+
+// What a program says on the standard error when it ends because of what it lacks.
+const (
+	noMemory  = "the memory ran out\n"
+	theStack  = "the stack"
+	ofSize    = " of "
+	megabytes = " MB"
+	ranOut    = " ran out in "
+	elsewhere = "a coroutine"
+)
+
+// noStack says that the stack ran out in the function whose name is at x1 and has x2 bytes,
+// and how large the stack was if the system gave less than it should. What it writes to is the
+// part of the stack that is kept back.
+func (c *Compiler) noStack() {
+	say := func(text string) {
+		c.Load(0, 2)
+		c.Adr(1, c.Data(text))
+		c.Load(2, uint64(len(text)))
+		c.System(SysWrite)
+	}
+	c.Label("no stack somewhere")
+	c.Adr(1, c.Data(elsewhere))
+	c.Load(2, uint64(len(elsewhere)))
+	c.Label("no stack")
+	c.Subi(SP, SP, 48)
+	c.Str(1, SP, 0)
+	c.Str(2, SP, 1)
+	say(theStack)
+	c.Ldr(0, 28, heapMain+1)
+	c.Cbz(0, "as it should be")
+	c.Load(1, mainStack)
+	c.Cmp(0, 1)
+	c.Bcond(Eq, "as it should be")
+	say(ofSize)
+	c.Ldr(0, 28, heapMain+1)
+	c.Lsri(0, 0, 20)
+	c.Addi(1, SP, 48)
+	c.Load(5, 10)
+	c.Label("each digit")
+	c.Udiv(4, 0, 5)
+	c.Msub(6, 4, 5, 0)
+	c.Addi(6, 6, '0')
+	c.Subi(1, 1, 1)
+	c.Strb(6, 1, 0)
+	c.Mov(0, 4)
+	c.Cbnz(0, "each digit")
+	c.Addi(2, SP, 48)
+	c.Sub(2, 2, 1)
+	c.Load(0, 2)
+	c.System(SysWrite)
+	say(megabytes)
+	c.Label("as it should be")
+	say(ranOut)
+	c.Load(0, 2)
+	c.Ldr(1, SP, 0)
+	c.Ldr(2, SP, 1)
+	c.System(SysWrite)
+	say("\n")
+	c.Load(0, ExitNoStack)
+	c.System(SysExit)
+}
+
+// ranOutHere goes to noStack with the name of the function at hand.
+func (c *Compiler) ranOutHere() {
+	name := core.PlainName(strings.TrimPrefix(c.where, "fn "))
+	c.Adr(1, c.Data(name))
+	c.Load(2, uint64(len(name)))
+	c.B("no stack")
+}
 
 // quitSaying is a quit that says why on the standard error. It uses neither the stack nor the
 // heap.
@@ -171,8 +297,8 @@ func (c *Compiler) runtime() {
 	if c.handles() {
 		c.handled()
 	}
-	c.quit("no stack", ExitNoStack)
-	c.quit("no memory", ExitNoMemory)
+	c.noStack()
+	c.quitSaying("no memory", ExitNoMemory, noMemory)
 	if c.guarded {
 		c.fail()
 	}
@@ -347,12 +473,18 @@ func (c *Compiler) loadAll() {
 }
 
 // mmap gets x1 bytes of empty pages.
-func (c *Compiler) mmap(failed string) {
+func (c *Compiler) mmap(failed string) { c.mapped(failed, false) }
+
+// mapped does so, for a stack without huge pages: the first use of such a one would take 2 MB.
+func (c *Compiler) mapped(failed string, stack bool) {
 	c.Load(0, 0)
 	c.Load(2, 3)
 	c.Load(3, 0x1042) // private, no file, nothing set aside
 	if c.Linux {
 		c.Load(3, 0x4022)
+		if stack {
+			c.Load(3, 0x24022)
+		}
 	}
 	c.Load(4, ^uint64(0))
 	c.Load(5, 0)

@@ -2058,7 +2058,7 @@ func TestStackEndsCleanly(t *testing.T) {
 		t.Fatalf("got %q, %v", out, err)
 	}
 	var exit *exec.ExitError
-	if _, err := exec.Command(exe, "100000000").Output(); !errors.As(err, &exit) || exit.ExitCode() != native.ExitNoStack {
+	if _, err := exec.Command(exe, "1000000000").Output(); !errors.As(err, &exit) || exit.ExitCode() != native.ExitNoStack {
 		t.Fatalf("got %v", err)
 	}
 }
