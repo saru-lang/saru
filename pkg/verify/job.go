@@ -249,6 +249,10 @@ func (j *job) do() error {
 	if j.claims[0].tooMany {
 		return j.end(true)
 	}
+	if i := slices.IndexFunc(j.claims, func(c *claim) bool { return c.broken != "" }); i >= 0 {
+		j.failures = append(j.failures, &core.Diagnostic{Pos: j.pos, Code: Fault, Function: j.fn, Message: "Saru cannot say what has to be proved here, as " + j.claims[i].broken + ". " + reported})
+		return nil
+	}
 	if j.allowed == 0 {
 		return j.within(FunctionLimit)
 	}
@@ -596,9 +600,11 @@ const Fault = "fault"
 
 func fault(d *core.Diagnostic, why error) {
 	d.Code = Fault
-	d.Message = "Saru made a proof here that its own kernel refuses, as " + why.Error() + ". That is a fault of Saru and not of this code. " +
-		"The claim counts as not proved; please report it with these files at https://github.com/saru-lang/saru/issues"
+	d.Message = "Saru made a proof here that its own kernel refuses, as " + why.Error() + ". " + reported
 }
+
+const reported = "That is a fault of Saru and not of this code. " +
+	"The claim counts as not proved; please report it with these files at https://github.com/saru-lang/saru/issues"
 
 // Spoil changes the proofs that the prover finds, for a test of what is done with wrong ones.
 var Spoil func(claim string, proof *kernel.Step) *kernel.Step

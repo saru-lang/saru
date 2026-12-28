@@ -192,7 +192,7 @@ func (h *helpers) at(from *way) *help {
 		}
 		s, ok := h.stated[l]
 		if !ok {
-			s = g.helper(l)
+			g.unlessVeiled(func() { s = g.helper(l) })
 			h.stated[l] = s
 		}
 		if s == nil || !own && !s.search.Direct() {

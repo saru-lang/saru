@@ -97,13 +97,16 @@ func (g *gen) plain(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return g.held(v, t)
 	}
 	d := g.prog.Type(t.Name)
+	if g.hides(v, t) {
+		return g.ofShown(v, t, g.plain)
+	}
 	if !d.Struct || d.Machine == nil {
 		return nil
 	}
 	var out []*kernel.Term
 	for i, f := range d.Machine[0].Fields {
 		if !f.Ghost {
-			out = append(out, g.plain(g.part(v, t, 0, i, f.Type), f.Type)...)
+			out = append(out, g.plain(g.fieldOf(v, t, 0, i, f.Type), f.Type)...)
 		}
 	}
 	return out
