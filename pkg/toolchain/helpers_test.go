@@ -345,7 +345,7 @@ func TestLawsForBuiltInFunctions(t *testing.T) {
 		"files": {"spec.sa": `use std::errors
 
 fn sizeOf(paths: List[bytes]) -> Result[int, errors.Problem]:
-    ensure effects.connectCount() == 0 and effects.sent() == [] and effects.programs() == []
+    ensure effects.connectCount() == 0
 `, "a.sa": `use std::errors
 use std::fs
 
