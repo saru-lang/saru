@@ -95,10 +95,10 @@ pub impl parse(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
         case Body(nodes, more, ending, end, _):
             if ending is AtEnd:
                 mut every = more
-                t = Template(name.clone(), nodes)
-                every.push(t)
+                template = Template(name.clone(), nodes)
+                every.push(template)
                 proof:
-                    assert every == more + [t]
+                    assert every == more + [template]
                 return Ok(every)
             return Err(SyntaxError(end))
 
@@ -140,8 +140,8 @@ impl body(
                         found = extra
                         from = end
                         cut = trimmed
-                    case Stop(b):
-                        return Ok(b)
+                    case Stop(stopped):
+                        return Ok(stopped)
 
 lemma goesOn(
     s: bytes,
@@ -231,13 +231,13 @@ impl tag(
 ) -> Result[Step, SyntaxError]:
     decreases len(s) - here, 4
     if has(s, here, "/*"):
-        c = try closed(s, commentEnd(s, here + 2))
-        return Ok(Go(nodes, more, c.end, c.trims))
+        closing = try closed(s, commentEnd(s, here + 2))
+        return Ok(Go(nodes, more, closing.end, closing.trims))
     end = nameEnd(s, here)
     word = cutOut(s, here, end)
     if word == "end":
-        c = try closed(s, end)
-        return Ok(Stop(Body(nodes, more, AtClose, c.end, c.trims)))
+        closing = try closed(s, end)
+        return Ok(Stop(Body(nodes, more, AtClose, closing.end, closing.trims)))
     if word == "else":
         return Ok(Stop(Body(nodes, more, AtElse, end, false)))
     mut every = nodes
@@ -298,14 +298,14 @@ impl nameEnd(s: bytes, at: int) -> int:
 impl defined(s: bytes, at: int, depth: int) -> Result[Body, SyntaxError]:
     decreases len(s) - at, 3
     name = try textAt(s, afterSpaces(s, at))
-    c = try closed(s, name.end)
-    match try whole(s, c.end, c.trims, depth):
+    closing = try closed(s, name.end)
+    match try whole(s, closing.end, closing.trims, depth):
         case Body(nodes, more, _, end, trims):
             mut every = more
-            t = Template(name.value.clone(), nodes)
-            every.push(t)
+            template = Template(name.value.clone(), nodes)
+            every.push(template)
             proof:
-                assert every == more + [t]
+                assert every == more + [template]
             return Ok(Body([], every, AtClose, end, trims))
 
 impl textAt(s: bytes, at: int) -> Result[Read, SyntaxError]:
@@ -385,14 +385,14 @@ fn blockPart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, SyntaxE
     match try textAt(s, afterSpaces(s, at)):
         case Read(name, stop):
             match try pipeline(s, stop, depth):
-                case Found(e, after):
-                    c = try closed(s, after)
-                    match try whole(s, c.end, c.trims, depth):
+                case Found(value, after):
+                    closing = try closed(s, after)
+                    match try whole(s, closing.end, closing.trims, depth):
                         case Body(nodes, more, _, end, trims):
                             mut every = more
-                            t = Template(name.clone(), nodes)
-                            every.push(t)
-                            node = Use(name, e)
+                            template = Template(name.clone(), nodes)
+                            every.push(template)
+                            node = Use(name, value)
                             proof:
                                 assert every == more + [Template(name, nodes)]
                             return Ok(Part(node, every, end, trims))
@@ -408,18 +408,18 @@ fn choicePart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, Syntax
     if first.name != "" and name.name == "":
         return Err(SyntaxError(first.end))
     match try pipeline(s, name.end, depth):
-        case Found(e, after):
-            c = try closed(s, after)
-            then = try body(s, c.end, c.trims, depth - 1, [], [])
+        case Found(condition, after):
+            closing = try closed(s, after)
+            then = try body(s, closing.end, closing.trims, depth - 1, [], [])
             proof:
-                value = e
+                value = condition
                 assert starts(s, word, at) == Ok(first)
                 assert named(s, first.end, ":=") == Ok(name)
                 assert pipeline(s, name.end, depth) is Ok
                 assert pipeline(s, name.end, depth).value.end == after
                 assert pipeline(s, name.end, depth).value.value == value
-                assert closed(s, after) == Ok(c)
-                assert body(s, c.end, c.trims, depth - 1, [], []) == Ok(then)
+                assert closed(s, after) == Ok(closing)
+                assert body(s, closing.end, closing.trims, depth - 1, [], []) == Ok(then)
             if then.ending is AtEnd:
                 return Err(SyntaxError(then.end))
             match move then:
@@ -435,7 +435,7 @@ fn choicePart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, Syntax
                                         trims
                                     )
                                 )
-                        node = choice(word, first.name, name.name, e, nodes, [])
+                        node = choice(word, first.name, name.name, condition, nodes, [])
                         return Ok(Part(node, more, end, trims))
                     other = otherwise(s, word, end, depth)
                     match move other:
@@ -462,13 +462,15 @@ fn choicePart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, Syntax
                                             name,
                                             value,
                                             after,
-                                            c,
+                                            closing,
                                             then,
                                             found
                                         )
                                     mut every = more
                                     every.append(extra)
-                                    node = choice(word, first.name, name.name, e, nodes, rest)
+                                    node = choice(
+                                        word, first.name, name.name, condition, nodes, rest
+                                    )
                                     proof:
                                         assert every == more + extra
                                     return Ok(Part(node, every, end2, trims2))
@@ -521,15 +523,15 @@ impl command(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
         return operand(s, at, depth)
     match try operands(s, end, depth, []):
         case Operands(values, stop):
-            e = Call(string.fromValid(name.clone()), values)
-            return Ok(Found(e, stop))
+            call = Call(string.fromValid(name.clone()), values)
+            return Ok(Found(call, stop))
 
 impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
     decreases len(s) - at, 0
     if not isOperand(s, at):
         return Err(SyntaxError(at))
-    c = s[at]
-    if c == '.':
+    byte = s[at]
+    if byte == '.':
         read = try fields(s, at, Dot)
         match move read:
             case Found(value, end):
@@ -537,17 +539,17 @@ impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
                 if end > at:
                     next = end
                 return Ok(Found(value, next))
-    if c == '$':
+    if byte == '$':
         end = nameEnd(s, at + 1)
         name = try textIn(s, at, end)
         return fields(s, end, Variable(name))
-    if c == '"' or c == '`':
+    if byte == '"' or byte == '`':
         match try textAt(s, at):
             case Read(value, stop):
-                t = json.String(value)
-                e = Constant(t)
-                return Ok(Found(e, stop))
-    if c == '(':
+                text = json.String(value)
+                expression = Constant(text)
+                return Ok(Found(expression, stop))
+    if byte == '(':
         if depth <= 0:
             return Err(SyntaxError(at))
         inside = try pipeline(s, at + 1, depth - 1)
@@ -557,13 +559,13 @@ impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
                 if has(s, end, ")"):
                     return fields(s, end + 1, value)
                 return Err(SyntaxError(end))
-    if c == '-' or '0' <= c and c <= '9':
+    if byte == '-' or '0' <= byte and byte <= '9':
         end = numberEnd(s, at)
         match json.parse(s[at:end]):
             case Ok(value):
                 if end > at:
-                    e = Constant(value.clone())
-                    return Ok(Found(e, end))
+                    expression = Constant(value.clone())
+                    return Ok(Found(expression, end))
                 return Err(SyntaxError(at))
             case Err(_):
                 return Err(SyntaxError(at))
@@ -577,28 +579,28 @@ fn wordAt(s: bytes, at: int, end: int) -> Result[Found, SyntaxError]:
     ensure result == word(s, at, end)
     name = s[at:end]
     if name == "true" or name == "false":
-        b = json.Bool(name == "true")
-        e = Constant(b)
-        return Ok(Found(e, end))
+        truth = json.Bool(name == "true")
+        constant = Constant(truth)
+        return Ok(Found(constant, end))
     if name == "nil":
-        e = Constant(json.Null)
-        return Ok(Found(e, end))
+        constant = Constant(json.Null)
+        return Ok(Found(constant, end))
     if isFunction(name):
-        e = Call(string.fromValid(name.clone()), [])
-        return Ok(Found(e, end))
+        constant = Call(string.fromValid(name.clone()), [])
+        return Ok(Found(constant, end))
     return Err(SyntaxError(at))
 
 impl isOperand(s: bytes, at: int) -> bool:
     if at < 0 or at >= len(s):
         return false
-    c = s[at]
-    if c == '.' or c == '$' or c == '"' or c == '`' or c == '(' or isInName(c):
+    byte = s[at]
+    if byte == '.' or byte == '$' or byte == '"' or byte == '`' or byte == '(' or isInName(byte):
         proof:
-            assert c in ".$\"`(" or isInName(c)
+            assert byte in ".$\"`(" or isInName(byte)
         return true
     proof:
-        assert not (c in ".$\"`(")
-    return c == '-' and at + 1 < len(s) and '0' <= s[at + 1] and s[at + 1] <= '9'
+        assert not (byte in ".$\"`(")
+    return byte == '-' and at + 1 < len(s) and '0' <= s[at + 1] and s[at + 1] <= '9'
 
 impl fields(s: bytes, at: int, move expression: Expression) -> Result[Found, SyntaxError]:
     ensure result is Err or result.value.end >= at
@@ -632,25 +634,25 @@ impl numberEnd(s: bytes, at: int) -> int:
         i += 1
     return i
 
-fn isInNumber(c: int) -> bool:
-    ensure result == (c in "0123456789.eE+-")
-    if '0' <= c and c <= '9':
-        assert "0123456789.eE+-"[c - '0'] == c
+fn isInNumber(byte: int) -> bool:
+    ensure result == (byte in "0123456789.eE+-")
+    if '0' <= byte and byte <= '9':
+        assert "0123456789.eE+-"[byte - '0'] == byte
         return true
-    if c == '.':
-        assert "0123456789.eE+-"[10] == c
+    if byte == '.':
+        assert "0123456789.eE+-"[10] == byte
         return true
-    if c == 'e':
-        assert "0123456789.eE+-"[11] == c
+    if byte == 'e':
+        assert "0123456789.eE+-"[11] == byte
         return true
-    if c == 'E':
-        assert "0123456789.eE+-"[12] == c
+    if byte == 'E':
+        assert "0123456789.eE+-"[12] == byte
         return true
-    if c == '+':
-        assert "0123456789.eE+-"[13] == c
+    if byte == '+':
+        assert "0123456789.eE+-"[13] == byte
         return true
-    if c == '-':
-        assert "0123456789.eE+-"[14] == c
+    if byte == '-':
+        assert "0123456789.eE+-"[14] == byte
         return true
     return false
 
@@ -739,29 +741,29 @@ impl otherwise(s: bytes, word: bytes, at: int, depth: int) -> Result[Body, Synta
                         == Ok(Body([node], more, AtClose, stop, trims))
                 nodes = [node]
                 return Ok(Body(nodes, more, AtClose, stop, trims))
-    c = try closed(s, at)
-    return whole(s, c.end, c.trims, depth)
+    closing = try closed(s, at)
+    return whole(s, closing.end, closing.trims, depth)
 
 impl simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> Result[Part, SyntaxError]:
     if word == "break" or word == "continue":
-        c = try closed(s, end)
+        closing = try closed(s, end)
         mut node = Continue
         if word == "break":
             node = Break
-        return Ok(Part(node, [], c.end, c.trims))
+        return Ok(Part(node, [], closing.end, closing.trims))
     if word == "template":
         match try textAt(s, afterSpaces(s, end)):
             case Read(name, stop):
                 match try given(s, stop, depth):
                     case Found(value, next):
-                        c = try closed(s, next)
+                        closing = try closed(s, next)
                         node = Use(name, value)
-                        return Ok(Part(node, [], c.end, c.trims))
+                        return Ok(Part(node, [], closing.end, closing.trims))
     fresh = try named(s, at, ":=")
     known = try named(s, at, "=")
     match try pipeline(s, fresh.end if fresh.name != "" else known.end, depth):
         case Found(value, stop):
-            c = try closed(s, stop)
+            closing = try closed(s, stop)
             mut node = Break
             if fresh.name != "":
                 node = Declare(fresh.name.clone(), value)
@@ -769,12 +771,12 @@ impl simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> Result[Part
                 node = Assign(known.name.clone(), value)
             else:
                 node = Show(value)
-            return Ok(Part(node, [], c.end, c.trims))
+            return Ok(Part(node, [], closing.end, closing.trims))
 
 impl given(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
     match closed(s, at):
         case Ok(_):
-            e = Constant(json.Null)
-            return Ok(Found(e, at))
+            nothing = Constant(json.Null)
+            return Ok(Found(nothing, at))
         case Err(_):
             return pipeline(s, at, depth)

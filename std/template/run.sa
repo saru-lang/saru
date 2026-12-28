@@ -71,9 +71,9 @@ fn doNodes(
     return Ok(Onward)
 
 fn comes(
-    spec: Result[State, Problem], r: Result[Way, Problem], out: string, vars: List[Binding]
+    spec: Result[State, Problem], ending: Result[Way, Problem], out: string, vars: List[Binding]
 ) -> bool:
-    match r:
+    match ending:
         case Ok(way):
             return spec == Ok(State(out, vars, way))
         case Err(why):
@@ -112,24 +112,24 @@ fn doNode(
                     return Err(why)
         case Declare(name, value):
             match evaluate(value, dot, root, top, vars):
-                case Ok(g):
-                    v = at(g)
+                case Ok(got):
+                    held = at(got)
                     if name != "":
                         proof:
-                            pushed(root, top, vars, name, v)
-                        vars.push(Binding(name.clone(), v.clone()))
-                        assert every(root, top, vars) == declared(vs, name, v)
+                            pushed(root, top, vars, name, held)
+                        vars.push(Binding(name.clone(), held.clone()))
+                        assert every(root, top, vars) == declared(vs, name, held)
                     else:
                         assert name == ""
-                        assert every(root, top, vars) == declared(vs, name, v)
+                        assert every(root, top, vars) == declared(vs, name, held)
                     return Ok(Onward)
                 case Err(why):
                     return Err(why)
         case Assign(name, value):
             match evaluate(value, dot, root, top, vars):
-                case Ok(g):
-                    v = at(g)
-                    match assign(name, v.clone(), root, mut top, mut vars):
+                case Ok(got):
+                    held = at(got)
+                    match assign(name, held.clone(), root, mut top, mut vars):
                         case Ok:
                             return Ok(Onward)
                         case Err(why):
@@ -138,33 +138,35 @@ fn doNode(
                     return Err(why)
         case If(name, test, then, otherwise):
             match evaluate(test, dot, root, top, vars):
-                case Ok(g):
-                    v = at(g)
-                    if isTrue(v):
+                case Ok(got):
+                    held = at(got)
+                    if isTrue(held):
                         return doPart(
-                            ts, then, name, v, dot, root, mut top, mut vars, mut out, left
+                            ts, then, name, held, dot, root, mut top, mut vars, mut out, left
                         )
                     return doPart(
-                        ts, otherwise, name, v, dot, root, mut top, mut vars, mut out, left
+                        ts, otherwise, name, held, dot, root, mut top, mut vars, mut out, left
                     )
                 case Err(why):
                     return Err(why)
         case With(name, value, then, otherwise):
             match evaluate(value, dot, root, top, vars):
-                case Ok(g):
-                    v = at(g)
-                    if isTrue(v):
-                        return doPart(ts, then, name, v, v, root, mut top, mut vars, mut out, left)
+                case Ok(got):
+                    held = at(got)
+                    if isTrue(held):
+                        return doPart(
+                            ts, then, name, held, held, root, mut top, mut vars, mut out, left
+                        )
                     return doPart(
-                        ts, otherwise, name, v, dot, root, mut top, mut vars, mut out, left
+                        ts, otherwise, name, held, dot, root, mut top, mut vars, mut out, left
                     )
                 case Err(why):
                     return Err(why)
         case Range(index, item, source, body, otherwise):
             match evaluate(source, dot, root, top, vars):
-                case Ok(g):
-                    v = at(g)
-                    if hasNone(v):
+                case Ok(got):
+                    held = at(got)
+                    if hasNone(held):
                         return doPart(
                             ts,
                             otherwise,
@@ -179,15 +181,15 @@ fn doNode(
                         )
                     proof:
                         s = State(out, vs, Onward)
-                        sameRange(ts, body, otherwise, index, item, v, dot, s, left)
+                        sameRange(ts, body, otherwise, index, item, held, dot, s, left)
                     return ranged(
-                        ts, body, index, item, v, dot, root, mut top, mut vars, mut out, left
+                        ts, body, index, item, held, dot, root, mut top, mut vars, mut out, left
                     )
                 case Err(why):
                     return Err(why)
         case Use(name, value):
             match evaluate(value, dot, root, top, vars):
-                case Ok(g):
+                case Ok(got):
                     if left <= 0:
                         return Err(TooDeep)
                     n = place(ts, name)
@@ -195,9 +197,11 @@ fn doNode(
                         return Err(NoTemplate(name.clone()))
                     mut own: List[Binding] = []
                     mut set0: Option[json.Value] = None
-                    v = at(g)
-                    assert every(v, set0, own) == [Binding("$", v)]
-                    match doNodes(ts, ts[n - 1].body, v, v, mut set0, mut own, mut out, left - 1):
+                    held = at(got)
+                    assert every(held, set0, own) == [Binding("$", held)]
+                    match doNodes(
+                        ts, ts[n - 1].body, held, held, mut set0, mut own, mut out, left - 1
+                    ):
                         case Ok(_):
                             return Ok(Onward)
                         case Err(why):
@@ -210,7 +214,7 @@ fn doNode(
             return Ok(Continued)
 
 fn show(
-    e: Expression,
+    shown: Expression,
     dot: json.Value,
     root: json.Value,
     top: Option[json.Value],
@@ -218,12 +222,12 @@ fn show(
     mut out: string
 ) -> r: Result[Void, Problem]:
     ensure r is Ok
-            and valueOf(e, dot, every(root, top, vars)) is Ok
-            and out == old(out) + textOf(valueOf(e, dot, every(root, top, vars)).value)
-        or r is Err and valueOf(e, dot, every(root, top, vars)) == Err(r.why)
+            and valueOf(shown, dot, every(root, top, vars)) is Ok
+            and out == old(out) + textOf(valueOf(shown, dot, every(root, top, vars)).value)
+        or r is Err and valueOf(shown, dot, every(root, top, vars)) == Err(r.why)
     proof:
         vs = every(root, top, vars)
-    match e:
+    match shown:
         case Variable(name):
             n = find(vars, name)
             if n > 0:
@@ -238,20 +242,20 @@ fn show(
                     if n > 0:
                         proof:
                             atVariable(name, dot, root, top, vars, n)
-                        assert valueOf(e, dot, vs) == fieldOf(vars[n - 1].value, field)
+                        assert valueOf(shown, dot, vs) == fieldOf(vars[n - 1].value, field)
                         if vars[n - 1].value is json.Object or vars[n - 1].value is json.Null:
-                            v = memberOf(vars[n - 1].value, field)
-                            appendShown(mut out, v)
+                            value = memberOf(vars[n - 1].value, field)
+                            appendShown(mut out, value)
                             return Ok
                         return Err(NoField(field.clone()))
                 case _:
                     pass
         case _:
             pass
-    match evaluate(e, dot, root, top, vars):
-        case Ok(g):
-            v = at(g)
-            appendShown(mut out, v)
+    match evaluate(shown, dot, root, top, vars):
+        case Ok(got):
+            value = at(got)
+            appendShown(mut out, value)
             return Ok
         case Err(why):
             return Err(why)
@@ -293,15 +297,15 @@ lemma lookupDown(vs: List[Binding], name: string, n: int, m: int):
     pass
 
 fn evaluate(
-    e: Expression,
+    expression: Expression,
     dot: view json.Value,
     root: view json.Value,
     top: Option[json.Value],
     vars: List[Binding]
-) -> r: Result[Got, Problem] from e, dot, root:
-    ensure gives(valueOf(e, dot, every(root, top, vars)), r)
-    decreases size(e), 0
-    match e:
+) -> r: Result[Got, Problem] from expression, dot, root:
+    ensure gives(valueOf(expression, dot, every(root, top, vars)), r)
+    decreases size(expression), 0
+    match expression:
         case Dot:
             return Ok(Lent(dot))
         case Constant(value):
@@ -315,7 +319,7 @@ fn evaluate(
                     if n > 0:
                         proof:
                             atVariable(variableName, dot, root, top, vars, n)
-                        assert valueOf(e, dot, every(root, top, vars))
+                        assert valueOf(expression, dot, every(root, top, vars))
                             == fieldOf(vars[n - 1].value, name)
                         if vars[n - 1].value is json.Object or vars[n - 1].value is json.Null:
                             return Ok(Made(memberOf(vars[n - 1].value, name).clone()))
@@ -323,17 +327,19 @@ fn evaluate(
                 case _:
                     pass
             match evaluate(of, dot, root, top, vars):
-                case Ok(g):
-                    match g:
-                        case Lent(v):
-                            assert valueOf(e, dot, every(root, top, vars)) == fieldOf(v, name)
-                            if v is json.Object or v is json.Null:
-                                return Ok(Lent(memberOf(v, name)))
+                case Ok(got):
+                    match got:
+                        case Lent(held):
+                            assert valueOf(expression, dot, every(root, top, vars))
+                                == fieldOf(held, name)
+                            if held is json.Object or held is json.Null:
+                                return Ok(Lent(memberOf(held, name)))
                             return Err(NoField(name.clone()))
-                        case Made(v):
-                            assert valueOf(e, dot, every(root, top, vars)) == fieldOf(v, name)
-                            if v is json.Object or v is json.Null:
-                                return Ok(Made(memberOf(v, name).clone()))
+                        case Made(held):
+                            assert valueOf(expression, dot, every(root, top, vars))
+                                == fieldOf(held, name)
+                            if held is json.Object or held is json.Null:
+                                return Ok(Made(memberOf(held, name).clone()))
                             return Err(NoField(name.clone()))
                 case Err(why):
                     return Err(why)
@@ -343,23 +349,23 @@ fn evaluate(
             match evaluateAll(arguments, dot, root, top, vars):
                 case Ok(args):
                     match callIt(name, args):
-                        case Some(v):
+                        case Some(held):
                             proof:
                                 vs = every(root, top, vars)
                                 values = [at(a) for a in args]
                                 assert valuesOf(arguments, len(arguments), dot, vs) == Ok(values)
-                                assert called(name, values) == Some(v)
-                                assert valueOf(e, dot, vs) == Ok(v)
-                            return Ok(Made(v))
+                                assert called(name, values) == Some(held)
+                                assert valueOf(expression, dot, vs) == Ok(held)
+                            return Ok(Made(held))
                         case None:
                             return Err(BadCall(name.clone()))
                 case Err(why):
                     return Err(why)
 
-fn gives(spec: Result[json.Value, Problem], r: Result[Got, Problem]) -> bool:
-    match r:
-        case Ok(g):
-            return spec == Ok(at(g))
+fn gives(spec: Result[json.Value, Problem], answer: Result[Got, Problem]) -> bool:
+    match answer:
+        case Ok(got):
+            return spec == Ok(at(got))
         case Err(why):
             return spec == Err(why)
 
@@ -380,8 +386,8 @@ fn variable(
     assert vs[0].name == "$"
     if name == "$":
         match top:
-            case Some(v):
-                return Ok(Made(v.clone()))
+            case Some(value):
+                return Ok(Made(value.clone()))
             case None:
                 return Ok(Lent(root))
     assert lookup(vs, name, 1) == lookup(vs, name, 0)
@@ -402,10 +408,10 @@ fn decide(
     for i in range(len(es)):
         invariant decided(name, es, 0, dot, vs) == decided(name, es, i, dot, vs)
         match evaluate(es[i], dot, root, top, vars):
-            case Ok(g):
-                v = at(g)
-                if i == len(es) - 1 or isTrue(v) == (name == "or"):
-                    return Ok(g)
+            case Ok(got):
+                value = at(got)
+                if i == len(es) - 1 or isTrue(value) == (name == "or"):
+                    return Ok(got)
                 assert decided(name, es, i, dot, vs) == decided(name, es, i + 1, dot, vs)
             case Err(why):
                 return Err(why)
@@ -429,11 +435,11 @@ fn evaluateAll(
         invariant len(args) == i
         invariant valuesOf(es, i, dot, vs) == Ok([at(a) for a in args])
         match evaluate(e, dot, root, top, vars):
-            case Ok(g):
+            case Ok(got):
                 proof:
                     before = [at(a) for a in args]
-                    v = at(g)
-                args.push(g)
+                    v = at(got)
+                args.push(got)
                 assert [at(a) for a in args] == before + [v]
                 assert valuesOf(es, i + 1, dot, vs) == Ok(before + [v])
             case Err(why):
@@ -555,16 +561,16 @@ fn doPart(
         case Err(why):
             return Err(why)
 
-fn hasNone(v: json.Value) -> r: bool:
-    ensure r == (rounds(v) is Some and len(rounds(v).value) == 0)
-    match v:
+fn hasNone(value: json.Value) -> r: bool:
+    ensure r == (rounds(value) is Some and len(rounds(value).value) == 0)
+    match value:
         case json.Null:
             return true
         case json.Array(items):
-            assert len(rounds(v).value) == len(items)
+            assert len(rounds(value).value) == len(items)
             return len(items) == 0
         case json.Object(members):
-            assert len(rounds(v).value) == len(members)
+            assert len(rounds(value).value) == len(members)
             return len(members) == 0
         case _:
             return false
@@ -593,14 +599,14 @@ fn rangeSpec(
     item: string,
     source: json.Value,
     dot: json.Value,
-    s: State,
+    state: State,
     left: int
 ) -> Result[State, Problem]:
     match rounds(source):
         case Some(rs):
             if len(rs) == 0:
-                return part(ts, otherwise, "", json.Null, dot, s, left)
-            return each(ts, body, index, item, rs, 0, s, left)
+                return part(ts, otherwise, "", json.Null, dot, state, left)
+            return each(ts, body, index, item, rs, 0, state, left)
         case None:
             return Err(NotMany)
 
@@ -788,8 +794,8 @@ fn turn(
 
 fn kept(spec: Result[State, Problem], n: int) -> Result[State, Problem]:
     match spec:
-        case Ok(s):
-            return Ok(State(s.out, s.vars[:n], s.way))
+        case Ok(state):
+            return Ok(State(state.out, state.vars[:n], state.way))
         case Err(why):
             return Err(why)
 

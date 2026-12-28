@@ -19,13 +19,13 @@ pub impl check(move ts: List[template.Template]) -> Result[Pages, Problem]:
         assert out[i:][0] == given[i:][0]
         assert all(out[k] == given[k] for k in range(i + 1, len(out))):
             assert out[i:][k - i] == given[i:][k - i]
-        t = out[i].replace(template.Template("", []))
-        assert t == given[i]
-        match move t:
+        one = out[i].replace(template.Template("", []))
+        assert one == given[i]
+        match move one:
             case template.Template(name, body):
                 match walk(name, body, Plain, Plain):
-                    case Ok(w):
-                        match move w:
+                    case Ok(walked):
+                        match move walked:
                             case Walked(nodes, place):
                                 if not (place is Plain):
                                     proof:
@@ -42,15 +42,15 @@ pub impl check(move ts: List[template.Template]) -> Result[Pages, Problem]:
     return Ok(Pages(out))
 
 fn walk(
-    name: string, move nodes: List[template.Node], move p: Place, loop: Place
+    name: string, move nodes: List[template.Node], move begin: Place, loop: Place
 ) -> r: Result[Walked, Problem]:
-    ensure r == walked(name, nodes, len(nodes), p, loop)
+    ensure r == walked(name, nodes, len(nodes), begin, loop)
     decreases size(nodes), 1
     proof:
         given = nodes
-        start = p
+        start = begin
     mut out = nodes
-    mut place = p
+    mut place = begin
     for i in range(len(out)):
         invariant len(out) == len(given) and out[i:] == given[i:]
         invariant walked(name, given, i, start, loop) == Ok(Walked(out[:i], place))
@@ -63,8 +63,8 @@ fn walk(
         assert node == given[i]
         here = place.replace(Plain)
         match walkOne(name, node, here, loop):
-            case Ok(d):
-                match move d:
+            case Ok(way):
+                match move way:
                     case Done(made, after):
                         out[i] = made
                         place = after
@@ -78,35 +78,35 @@ fn walk(
     return Ok(Walked(out, place))
 
 fn walkOne(
-    name: string, move node: template.Node, move p: Place, loop: Place
+    name: string, move node: template.Node, move at: Place, loop: Place
 ) -> r: Result[Done, Problem]:
-    ensure r is Err and one(name, node, p, loop) == Err(r.why)
-        or r is Ok and one(name, node, p, loop) == Ok(Walked([r.value.node], r.value.place))
+    ensure r is Err and one(name, node, at, loop) == Err(r.why)
+        or r is Ok and one(name, node, at, loop) == Ok(Walked([r.value.node], r.value.place))
     decreases size(node), 0
     proof:
         whole = node
-        entry = p
+        entry = at
     match move node:
         case template.Text(value):
-            mut place = p
+            mut place = at
             b: view bytes = value
-            for i, x in b:
-                invariant place == afterText(p, b, i)
+            for i, byte in b:
+                invariant place == afterText(at, b, i)
                 before = place.replace(Plain)
-                place = advance(before, x)
+                place = advance(before, byte)
             assert whole == template.Text(value)
             assert one(name, whole, entry, loop) == Ok(Walked([whole], place))
             return Ok(Done(template.Text(value), place))
         case template.Show(value):
-            match shownIn(p, value):
-                case Some(e):
-                    after = try settled(name, filled(p))
-                    return Ok(Done(template.Show(e), after))
+            match shownIn(at, value):
+                case Some(expression):
+                    after = try settled(name, filled(at))
+                    return Ok(Done(template.Show(expression), after))
                 case None:
                     return Err(Unsafe(name.clone()))
         case template.If(var, test, then, otherwise):
-            a = try walk(name, then, p.clone(), loop)
-            b = try walk(name, otherwise, p, loop)
+            a = try walk(name, then, at.clone(), loop)
+            b = try walk(name, otherwise, at, loop)
             match move a:
                 case Walked(yes, first):
                     match move b:
@@ -114,8 +114,8 @@ fn walkOne(
                             place = try join(name, first, second)
                             return Ok(Done(template.If(var, test, yes, no), place))
         case template.With(var, value, then, otherwise):
-            a = try walk(name, then, p.clone(), loop)
-            b = try walk(name, otherwise, p, loop)
+            a = try walk(name, then, at.clone(), loop)
+            b = try walk(name, otherwise, at, loop)
             match move a:
                 case Walked(yes, first):
                     match move b:
@@ -123,9 +123,9 @@ fn walkOne(
                             place = try join(name, first, second)
                             return Ok(Done(template.With(var, value, yes, no), place))
         case template.Range(index, item, over, body, otherwise):
-            from = try settled(name, p.clone())
+            from = try settled(name, at.clone())
             a = try walk(name, body, from.clone(), from)
-            b = try walk(name, otherwise, p, loop)
+            b = try walk(name, otherwise, at, loop)
             match move a:
                 case Walked(yes, first):
                     match move b:
@@ -134,51 +134,51 @@ fn walkOne(
                             place = try join(name, once, second)
                             return Ok(Done(template.Range(index, item, over, yes, no), place))
         case template.Use(used, value):
-            if not (p is Plain):
+            if not (at is Plain):
                 return Err(Unsafe(name.clone()))
             assert whole == template.Use(used, value)
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
-            return Ok(Done(template.Use(used, value), p))
+            return Ok(Done(template.Use(used, value), at))
         case template.Break:
-            _ = try join(name, p.clone(), loop.clone())
+            _ = try join(name, at.clone(), loop.clone())
             assert whole == template.Break
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
-            return Ok(Done(template.Break, p))
+            return Ok(Done(template.Break, at))
         case template.Continue:
-            _ = try join(name, p.clone(), loop.clone())
+            _ = try join(name, at.clone(), loop.clone())
             assert whole == template.Continue
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
-            return Ok(Done(template.Continue, p))
+            return Ok(Done(template.Continue, at))
         case template.Declare(var, value):
             assert whole == template.Declare(var, value)
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
-            return Ok(Done(template.Declare(var, value), p))
+            return Ok(Done(template.Declare(var, value), at))
         case template.Assign(var, value):
             assert whole == template.Assign(var, value)
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
-            return Ok(Done(template.Assign(var, value), p))
+            return Ok(Done(template.Assign(var, value), at))
 
-fn shownIn(p: Place, move e: template.Expression) -> r: Option[template.Expression]:
-    ensure r == guarded(p, e)
-    match p:
+fn shownIn(place: Place, move expression: template.Expression) -> r: Option[template.Expression]:
+    ensure r == guarded(place, expression)
+    match place:
         case Plain:
-            if calls(e, "html") or calls(e, "trusted"):
-                return Some(e)
-            return Some(wrapped("html", e))
+            if calls(expression, "html") or calls(expression, "trusted"):
+                return Some(expression)
+            return Some(wrapped("html", expression))
         case Before(_, name):
             if coded(name):
                 return None
             if linked(name):
-                return Some(wrapped("quoted", wrapped("link", e)))
-            return Some(wrapped("quoted", styled(name, e)))
+                return Some(wrapped("quoted", wrapped("link", expression)))
+            return Some(wrapped("quoted", styled(name, expression)))
         case Value(_, name, mark, start):
             if coded(name) or start is Harmful or mark == 0 and start is Empty:
                 return None
             if linked(name):
                 if start is Empty:
-                    return Some(wrapped("html", wrapped("link", e)))
-                return Some(wrapped("urlquery", e))
-            shown = styled(name, e)
+                    return Some(wrapped("html", wrapped("link", expression)))
+                return Some(wrapped("urlquery", expression))
+            shown = styled(name, expression)
             if mark == 0:
                 return Some(wrapped("bare", shown))
             if calls(shown, "html"):
@@ -186,51 +186,51 @@ fn shownIn(p: Place, move e: template.Expression) -> r: Option[template.Expressi
             return Some(wrapped("html", shown))
         case Raw(tag, _, script):
             if tag == "title" or tag == "textarea":
-                return Some(wrapped("html", e))
+                return Some(wrapped("html", expression))
             if tag == "style":
-                return Some(wrapped("css", e))
+                return Some(wrapped("css", expression))
             if tag != "script":
                 return None
             match script:
                 case Code:
-                    if calls(e, "json"):
-                        return Some(e)
-                    return Some(wrapped("json", e))
+                    if calls(expression, "json"):
+                        return Some(expression)
+                    return Some(wrapped("json", expression))
                 case Quote(_, escaped):
                     if escaped:
                         return None
-                    return Some(wrapped("jstext", e))
+                    return Some(wrapped("jstext", expression))
                 case _:
                     return None
         case _:
             return None
 
-fn wrapped(with: string, move e: template.Expression) -> r: template.Expression:
-    ensure r == call(with, e)
+fn wrapped(with: string, move expression: template.Expression) -> r: template.Expression:
+    ensure r == call(with, expression)
     mut arguments: List[template.Expression] = []
     proof:
-        inner = e
-    arguments.push(e)
+        inner = expression
+    arguments.push(expression)
     assert arguments == [inner]
     return template.Call(with.clone(), arguments)
 
-fn styled(name: bytes, move e: template.Expression) -> r: template.Expression:
-    ensure r == (call("css", e) if name == "style" else e)
+fn styled(name: bytes, move expression: template.Expression) -> r: template.Expression:
+    ensure r == (call("css", expression) if name == "style" else expression)
     if name == "style":
-        return wrapped("css", e)
-    return e
+        return wrapped("css", expression)
+    return expression
 
-fn settled(name: string, move p: Place) -> r: Result[Place, Problem]:
-    ensure r == joined(name, p, p)
-    match loosened(p):
+fn settled(name: string, move at: Place) -> r: Result[Place, Problem]:
+    ensure r == joined(name, at, at)
+    match loosened(at):
         case Some(place):
             return Ok(place)
         case None:
             return Err(Unclear(name.clone()))
 
-fn loosened(move p: Place) -> r: Option[Place]:
-    ensure r == loose(p)
-    match move p:
+fn loosened(move place: Place) -> r: Option[Place]:
+    ensure r == loose(place)
+    match move place:
         case Value(tag, name, mark, start):
             if start is Empty or start is Way:
                 return Some(Value(tag, name, mark, uncertain()))
@@ -267,17 +267,17 @@ fn uncertain() -> r: Start:
 
 fn hasLess(s: bytes) -> r: bool:
     ensure r == ('<' in s)
-    for i, c in s:
+    for i, byte in s:
         invariant not ('<' in s[:i])
         assert s[:i + 1] == s[:i] + [s[i]]
-        if c == '<':
+        if byte == '<':
             return true
     assert s[:len(s)] == s
     return false
 
-fn filled(move p: Place) -> r: Place:
-    ensure r == afterValue(p)
-    match move p:
+fn filled(move place: Place) -> r: Place:
+    ensure r == afterValue(place)
+    match move place:
         case Before(tag, _):
             return Filled(tag)
         case Plain:
@@ -318,11 +318,11 @@ fn join(name: string, move a: Place, move b: Place) -> r: Result[Place, Problem]
         case None:
             return Err(Unclear(name.clone()))
 
-fn startsAs(tag: bytes, attribute: bytes, mark: int, p: Place) -> r: bool:
-    ensure r == isStartOf(tag, attribute, mark, p)
-    match p:
-        case Value(t, n, m, start):
-            return t == tag and n == attribute and m == mark and not (start is Harmful)
+fn startsAs(tag: bytes, attribute: bytes, mark: int, place: Place) -> r: bool:
+    ensure r == isStartOf(tag, attribute, mark, place)
+    match place:
+        case Value(within, n, marked, start):
+            return within == tag and n == attribute and marked == mark and not (start is Harmful)
         case _:
             return false
 
