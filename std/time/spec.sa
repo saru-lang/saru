@@ -1,4 +1,5 @@
 use std::errors
+use std::fs::disk
 
 const giga = 1000000000
 const mostNanos = 0x7fffffffffffffff
@@ -1148,21 +1149,65 @@ fn indexIn(day: YearDay, year: int) -> int:
 fn utc() -> Zone:
     ensure result == Zone("UTC", [], None)
 
-# What cannot be promised yet: the file of this name is what decodeZone reads.
 fn zone(name: bytes) -> Result[Zone, errors.Problem]:
-    ensure isZoneName(name) or result == Err(errors.NotFound)
-    ensure all(a is effects.Unspecified for a in effects)
+    ensure isZoneName(name) or result == Err(errors.NotFound) and effects == []
+    ensure isZoneName(name)
+        implies effects.areFileAccesses()
+            and isFileRead("/usr/share/zoneinfo/" + name, effects.steps())
+            and result == decoded(name, contentOf(effects.steps()))
     ensure result is Err or result.value.name == name and result.value.isInOrder()
     ensure result is Ok or result.why.isPossible()
+
+fn isFileRead(path: bytes, steps: List[disk.Step]) -> bool:
+    return disk.isReading(path, contentOf(steps), steps)
+
+fn decoded(name: bytes, content: Result[bytes, errors.Problem]) -> Result[Zone, errors.Problem]:
+    match content:
+        case Err(why): return Err(why)
+        case Ok(data):
+            found = decodeZone(name, data)
+            return Err(errors.Invalid) if found is None else Ok(found.value)
+
+fn contentOf(steps: List[disk.Step]) -> Result[bytes, errors.Problem]:
+    if len(steps) == 3 and steps[1] is disk.Read:
+        return Ok(steps[1].data)
+    failed = steps[1] if len(steps) == 3 else steps[0] if len(steps) > 0 else disk.NotFound("")
+    return Err(failed.why if failed is disk.Failed else errors.NotFound)
 
 fn isZoneName(name: bytes) -> bool:
     return name != "" and name[0] != '/' and not 0 in name and not name.contains("..")
 
-# What cannot be promised yet: it reads what sourceOf says of the variable TZ.
 fn local() -> Result[Zone, errors.Problem]:
-    ensure all(a is effects.VariableRead or a is effects.Unspecified for a in effects)
+    ensure len(effects) > 0
+        and effects[0] is effects.VariableRead
+        and effects[0].name == "TZ"
+        and effects[1:].areFileAccesses()
+        and isLocal(result, effects[0].value, effects[1:].steps())
     ensure result is Err or result.value.isInOrder()
     ensure result is Ok or result.why.isPossible()
+
+fn isLocal(
+    got: Result[Zone, errors.Problem], variable: Option[bytes], steps: List[disk.Step]
+) -> bool:
+    match sourceOf(variable):
+        case Nowhere:
+            return steps == [] and got == Ok(utc())
+        case Named(name):
+            found = decoded(name, contentOf(steps)) if isZoneName(name) else Err(errors.NotFound)
+            rule = decodeRule(name)
+            return (
+                isFileRead("/usr/share/zoneinfo/" + name, steps)
+                    if isZoneName(name)
+                    else steps == []
+            )
+                and got
+                    == (found if found != Err(errors.NotFound) or rule is None else Ok(rule.value))
+        case Stored(path):
+            found = decoded(nameOf(path, steps[0]), contentOf(steps[1:]))
+            return len(steps) > 0
+                and isFileRead(path, steps[1:])
+                and got
+                    == (Ok(utc()) if found == Err(errors.NotFound) and variable is None else found)
 
 fn sourceOf(variable: Option[bytes]) -> Source:
     if variable is None:
@@ -1171,6 +1216,19 @@ fn sourceOf(variable: Option[bytes]) -> Source:
     if name == "":
         return Nowhere
     return Stored(name.clone()) if name[0] == '/' else Named(name.clone())
+
+fn nameOf(path: bytes, link: disk.Step) -> bytes:
+    if link is not disk.SymlinkRead:
+        return path
+    parts = link.target.split("/")
+    name = nameIn(parts, 0)
+    return name.value if name is Some else path
+
+fn nameIn(parts: List[bytes], i: int) -> Option[bytes]:
+    decreases len(parts) - i
+    if i < 0 or i + 1 >= len(parts):
+        return None
+    return Some(bytes.join(parts[i + 1:], "/")) if parts[i] == "zoneinfo" else nameIn(parts, i + 1)
 
 fn decodeRule(text: bytes) -> Option[Zone]:
     ensure result is None or result.value.name == text and result.value.isInOrder()

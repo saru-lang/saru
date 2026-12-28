@@ -247,7 +247,11 @@ func (c *checker) atHome(e *core.Expr, t *core.Type, code bool) string {
 	if commonly(e) {
 		return ""
 	}
-	for _, word := range homesOf(t) {
+	words := homesOf(t)
+	if m := c.mods[effectsPath]; m != nil && t.IsSeq() && t.Elem.Kind == core.Named && t.Elem.Name == m.full(effectType) {
+		words = []string{core.EffectsName, listWord} // the name is another one while effects itself is looked at
+	}
+	for _, word := range words {
 		m, o := c.atHomeOf(word, e.Name)
 		if o == nil {
 			continue
