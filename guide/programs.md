@@ -107,7 +107,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 
 ## What a call did outside
 
-In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. For the log, other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. What a value does when it is given up stands where that happens, at the end of a function or on an early way out of it: `disk.Closed` for a file, `effects.ConnectionClosed(address)` for a connection. `saru doc effects` lists what it knows:
+In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. A line of the log is what was written to its file, the standard error being file 2. For other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. What a value does when it is given up stands where that happens, at the end of a function or on an early way out of it: `disk.Closed` for a file, `effects.ConnectionClosed(address)` for a connection. `saru doc effects` lists what it knows:
 
 ```python spec.sa
 use std::net

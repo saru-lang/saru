@@ -1,10 +1,10 @@
 use std::encoding::hex
 use std::encoding::json
 use std::errors
-use std::internal::syscall
+use std::fs
+use std::fs::disk
+use std::os
 use std::time
-
-const standardError = 2
 
 impl Level:
     pub impl name(self) -> string:
@@ -530,28 +530,25 @@ lemma fieldIsText(name: bytes, value: bytes):
     string.joinedIsText(" " + name + "=", value)
 
 pub impl Logger:
-    file: Shared[LogFile]
+    out: Shared[fs.File]
     form: Form
     least: Level
     fields: List[json.Member]
 
-    represents Logger(self.form, self.least, self.fields)
+    represents Logger(self.form, self.least, self.fields, self.out.value.id)
 
     pub impl new(move form: Form, move least: Level) -> Logger:
-        return Logger(Shared.new(LogFile(standardError)), form, least, [])
+        return Logger(Shared.new(os.stderr()), form, least, [])
 
     pub impl open(
         path: bytes, move form: Form, move least: Level
     ) -> Result[Logger, errors.Problem]:
-        name = try named(path)
-        file = syscall.openTo(name, 2, 0o644)
-        proof:
-            effects += [effects.Unspecified("open log")]
-        return Ok(Logger(Shared.new(LogFile(try errors.toResult(file))), form, least, []))
+        file = try fs.openToAppend(path)
+        return Ok(Logger(Shared.new(file), form, least, []))
 
     pub impl withFields(self, fields: List[json.Member]) -> Logger:
         return Logger(
-            self.file.clone(),
+            self.out.clone(),
             sameForm(self.form),
             sameLevel(self.least),
             joined(self.fields, fields)
@@ -562,18 +559,11 @@ pub impl Logger:
     pub impl print(self, message: string, fields: List[json.Member], level: Level):
         if self.canPrint(level):
             at = current()
-            proof:
-                effects.changesJoined(effects, [effects.Unspecified("log")])
-                effects += [effects.Unspecified("log")]
             if len(self.fields) == 0:
-                _ = syscall.put(
-                    self.file.value.number, self.form.formatLine(at, level, message, fields)
-                )
+                add(self.out.value, self.form.formatLine(at, level, message, fields))
             else:
                 every = joined(self.fields, fields)
-                _ = syscall.put(
-                    self.file.value.number, self.form.formatLine(at, level, message, every)
-                )
+                add(self.out.value, self.form.formatLine(at, level, message, every))
 
     pub impl debug(self, message: string, fields: List[json.Member]):
         self.print(message, fields, Debug)
@@ -586,15 +576,6 @@ pub impl Logger:
 
     pub impl error(self, message: string, fields: List[json.Member]):
         self.print(message, fields, Error)
-
-fn named(path: bytes) -> Result[bytes, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    ensure result is Err or 0 < len(result.value) and result.value[len(result.value) - 1] == 0
-    match syscall.ended(path):
-        case Some(name):
-            return Ok(name)
-        case None:
-            return Err(errors.Invalid)
 
 fn sameForm(form: Form) -> Form:
     ensure result == form
@@ -627,21 +608,18 @@ fn joined(a: List[json.Member], b: List[json.Member]) -> List[json.Member]:
     return out
 
 fn current() -> time.Moment:
-    ensure result.isValid()
-    ensure effects.changes() == [] and len(effects) == 1 and effects[0] is effects.ClockRead
+    ensure result.isValid() and len(effects) == 1 and effects[0] is effects.ClockRead
+    ensure result == effects[0].time.floor(time.millisecond).toMoment(time.zero)
+    ensure effects.connectCount() == 0 and effects.sent() == []
     return time.now().floor(time.millisecond).toMoment(time.zero)
 
-type LogFile(number: int)
-
-impl LogFile:
-    number: int
-
-    fn drop(self):
-        ensure effects == ([effects.Unspecified("log")] if self.number != standardError else [])
-        if self.number != standardError:
-            _ = syscall.close(self.number)
-            proof:
-                effects += [effects.Unspecified("log")]
+fn add(file: fs.File, line: bytes):
+    ensure isAdded(effects, file.id, line)
+    ensure effects.connectCount() == 0 and effects.sent() == []
+    _ = file.write(line)
+    proof:
+        effects.onlyFileAccesses(effects)
+        effects.aboutFileAccesses(effects.steps())
 
 proof hasNoControls(
     form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
@@ -804,10 +782,7 @@ impl fitting(value: json.Value) -> json.Value:
 
 pub impl print(message: string, fields: List[json.Member]):
     at = current()
-    proof:
-        effects.changesJoined(effects, [effects.Unspecified("log")])
-        effects += [effects.Unspecified("log")]
-    _ = syscall.put(standardError, Plain.formatLine(at, Info, message, fields))
+    add(os.stderr(), Plain.formatLine(at, Info, message, fields))
 
 pub impl field[T: json.Coded](move name: string, value: T) -> json.Member:
     return json.Member(name, value.toJson())

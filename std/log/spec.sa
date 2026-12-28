@@ -1,6 +1,8 @@
 use std::encoding::hex
 use std::encoding::json
 use std::errors
+use std::fs
+use std::fs::disk
 use std::time
 
 pub type Level = Debug | Info | Warn | Error:
@@ -76,17 +78,24 @@ fn quotedIfNeeded(s: bytes) -> bytes:
         if s != "" and all(c > ' ' and c != '"' and c != '=' for c in s) and isHarmless(s)
         else json.quotes(s)
 
-# What cannot be promised yet: print and the others write each line at once to the standard
-# error, or to the end of the file, which is closed with the last logger that writes to it. A
-# line that cannot be written stops nobody and is not told.
-type Logger(form: Form, least: Level, fields: List[json.Member]):
+# What cannot be promised yet: the file is closed with the last logger that writes to it. A line that
+# cannot be written stops nobody.
+type Logger(form: Form, least: Level, fields: List[json.Member], file: int):
     fn new(form: Form = Plain, least: Level = Info) -> Logger:
-        ensure result == Logger(form, least, [])
+        ensure result == Logger(form, least, [], 2) and effects == []
 
     fn open(path: bytes, form: Form = Plain, least: Level = Info) -> Result[Logger, errors.Problem]:
-        ensure result is Err or result.value == Logger(form, least, [])
+        ensure result is Err
+            or result.value == Logger(form, least, [], result.value.file) and 2 < result.value.file
         ensure result is Ok or result.why.isPossible()
-        ensure effects.hasOnlyBackground()
+        ensure effects
+            == [
+                effects.FileAccessed(
+                    disk.Opened(path, disk.Append, result.value.file)
+                        if result is Ok
+                        else disk.Failed(path, result.why)
+                )
+            ]
 
     fn withFields(self, fields: List[json.Member]) -> Logger:
         ensure result == self.with(fields = self.fields + fields)
@@ -95,19 +104,34 @@ type Logger(form: Form, least: Level, fields: List[json.Member]):
         return rank(level) >= rank(self.least)
 
     fn print(self, message: string, fields: List[json.Member] = [], level: Level = Info):
-        ensure isLine(effects) if self.canPrint(level) else effects == []
+        ensure isLine(effects, self.file, self.form, level, message, self.fields + fields)
+            if self.canPrint(level)
+            else effects == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn debug(self, message: string, fields: List[json.Member] = []):
-        ensure isLine(effects) if self.canPrint(Debug) else effects == []
+        ensure isLine(effects, self.file, self.form, Debug, message, self.fields + fields)
+            if self.canPrint(Debug)
+            else effects == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn info(self, message: string, fields: List[json.Member] = []):
-        ensure isLine(effects) if self.canPrint(Info) else effects == []
+        ensure isLine(effects, self.file, self.form, Info, message, self.fields + fields)
+            if self.canPrint(Info)
+            else effects == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn warn(self, message: string, fields: List[json.Member] = []):
-        ensure isLine(effects) if self.canPrint(Warn) else effects == []
+        ensure isLine(effects, self.file, self.form, Warn, message, self.fields + fields)
+            if self.canPrint(Warn)
+            else effects == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn error(self, message: string, fields: List[json.Member] = []):
-        ensure isLine(effects) if self.canPrint(Error) else effects == []
+        ensure isLine(effects, self.file, self.form, Error, message, self.fields + fields)
+            if self.canPrint(Error)
+            else effects == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
 fn rank(level: Level) -> int:
     match level:
@@ -116,11 +140,23 @@ fn rank(level: Level) -> int:
         case Warn: return 2
         case Error: return 3
 
-fn isLine(did: List[effects.Effect]) -> bool:
-    return did.changes() == [effects.Unspecified("log")]
-        and len(did) == 2
-        and did[0] is effects.ClockRead
-        and did[1] == effects.Unspecified("log")
+fn isLine(
+    did: List[effects.Effect],
+    file: int,
+    form: Form,
+    level: Level,
+    message: string,
+    fields: List[json.Member]
+) -> bool:
+    if len(did) == 0 or did[0] is not effects.ClockRead:
+        return false
+    at = did[0].time.floor(time.millisecond).toMoment(time.zero)
+    return at.isValid()
+        and isAdded(did[1:], file, form.formatLine(at, level, message, fields).bytes)
+
+fn isAdded(did: List[effects.Effect], file: int, line: bytes) -> bool:
+    return did == [effects.FileAccessed(disk.Written(file, line))]
+        or did.areFileAccesses() and disk.isStopped(file, line, did.steps())
 
 pub fn isControlAt(s: bytes, i: int) -> bool:
     return 0 <= i < len(s)
@@ -161,7 +197,8 @@ fn fitting(value: json.Value) -> json.Value:
         case _: return value
 
 fn print(message: string, fields: List[json.Member] = []):
-    ensure isLine(effects)
+    ensure isLine(effects, 2, Plain, Info, message, fields)
+    ensure effects.connectCount() == 0 and effects.sent() == []
 
 fn field[T: json.Coded](name: string, value: T) -> json.Member:
     return json.Member(name, value.toJson())
