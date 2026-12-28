@@ -121,8 +121,8 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"what is equal": {rowSpec + sameSpec, rowCode + sameCode, "", ""},
 
 		// Each of these stands for less than it stores, or for something else.
-		"a second field":     {some + sameSpec, stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + sameCode, "unproved", "the result equals spec same"},
-		"for each of a list": {"type Row = List[int]:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Few | Yes(row: Row)\n\nfn flag(isSo: bool) -> Cell:\n    return Few if isSo else No\n\nfn like(xs: List[Cell], x: Cell) -> List[Cell]:\n    ensure len(result) == len(xs)\n", stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + "impl like(xs: List[Cell], x: Cell) -> List[Cell]:\n    return [flag(y == x) for y in xs]\n", "unproved", "this gives for each element what a promise means"},
+		"a second field":     {some + sameSpec, stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + sameCode, "", ""},
+		"for each of a list": {"type Row = List[int]:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Few | Yes(row: Row)\n\nfn flag(isSo: bool) -> Cell:\n    return Few if isSo else No\n\nfn like(xs: List[Cell], x: Cell) -> List[Cell]:\n    ensure len(result) == len(xs)\n", stored("    s: List[int]\n    more: int\n", "self.s", "self.s.clone()") + "impl like(xs: List[Cell], x: Cell) -> List[Cell]:\n    return [flag(y == x) for y in xs]\n", "", ""},
 		"a part of it":       {some + sameSpec, stored("    s: List[int]\n", "self.s[:min(len(self.s), 1)]", "self.s[:min(len(self.s), 1)].clone()") + sameCode, "unproved", "the result equals spec same"},
 		"nothing of it":      {some + sameSpec, stored("    s: List[int]\n", "[7]", "[7]") + sameCode, "unproved", "the result equals spec same"},
 		"turned round":       {some, stored("    s: List[int]\n", "self.s.reverse()", "self.s.clone()"), "unproved", "a promise of Row"},
@@ -139,7 +139,7 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"a part of each is meant":      {"type Value = Null | More(items: Items, inner: Option[Value])\n\ntype Items = List[Value]:\n    fn list(self) -> List[Value]:\n        ensure result == self\n", "impl Items:\n    s: Share[List[Value]]\n\n    represents [x if x is Null else Null for x in self.s.value]\n\n    impl list(self) -> List[Value]:\n        return self.s.value.clone()\n", "unproved", "a promise of Items"},
 
 		"and what is equal there":      {meantSpec + alikeSpec, strings.Replace(meantItems, "represents self.shared.value", "represents [x for x in self.shared.value[:min(1, len(self.shared.value))]]", 1) + alikeCode, "unproved", "the result equals spec alike"},
-		"what is within each is meant": {innerSpecs + alikeSpec, "impl Items:\n    s: Share[List[Value]]\n\n    represents [x.inner for x in self.s.value]\n\n" + alikeCode, "unproved", "the result equals spec alike"},
+		"what is within each is meant": {innerSpecs + alikeSpec, "impl Items:\n    s: Share[List[Value]]\n\n    represents [x.inner for x in self.s.value]\n\n" + alikeCode, "", ""},
 
 		// It has no operator that its list has not, and two of them are two types.
 		"an order of its own": {strings.Replace(rowSpec, "List[int]:\n", "List[int] implements Ordered:\n    fn before(self, b: Row) -> bool:\n        ensure result == (len(self) > len(b))\n\n", 1), rowCode, "missing-method", "fn before"},
@@ -163,7 +163,7 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"a bag of cells":           {rowSpec + bagSpec + "fn alike(a: Rows, b: Rows) -> bool:\n    return a == b\n", rowCode + bagCode + "impl alike(a: Rows, b: Rows) -> bool:\n    return a == b\n", "", ""},
 		"a bag of odd ones":        {rowSpec + bagSpec + "fn alike(a: Odds, b: Odds) -> bool:\n    return a == b\n", rowCode + bagCode + "impl alike(a: Odds, b: Odds) -> bool:\n    return a == b\n", "unproved", "the result equals spec alike"},
 		"with an invariant within": {rowSpec + circleSpec, rowCode + circleCode, "", ""},
-		"what is equal there":      {rowSpec + circleSpec + "fn alike(a: A, b: A) -> bool:\n    return a == b\n", rowCode + circleCode + "impl alike(a: A, b: A) -> bool:\n    return a == b\n", "unproved", "the result equals spec alike"},
+		"what is equal there":      {rowSpec + circleSpec + "fn alike(a: A, b: A) -> bool:\n    return a == b\n", rowCode + circleCode + "impl alike(a: A, b: A) -> bool:\n    return a == b\n", "", ""},
 
 		// None of these has a value that comes first, or it is no wrapper.
 		"itself":              {"type Loop(next: Loop)\n", "", "type", "always contains another"},
@@ -275,8 +275,11 @@ func TestWhatNoLongerOnlyWraps(t *testing.T) {
 	if r := try(stored(field+"\n    invariant len(self.s) < 9\n", "self.s", "self.s.clone()")); !r.OK || r.Reused == r.Proved {
 		t.Errorf("with an invariant: %v, %d of %d reused", r.Diagnostics, r.Reused, r.Proved)
 	}
-	if r := try(stored(field+"    more: int\n", "self.s", "self.s.clone()")); r.OK {
-		t.Error("with a second field: accepted")
+	if r := try(stored(field+"    more: int\n", "self.s", "self.s.clone()")); !r.OK || r.Reused == r.Proved {
+		t.Errorf("with a second field: %v, %d of %d reused", r.Diagnostics, r.Reused, r.Proved)
+	}
+	if r := try(stored(field, "self.s[:min(len(self.s), 1)]", "self.s[:min(len(self.s), 1)].clone()")); r.OK {
+		t.Error("with a part of it: accepted")
 	}
 	if r := try(whole); !r.OK || r.Reused != r.Proved {
 		t.Errorf("%v, %d of %d reused", r.Diagnostics, r.Reused, r.Proved)

@@ -1916,23 +1916,7 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 			r = l.emit(Same, 0, v[0], w[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)))
 		} else {
 			r = l.helper("same "+t.Elem.String()+" and", u.Elem, 1, func(l *lowering, in []*Value) []*Value {
-				yes, no := l.block(), l.block()
-				l.each(in[0], in[2], t.Elem, func(at, i *Value) {
-					next := l.block()
-					l.equal(t.Elem, u.Elem, l.at(at, t.Elem), l.at(l.element(in[1], i, u.Elem), u.Elem), next, no)
-					l.begin(next)
-				})
-				l.jump(yes)
-				end := l.fresh(1)[0]
-				last := l.block()
-				l.begin(yes)
-				l.write(end, l.num(1))
-				l.jump(last)
-				l.begin(no)
-				l.write(end, l.num(0))
-				l.jump(last)
-				l.begin(last)
-				return []*Value{l.read(end)}
+				return l.alike(in[0], in[1], in[2], t.Elem, u.Elem, func(v, w []*Value, next, no *Block) { l.equal(t.Elem, u.Elem, v, w, next, no) })
 			}, v[0], w[0], v[1])[0]
 		}
 		l.branch(r, yes, no)
@@ -1960,6 +1944,10 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 			differ := l.block()
 			l.branch(l.op(Eq, v[0], w[0]), yes, differ)
 			l.begin(differ)
+		}
+		if parts, how := l.prog.Telling(d); how == core.ByParts {
+			l.told(t, u, v, w, parts, yes, no)
+			return
 		}
 		if d.Struct {
 			fields(0)
@@ -2003,6 +1991,12 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 		}
 		return h
 	}
+	if parts, how := l.prog.Telling(d); how == core.ByParts {
+		for _, x := range parts {
+			h = l.digestPart(t, v, x, h)
+		}
+		return h
+	}
 	if d.Struct {
 		return fields(l, 0, v, h)
 	}
@@ -2012,6 +2006,83 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 		l.variants(t, in[0], func(k int) { l.write(h, fields(l, k, in, l.read(h))) })
 		return []*Value{l.read(h)}
 	}, append(slices.Clone(v), h)...)[0]
+}
+
+// digestPart mixes in one of the parts that tell what a value stands for.
+func (l *lowering) digestPart(t *core.Type, v []*Value, x core.Told, h *Value) *Value {
+	of, words := l.follow(t, v, x.Path)
+	if x.Each == nil {
+		return l.digest(of, words, h)
+	}
+	return l.helper(fmt.Sprint("hash each ", x.Each), of.Elem, 1, func(l *lowering, in []*Value) []*Value {
+		h := l.fresh(1)[0]
+		l.write(h, l.op(Xor, in[2], in[1]))
+		l.each(in[0], in[1], of.Elem, func(at, _ *Value) {
+			part, words := l.follow(of.Elem, l.at(at, of.Elem), x.Each)
+			l.write(h, l.digest(part, words, l.read(h)))
+		})
+		return []*Value{l.read(h)}
+	}, words[0], words[1], h)[0]
+}
+
+// follow gives the part of a value to which a path leads.
+func (l *lowering) follow(t *core.Type, v []*Value, path []int) (*core.Type, []*Value) {
+	for _, i := range path {
+		boxed := l.prog.Type(t.Name).Machine[0].Fields[i].Boxed
+		if t, v = l.piece(t, 0, i, v); boxed {
+			t, v = t.Elem, l.at(v[0], t.Elem)
+		}
+	}
+	return t, v
+}
+
+// told goes to yes or no by whether the parts are equal that tell what two values stand for.
+func (l *lowering) told(t, u *core.Type, v, w []*Value, parts []core.Told, yes, no *Block) {
+	for _, x := range parts {
+		next := l.block()
+		a, p := l.follow(t, v, x.Path)
+		b, q := l.follow(u, w, x.Path)
+		if x.Each == nil {
+			l.equal(a, b, p, q, next, no)
+			l.begin(next)
+			continue
+		}
+		long := l.block()
+		l.branch(l.op(Eq, p[1], q[1]), long, no)
+		l.begin(long)
+		r := l.helper(fmt.Sprint("same ", x.Each, " of ", a.Elem, " and"), b.Elem, 1, func(l *lowering, in []*Value) []*Value {
+			return l.alike(in[0], in[1], in[2], a.Elem, b.Elem, func(v, w []*Value, next, no *Block) {
+				c, v := l.follow(a.Elem, v, x.Each)
+				d, w := l.follow(b.Elem, w, x.Each)
+				l.equal(c, d, v, w, next, no)
+			})
+		}, p[0], q[0], p[1])[0]
+		l.branch(r, next, no)
+		l.begin(next)
+	}
+	l.jump(yes)
+}
+
+// alike gives 1 if each of n elements at two places is equal by what same goes to, and 0
+// otherwise.
+func (l *lowering) alike(a, b, n *Value, t, u *core.Type, same func(v, w []*Value, next, no *Block)) []*Value {
+	yes, no := l.block(), l.block()
+	l.each(a, n, t, func(at, i *Value) {
+		next := l.block()
+		same(l.at(at, t), l.at(l.element(b, i, u), u), next, no)
+		l.begin(next)
+	})
+	l.jump(yes)
+	end := l.fresh(1)[0]
+	last := l.block()
+	l.begin(yes)
+	l.write(end, l.num(1))
+	l.jump(last)
+	l.begin(no)
+	l.write(end, l.num(0))
+	l.jump(last)
+	l.begin(last)
+	return []*Value{l.read(end)}
 }
 
 // runtime calls a part of the runtime.

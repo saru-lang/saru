@@ -162,17 +162,42 @@ func (c *checker) keepable() {
 			}
 		}
 	}
+	c.prog.Tell()
 	for _, x := range c.compared {
 		if c.holdsFunction(x.t) {
 			core.Fail(x.pos, "type", "a %s has a function in it, and functions cannot be compared or hashed", x.t)
 		}
+		if x.any && c.meansNothing(x.t) {
+			core.Fail(x.pos, "compared", "a %s has something in it that is stored in another way than promises see it, and no promise can name a %s, as spec.sa does not declare it, so code for any type cannot compare or hash it; compare what it has, in a function for this type", x.t.Shown(), x.t.Shown())
+		}
+		if of := c.prog.Unclear(x.t); of != nil && x.any {
+			core.Fail(x.pos, "compared", "%s", c.unclear(x.t, of))
+		}
 	}
+}
+
+// meansNothing says that a value has one in it that stands for something else, while nothing
+// says what the whole stands for. That is so of a type that only code has.
+func (c *checker) meansNothing(t *core.Type) bool {
+	return c.prog.Meaning(t) == nil && c.prog.Holds(t, func(t *core.Type) bool { return t.Kind == core.Named && c.prog.Type(t.Name).Model != nil })
+}
+
+// unclear says why code for any type cannot compare or hash a t, which is or has an of. That
+// code is proved once, and there two values are equal if what they stand for is. The program
+// compares what is stored, which may differ then.
+func (c *checker) unclear(t, of *core.Type) string {
+	has := ""
+	if !core.Same(t, of) {
+		has = "has a " + of.Shown() + " in it, which "
+	}
+	return "a " + t.Shown() + " " + has + "is stored in another way than promises see it, and what represents says is computed, so code for any type cannot compare or hash it; compare what its methods give, in a function for this type"
 }
 
 // comparison is a place where code looks at the whole of a value.
 type comparison struct {
 	pos core.Pos
 	t   *core.Type
+	any bool // in code that is written for any type
 }
 
 // holdsFunction says whether a value of type t is a function or has one in it.

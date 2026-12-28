@@ -152,6 +152,22 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			args[i] = g.run(st, a)
 		}
 	}
+	switch e.Kind {
+	case core.Eq, core.Ne:
+		is := g.equal(st, e, args[0], args[1])
+		if e.Kind == core.Ne {
+			is = kernel.Not(is)
+		}
+		return is
+	case core.Hash:
+		if t := e.Args[0].Type; g.prog.Meaning(t) != nil && g.prog.Unclear(t) == nil {
+			args[0] = g.modelled(args[0], t)
+		} else if g.prog.Tells(t) {
+			out := g.fresh("hash", kernel.Int) // of a part it takes only what this stands for
+			st.assume(between(0, math.MaxInt64, out))
+			return out
+		}
+	}
 	out := g.apply(e, args, st.env)
 	claim := func(what string, f *kernel.Term) {
 		g.prove(st, e.Pos, what, f)

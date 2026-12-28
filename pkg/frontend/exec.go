@@ -320,6 +320,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
 				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
 			}
+			c.stands(t) // which is what the program compares
+			c.stands(e.Args[1].Type)
 		}
 		e.Type = boolean
 	case core.And, core.Or:
@@ -373,6 +375,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		still(e.Pos, e.Args[0].Type)
 		c.single(e.Pos, e.Args[0].Type, "hashed")
 		c.whole(e.Pos, e.Args[0].Type, "hashed")
+		c.stands(e.Args[0].Type)
 		e.Type = word64
 	case core.Is:
 		e.Args[0] = c.look(e.Args[0])

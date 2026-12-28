@@ -281,6 +281,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			}
 		}
 		sub(1, e.Args[0].Type)
+		if t := e.Args[0].Type; c.carries(t) && c.prog.Tells(t) {
+			e.Args[0], e.Args[1] = c.abstract(e.Args[0]), c.abstract(e.Args[1]) // as code compares them
+		}
 		e.Type = boolean
 	case core.And, core.Or:
 		return both(boolean, boolean)
