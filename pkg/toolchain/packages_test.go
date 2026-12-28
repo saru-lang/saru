@@ -8,9 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/saru-lang/saru/pkg/packages"
-
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/std"
 )
 
 // forge stands for the servers that have the repositories of packages.
@@ -469,6 +470,55 @@ func TestStdByName(t *testing.T) {
 	}
 	if r, err := Check("std::encoding::ascii85"); err != nil || r.OK {
 		t.Error("the library in SARU_STD is not the one that is checked", err)
+	}
+}
+
+// A module with functions that need more steps than anybody else may take is proved as for
+// one who trusts nothing that was proved before.
+func TestLongProofsOfStdByName(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	r, err := Check("std::image::color")
+	if err != nil || !r.OK || len(r.Over) == 0 {
+		t.Fatal(err, r)
+	}
+}
+
+// ofPaths has a module with the name of one in the library, and a function in it with the name
+// of one that may take more steps there.
+var ofPaths = map[string]string{
+	"a.sa":         "use path\nuse std::encoding::hex\nuse std::path as paths\n\nfn main(args: List[bytes]):\n    for a in args:\n        if hex.encode(paths.clean(a)).countBytes() == path.clean(7):\n            return\n",
+	"path/spec.sa": "fn clean(n: int) -> int:\n    ensure result == n\n",
+	"path/p.sa":    "pub impl clean(n: int) -> int:\n    return n\n",
+}
+
+// More steps are for the library alone, whatever a package calls its modules.
+func TestNobodyElseMayTakeMore(t *testing.T) {
+	root, own, err := packageIn(write(t, ofPaths))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, d := frontend.Load(root, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	if more, err := allowances(prog, root, own); err != nil || len(more) > 0 {
+		t.Error("in a program with the library that was proved before:", more, err)
+	}
+	t.Setenv("SARU_STD", "../../std")
+	more, err := allowances(prog, root, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	library := 0
+	for _, f := range prog.Fns {
+		if strings.HasPrefix(f.Pos.File, "std/") {
+			library += min(more[f.Name], 1)
+		} else if more[f.Name] > 0 {
+			t.Errorf("%s of %s may take more", f.Name, f.Pos.File)
+		}
+	}
+	if library == 0 {
+		t.Error("the library may not take more in a program that proves it")
 	}
 }
 

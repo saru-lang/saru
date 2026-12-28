@@ -49,7 +49,7 @@ type Result struct {
 	// and Costliest has the functions that took the most of it.
 	Steps     int           `json:"steps"`
 	Costliest []verify.Cost `json:"costliest"`
-	// Over has the functions that needed what Options.Allowed gives them.
+	// Over has the functions that needed what the list of the library allows them.
 	Over map[string]int `json:"-"`
 	// Recalled has the functions of which some proof was kept, so Over may lack them.
 	Recalled map[string]bool `json:"-"`
@@ -146,9 +146,6 @@ type Options struct {
 	// Only names a function whose claims alone are proved. The result is good
 	// for finding mistakes and never for building a program.
 	Only string
-	// Allowed is how many steps some functions of the library may take, which need
-	// more than any other may.
-	Allowed map[string]int
 	// First stops at the first function with a claim that stays unproved.
 	First bool
 	// Found is told of what is wrong as soon as it is known, and Begun how many
@@ -168,6 +165,9 @@ type Options struct {
 	long bool
 	// tries has the proofs that count for the tries.
 	tries *verify.Tries
+	// allowed is how many steps some functions may take, for tests. Else only the library
+	// has such functions.
+	allowed map[string]int
 }
 
 // begin says how what a promise asks for begins, if that is what is missing.
@@ -372,6 +372,12 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowed := o.allowed
+	if allowed == nil {
+		if allowed, err = allowances(prog, root, own); err != nil {
+			return nil, err
+		}
+	}
 	if err := cache.Trim(kept, time.Now()); err != nil {
 		return nil, err
 	}
@@ -391,7 +397,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		unused <- left{}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
@@ -454,6 +460,42 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.Unmade, r.Outside = still.unmade, still.outside
 	}
 	return r, nil
+}
+
+// inPrograms is how many steps a function of the library may take where a program proves it.
+// What else is known there makes a search longer than where its module is proved alone, and
+// provestd is what holds the library to its limits.
+const inPrograms = 40 * verify.FunctionLimit
+
+// allowances gives how many steps the functions of the library may take that need more than
+// any other may, by their names in this program. Nobody else has such functions, whatever a
+// package calls its modules.
+func allowances(prog *core.Program, root *frontend.Package, own bool) (map[string]int, error) {
+	out := map[string]int{}
+	if own {
+		list, err := std.Allowances()
+		for _, a := range list {
+			if a.Module == strings.ReplaceAll(root.Path, "/", "::") {
+				out[a.Fn] = a.Most
+			}
+		}
+		return out, err
+	}
+	if std.Embedded() {
+		return nil, nil // the library was proved before
+	}
+	fns := slices.Clone(prog.Fns)
+	for _, d := range prog.Defs {
+		for _, l := range d.Lemmas {
+			fns = append(fns, l.Fn)
+		}
+	}
+	for _, f := range fns {
+		if strings.HasPrefix(f.Pos.File, "std/") {
+			out[f.Name] = inPrograms
+		}
+	}
+	return out, nil
 }
 
 // unfixed lists the constants of the package at hand that no build can work out,
