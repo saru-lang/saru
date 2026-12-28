@@ -36,6 +36,7 @@ pub impl Talk:
 
     represents Talk(
         self.state,
+        self.left,
         self.keep,
         self.origin is None,
         self.overH2,
@@ -247,10 +248,13 @@ pub impl Talk:
                     case Wire(conn):
                         mut c = conn
                         mut got: Result[Void, errors.Problem] = Ok
-                        fits = isTaken(mut self.left, len(data))
+                        mut fits = true
+                        if not self.bare and len(data) > 0:
+                            fits = isTaken(mut self.left, len(data))
                         if self.state is not Responding:
                             got = Err(errors.Invalid)
                         elif self.bare or len(data) == 0:
+                            assert lessBy(old(self).left, 0) == old(self).left
                             got = Ok
                         elif len(data) >= 0x100000000 or not fits:
                             got = Err(errors.TooLong)
@@ -287,7 +291,8 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
                         return got
 
-    fn isShort(self) -> bool:
+    fn isLacking(self) -> bool:
+        ensure result == (self.left is Some and self.left.value > 0 and not self.bare)
         match self.left:
             case Some(left): return left > 0 and not self.bare
             case None: return false
@@ -314,7 +319,7 @@ pub impl Talk:
         pass
 
     proof tookNone(self):
-        pass
+        assert lessBy(self.left, 0) == self.left
 
     proof tookMore(
         self,
@@ -327,7 +332,21 @@ pub impl Talk:
     ):
         effects.joined(a, b)
         effects.joinedBytes(a, b)
-        bodies.pieces(bodies.chunked(), a.sentBytes(), b.sentBytes())
+        first = 0 if was.bare else len(x)
+        second = 0 if was.bare else len(y)
+        assert lessBy(lessBy(was.left, first), second) == lessBy(was.left, first + second)
+        assert len(x + y) == len(x) + len(y)
+        if now.hasTaken(was, a, x) and self.hasTaken(now, b, y):
+            assert now.bare == was.bare and now.chunks == was.chunks and now.overH2 == was.overH2
+            assert self.left == lessBy(was.left, first + second)
+            assert self.state == was.state and self.kind == was.kind
+            assert self.keepsOpen == was.keepsOpen and self.isGone == was.isGone
+            assert self.received == was.received and self.bodyRead == was.bodyRead
+            assert self.overH2 == was.overH2
+            assert self == was.with(left = lessBy(was.left, first + second))
+            assert self.bare == was.bare and self.chunks == was.chunks
+            if not self.overH2:
+                carriedOn(a.sentBytes(), x, b.sentBytes(), y, self.chunks, self.bare)
 
     fn respondHttp2(
         mut self, mut l: h2serve.Line, move response: http.Response
@@ -343,6 +362,7 @@ pub impl Talk:
             and self.taken == old(self).taken
             and self.bodyRead == old(self).bodyRead
         ensure self.keep == old(self).keep
+            and self.left == old(self).left
             and self.used == old(self).used
             and self.input == old(self).input
             and self.body == old(self).body
@@ -378,6 +398,7 @@ pub impl Talk:
             and self.taken == old(self).taken
             and self.bodyRead == old(self).bodyRead
         ensure self.keep == old(self).keep
+            and self.left == old(self).left
             and self.used == old(self).used
             and self.input == old(self).input
             and self.body == old(self).body
@@ -412,6 +433,12 @@ pub impl Talk:
             and (result is Ok or result.why.isPossible())
             and effects.hasNoFileAccesses()
             and (self.state is Responding or result is Err)
+        ensure result is Err or self.left == lessBy(old(self).left, 0 if self.bare else len(data))
+        ensure self.state is Responding
+                and not self.bare
+                and len(data) > 0
+                and isBelow(old(self).left, len(data))
+            implies result == Err(errors.TooLong) and effects == []
         if self.state is not Responding:
             return Err(errors.Invalid)
         if self.bare or len(data) == 0:
@@ -441,7 +468,7 @@ pub impl Talk:
                                         _ = l.answer(500, [], [], true)
                                     case Responding(status):
                                         self.state = Responded(status)
-                                        if self.isShort():
+                                        if self.isLacking():
                                             l.giveUp()
                                         else:
                                             _ = l.add([], true)
@@ -617,6 +644,7 @@ pub impl Talk:
     fn finishOn(mut self, mut c: net.Stream, served: Result[Void, errors.Problem]) -> bool:
         ensure self.overH2 == old(self).overH2
         ensure result implies served is Ok and old(self).keep and self.keep
+        ensure old(self).state is Responding and old(self).isLacking() implies not result
         if served is Err:
             self.keep = false
         if self.state is Requested:
@@ -631,7 +659,7 @@ pub impl Talk:
                 case Err(_):
                     return false
         elif self.state is Responding:
-            if served is Err or self.isShort():
+            if served is Err or self.isLacking():
                 return false
             if self.chunks and not self.bare:
                 c.setTimeout(self.limits.write)
@@ -732,6 +760,63 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
                         return got
 
+    fn goOn(mut self, mut line: net.Stream) -> Result[Void, errors.Problem]:
+        ensure not self.waits
+            and self.used == old(self).used
+            and self.input == old(self).input
+            and self.state == old(self).state
+            and self.chunks == old(self).chunks
+            and self.bare == old(self).bare
+            and self.keep == old(self).keep
+            and self.left == old(self).left
+        ensure self.overH2 == old(self).overH2
+            and self.kind == old(self).kind
+            and self.body == old(self).body
+            and self.taken == old(self).taken
+            and self.received == old(self).received
+            and self.bodyRead == old(self).bodyRead
+        ensure result is Ok or result.why.isPossible()
+        ensure effects.sent() == [http.continueResponse] and effects.receivedBytes() == ""
+        ensure effects.connectCount() == 0 and effects.hasNoFileAccesses()
+        self.waits = false
+        line.setTimeout(self.limits.write)
+        told = line.write(http.continueResponse)
+        if told is Err:
+            self.hasLostContinue = true
+        return told
+
+    fn refill(mut self, mut line: net.Stream) -> Result[int, errors.Problem]:
+        require self.used == len(self.input)
+        ensure self.used == 0
+            and self.state == old(self).state
+            and self.chunks == old(self).chunks
+            and self.bare == old(self).bare
+            and self.keep == old(self).keep
+            and self.left == old(self).left
+        ensure self.waits == old(self).waits
+            and self.overH2 == old(self).overH2
+            and self.kind == old(self).kind
+            and self.body == old(self).body
+            and self.taken == old(self).taken
+            and self.bodyRead == old(self).bodyRead
+        ensure result is Ok or result.why.isPossible()
+        ensure self.input == effects.receivedBytes()
+            and self.received == old(self).received + self.input
+        ensure len(self.input) == (result.value if result is Ok else 0)
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
+        proof:
+            assert self.input[self.used:] == ""
+            assert self.overH2 or self.received == self.taken
+        self.input.clear()
+        self.used = 0
+        self.input.reserve(large)
+        line.setTimeout(self.limits.read)
+        got = line.read(mut self.input, large)
+        proof:
+            self.received = self.received + self.input
+            assert self.input[0:] == self.input and self.taken + "" == self.taken
+        return got
+
     fn pullOn(
         mut self, mut c: net.Stream, mut into: bytes, most: int
     ) -> Result[int, errors.Problem]:
@@ -741,6 +826,7 @@ pub impl Talk:
             and self.chunks == old(self).chunks
             and self.bare == old(self).bare
             and self.keep == old(self).keep
+            and self.left == old(self).left
         ensure self.overH2 == old(self).overH2
             and self.kind == old(self).kind
             and self.bodyRead == old(self).bodyRead + into[len(old(into)):]
@@ -755,9 +841,8 @@ pub impl Talk:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure effects.connectCount() == 0
-            and (effects.sent() == [] or effects.sent() == [http.continueResponse])
-            and effects.hasNoFileAccesses()
+        ensure effects.connectCount() == 0 and effects.hasNoFileAccesses()
+        ensure effects.sent() == [] or effects.sent() == [http.continueResponse]
         before = len(into)
         while true:
             invariant 0 <= self.used <= len(self.input)
@@ -765,6 +850,7 @@ pub impl Talk:
                 and self.chunks == old(self).chunks
                 and self.bare == old(self).bare
                 and self.keep == old(self).keep
+                and self.left == old(self).left
             invariant self.origin is None or (self.origin.value is Remote) == self.overH2
             invariant self.overH2 == old(self).overH2
                 and self.kind == old(self).kind
@@ -812,53 +898,44 @@ pub impl Talk:
                 assert into == old(into)
             else:
                 if self.waits and self.state is Requested:
-                    self.waits = false
-                    c.setTimeout(self.limits.write)
-                    told = c.write(http.continueResponse)
                     proof:
-                        effects.joined(did, effects[len(did):])
-                        effects.joinedSent(did, effects[len(did):])
-                        effects.noFileAccessesJoined(did, effects[len(did):])
-                        effects.joinedBytes(did, effects[len(did):])
-                    match told:
-                        case Ok:
-                            pass
-                        case Err(why):
-                            self.hasLostContinue = true
-                            return Err(why)
-                proof:
-                    assert self.input[self.used:] == ""
-                    assert self.overH2 or self.received == self.taken
-                self.input.clear()
-                self.used = 0
-                self.input.reserve(large)
-                c.setTimeout(self.limits.read)
+                        stage = self.body.stage
+                        assert stage is not bodies.Over and self.used == len(self.input)
+                    told = self.goOn(mut c)
+                    proof:
+                        late = effects[len(did):]
+                        effects.joined(did, late)
+                        effects.joinedSent(did, late)
+                        effects.noFileAccessesJoined(did, late)
+                        effects.joinedBytes(did, late)
+                        assert effects == did + late
+                        assert did.sent() == []
+                        assert effects.sent() == [http.continueResponse]
+                        assert self.body.stage == stage and self.used == len(self.input)
+                    try told
                 proof:
                     asked = effects
-                some = c.read(mut self.input, large)
+                    earlier = self.received
+                    now = self.body.stage
+                    assert now is not bodies.Over
+                some = self.refill(mut c)
                 proof:
-                    effects.joined(asked, effects[len(asked):])
-                    effects.joinedSent(asked, effects[len(asked):])
-                    effects.noFileAccessesJoined(asked, effects[len(asked):])
-                    effects.joinedBytes(asked, effects[len(asked):])
+                    assert self.body.stage == now
+                    assert some is Ok or self.input == "" and self.used == len(self.input)
                     late = effects[len(asked):]
+                    effects.joined(asked, late)
+                    effects.joinedSent(asked, late)
+                    effects.noFileAccessesJoined(asked, late)
+                    effects.joinedBytes(asked, late)
                     assert effects == asked + late
-                    assert late.receivedBytes() == self.input
-                    assert effects.receivedBytes() == asked.receivedBytes() + self.input
                     said = asked.sent()
-                    assert said == [] or said == [http.continueResponse]
                     assert said + [] == said
                     assert effects.sent() == said
-                    assert effects.sent() == [] or effects.sent() == [http.continueResponse]
-                    earlier = self.received
-                    assert self.overH2 or earlier == old(self).received + asked.receivedBytes()
-                    self.received = earlier + self.input
                     if not self.overH2:
                         base = old(self).received
                         part = asked.receivedBytes()
                         assert earlier == base + part
                         assert base + part + self.input == base + (part + self.input)
-                    assert self.input[0:] == self.input and self.taken + "" == self.taken
                 got = try some
                 if got == 0:
                     return Err(errors.Truncated)
@@ -923,6 +1000,8 @@ fn startOn(
 
 fn isTaken(mut left: Option[int], count: int) -> bool:
     require 0 <= count
+    ensure result == (not isBelow(old(left), count))
+    ensure left == (lessBy(old(left), count) if result else old(left))
     match left.clone():
         case Some(n):
             if n < count:
@@ -931,6 +1010,14 @@ fn isTaken(mut left: Option[int], count: int) -> bool:
         case None:
             pass
     return true
+
+lemma carriedOn(first: bytes, data: bytes, second: bytes, more: bytes, chunks: bool, bare: bool):
+    require isCarried(first, data, chunks, bare) and isCarried(second, more, chunks, bare)
+    ensure isCarried(first + second, data + more, chunks, bare)
+    bodies.pieces(bodies.chunked(), first, second)
+
+fn isBelow(left: Option[int], count: int) -> bool:
+    return left is Some and left.value < count
 
 fn received(r: Result[int, errors.Problem]) -> int:
     ensure result == (r.value if r is Ok else 0)

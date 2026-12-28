@@ -37,8 +37,7 @@ pub type Problem = Malformed(at: int) | Misplaced | Failed(why: errors.Problem):
             case Failed(why):
                 return why.isPossible()
 
-# What cannot be promised yet: what is held when an Encoder is given up without flush is lost. Where
-# a token or a value does not fit, writing fails with Misplaced and writes nothing.
+# What cannot be promised yet: what is held when an Encoder is given up without flush is lost.
 type Encoder[W: io.Writer](to: W, held: bytes, place: Place):
     fn new(to: W) -> Encoder[W]:
         ensure result == Encoder(to, "", [])
@@ -54,7 +53,12 @@ type Encoder[W: io.Writer](to: W, held: bytes, place: Place):
 
     fn writeValue(mut self, value: json.Value) -> Result[Void, Problem]:
         ensure result is Ok or result.why.isPossible()
+        ensure (result == Err(Misplaced)) == (not isRoomFor(old(self).place, value))
+        ensure result is Ok or not (result.why is Misplaced) or self == old(self)
         ensure result is Err or self.place == past(old(self).place)
+        ensure result is Err
+            or self.held == ""
+            or self.held == old(self).held + writtenWhole(old(self).place, value)
 
     fn flush(mut self) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
@@ -179,6 +183,10 @@ fn isAllowed(place: Place, token: Token) -> bool:
         case Member:
             return not token.isEnd()
 
+fn isRoomFor(place: Place, value: json.Value) -> bool:
+    return (len(place) == 0 or not (place[len(place) - 1] is Name))
+        and value.isValid(deepest - len(place))
+
 pub fn past(place: Place) -> Place:
     if len(place) == 0:
         return []
@@ -238,6 +246,9 @@ fn before(place: Place, token: Token) -> bytes:
 
 pub fn written(place: Place, token: Token) -> bytes:
     return before(place, token) + spelled(token) + ("\n" if after(place, token) == [] else "")
+
+pub fn writtenWhole(place: Place, value: json.Value) -> bytes:
+    return separator(place) + json.written(value) + ("\n" if past(place) == [] else "")
 
 fn isSpace(code: int) -> bool:
     return code == ' ' or code == '\t' or code == '\n' or code == '\r'

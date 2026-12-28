@@ -22,6 +22,7 @@ pub type State = Requested | Responding(status: int) | Responded(status: int)
 # what was sent.
 type Talk(
     state: State,
+    ghost left: Option[int],
     ghost keepsOpen: bool,
     ghost isGone: bool,
     ghost overH2: bool,
@@ -42,9 +43,23 @@ type Talk(
                 and self.bodyRead == bodies.given(self.kind, self.received)
 
     pub fn hasTaken(self, was: Talk, did: List[effects.Effect], data: bytes) -> bool:
-        return self == was
+        return self == was.with(left = lessBy(was.left, 0 if was.bare else len(data)))
             and did.connectCount() == 0
             and (self.overH2 or isCarried(did.sentBytes(), data, self.chunks, self.bare))
+
+    pub fn isTooMuch(self, data: bytes) -> bool:
+        return not self.bare
+            and len(data) > 0
+            and (
+                self.left is Some and self.left.value < len(data)
+                    or not self.overH2 and len(data) >= 0x100000000
+            )
+
+    pub fn isShort(self) -> bool:
+        return self.state is Responding
+            and self.left is Some
+            and self.left.value > 0
+            and not self.bare
 
     fn status(self) -> Option[int]:
         match self.state:
@@ -108,13 +123,14 @@ type Talk(
             and len(effects.sent()) <= 2
             and effects.hasNoFileAccesses()
 
-    # What cannot be promised yet: if less has followed when the handler returns, the connection
-    # ends, or the request in HTTP/2, and the client knows that something is missing.
+    # What cannot be promised yet: in HTTP/2, if less has followed when the handler returns, the
+    # request ends, and the client knows that something is missing.
     fn beginSized(mut self, response: http.Response, length: int) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe() and 0 <= length
         ensure self
             == old(self).with(
                 state = Responding(response.status),
+                left = Some(length),
                 chunks = false,
                 bare = old(self).bare or http.hasNoBody(response.status),
                 keepsOpen = self.keepsOpen,
@@ -149,11 +165,12 @@ type Talk(
             and len(effects.sent()) <= 1
             and effects.hasNoFileAccesses()
 
-    # What cannot be promised yet: it fails with TooLong if data has 4 GiB or more, or more than
-    # beginSized has said.
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure self == old(self).with(keepsOpen = self.keepsOpen, isGone = self.isGone)
+        ensure self
+            == old(self).with(left = self.left, keepsOpen = self.keepsOpen, isGone = self.isGone)
         ensure self.state is Responding or result is Err
+        ensure old(self).state is Responding and not old(self).isGone and old(self).isTooMuch(data)
+            implies result == Err(errors.TooLong) and effects.sent() == []
         ensure result is Ok
             or self.overH2
             or self.state is not Responding
@@ -167,6 +184,7 @@ type Talk(
         ensure result
             implies served is Ok and old(self).keepsOpen and self.keepsOpen and not self.isGone
         ensure old(self).isGone implies not result and effects.sent() == []
+        ensure old(self).isShort() implies not result
 
 fn isCarried(sent: bytes, data: bytes, chunks: bool, bare: bool) -> bool:
     if bare:
@@ -180,6 +198,9 @@ fn isStart(sent: bytes, start: bytes) -> bool:
     return sent == start or sent == http.continueResponse + start
 
 pub type Switched(line: net.Stream, early: bytes)
+
+pub fn lessBy(left: Option[int], count: int) -> Option[int]:
+    return Some(left.value - count) if left is Some else None
 
 # What cannot be promised yet: it does what the serve of std::net::http does. limits.read is for a
 # whole head, and for each piece of a body, as limits.write is.
