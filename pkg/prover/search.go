@@ -56,8 +56,10 @@ type search struct {
 	hasty  bool
 	folded bool
 	goal   map[int]bool
-	differ []int
-	needed map[int]bool
+	// ofLists says that the claim itself speaks of an element of a list, or of two lists that are equal.
+	ofLists bool
+	differ  []int
+	needed  map[int]bool
 	// computed holds the terms whose value is known, and telling says that the
 	// next fact is what the kernel computed.
 	computed map[int]bool
@@ -393,6 +395,9 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 			}
 		}
 	}
+	s.ofLists = has(sq.Goal, func(t *kernel.Term) bool {
+		return t.Op == kernel.OpAt || t.Op == kernel.OpEq && t.Args[0].Sort.Elem() != ""
+	})
 	s.asked = map[int]bool{sq.Goal.Key(): true}
 	for _, a := range sq.Goal.Args {
 		s.asked[a.Key()] = true
@@ -1030,6 +1035,11 @@ func (s *search) run() *result {
 			}
 			if best = s.signs(); best < 0 {
 				if added, end := s.sameProducts(); end != nil {
+					return s.wrap(mark, end)
+				} else if added {
+					continue
+				}
+				if added, end := s.inEqualSlices(); end != nil {
 					return s.wrap(mark, end)
 				} else if added {
 					continue

@@ -190,7 +190,7 @@ impl commonDivisor(a: int, b: int) -> int:
 ```
 
 - `name = value` names a value for good, and `mut name = value` makes a variable for `=`, `+=` and the like. A name ends with its block. One that nothing reads is an error, so write `_` for it.
-- After a loop only its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. A `while` has `decreases`, and so has a function that calls itself.
+- After a loop only its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. Of two lists, `xs[:i] == ys[:i]` says that they are equal so far. A `while` has `decreases`, and so has a function that calls itself.
 - `for x in xs`, `for i, x in xs`, `for i in range(a, b)`, `for i, key, value in map`. What a loop goes through cannot change in it. There are `break`, `continue`, `elif` and `pass`.
 - `sum(…)` and `+` for lists belong to promises. Code adds in a loop and joins with `xs.append(ys)`. `all`, `any`, `in` and `[f(x) for x in xs if p(x)]` run as they are written.
 - `//` rounds down, `%` is never negative, and what divides has to be above 0. `/` is for floats. There is no `null`, no exception and no inheritance.
