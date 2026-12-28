@@ -1,8 +1,3 @@
-# Archives of files as zip makes them, after the APPNOTE of PKWARE, also those
-# with more than 4 GiB (zip64). The files come first, each with a short head, and
-# at the end stands a directory that says all of them. Office documents, Java
-# archives and packages of many systems are such archives.
-
 use std::compress::flate
 use std::encoding::binary
 use std::errors
@@ -13,21 +8,16 @@ use std::io
 use std::math::bits
 use std::time
 
-# What is larger does not count as an archive.
 pub const largest = 0x10000000000000
 
-# The ways to pack data.
 pub const stored = 0
 pub const deflated = 8
 
-# How much of the end of an archive has to be there to find its directory.
 pub const longestEnd = 65633
 
-pub type Kind = File | Directory | Link | Special  # the data of a link is where it leads
+pub type Kind = File | Directory | Link | Special
 
-# An archive keeps when a member was changed in whole seconds.
 pub type Header(name: bytes, kind: Kind, permissions: int, modified: time.Time, comment: bytes):
-    # Whether an archive can say this. t.floor(time.second) makes a time that it can.
     fn isValid(self) -> bool:
         return 0 < len(self.name) < 65536
             and len(self.comment) < 65536
@@ -36,8 +26,6 @@ pub type Header(name: bytes, kind: Kind, permissions: int, modified: time.Time, 
             and 0 <= self.modified.seconds < 0x80000000
             and (self.kind is Directory) == self.name.endsWith("/")
 
-# A file in an archive. compressedSize bytes of data in the archive stand for
-# size bytes, and checksum is their crc32. at is where the head of the file begins.
 pub type Member(
     header: Header,
     method: int,
@@ -47,8 +35,6 @@ pub type Member(
     size: int,
     at: int
 ):
-    # The data of a member, which s stands for. most is how long it may get, so that
-    # a few bytes cannot fill the memory.
     fn decompress(self, s: bytes, most: int) -> Result[bytes, Problem]:
         require len(s) == self.compressedSize < 0x1000000000000
             and 0 <= self.size
@@ -69,32 +55,20 @@ fn inflated(s: bytes, most: int) -> Result[bytes, Problem]:
         case Err(why):
             return Err(Truncated if why is flate.Truncated else Damaged)
 
-pub type Problem = Truncated  # the archive ends too early
-    | Malformed  # it is no archive
-    | Damaged  # the checksum or the size is another one
-    | TooLong  # there is more than most
-    | Unsupported  # it is encrypted, in several parts, or packed in another way
+pub type Problem = Truncated | Malformed | Damaged | TooLong | Unsupported
 
-# The directory: count members in size bytes from start on. shift is what
-# stands ahead of the archive, such as the program that unpacks it.
 pub type Ending(count: int, size: int, start: int, shift: int)
 
-# Files with data, for an archive that fits into the memory.
 pub type Input(header: Header, data: bytes)
 
-# Makes an archive that need not fit into the memory. Each file is packed as a
-# whole, if that makes it smaller. files are those that it was given, and given is all
-# that it has written, as long as no call has failed. After a failure, part of a file may
-# stand in what the writer has.
+# What cannot be promised yet: after a failure, part of a file may stand in what the writer has.
 type Writer[W: io.Writer](to: W, ghost files: List[Input], ghost given: bytes):
     fn new(to: W) -> Writer[W]:
         ensure result == Writer(to, [], "")
 
-    # Where it writes to.
     fn inner(self) -> W:
         return self.to
 
-    # Whether these effects gave just what given has grown by to the writer.
     fn passed(self, was: Writer[W], did: List[effects.Effect]) -> bool:
         return len(was.given) <= len(self.given)
             and self.given[:len(was.given)] == was.given
@@ -106,7 +80,6 @@ type Writer[W: io.Writer](to: W, ghost files: List[Input], ghost given: bytes):
         ensure result is Err or self.files == old(self).files + [Input(header, data)]
         ensure result is Err or self.passed(old(self), effects)
 
-    # Writes the directory. Files that are added afterwards need another one.
     fn close(mut self) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure self.files == old(self).files
@@ -117,7 +90,6 @@ type Writer[W: io.Writer](to: W, ghost files: List[Input], ghost given: bytes):
             or len(self.files) >= 0x100000000
             or holds(self.given, self.files)
 
-# Whether reading s gives just these files.
 fn holds(s: bytes, files: List[Input]) -> bool:
     require len(s) < 0x1000000000000 and all(len(f.data) < 0x1000000000000 for f in files)
     return decode(s) is Ok
@@ -128,8 +100,9 @@ fn holds(s: bytes, files: List[Input]) -> bool:
             for i in range(len(files))
         )
 
-# An archive as a tree. read gives what a link says as its data. What is broken
-# gives errors.Malformed, and what is Unsupported errors.Invalid.
+# What cannot be promised yet: read gives what a link says as its data. What is broken gives
+# errors.Malformed, and what is Unsupported errors.Invalid. Members whose names lead out of the
+# archive are left out.
 pub type Archive[R: io.ReaderAt](
     from: R, members: List[Member], inside: trees.Index
 ) implements tree.Files:
@@ -140,7 +113,6 @@ pub type Archive[R: io.ReaderAt](
     fn list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
         ensure result is Err or result.value == self.inside.list(path)
 
-# Finds the directory of an archive of total bytes, of which s are the last.
 fn decodeEnd(s: bytes, total: int) -> Result[Ending, Problem]:
     require len(s) <= total < largest and (len(s) == total or len(s) >= longestEnd)
     ensure result is Err
@@ -168,11 +140,8 @@ fn decodeEnd(s: bytes, total: int) -> Result[Ending, Problem]:
 fn number(s: bytes, at: int, n: int) -> int:
     return binary.readLittle(s, at, n) % bits.two(8 * n)
 
-# at is the place of what tells where the larger form of the end is.
 fn largeContents(s: bytes, total: int, at: int) -> Result[Ending, Problem]:
     require 0 <= at and at + 20 <= len(s) <= total
-    # What stands ahead of the archive is not counted in the place that it tells,
-    # so the usual one is tried as well.
     place = number(s, at + 8, 8) - (total - len(s))
     found = place
         if 0 <= place and place + 56 <= at and number(s, place, 4) == 0x06064b50
@@ -191,12 +160,10 @@ fn largeContents(s: bytes, total: int, at: int) -> Result[Ending, Problem]:
 fn placed(end: int, count: int, length: int, start: int) -> Result[Ending, Problem]:
     if length > end or start > end - length:
         return Err(Malformed)
-    # Each member takes 46 bytes or more.
     return Ok(Ending(count, length, end - length, end - length - start))
         if 46 * count <= length
         else Err(Malformed)
 
-# The last place, from at down, where the end of a directory can be.
 fn endFrom(s: bytes, at: int) -> r: Option[int]:
     decreases at
     ensure r is None or 0 <= r.value <= at
@@ -206,7 +173,6 @@ fn endFrom(s: bytes, at: int) -> r: Option[int]:
         return Some(at)
     return endFrom(s, at - 1)
 
-# The members in a directory, which s is, in an archive with shift bytes ahead.
 fn decodeDirectory(s: bytes, count: int, shift: int) -> Result[List[Member], Problem]:
     require 0 <= count and 0 <= shift < largest
     ensure result is Err
@@ -256,8 +222,6 @@ fn memberAt(s: bytes, at: int, shift: int) -> Result[Member, Problem]:
         return Err(Malformed)
     name = s[names:extra]
     more = s[extra:comment]
-    # Numbers that need more than 32 bits stand in the extra data one after the
-    # other, but only those.
     wide = field(more, 1)
     large = wide.value if wide is Some else ""
     length = number(s, at + 24, 4)
@@ -301,7 +265,6 @@ fn kindOf(s: bytes, at: int, name: bytes) -> Kind:
         return File
     return Directory if what == 4 else Link if what == 10 else Special
 
-# Unix and macOS put the mode of a file into its attributes.
 fn isFromUnix(s: bytes, at: int) -> bool:
     return s[at + 5] == 3 or s[at + 5] == 19
 
@@ -311,8 +274,6 @@ fn permissionsOf(s: bytes, at: int, name: bytes) -> int:
     all_ = 0o777 if name.endsWith("/") else 0o666
     return all_ - 0o222 if s[at + 38] % 2 == 1 else all_
 
-# In seconds since 1970: the time of Unix in the extra data, or else that of DOS, which is taken as one
-# in UTC because nothing says where it was.
 fn changedOf(s: bytes, at: int, more: bytes) -> int:
     known = field(more, 0x5455)
     if known is Some and len(known.value) >= 5 and known.value[0] % 2 == 1:
@@ -328,8 +289,6 @@ fn changedOf(s: bytes, at: int, more: bytes) -> int:
         + clock // 32 % 64 * 60
         + clock % 32 * 2
 
-# What the extra data has under a number. Each part of it is the number, a
-# length and so many bytes.
 fn field(s: bytes, id: int) -> Option[bytes]:
     decreases len(s)
     if len(s) < 4:
@@ -339,8 +298,6 @@ fn field(s: bytes, id: int) -> Option[bytes]:
         return None
     return Some(s[4:end]) if number(s, 0, 2) == id else field(s[end:], id)
 
-# Where the data of a member begins, after its head, of which s are the first 30
-# bytes.
 fn dataStart(s: bytes) -> Result[int, Problem]:
     require len(s) == 30
     ensure result is Err or 30 <= result.value
@@ -348,7 +305,6 @@ fn dataStart(s: bytes) -> Result[int, Problem]:
         return Err(Malformed)
     return Ok(30 + number(s, 26, 2) + number(s, 28, 2))
 
-# What there is in a whole archive.
 fn decode(s: bytes) -> Result[List[Member], Problem]:
     require len(s) < largest
     c = try decodeEnd(s, len(s))
@@ -371,8 +327,6 @@ fn encode(files: List[Input]) -> s: bytes:
     require all(f.header.isValid() for f in files) and len(files) < 0x100000000
     ensure len(s) >= 0x1000000000000 or holds(s, files)
 
-# Reads the directory. Members whose names lead out of the archive are not in the
-# tree.
 fn open[R: io.ReaderAt](from: R) -> Result[Archive[R], errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.from == from

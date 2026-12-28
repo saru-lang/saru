@@ -1,55 +1,39 @@
-# Texts with places that values fill, written as for Go's text/template:
-#
-#     Dear {{.name}},
-#     {{range .items -}}
-#       {{.count}} {{.what}}{{if .late}} (late){{end}}
-#     {{else}}You ordered nothing.
-#     {{end}}
-#
-# The values are those of JSON. {{break}} and {{continue}} outside of a range end
-# the template that they stand in.
-
 use std::encoding::html
 use std::encoding::json
 use std::math::big
 use std::net::url
 
-pub const deepest = 1000  # templates may use each other, and their parts nest, this far
+pub const deepest = 1000
 
 pub type Template(name: string, body: List[Node])
 
 pub type Node = Text(value: string)
     | Show(value: Expression)
-    | Declare(name: string, value: Expression)  # {{$x := .a}}
-    | Assign(name: string, value: Expression)  # {{$x = .a}}
+    | Declare(name: string, value: Expression)
+    | Assign(name: string, value: Expression)
     | If(name: string, test: Expression, then: List[Node], otherwise: List[Node])
     | With(name: string, value: Expression, then: List[Node], otherwise: List[Node])
     | Range(index: string, item: string, over: Expression, body: List[Node], otherwise: List[Node])
-    | Use(name: string, value: Expression)  # {{template "x" .a}}
+    | Use(name: string, value: Expression)
     | Break
     | Continue
 
-# The name of a variable has its "$", and is "" where a node declares none. "$"
-# alone is what the template was given.
 pub type Expression = Dot
     | Constant(value: json.Value)
     | Variable(name: string)
     | Field(of: Expression, name: string)
     | Call(name: string, arguments: List[Expression])
 
-pub type SyntaxError(at: int)  # at is where a text goes wrong
+pub type SyntaxError(at: int)
 
 pub type Problem = NoTemplate(name: string)
     | NoVariable(name: string)
-    | NoField(name: string)  # a field of something that is no object
-    | BadCall(name: string)  # a function with arguments that it does not take
-    | NotMany  # range over something that is neither an array nor an object
+    | NoField(name: string)
+    | BadCall(name: string)
+    | NotMany
     | TooDeep
 
-# Numbers are compared by their digits, however many they have.
 type Decimal(minus: bool, whole: bytes, part: bytes)
-
-# Filling in
 
 type Binding(name: string, value: json.Value)
 
@@ -61,44 +45,28 @@ type Round(index: json.Value, item: json.Value)
 
 type Closed(end: int, trims: bool)
 
-# Expressions
-
 type Found(value: Expression, end: int)
 
 type Read(value: string, end: int)
 
 type Operands(values: List[Expression], end: int)
 
-# The parts of a template
-
-# "$x :=" ahead of a value. The name is "" if there is none.
 type Named(name: string, end: int)
 
-# How a list of nodes ends: with the text, with {{end}} or with {{else}}, of which
-# end is right after the word.
 type Ending = AtEnd | AtClose | AtElse
 
 type Body(nodes: List[Node], more: List[Template], ending: Ending, end: int, trims: bool)
 
 type Part(node: Node, more: List[Template], end: int, trims: bool)
 
-# The text ahead of a tag, from at on: where the tag opens, or the end of the text,
-# and where the first word in it starts. "{{- " removes the spaces ahead of it.
 type Lead(text: bytes, open: int, here: int)
 
-# What a tag leads to: more nodes and templates, or the end of the list.
 type Step = Go(nodes: List[Node], more: List[Template], end: int, trims: bool) | Stop(body: Body)
 
-# A place for a value, as in "%-8s", "%05d" and "%.2f": what stands ahead of the
-# width, the width, how many digits come after the point, and how the value is
-# written.
 type Hole(flag: int, width: int, places: Option[int], way: int, next: int)
 
-# Values
-
-# What if and with ask: false, 0, null and all that is empty count as no.
-fn isTrue(v: json.Value) -> bool:
-    match v:
+fn isTrue(value: json.Value) -> bool:
+    match value:
         case json.Null:
             return false
         case json.Bool(b):
@@ -118,10 +86,8 @@ fn isZero(digits: bytes, i: int) -> bool:
         return true
     return not ('1' <= digits[i] <= '9') and isZero(digits, i + 1)
 
-# A value in the text that a template gives. Null shows nothing, and arrays and
-# objects show as JSON.
-fn textOf(v: json.Value) -> string:
-    match v:
+fn textOf(value: json.Value) -> string:
+    match value:
         case json.Null:
             return ""
         case json.String(s):
@@ -129,18 +95,8 @@ fn textOf(v: json.Value) -> string:
         case json.Number(digits):
             return digits
         case _:
-            return string.fromValid(json.written(v))
+            return string.fromValid(json.written(value))
 
-# Functions
-
-# and, or and not; comparing with eq, ne, lt, le, gt and ge; len, index and slice;
-# print, println and printf, which writes numbers as in "%.2f" and "%05d", and any
-# value as in "%v" and "%-10s". json gives JSON that can stand within a script of a
-# web page, html and urlquery give text that can stand in a page and in a query. link gives
-# an address that leads to a page and runs no code, and trusted what print does; a
-# page that std::template::pages makes takes it as it is. The other places of a page
-# have functions as well: jstext for texts of a script, css for styles, bare for
-# attributes without quotes, and quoted gives an attribute with them.
 fn isFunction(name: bytes) -> bool:
     ensure result implies string.isText(name)
     return name
@@ -171,7 +127,6 @@ fn isFunction(name: bytes) -> bool:
             "trusted"
         ]
 
-# What the template of a name gives for some data.
 fn run(ts: List[Template], name: string, data: json.Value) -> Result[string, Problem]:
     s = try one(ts, Use(name, Constant(data)), json.Null, State("", [], Onward), deepest)
     return Ok(s.out)
@@ -225,9 +180,11 @@ fn one(
         case Continue:
             return Ok(State(s.out, s.vars, Continued))
 
-fn valueOf(e: Expression, dot: json.Value, vars: List[Binding]) -> Result[json.Value, Problem]:
-    decreases size(e), 0
-    match e:
+fn valueOf(
+    expression: Expression, dot: json.Value, vars: List[Binding]
+) -> Result[json.Value, Problem]:
+    decreases size(expression), 0
+    match expression:
         case Dot:
             return Ok(dot)
         case Constant(value):
@@ -246,18 +203,17 @@ fn valueOf(e: Expression, dot: json.Value, vars: List[Binding]) -> Result[json.V
                 case None:
                     return Err(BadCall(name))
 
-# The value of the variable that was declared last among the first n.
 fn lookup(vars: List[Binding], name: string, n: int) -> Result[json.Value, Problem]:
     decreases n
     if n <= 0 or n > len(vars):
         return Err(NoVariable(name))
     return Ok(vars[n - 1].value) if vars[n - 1].name == name else lookup(vars, name, n - 1)
 
-fn fieldOf(v: json.Value, name: string) -> Result[json.Value, Problem]:
-    return Ok(memberOf(v, name)) if v is json.Object or v is json.Null else Err(NoField(name))
+fn fieldOf(value: json.Value, name: string) -> Result[json.Value, Problem]:
+    return Ok(memberOf(value, name))
+        if value is json.Object or value is json.Null
+        else Err(NoField(name))
 
-# The first argument that decides an "and" or an "or", or the last one. Those after
-# it are not looked at.
 fn decided(
     name: string, es: List[Expression], i: int, dot: json.Value, vars: List[Binding]
 ) -> Result[json.Value, Problem]:
@@ -345,7 +301,6 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.Bool(not try comesBefore(vs[0], vs[1])))
     return None
 
-# Texts stand next to each other, and other values have a space between them.
 fn printed(vs: List[json.Value], n: int) -> string:
     decreases n
     if n <= 0 or n > len(vs):
@@ -359,24 +314,21 @@ fn line(vs: List[json.Value], n: int) -> string:
         return ""
     return line(vs, n - 1) + (" " if n > 1 else "") + textOf(vs[n - 1])
 
-# What printf gives: the text f from a place on, where the values from used on stand
-# in place of "%v" and its like. None if there are more values than places for them,
-# or fewer.
-fn formatted(f: bytes, vs: List[json.Value], at: int, used: int) -> Option[bytes]:
-    decreases len(f) - at
-    if at < 0 or at >= len(f):
+fn formatted(form: bytes, vs: List[json.Value], at: int, used: int) -> Option[bytes]:
+    decreases len(form) - at
+    if at < 0 or at >= len(form):
         return Some("") if used == len(vs) else None
-    if f[at] != '%':
-        return Some([f[at]] + try formatted(f, vs, at + 1, used))
-    if f[at:at + 2] == "%%":
-        return Some("%" + try formatted(f, vs, at + 2, used))
-    h = try holeAt(f, at + 1)
+    if form[at] != '%':
+        return Some([form[at]] + try formatted(form, vs, at + 1, used))
+    if form[at:at + 2] == "%%":
+        return Some("%" + try formatted(form, vs, at + 2, used))
+    h = try holeAt(form, at + 1)
     if used < 0 or used >= len(vs):
         return None
-    return Some(try padded(h, vs[used]) + try formatted(f, vs, h.next, used + 1))
+    return Some(try padded(h, vs[used]) + try formatted(form, vs, h.next, used + 1))
 
-fn padded(h: Hole, v: json.Value) -> Option[bytes]:
-    body = try written(h, v)
+fn padded(h: Hole, value: json.Value) -> Option[bytes]:
+    body = try written(h, value)
     gap = h.width - body.countCodes()
     if gap <= 0:
         return Some(body)
@@ -387,51 +339,49 @@ fn padded(h: Hole, v: json.Value) -> Option[bytes]:
     sign: bytes = "-" if body[:1] == "-" else ""
     return Some(sign + ['0' for i in range(gap)] + body[len(sign):])
 
-# "v" and "s" are for any value, "d" for a whole number, and "f" for any number,
-# rounded to six digits after the point if nothing else is said.
-fn written(h: Hole, v: json.Value) -> Option[bytes]:
-    if h.way == 'v' or h.way == 's':
-        return Some(textOf(v)) if h.places is None else None
-    match v:
+fn written(hole: Hole, value: json.Value) -> Option[bytes]:
+    if hole.way == 'v' or hole.way == 's':
+        return Some(textOf(value)) if hole.places is None else None
+    match value:
         case json.Number(digits):
-            if h.way == 'd':
-                return Some(digits) if h.places is None and isWhole(digits) else None
-            if h.way != 'f':
+            if hole.way == 'd':
+                return Some(digits) if hole.places is None and isWhole(digits) else None
+            if hole.way != 'f':
                 return None
             x = try big.parseFraction(digits)
-            return Some(x.format(h.places.value if h.places is Some else 6))
+            return Some(x.format(hole.places.value if hole.places is Some else 6))
         case _:
             return None
 
-fn insideAll(v: json.Value, keys: List[json.Value], i: int) -> Option[json.Value]:
+fn insideAll(value: json.Value, keys: List[json.Value], i: int) -> Option[json.Value]:
     decreases len(keys) - i
     if i < 0 or i >= len(keys):
-        return Some(v)
-    return insideAll(try inside(v, keys[i]), keys, i + 1)
+        return Some(value)
+    return insideAll(try inside(value, keys[i]), keys, i + 1)
 
-fn inside(v: json.Value, key: json.Value) -> Option[json.Value]:
-    match v:
+fn inside(value: json.Value, key: json.Value) -> Option[json.Value]:
+    match value:
         case json.Array(items):
             at = try placeOf(key)
             return Some(items[at]) if at < len(items) else None
         case json.Object(_):
             match key:
                 case json.String(name):
-                    return Some(memberOf(v, name))
+                    return Some(memberOf(value, name))
                 case _:
                     return None
         case _:
             return None
 
-fn isAny(v: json.Value, vs: List[json.Value], n: int) -> bool:
+fn isAny(value: json.Value, vs: List[json.Value], n: int) -> bool:
     decreases n
-    return 0 < n <= len(vs) and (isSame(v, vs[n - 1]) or isAny(v, vs, n - 1))
+    return 0 < n <= len(vs) and (isSame(value, vs[n - 1]) or isAny(value, vs, n - 1))
 
 fn number(n: int) -> json.Value:
     return json.Number(f"{n}")
 
-fn lengthOf(v: json.Value) -> Option[int]:
-    match v:
+fn lengthOf(value: json.Value) -> Option[int]:
+    match value:
         case json.String(s):
             return Some(len(s.bytes))
         case json.Array(items):
@@ -441,8 +391,8 @@ fn lengthOf(v: json.Value) -> Option[int]:
         case _:
             return None
 
-fn placeOf(v: json.Value) -> Option[int]:
-    match v:
+fn placeOf(value: json.Value) -> Option[int]:
+    match value:
         case json.Number(digits):
             return Some(int.fromDigits(digits))
                 if len(digits.bytes) < 16 and int.areDigits(digits)
@@ -450,9 +400,8 @@ fn placeOf(v: json.Value) -> Option[int]:
         case _:
             return None
 
-# None also where a part of a text would begin or end within a character.
-fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
-    match v:
+fn sliced(value: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
+    match value:
         case json.String(s):
             end = to.value if to is Some else len(s.bytes)
             if not from <= end <= len(s.bytes):
@@ -464,8 +413,6 @@ fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
         case _:
             return None
 
-# Whether a comes before b, which both have to be numbers without a power of ten,
-# or texts.
 fn comesBefore(a: json.Value, b: json.Value) -> Option[bool]:
     match a:
         case json.Number(m):
@@ -506,7 +453,6 @@ fn assigned(
         if vars[n - 1].name == name
         else assigned(vars, name, value, n - 1)
 
-# What is declared within a part of a template ends with it.
 fn part(
     ts: List[Template],
     nodes: List[Node],
@@ -520,8 +466,8 @@ fn part(
     r = try filled(ts, nodes, 0, dot, State(s.out, declared(s.vars, name, value), Onward), left)
     return Ok(State(r.out, r.vars[:len(s.vars)], r.way))
 
-fn rounds(v: json.Value) -> Option[List[Round]]:
-    match v:
+fn rounds(value: json.Value) -> Option[List[Round]]:
+    match value:
         case json.Null:
             return Some([])
         case json.Array(items):
@@ -549,14 +495,12 @@ fn each(
     next = State(r.out, r.vars[:len(s.vars)], Onward)
     return Ok(next) if r.way is Broken else each(ts, body, index, item, rs, i + 1, next, left)
 
-# The last template of a name counts, so that a page can replace a block.
 fn bodyOf(ts: List[Template], name: string, n: int) -> Option[List[Node]]:
     decreases n
     if n <= 0 or n > len(ts):
         return None
     return Some(ts[n - 1].body) if ts[n - 1].name == name else bodyOf(ts, name, n - 1)
 
-# left is how often a template may still use another one.
 fn filled(
     ts: List[Template], nodes: List[Node], i: int, dot: json.Value, s: State, left: int
 ) -> Result[State, Problem]:
@@ -568,7 +512,6 @@ fn filled(
 fn memberOf(value: json.Value, name: string) -> json.Value:
     return json.Null if value.member(name) is None else value.member(name).value
 
-# Where the digits from a place on end.
 fn afterDigits(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at and (end <= len(s) or end == at)
@@ -599,8 +542,6 @@ fn smallNumber(s: bytes) -> n: Option[int]:
 fn isWhole(digits: bytes) -> bool:
     return int.areDigits(digits) or digits[:1] == "-" and int.areDigits(digits[1:])
 
-# The first n bytes of an address, of which those that cannot stand in one become
-# a percent sign and two digits. So does a percent sign that has none after it.
 fn link(s: bytes, n: int) -> bytes:
     decreases n
     if n <= 0 or n > len(s):
@@ -613,21 +554,21 @@ fn link(s: bytes, n: int) -> bytes:
                 else ['%', digit(c // 16), digit(c % 16)]
         )
 
-# Whether two digits of 16 stand at a place.
 fn isCoded(s: bytes, i: int) -> bool:
     return 0 <= i < len(s) - 1 and isDigit(s[i]) and isDigit(s[i + 1])
 
-fn isDigit(c: int) -> bool:
-    return '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F'
+fn isDigit(code: int) -> bool:
+    return '0' <= code <= '9' or 'a' <= code <= 'f' or 'A' <= code <= 'F'
 
 fn digit(n: int) -> int:
     return n + '0' if n < 10 else n - 10 + 'A'
 
-fn isInLink(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c in "-._~:/?#[]@!$&*+,;="
+fn isInLink(code: int) -> bool:
+    return 'a' <= code <= 'z'
+        or 'A' <= code <= 'Z'
+        or '0' <= code <= '9'
+        or code in "-._~:/?#[]@!$&*+,;="
 
-# Whether an address names no way to reach it but those that are known, such as
-# javascript.
 fn isHarmless(address: bytes) -> bool:
     match address.find(":"):
         case Some(at):
@@ -639,7 +580,6 @@ fn isHarmless(address: bytes) -> bool:
         case None:
             return true
 
-# Leaves out what could end a script: "<", ">" and "&".
 fn inScript(s: bytes, n: int) -> bytes:
     decreases n
     if n <= 0 or n > len(s):
@@ -648,11 +588,9 @@ fn inScript(s: bytes, n: int) -> bytes:
     return inScript(s, n - 1)
         + ("\\u003c" if c == '<' else "\\u003e" if c == '>' else "\\u0026" if c == '&' else [c])
 
-fn isWordy(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+fn isWordy(code: int) -> bool:
+    return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9'
 
-# Text within the quotes of a script, where no sign keeps a meaning that could end
-# it or insert something.
 fn scriptText(s: bytes, n: int) -> bytes:
     decreases n
     if n <= 0 or n > len(s):
@@ -665,7 +603,6 @@ fn scriptText(s: bytes, n: int) -> bytes:
                 else "\\u00" + [digit(c // 16), digit(c % 16)]
         )
 
-# Whether a value of a style can neither end it nor load or run something.
 fn isStyle(s: bytes) -> bool:
     small = s.toLowerAscii()
     return all(isWordy(c) or c in " .,%#-" for c in s)
@@ -709,14 +646,30 @@ fn decimal(digits: bytes) -> Option[Decimal]:
         case None:
             return Some(Decimal(minus and not isZero(plain, 0), plain, ""))
 
-# The template that a text is, by the name given, and those that it defines. What it
-# writes and the names in it have to be UTF-8.
 fn parse(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
     b = try body(s, 0, false, deepest, [], [])
     return Ok(b.more + [Template(name, b.nodes)]) if b.ending is AtEnd else Err(SyntaxError(b.end))
 
-# The nodes from at on, after those in done. more are the templates that were
-# defined on the way.
+pub law writtenAsForGo():
+    made = parse(
+        "t",
+        "Dear {{.name}},\n{{range .items -}}\n  {{.what}}{{if .late}} (late){{end}}\n{{else}}none{{end}}"
+    )
+    items = json.Array(
+        [
+            json.Object(
+                [json.Member("what", json.String("tea")), json.Member("late", json.Bool(true))]
+            )
+        ]
+    )
+    ensure made is Ok
+        and run(
+            made.value,
+            "t",
+            json.Object([json.Member("name", json.String("Ann")), json.Member("items", items)])
+        )
+            == Ok("Dear Ann,\ntea (late)\n")
+
 fn body(
     s: bytes, at: int, trims: bool, depth: int, done: List[Node], more: List[Template]
 ) -> b: Result[Body, SyntaxError]:
@@ -752,10 +705,8 @@ fn lead(s: bytes, at: int, trims: bool) -> l: Lead:
 fn has(s: bytes, at: int, word: bytes) -> bool:
     return 0 <= at <= len(s) - len(word) and s[at:at + len(word)] == word
 
-# Reading
-
-fn isSpace(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+fn isSpace(code: int) -> bool:
+    return code == ' ' or code == '\t' or code == '\n' or code == '\r'
 
 fn byteAt(s: bytes, i: int) -> int:
     return s[i] if 0 <= i < len(s) else 0
@@ -765,7 +716,6 @@ fn afterSpaces(s: bytes, at: int) -> end: int:
     ensure end >= at
     return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
 
-# Where the first "{{" from at on stands, or the end of the text.
 fn opening(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
@@ -800,7 +750,6 @@ fn tag(
     p = try simple(s, word, here, end, depth)
     return Ok(Go(nodes + [p.node], more + p.more, p.end, p.trims))
 
-# After the "}}" that comes next. " -}}" removes the spaces that follow.
 fn closed(s: bytes, start: int) -> c: Result[Closed, SyntaxError]:
     ensure c is Err or c.value.end > start
     at = afterSpaces(s, start)
@@ -823,10 +772,13 @@ fn nameEnd(s: bytes, at: int) -> end: int:
     ensure end >= at
     return nameEnd(s, at + 1) if 0 <= at < len(s) and isInName(s[at]) else at
 
-fn isInName(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c >= 0x80
+fn isInName(code: int) -> bool:
+    return 'a' <= code <= 'z'
+        or 'A' <= code <= 'Z'
+        or '0' <= code <= '9'
+        or code == '_'
+        or code >= 0x80
 
-# {{define "x"}}...{{end}} from after its first word on.
 fn defined(s: bytes, at: int, depth: int) -> b: Result[Body, SyntaxError]:
     decreases len(s) - at, 3
     ensure b is Err or b.value.end > at
@@ -835,7 +787,6 @@ fn defined(s: bytes, at: int, depth: int) -> b: Result[Body, SyntaxError]:
     b = try whole(s, c.end, c.trims, depth)
     return Ok(Body([], b.more + [Template(name.value, b.nodes)], AtClose, b.end, b.trims))
 
-# The nodes up to an {{end}} that has to come.
 fn whole(s: bytes, at: int, trims: bool, depth: int) -> b: Result[Body, SyntaxError]:
     decreases len(s) - at, 1
     ensure b is Err or b.value.end > at
@@ -844,7 +795,6 @@ fn whole(s: bytes, at: int, trims: bool, depth: int) -> b: Result[Body, SyntaxEr
     b = try body(s, at, trims, depth - 1, [], [])
     return Ok(b) if b.ending is AtClose else Err(SyntaxError(b.end))
 
-# A text in quotes, or between "`" as it stands.
 fn textAt(s: bytes, at: int) -> f: Result[Read, SyntaxError]:
     ensure f is Err or f.value.end > at
     if has(s, at, "`"):
@@ -864,7 +814,6 @@ fn rawEnd(s: bytes, at: int) -> end: int:
     ensure end >= at
     return at if at < 0 or at >= len(s) or s[at] == '`' else rawEnd(s, at + 1)
 
-# Where the text in quotes that goes on at a place has its last quote.
 fn quoteEnd(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
@@ -872,8 +821,6 @@ fn quoteEnd(s: bytes, at: int) -> end: int:
         return at
     return quoteEnd(s, at + 2) if s[at] == '\\' else quoteEnd(s, at + 1)
 
-# {{if}}, {{with}}, {{range}} and {{block}} from after the word on, up to the
-# {{end}} that belongs to it.
 fn control(s: bytes, word: bytes, at: int, depth: int) -> p: Result[Part, SyntaxError]:
     decreases len(s) - at, 3
     ensure p is Err or p.value.end > at
@@ -920,7 +867,6 @@ fn control(s: bytes, word: bytes, at: int, depth: int) -> p: Result[Part, Syntax
         )
     )
 
-# The first of the two names of a range.
 fn starts(s: bytes, word: bytes, at: int) -> n: Result[Named, SyntaxError]:
     ensure n is Err or n.value.end >= at
     return named(s, at, ",") if word == "range" else Ok(Named("", at))
@@ -931,7 +877,6 @@ fn pipeline(s: bytes, start: int, depth: int) -> f: Result[Found, SyntaxError]:
     f = try command(s, start, depth)
     return piped(s, f.end, depth, f.value)
 
-# A function with its arguments, or a value alone.
 fn command(s: bytes, start: int, depth: int) -> f: Result[Found, SyntaxError]:
     decreases len(s) - start, 1
     ensure f is Err or start < len(s) and f.value.end > start
@@ -989,15 +934,14 @@ fn isOperand(s: bytes, at: int) -> bool:
         or isInName(s[at])
         or s[at] == '-' and at + 1 < len(s) and '0' <= s[at + 1] <= '9'
 
-fn fields(s: bytes, at: int, e: Expression) -> f: Result[Found, SyntaxError]:
+fn fields(s: bytes, at: int, expression: Expression) -> f: Result[Found, SyntaxError]:
     decreases len(s) - at
     ensure f is Err or f.value.end >= at
     end = nameEnd(s, at + 1)
     if at < 0 or not has(s, at, ".") or end == at + 1:
-        return Ok(Found(e, at))
-    return fields(s, end, Field(e, try textIn(s, at + 1, end)))
+        return Ok(Found(expression, at))
+    return fields(s, end, Field(expression, try textIn(s, at + 1, end)))
 
-# A part of a template that has to be text.
 fn textIn(s: bytes, a: int, b: int) -> Result[string, SyntaxError]:
     return Ok(try string.from(s[a:b]) else Err(SyntaxError(a)))
 
@@ -1017,17 +961,16 @@ fn operands(
     f = try operand(s, at, depth)
     return operands(s, f.end, depth, done + [f.value])
 
-# What a command gives is the last argument of the function after "|".
-fn piped(s: bytes, start: int, depth: int, e: Expression) -> f: Result[Found, SyntaxError]:
+fn piped(s: bytes, start: int, depth: int, expression: Expression) -> f: Result[Found, SyntaxError]:
     decreases len(s) - start, 1
     ensure f is Err or f.value.end >= start
     at = afterSpaces(s, start)
     if not has(s, at, "|"):
-        return Ok(Found(e, start))
+        return Ok(Found(expression, start))
     next = try command(s, at + 1, depth)
     match next.value:
         case Call(name, arguments):
-            return piped(s, next.end, depth, Call(name, arguments + [e]))
+            return piped(s, next.end, depth, Call(name, arguments + [expression]))
         case _:
             return Err(SyntaxError(at))
 
@@ -1048,8 +991,6 @@ fn choice(
         if word == "with"
         else Range(index, name, value, then, rest)
 
-# What follows {{else, which is a list of nodes or, as in {{else if .a}}, another
-# choice that ends both.
 fn otherwise(s: bytes, word: bytes, at: int, depth: int) -> b: Result[Body, SyntaxError]:
     decreases len(s) - at, 2
     ensure b is Err or b.value.end > at
@@ -1063,8 +1004,6 @@ fn otherwise(s: bytes, word: bytes, at: int, depth: int) -> b: Result[Body, Synt
     c = try closed(s, at)
     return whole(s, c.end, c.trims, depth)
 
-# What stands alone: a value, a variable, the use of a template, break and
-# continue. at and end are those of the word that it begins with.
 fn simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> p: Result[Part, SyntaxError]:
     ensure p is Err or end < at or p.value.end > at
     if word == "break" or word == "continue":
@@ -1086,7 +1025,6 @@ fn simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> p: Result[Par
         else Show(f.value)
     return Ok(Part(node, [], c.end, c.trims))
 
-# The value for a template, null if none is written.
 fn given(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
     ensure f is Err or f.value.end >= at
     return Ok(Found(Constant(json.Null), at)) if closed(s, at) is Ok else pipeline(s, at, depth)
