@@ -61,7 +61,7 @@ func exportsIn(prog *core.Program, root *Package, use string, lib Library) (out 
 		of, path, files = root.find(use, lib)
 	}
 	// The names of the language mean something else in the modules that declare them.
-	d := &exports{module: &module{pkg: of, path: path}, impls: map[string]*part{}, varies: map[core.Pos]bool{}}
+	d := &exports{module: &module{pkg: of, path: path}, impls: map[string]*part{}, varies: map[core.Pos]bool{}, looks: lookingIn(prog)}
 	d.parse(files)
 	for _, f := range prog.Fns {
 		if _, here := files[f.Pos.File]; here && f.Result != nil && f.Result.Kind != core.Unit && (!prog.Sure(f) || prog.Varies(f)) {
@@ -102,6 +102,66 @@ type exports struct {
 	*module
 	impls  map[string]*part // those that other modules can use, by their full names
 	varies map[core.Pos]bool
+	looks  map[core.Pos]string // where views can look, if not all that a signature allows
+}
+
+// lookingIn says of functions where the views look that they give, if that is less
+// than callers would think who see only which parameters are lent. Made for several
+// types, a function can look wherever one of these does.
+func lookingIn(prog *core.Program) map[core.Pos]string {
+	may, does := map[core.Pos]map[string]bool{}, map[core.Pos]map[string]bool{}
+	for _, f := range prog.Fns {
+		if f.Looks == nil || len(f.From) == 0 {
+			continue
+		}
+		if may[f.Pos] == nil {
+			may[f.Pos], does[f.Pos] = map[string]bool{}, map[string]bool{}
+		}
+		for _, p := range f.Params {
+			if !slices.Contains(f.From, p.Name) {
+				continue
+			}
+			in := p.Type
+			if in.IsView() {
+				in = in.Elem
+			}
+			if p.Type.IsView() || p.Mode != core.Own {
+				may[f.Pos][p.Name] = true
+			}
+			if prog.Views(in) {
+				may[f.Pos]["^"+p.Name] = true
+			}
+		}
+		for _, n := range f.Looks[""] {
+			does[f.Pos][n] = true
+		}
+	}
+	out := map[core.Pos]string{}
+	for pos, all := range may {
+		if len(does[pos]) >= len(all) {
+			continue
+		}
+		var into, within []string
+		for _, n := range slices.Sorted(maps.Keys(does[pos])) {
+			if of, inside := strings.CutPrefix(n, "^"); !inside {
+				into = append(into, n)
+			} else if !does[pos][of] {
+				within = append(within, of)
+			}
+		}
+		var where []string
+		if into != nil {
+			where = append(where, "into "+strings.Join(into, " and "))
+		}
+		if within != nil {
+			where = append(where, "where those in "+strings.Join(within, " and ")+" look")
+		}
+		if where == nil {
+			where = []string{"at what lasts"}
+		}
+		out[pos] = "# A view in the result looks only " + strings.Join(where, ", or ") + "."
+	}
+	return out
 }
 
 // done notes the impls that other modules can use.
@@ -155,6 +215,9 @@ func (d *exports) shown(p *part, owner string) []string {
 	impl := d.impls[name]
 	if impl == nil {
 		return append(out, p.all...) // the system does it
+	}
+	if looks := d.looks[impl.pos]; looks != "" {
+		out = append(out, p.indented(looks)...)
 	}
 	// Whoever calls it gives and gets what the impl says, on the terms of both.
 	var more []string
