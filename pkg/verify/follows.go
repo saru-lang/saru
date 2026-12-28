@@ -19,9 +19,9 @@ const (
 	// followsLimit is how many steps one such question may take.
 	followsLimit = 3000
 	// patientLimit is how many steps go into questions that take ten times as many.
-	patientLimit = 600000
+	patientLimit = 300000
 	// listingLimit is how many it may take to find out which cases a claim is about.
-	listingLimit = 300000
+	listingLimit = 150000
 	// mostFollows is how many questions are asked about a loop.
 	mostFollows = 60
 	// mostParts is how many parts such a question has at most.
@@ -88,27 +88,31 @@ func (r *ranging) listed(head heads, rest func(*state)) []question {
 	})...)
 }
 
-// showsAt says whether a claim about the head of a loop has a proof that is not long.
-func (g *gen) showsAt(hyps []*kernel.Term, goal *kernel.Term) bool {
+// showsAt says whether a claim about the head of a loop has a proof that is not long, or, if it
+// is patient and the claim is about what functions give, one that takes ten times as long.
+func (g *gen) showsAt(hyps []*kernel.Term, goal *kernel.Term, patient bool) bool {
 	if g.loops.credulous || g.holds(hyps, goal) {
 		return true
 	}
 	sq := kernel.Sequent{Hyps: hyps, Goal: goal}
+	helped := func(limit int) bool {
+		h := g.loops.help
+		return h != nil && g.finds(limit, func(e *prover.Effort) bool { return prover.HelpedSoon(h.env, sq, h.by, e) != nil })
+	}
 	if g.showsWithin(sq, followsLimit) {
 		return true
 	}
 	if !ofCalls(goal) {
 		return false
 	}
+	if !patient { // ahead of a loop little is to be computed, and most that is asked does not hold
+		return helped(followsLimit)
+	}
 	if g.loops.patient <= 0 {
 		return false
 	}
 	defer func(left int) { g.loops.patient -= left - g.loops.effort.Left }(g.loops.effort.Left)
-	if g.showsWithin(sq, 10*followsLimit) {
-		return true
-	}
-	h := g.loops.help
-	return h != nil && g.finds(10*followsLimit, func(e *prover.Effort) bool { return prover.HelpedSoon(h.env, sq, h.by, e) != nil })
+	return g.showsWithin(sq, 10*followsLimit) || helped(10*followsLimit)
 }
 
 // ofCalls says that a claim is an equation about what functions give, which may take a while.
