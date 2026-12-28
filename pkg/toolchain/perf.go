@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -97,11 +98,11 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 
 	p := &Profile{}
 	var took []time.Duration
-	if _, _, err := measure(plain, args, in, nil); err != nil { // the system looks a new program over
+	if _, _, err := measure(plain, args, in, nil, false); err != nil { // the system looks a new program over
 		return nil, nil, err
 	}
 	for start := time.Now(); len(took) < 5 || len(took) < 200 && time.Since(start) < 2*time.Second; {
-		t, use, err := measure(plain, args, in, nil)
+		t, use, err := measure(plain, args, in, nil, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -133,10 +134,10 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	}
 	c := &counter{marks: made.Marks, size: uint64(len(code)), root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
 	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
-		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
+		if _, err := file.WriteAt(make([]byte, 8*native.SampleHead), 0); err != nil {
 			return nil, nil, err
 		}
-		if _, _, err := measure(watched, args, in, file); err != nil {
+		if _, _, err := measure(watched, args, in, file, true); err != nil {
 			return nil, nil, err
 		}
 		b := make([]byte, native.SampleBytes)
@@ -177,7 +178,7 @@ func copies(prog *core.Program, f *core.Fn, tmp string, args []string, in []byte
 	if err := file.Truncate(native.CopyBytes); err != nil {
 		return nil, err
 	}
-	if _, _, err := measure(exe, args, in, file); err != nil {
+	if _, _, err := measure(exe, args, in, file, false); err != nil {
 		return nil, err
 	}
 	b := make([]byte, native.CopyBytes)
@@ -195,7 +196,7 @@ func copies(prog *core.Program, f *core.Fn, tmp string, args []string, in []byte
 	return out, nil
 }
 
-func measure(exe string, args []string, in []byte, samples *os.File) (time.Duration, *syscall.Rusage, error) {
+func measure(exe string, args []string, in []byte, samples *os.File, send bool) (time.Duration, *syscall.Rusage, error) {
 	c := exec.Command(exe, args...)
 	c.Stderr = os.Stderr
 	if in != nil {
@@ -205,7 +206,18 @@ func measure(exe string, args []string, in []byte, samples *os.File) (time.Durat
 		c.ExtraFiles = []*os.File{samples} // which is file 3
 	}
 	start := time.Now()
-	if err := c.Run(); err != nil {
+	err := c.Start()
+	if err == nil {
+		over := make(chan bool)
+		var sent sync.WaitGroup
+		if send {
+			sent.Go(func() { sendSamples(c.Process, samples, over) })
+		}
+		err = c.Wait()
+		close(over)
+		sent.Wait()
+	}
+	if err != nil {
 		return 0, nil, fmt.Errorf("the program does not finish: %w", err)
 	}
 	return time.Since(start), c.ProcessState.SysUsage().(*syscall.Rusage), nil
@@ -235,24 +247,21 @@ func (c *counter) count(b []byte) {
 		}
 		return &c.marks[i]
 	}
-	// The last sample of a run comes late: macOS gives the signal for the
-	// last of the processor time at the next fault, as the program writes
-	// what it prints, so it falls there whatever the program was doing.
-	n := int(word(0))
-	if n < native.Samples {
-		n = max(n-1, 0)
-	}
+	n := min(int(word(0)), native.Samples)
 	for i := range n {
-		m, within := at(word(2+2*i)), ""
+		m, within := at(word(native.SampleHead+2*i)), ""
 		if m == nil {
 			m = &native.Mark{}
 			m.Fn = native.TheSystem
 		}
 		if m.Pos.Line == 0 {
 			// The runtime works for the statement that it returns to.
-			if from := at(word(3+2*i) - 4); from != nil && from.Pos.Line > 0 {
+			if from := at(word(native.SampleHead+1+2*i) - 4); from != nil && from.Pos.Line > 0 {
 				m, within = from, m.Fn
 			}
+		}
+		if m.Fn == native.Waiting && runtime.GOOS == "darwin" {
+			continue // each thread is asked, whether it computes or not
 		}
 		key := native.Mark{Place: m.Place}
 		key.Pos.Col = 0
