@@ -33,9 +33,9 @@ fn bitAt(s: bytes, at: int) -> int:
     assert 0 <= byte and byte < 256 and 0 <= k and k < 8
     proof:
         shiftBit(byte, k)
-    b = (byte >> k) & 1
-    assert b == bit(s, at)
-    return b
+    found = (byte >> k) & 1
+    assert found == bit(s, at)
+    return found
 
 lemma shiftBit(x: int, k: int):
     require 0 <= x and x < 256 and 0 <= k and k < 8
@@ -107,9 +107,9 @@ fn listed(sizes: List[int], upto: int) -> List[int]:
 fn countSize(sizes: List[int], size: int) -> int:
     ensure result == howMany(sizes, size)
     mut c = 0
-    for i, x in sizes:
+    for i, length in sizes:
         invariant c == count(sizes, size, i)
-        if x == size:
+        if length == size:
             c += 1
         assert count(sizes, size, i + 1) == count(sizes, size, i) + (1 if sizes[i] == size else 0)
     return c
@@ -140,9 +140,9 @@ fn isCodeFast(sizes: List[int], counts: List[int]) -> bool:
     require counts[0] == howMany(sizes, 0)
     require all(counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
     ensure result == isCode(sizes)
-    for i, x in sizes:
+    for i, length in sizes:
         invariant all(0 <= sizes[j] <= longest for j in range(i))
-        if x < 0 or x > longest:
+        if length < 0 or length > longest:
             return false
     assert all(0 <= size <= longest for size in sizes)
     n = leftFromCounts(sizes, counts)
@@ -164,18 +164,18 @@ fn isCodeFast(sizes: List[int], counts: List[int]) -> bool:
 fn leftFromCounts(sizes: List[int], counts: List[int]) -> Option[int]:
     require len(sizes) <= 1000
     require len(counts) == longest + 2
-    require all(counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    require all(counts[length] == howMany(sizes, length) for length in range(1, longest + 1))
     ensure result == left(sizes, longest)
     mut n = 1
-    for s in range(1, longest + 1):
-        invariant left(sizes, s - 1) == Some(n)
-        invariant 0 <= n and n <= (1 << (s - 1))
-        now = 2 * n - counts[s]
+    for length in range(1, longest + 1):
+        invariant left(sizes, length - 1) == Some(n)
+        invariant 0 <= n and n <= (1 << (length - 1))
+        now = 2 * n - counts[length]
         if now < 0:
             proof:
-                leftNone(sizes, s, longest)
+                leftNone(sizes, length, longest)
             return None
-        assert left(sizes, s) == Some(now)
+        assert left(sizes, length) == Some(now)
         n = now
     return Some(n)
 
@@ -188,24 +188,25 @@ lemma leftNone(sizes: List[int], size: int, more: int):
 fn buildFirsts(sizes: List[int], code: Code) -> List[int]:
     require len(sizes) <= 1000
     require len(code.counts) == longest + 2 and len(code.offsets) == longest + 2
-    require all(code.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
+    require all(code.counts[length] == howMany(sizes, length) for length in range(1, longest + 1))
     ensure len(result) == longest + 2
-    ensure all(result[s] == firstCode(sizes, s) for s in range(1, longest + 2))
+    ensure all(result[length] == firstCode(sizes, length) for length in range(1, longest + 2))
     mut fs: List[int] = []
     fs.reserve(longest + 2)
     fs.push(0)
     fs.push(0)
-    for s in range(1, longest + 1):
-        invariant len(fs) == s + 1
-        invariant all(fs[j] == firstCode(sizes, j) for j in range(1, s + 1))
+    for length in range(1, longest + 1):
+        invariant len(fs) == length + 1
+        invariant all(fs[j] == firstCode(sizes, j) for j in range(1, length + 1))
         proof:
-            firstCodeBound(sizes, s)
-            bits.twoFits(s)
-        assert fs[s] <= 1000 * 0x10000
-        assert 0 <= code.counts[s] and code.counts[s] <= 1000
-        next = 2 * (fs[s] + code.counts[s])
-        assert firstCode(sizes, s + 1) == 2 * (firstCode(sizes, s) + howMany(sizes, s))
-        assert next == firstCode(sizes, s + 1)
+            firstCodeBound(sizes, length)
+            bits.twoFits(length)
+        assert fs[length] <= 1000 * 0x10000
+        assert 0 <= code.counts[length] and code.counts[length] <= 1000
+        next = 2 * (fs[length] + code.counts[length])
+        assert firstCode(sizes, length + 1)
+            == 2 * (firstCode(sizes, length) + howMany(sizes, length))
+        assert next == firstCode(sizes, length + 1)
         fs.push(next)
     return fs
 
@@ -720,9 +721,11 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
         pow2Shift(L)
         assert tableOk(sizes, firsts, L, table):
             assert len(table) == 1 << L
-            assert all(entryOk(sizes, firsts, L, v, table[v]) for v in range(1 << L)):
-                assert table[v] == 0
-                assert entryOk(sizes, firsts, L, v, 0)
+            assert all(
+                entryOk(sizes, firsts, L, window, table[window]) for window in range(1 << L)
+            ):
+                assert table[window] == 0
+                assert entryOk(sizes, firsts, L, window, 0)
     mut s = 1
     while s <= L:
         invariant 1 <= s and s <= L + 1
@@ -754,23 +757,23 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
                 codeSymbol(sizes, code, s, k)
                 assert 0 <= code.offsets[s] + k and code.offsets[s] + k < len(code.ordered)
             sym = code.ordered[code.offsets[s] + k]
-            c = first + k
+            value = first + k
             proof:
                 codeSymbol(sizes, code, s, k)
                 assert sym == nth(sizes, s, k, 0)
                 assert 0 <= sym and sym < len(sizes) and sym < 1000
-                assert c == first + k
-                assert first <= c and c < first + cnt
+                assert value == first + k
+                assert first <= value and value < first + cnt
                 pow2Shift(s)
                 assert (1 << s) == bits.two(s)
-            if c < 1 << s:
-                vlow = reverseFast(c, s)
+            if value < 1 << s:
+                vlow = reverseFast(value, s)
                 proof:
-                    revBitsTwice(c, s)
-                    assert vlow == revBits(c, s)
+                    revBitsTwice(value, s)
+                    assert vlow == revBits(value, s)
                     assert 0 <= vlow and vlow < bits.two(s)
-                    assert revBits(vlow, s) == c
-                    assert 0 <= c and c < bits.two(s)
+                    assert revBits(vlow, s) == value
+                    assert 0 <= value and value < bits.two(s)
                 mut j = 0
                 while j < span:
                     invariant 0 <= j and j <= span
@@ -786,19 +789,19 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
                         assert 0 <= j * bits.two(s) and j * bits.two(s) < bits.two(L)
                         assert 0 <= vlow and vlow < bits.two(s)
                         assert 0 <= vlow + j * bits.two(s) and vlow + j * bits.two(s) < bits.two(L)
-                    v = vlow + j * (1 << s)
+                    window = vlow + j * (1 << s)
                     proof:
-                        bits.divided(v, bits.two(s), j, vlow)
-                        assert 0 <= v and v < tableSize
-                        assert v % bits.two(s) == vlow and v // bits.two(s) == j
-                    table[v] = sym * 16 + s
+                        bits.divided(window, bits.two(s), j, vlow)
+                        assert 0 <= window and window < tableSize
+                        assert window % bits.two(s) == vlow and window // bits.two(s) == j
+                    table[window] = sym * 16 + s
                     proof:
                         assert tableOk(sizes, firsts, L, table):
                             assert len(table) == 1 << L
                             assert all(
                                 entryOk(sizes, firsts, L, u, table[u]) for u in range(1 << L)
                             ):
-                                if u == v:
+                                if u == window:
                                     assert table[u] == sym * 16 + s
                                     assert 0 <= sym * 16 + s
                                     assert (sym * 16 + s) % 16 == s:
@@ -813,11 +816,12 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
                                     assert revSmall(u % (1 << s), s) == revSmall(vlow, s)
                                     assert revSmall(vlow, s) == revBits(vlow, s)
                                     assert revBits(u % bits.two(s), s) == revBits(vlow, s)
-                                    assert revBits(vlow, s) == c
-                                    assert revSmall(u % (1 << s), s) == c
-                                    assert firsts[s] <= c and c < firsts[s] + howMany(sizes, s)
-                                    assert c - firsts[s] == k
-                                    assert nth(sizes, s, c - firsts[s], 0) == sym
+                                    assert revBits(vlow, s) == value
+                                    assert revSmall(u % (1 << s), s) == value
+                                    assert firsts[s] <= value
+                                        and value < firsts[s] + howMany(sizes, s)
+                                    assert value - firsts[s] == k
+                                    assert nth(sizes, s, value - firsts[s], 0) == sym
                                     assert entryOk(sizes, firsts, L, u, table[u])
                                 else:
                                     assert entryOk(sizes, firsts, L, u, table[u])

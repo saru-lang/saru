@@ -96,10 +96,12 @@ fn blockFast(s: bytes, at: int, size: int, most: int) -> r: Result[Read[bytes], 
                             return Err(why)
                         case Ok(sizes):
                             mut codes: List[Code] = []
-                            for k in range(n):
-                                invariant len(codes) == k
-                                invariant all(codeOf(codes[j], sizes.value[j]) for j in range(k))
-                                codes.push(makeCode(sizes.value[k]))
+                            for place in range(n):
+                                invariant len(codes) == place
+                                invariant all(
+                                    codeOf(codes[j], sizes.value[j]) for j in range(place)
+                                )
+                                codes.push(makeCode(sizes.value[place]))
                             match sortedFast(
                                 s,
                                 sizes.next,
@@ -112,10 +114,10 @@ fn blockFast(s: bytes, at: int, size: int, most: int) -> r: Result[Read[bytes], 
                             ):
                                 case Err(why):
                                     return Err(why)
-                                case Ok(t):
-                                    if first >= len(t.value):
+                                case Ok(text):
+                                    if first >= len(text.value):
                                         return Err(Malformed)
-                                    match restore(t.value, first, most):
+                                    match restore(text.value, first, most):
                                         case Err(why):
                                             return Err(why)
                                         case Ok(data):
@@ -126,70 +128,73 @@ fn blockFast(s: bytes, at: int, size: int, most: int) -> r: Result[Read[bytes], 
                                                 bits.differFits(sum, 0xffffffff)
                                             if sum ^ 0xffffffff != number(s, at, 32):
                                                 return Err(Damaged)
-                                            return Ok(Read(data.clone(), t.next))
+                                            return Ok(Read(data.clone(), text.next))
 
-fn restore(t: bytes, first: int, most: int) -> r: Result[bytes, Problem]:
-    require len(t) <= 900000 and 0 <= first < len(t) and 0 <= most < 0x1000000000000
-    ensure all(0 <= t.order()[k] < len(t) for k in range(len(t)))
-    ensure len(spread(unsorted(t, t.order(), t.order()[first], len(t)), 0, -1, 0)) > most
-        or r == Ok(spread(unsorted(t, t.order(), t.order()[first], len(t)), 0, -1, 0))
-    ensure len(spread(unsorted(t, t.order(), t.order()[first], len(t)), 0, -1, 0)) <= most
+fn restore(text: bytes, first: int, most: int) -> r: Result[bytes, Problem]:
+    require len(text) <= 900000 and 0 <= first < len(text) and 0 <= most < 0x1000000000000
+    ensure all(0 <= text.order()[k] < len(text) for k in range(len(text)))
+    ensure len(spread(unsorted(text, text.order(), text.order()[first], len(text)), 0, -1, 0))
+            > most
+        or r == Ok(spread(unsorted(text, text.order(), text.order()[first], len(text)), 0, -1, 0))
+    ensure len(spread(unsorted(text, text.order(), text.order()[first], len(text)), 0, -1, 0))
+            <= most
         or r == Err(TooLong)
-    n = len(t)
-    tt = links(t)
+    n = len(text)
+    tt = links(text)
     mut data: bytes = []
     data.reserve(n if n < most else most)
-    mut p = first
+    mut place = first
     mut last = -1
     mut run = 0
     proof:
-        way = t.order()
-        whole = unsorted(t, way, way[first], n)
-        unsortedLen(t, way, way[first], n)
+        way = text.order()
+        whole = unsorted(text, way, way[first], n)
+        unsortedLen(text, way, way[first], n)
         assert whole[0:] == whole
-    for m in range(n):
-        invariant 0 <= p < n and 0 <= run <= 4 and -1 <= last < 256 and (run == 0 or last >= 0)
+    for done in range(n):
+        invariant 0 <= place < n and 0 <= run <= 4 and -1 <= last < 256 and (run == 0 or last >= 0)
         invariant len(data) <= most
-        invariant unsorted(t, way, way[p], n - m) == whole[m:]
-        invariant spread(whole, 0, -1, 0) == data + spread(whole, m, last, run)
-        v: int = tt[p]
-        q = v >> 8
-        b = v % 256
+        invariant unsorted(text, way, way[place], n - done) == whole[done:]
+        invariant spread(whole, 0, -1, 0) == data + spread(whole, done, last, run)
+        v: int = tt[place]
+        next = v >> 8
+        byte = v % 256
         proof:
             u = whole
-            assert 0 <= t[way[p]] < 256
-            assert v == way[p] * 256 + t[way[p]]
+            assert 0 <= text[way[place]] < 256
+            assert v == way[place] * 256 + text[way[place]]
             assert bits.two(8) == 256
-            assert q == way[p] and b == t[way[p]]
-            here = unsorted(t, way, way[p], n - m)
-            assert here == [t[q]] + unsorted(t, way, way[q], n - m - 1)
-            assert u[m:] == here
-            assert u[m:][0] == u[m]
-            assert u[m] == b
-            assert u[m:][1:] == u[m + 1:]
-            assert u[m + 1:] == unsorted(t, way, way[q], n - m - 1)
+            assert next == way[place] and byte == text[way[place]]
+            here = unsorted(text, way, way[place], n - done)
+            assert here == [text[next]] + unsorted(text, way, way[next], n - done - 1)
+            assert u[done:] == here
+            assert u[done:][0] == u[done]
+            assert u[done] == byte
+            assert u[done:][1:] == u[done + 1:]
+            assert u[done + 1:] == unsorted(text, way, way[next], n - done - 1)
             before = data
-        p = q
+        place = next
         if run == 4:
             proof:
-                assert spread(u, m, last, run) == repeated(last, b) + spread(u, m + 1, -1, 0)
-            fill(mut data, last, b)
-            assert data + spread(u, m + 1, -1, 0) == before + spread(u, m, last, run)
+                assert spread(u, done, last, run)
+                    == repeated(last, byte) + spread(u, done + 1, -1, 0)
+            fill(mut data, last, byte)
+            assert data + spread(u, done + 1, -1, 0) == before + spread(u, done, last, run)
             last = -1
             run = 0
         else:
             proof:
-                assert u[m] == b
-                spreadOne(u, m, b, last, run)
-            data.push(b)
+                assert u[done] == byte
+                spreadOne(u, done, byte, last, run)
+            data.push(byte)
             proof:
-                now = run + 1 if b == last else 1
-                tail = spread(u, m + 1, b, now)
-                assert data == before + [b]
-                assert before + [b] + tail == before + ([b] + tail)
-                assert data + tail == before + spread(u, m, last, run)
-            run = run + 1 if b == last else 1
-            last = b
+                now = run + 1 if byte == last else 1
+                tail = spread(u, done + 1, byte, now)
+                assert data == before + [byte]
+                assert before + [byte] + tail == before + ([byte] + tail)
+                assert data + tail == before + spread(u, done, last, run)
+            run = run + 1 if byte == last else 1
+            last = byte
         if len(data) > most:
             return Err(TooLong)
     proof:

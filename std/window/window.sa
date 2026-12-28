@@ -26,7 +26,7 @@ pub impl Screen:
     pub impl open(mut self, title: string, width: int, height: int) -> Window:
         room = objc.pool()
         made = objc.send(objc.class("NSWindow\0"), "alloc\0", 0, 0, 0, 0)
-        w = objc.sendFloats(
+        window = objc.sendFloats(
             made,
             "initWithContentRect:styleMask:backing:defer:\0",
             standard,
@@ -37,17 +37,17 @@ pub impl Screen:
             f64(width),
             f64(height)
         )
-        tell(w, "setTitle:\0", objc.text(title))
-        tell(w, "center\0", 0)
-        tell(w, "setAcceptsMouseMovedEvents:\0", 1)
-        tell(contentOf(w), "setWantsLayer:\0", 1)
+        tell(window, "setTitle:\0", objc.text(title))
+        tell(window, "center\0", 0)
+        tell(window, "setAcceptsMouseMovedEvents:\0", 1)
+        tell(contentOf(window), "setWantsLayer:\0", 1)
         closer = objc.send(objc.class("NSMutableArray\0"), "new\0", 0, 0, 0, 0)
-        button = objc.send(w, "standardWindowButton:\0", 0, 0, 0, 0)
+        button = objc.send(window, "standardWindowButton:\0", 0, 0, 0, 0)
         tell(button, "setTarget:\0", closer)
         tell(button, "setAction:\0", objc.name("addObject:\0"))
-        tell(w, "makeKeyAndOrderFront:\0", 0)
-        number = objc.send(w, "windowNumber\0", 0, 0, 0, 0)
-        out = Window.of(w, number)
+        tell(window, "makeKeyAndOrderFront:\0", 0)
+        number = objc.send(window, "windowNumber\0", 0, 0, 0, 0)
+        out = Window.of(window, number)
         self.seen.push(Seen(number, closer, out.width(), out.height()))
         objc.drain(room)
         return out
@@ -55,50 +55,50 @@ pub impl Screen:
     pub impl next(mut self, limit: time.Duration) -> Option[Event]:
         until = own.monotonic() + limit
         while true:
-            invariant all(e.isValid() for e in self.waiting)
+            invariant all(event.isValid() for event in self.waiting)
             if self.waiting.len() > 0:
-                e = self.waiting.popFront()
-                return Some(e)
+                event = self.waiting.popFront()
+                return Some(event)
             left = until - own.monotonic()
             room = objc.pool()
-            e = coming(self.app, left if left > time.zero else time.zero)
-            if e != 0:
-                self.read(e)
+            event = coming(self.app, left if left > time.zero else time.zero)
+            if event != 0:
+                self.read(event)
             self.watch()
             objc.drain(room)
-            if e == 0 and left <= time.zero and self.waiting.len() == 0:
+            if event == 0 and left <= time.zero and self.waiting.len() == 0:
                 return None
 
     fn on(app: int) -> Screen:
         return Screen([], deque.Deque.new[Event](), app)
 
-    fn read(mut self, e: int):
-        kind = objc.send(e, "type\0", 0, 0, 0, 0)
-        of = objc.send(e, "window\0", 0, 0, 0, 0)
+    fn read(mut self, event: int):
+        kind = objc.send(event, "type\0", 0, 0, 0, 0)
+        of = objc.send(event, "window\0", 0, 0, 0, 0)
         mut number = objc.send(of, "windowNumber\0", 0, 0, 0, 0)
         if kind == 10 or kind == 11:
             if of == 0 and len(self.seen) > 0:
                 number = self.seen[len(self.seen) - 1].number
-            self.press(e, number, kind == 10)
+            self.press(event, number, kind == 10)
             return
         if of != 0:
-            self.point(e, kind, of, number)
-        tell(self.app, "sendEvent:\0", e)
+            self.point(event, kind, of, number)
+        tell(self.app, "sendEvent:\0", event)
 
-    fn press(mut self, e: int, number: int, down: bool):
-        held = heldIn(e)
-        key = keyOf(objc.send(e, "keyCode\0", 0, 0, 0, 0) & 0xffff)
+    fn press(mut self, event: int, number: int, down: bool):
+        held = heldIn(event)
+        key = keyOf(objc.send(event, "keyCode\0", 0, 0, 0, 0) & 0xffff)
         if not down:
             self.waiting.pushBack(Event(number, KeyUp(key, held)))
             return
         if held.command and key == Symbol('q'):
             self.waiting.pushBack(Event(number, Closing))
             return
-        again = objc.asks(e, "isARepeat\0", 0)
+        again = objc.asks(event, "isARepeat\0", 0)
         self.waiting.pushBack(Event(number, KeyDown(key, held.clone(), again)))
         if held.command or held.control:
             return
-        text = objc.read(objc.send(e, "characters\0", 0, 0, 0, 0))
+        text = objc.read(objc.send(event, "characters\0", 0, 0, 0, 0))
         if isWritten(text):
             match move string.from(text):
                 case Some(typed):
@@ -106,8 +106,8 @@ pub impl Screen:
                 case None:
                     pass
 
-    fn point(mut self, e: int, kind: int, of: int, number: int):
-        at = objc.place(e, "locationInWindow\0")
+    fn point(mut self, event: int, kind: int, of: int, number: int):
+        at = objc.place(event, "locationInWindow\0")
         size = objc.area(contentOf(of), "frame\0")
         x = at.x
         y = size.height - at.y
@@ -116,15 +116,15 @@ pub impl Screen:
         if kind == 5 or kind == 6 or kind == 7 or kind == 27:
             self.waiting.pushBack(Event(number, Moved(x, y)))
         elif kind == 22:
-            across = objc.measure(e, "scrollingDeltaX\0")
-            along = objc.measure(e, "scrollingDeltaY\0")
+            across = objc.measure(event, "scrollingDeltaX\0")
+            along = objc.measure(event, "scrollingDeltaY\0")
             self.waiting.pushBack(Event(number, Scrolled(0.0 - across, 0.0 - along)))
         elif kind == 1 or kind == 3 or kind == 25:
-            button = buttonOf(e)
-            self.waiting.pushBack(Event(number, ButtonDown(button, x, y, heldIn(e))))
+            button = buttonOf(event)
+            self.waiting.pushBack(Event(number, ButtonDown(button, x, y, heldIn(event))))
         elif kind == 2 or kind == 4 or kind == 26:
-            button = buttonOf(e)
-            self.waiting.pushBack(Event(number, ButtonUp(button, x, y, heldIn(e))))
+            button = buttonOf(event)
+            self.waiting.pushBack(Event(number, ButtonUp(button, x, y, heldIn(event))))
 
     fn watch(mut self):
         mut i = len(self.seen)
@@ -140,20 +140,20 @@ pub impl Screen:
     fn stays(mut self, i: int) -> bool:
         require 0 <= i < len(self.seen)
         ensure len(self.seen) == len(old(self).seen)
-        s = self.seen[i].clone()
-        w = objc.send(self.app, "windowWithWindowNumber:\0", s.number, 0, 0, 0)
-        if w == 0:
-            tell(s.closer, "release\0", 0)
+        seen = self.seen[i].clone()
+        window = objc.send(self.app, "windowWithWindowNumber:\0", seen.number, 0, 0, 0)
+        if window == 0:
+            tell(seen.closer, "release\0", 0)
             return false
-        if objc.send(s.closer, "count\0", 0, 0, 0, 0) > 0:
-            tell(s.closer, "removeAllObjects\0", 0)
-            self.waiting.pushBack(Event(s.number, Closing))
-        size = objc.area(contentOf(w), "frame\0")
+        if objc.send(seen.closer, "count\0", 0, 0, 0, 0) > 0:
+            tell(seen.closer, "removeAllObjects\0", 0)
+            self.waiting.pushBack(Event(seen.number, Closing))
+        size = objc.area(contentOf(window), "frame\0")
         width = side(size.width)
         height = side(size.height)
-        if width != s.width or height != s.height:
-            self.seen[i] = Seen(s.number, s.closer, width, height)
-            self.waiting.pushBack(Event(s.number, Resized(width, height)))
+        if width != seen.width or height != seen.height:
+            self.seen[i] = Seen(seen.number, seen.closer, width, height)
+            self.waiting.pushBack(Event(seen.number, Resized(width, height)))
         return true
 
 fn tell(to: int, message: bytes, what: int):
@@ -184,8 +184,8 @@ fn coming(app: int, limit: time.Duration) -> int:
         1
     )
 
-fn heldIn(e: int) -> Modifiers:
-    flags = objc.send(e, "modifierFlags\0", 0, 0, 0, 0)
+fn heldIn(event: int) -> Modifiers:
+    flags = objc.send(event, "modifierFlags\0", 0, 0, 0, 0)
     return Modifiers(
         flags & 0x20000 != 0, flags & 0x40000 != 0, flags & 0x80000 != 0, flags & 0x100000 != 0
     )
@@ -193,9 +193,9 @@ fn heldIn(e: int) -> Modifiers:
 fn keyOf(code: int) -> Key:
     ensure result.isValid()
     if 0 <= code < len(symbols):
-        c = symbols[code]
-        if 32 < c and c < 127:
-            return Symbol(c)
+        symbol = symbols[code]
+        if 32 < symbol and symbol < 127:
+            return Symbol(symbol)
     if code == 49:
         return Space
     if code == 36 or code == 76:
@@ -237,14 +237,14 @@ fn isWritten(text: bytes) -> bool:
         return false
     return not (len(text) == 3 and text[0] == 0xef and 0x9c <= text[1] and text[1] <= 0xa3)
 
-fn buttonOf(e: int) -> int:
+fn buttonOf(event: int) -> int:
     ensure 0 <= result < 32
-    n = objc.send(e, "buttonNumber\0", 0, 0, 0, 0)
+    n = objc.send(event, "buttonNumber\0", 0, 0, 0, 0)
     return n if 0 <= n < 32 else 31
 
-fn side(x: f64) -> int:
+fn side(length: f64) -> int:
     ensure 0 <= result < largest
-    n = f64.trunc(x)
+    n = f64.trunc(length)
     return n if 0 <= n < largest else 0
 
 pub impl Window:
