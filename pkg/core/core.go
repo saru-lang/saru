@@ -668,6 +668,8 @@ type Fn struct {
 	Private  bool
 	Extern   bool
 	Instance bool
+	// Mistaken says that it has no body because there is a mistake in it, which is told.
+	Mistaken bool
 	// On says for each target how an extern function is reached there. It is nil
 	// for those that the compiler itself makes. Slow says that such a call may
 	// take long, so that other coroutines go on meanwhile.

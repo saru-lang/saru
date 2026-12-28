@@ -221,3 +221,20 @@ func listing(files map[string]string) string {
 	}
 	return out.String()
 }
+
+// The guide promises that these steps need no search.
+func TestStepsOfTheGuideAlwaysPass(t *testing.T) {
+	t.Parallel()
+	text, _ := guide.Source("proofs")
+	all, _ := shownIn("proofs", text)
+	for _, p := range all {
+		if p.files["steps.sa"] == "" {
+			continue
+		}
+		if r := check(t, p.files); !r.OK || len(r.Searched) > 0 || r.Steps > 0 {
+			t.Errorf("%s: searched for %v with %d steps: %v", p.at, r.Searched, r.Steps, r.Diagnostics)
+		}
+		return
+	}
+	t.Error("the steps are not there")
+}

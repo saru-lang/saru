@@ -450,6 +450,9 @@ func (j *job) end(tooMuch bool) error {
 		if j.loops != nil {
 			f.Message += j.loops.missing(c.Obligation)
 		}
+		if f.Note == "" && !j.opt.Quick {
+			f.Note = c.lacks()
+		}
 		j.failures = append(j.failures, f)
 	}
 	if len(j.failures) == 0 || j.opt.Wrong == nil {

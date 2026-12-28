@@ -87,7 +87,7 @@ func (s *search) lemmaRound() (bool, *result) {
 		return true, r
 	}
 	if s.written {
-		if r := s.instances(terms, s.each, try); r != nil {
+		if r := s.instancesOf(terms, s.each, true, try); r != nil {
 			return true, r
 		}
 	}
@@ -124,10 +124,15 @@ func (s *search) lemmaRound() (bool, *result) {
 
 // instances says what is known of all for those that find names.
 func (s *search) instances(terms []known, find func(all *kernel.Term, terms []known) []known, try maker) *result {
+	return s.instancesOf(terms, find, false, try)
+}
+
+// instancesOf is instances, where always says that what find gives is of use though nobody names it.
+func (s *search) instancesOf(terms []known, find func(all *kernel.Term, terms []known) []known, always bool, try maker) *result {
 	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
 		f := s.scope[id]
 		for _, c := range find(f, terms) {
-			if s.deep(c.gen) || s.written && c.t.Op != kernel.OpNum && !s.native[c.t.Key()] {
+			if s.deep(c.gen) || s.written && !always && !s.native[c.t.Key()] {
 				continue
 			}
 			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())

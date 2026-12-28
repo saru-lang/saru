@@ -268,7 +268,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			c.agrees(f, t.defined)
 		}
 		if t.Extern || c.without[t.Pos] > 0 {
-			f.Extern = true
+			f.Extern, f.Mistaken = true, !t.Extern
 			c.passable(f)
 			c.later(func() { c.contract(f, t) })
 			return

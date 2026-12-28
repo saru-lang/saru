@@ -55,7 +55,7 @@ func (w *work) trusted(prog *core.Program, jobs []*job) []string {
 	}
 	for n := range seen {
 		if f := prog.Fn(n); f != nil {
-			take(n, f.Pos, f.Proof || len(f.Ensures) > 0 || f.Implements != nil)
+			take(n, f.Pos, !f.Mistaken && (f.Proof || len(f.Ensures) > 0 || f.Implements != nil))
 		} else if d := prog.Def(n); d != nil {
 			take(n, d.Pos, len(d.Checks) > 0 || len(d.Decreases) > 0)
 		}

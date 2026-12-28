@@ -66,6 +66,9 @@ type search struct {
 	// another one of its group, and the last one to none.
 	truths  map[int]int
 	waiting waiting
+	// givens is how many facts were given, and lack gets what is missing, if somebody asks.
+	givens int
+	lack   *Lacking
 	// ranges has what the claim says something of for all, if written is on.
 	ranges []ranged
 	goal   map[int]bool
@@ -593,7 +596,10 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	if s.outward && step.Rule == kernel.Unfold || s.written && step.Rule == kernel.Skolem {
 		for _, f := range facts {
 			s.leadsTo(f)
-			s.speaks(f)
+			// A value that is there for each other one leads to the next one without end.
+			if gen <= 1 {
+				s.speaks(f)
+			}
 		}
 	}
 	if s.written && step.Rule == kernel.Unfold && s.claimed[step.Terms[0].Key()] {

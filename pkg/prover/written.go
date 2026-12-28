@@ -27,21 +27,31 @@ import (
 //   - What is known of all is known of the terms that are there from the beginning.
 //   - What has no variables is computed.
 func Written(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	return prepared(env, sq).goes(sq)
+}
+
+// prepared gives a search that knows what a claim is about, and none of its facts yet.
+func prepared(env *kernel.Env, sq kernel.Sequent) *search {
 	s := newSearch(env, newNotes(), try{mode: folded, limit: 1, effort: boundless})
-	s.written, s.arith.exact = true, true
+	s.written = true
+	s.arith.exact = true
 	s.goal, s.asked = map[int]bool{}, map[int]bool{sq.Goal.Key(): true}
 	s.leadsTo(sq.Goal)
 	for _, h := range sq.Hyps {
 		s.saysItself(h)
 	}
-	as := sq.Assumptions()
-	s.next = len(as)
 	s.native = map[int]bool{}
-	for _, h := range as {
+	for _, h := range sq.Assumptions() {
 		s.speaks(h)
 	}
 	s.claimed, s.truths = map[int]bool{}, map[int]int{}
 	s.claims(sq.Goal)
+	return s
+}
+
+func (s *search) goes(sq kernel.Sequent) *kernel.Step {
+	as := sq.Assumptions()
+	s.next, s.givens = len(as), len(as)
 	for i, h := range as {
 		if end := s.add(i, h, 0); end != nil {
 			return s.wrap(0, end).step
@@ -119,6 +129,9 @@ func (s *search) decide() *result {
 		}
 		step := s.nextPlace()
 		if step == nil {
+			if s.lack != nil && s.lack.Kind == NothingKnown {
+				*s.lack = s.lacking()
+			}
 			return nil
 		}
 		if r := s.take(step, 0); r != nil {
@@ -131,8 +144,11 @@ func (s *search) decide() *result {
 // ranged is a number that stands for any of which all says something.
 type ranged struct{ any, all *kernel.Term }
 
+// few is how many numbers all may speak of for it to be taken for what it says of each.
+const few = 16
+
 // between gives the numbers that all speaks of, from the first to before the last, if they are
-// as few as the elements of a list that is written out, and known.
+// known and few.
 func (s *search) between(all *kernel.Term) (int64, int64) {
 	i, says := all.Args[0], all.Args[1]
 	if i.Sort != kernel.Int {
@@ -172,7 +188,7 @@ func (s *search) between(all *kernel.Term) (int64, int64) {
 			to = last
 		}
 	}
-	if from == nil || to == nil || !from.IsInt64() || !to.IsInt64() || new(big.Int).Sub(to, from).Cmp(big.NewInt(longList)) > 0 {
+	if from == nil || to == nil || !from.IsInt64() || !to.IsInt64() || new(big.Int).Sub(to, from).Cmp(big.NewInt(few)) > 0 {
 		return 0, 0
 	}
 	return from.Int64(), to.Int64()

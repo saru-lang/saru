@@ -178,7 +178,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			r.Over[j.fn] = j.spent
 		}
 		for _, c := range j.claims {
-			if c.proved && !c.decided {
+			if c.proved && !c.decided && (opt.Std || !core.Foreign(c.Pos.File)) {
 				r.Searched = append(r.Searched, Claim{c.Pos, j.fn, c.What})
 			}
 		}
