@@ -156,8 +156,43 @@ func duplicate(e *core.Expr) *core.Expr {
 	if e == nil {
 		return nil
 	}
-	c := *e
-	c.Args = duplicates(e.Args)
+	var r room
+	r.measure(e)
+	r.nodes, r.args = make([]core.Expr, 0, r.count), make([]*core.Expr, 0, r.count)
+	return r.duplicate(e)
+}
+
+// room is for the nodes of one expression, which are made at once, as most of the time that a
+// copy takes is asking for memory.
+type room struct {
+	count int
+	nodes []core.Expr
+	args  []*core.Expr
+}
+
+func (r *room) measure(e *core.Expr) {
+	if e == nil {
+		return
+	}
+	r.count++
+	for _, a := range e.Args {
+		r.measure(a)
+	}
+}
+
+func (r *room) duplicate(e *core.Expr) *core.Expr {
+	if e == nil {
+		return nil
+	}
+	r.nodes = append(r.nodes, *e)
+	c := &r.nodes[len(r.nodes)-1]
+	if from := len(r.args); e.Args != nil {
+		r.args = append(r.args, e.Args...)
+		c.Args = r.args[from:len(r.args):len(r.args)]
+		for i, a := range c.Args {
+			c.Args[i] = r.duplicate(a)
+		}
+	}
 	c.Arms = make([]*core.Arm, len(e.Arms))
 	for i, a := range e.Arms {
 		arm := *a
@@ -165,7 +200,7 @@ func duplicate(e *core.Expr) *core.Expr {
 		arm.Result, arm.Guard = duplicate(a.Result), duplicate(a.Guard)
 		c.Arms[i] = &arm
 	}
-	return &c
+	return c
 }
 
 func (p *parser) expr() *core.Expr {
