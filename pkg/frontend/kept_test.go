@@ -114,7 +114,7 @@ func TestAChangeOfWhatIsKeptIsFound(t *testing.T) {
 	const path = "std/kept/spoiled"
 	m := takeKept(t, path, keptText, false)
 	defer everKept.Range(func(key, found any) bool {
-		if is := found.(*keptModule).is; is != nil && is.path == path {
+		if is := found.(*keptModule).is.Load(); is != nil && is.path == path {
 			everKept.Delete(key.([sha256.Size]byte))
 		}
 		return true

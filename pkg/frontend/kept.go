@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -18,7 +19,7 @@ import (
 // keptModule is a module as it was read, before it is joined with anything.
 type keptModule struct {
 	once  sync.Once
-	is    *module
+	is    atomic.Pointer[module] // there once files is, for KeptAsRead, which does not wait
 	files map[string]string
 	diag  *core.Diagnostic
 }
@@ -40,7 +41,7 @@ func (m *module) readKept(files map[string]string) {
 		d := *k.diag
 		panic(&d)
 	}
-	m.takes(k.is)
+	m.takes(k.is.Load())
 }
 
 func (k *keptModule) read(m *module, files map[string]string) {
@@ -48,7 +49,7 @@ func (k *keptModule) read(m *module, files map[string]string) {
 	k.files = files
 	is := &module{path: m.path, shown: m.shown}
 	is.read(k.files)
-	k.is = is
+	k.is.Store(is)
 }
 
 // KeptAsRead says whether some module that is kept is not as it was read, which would
@@ -58,13 +59,14 @@ func KeptAsRead() error {
 	var out error
 	everKept.Range(func(_, found any) bool {
 		k := found.(*keptModule)
-		if k.is == nil {
+		is := k.is.Load()
+		if is == nil {
 			return true
 		}
-		again := &module{path: k.is.path, shown: k.is.shown}
+		again := &module{path: is.path, shown: is.shown}
 		again.read(k.files)
-		if !reflect.DeepEqual(again, k.is) {
-			out = fmt.Errorf("something has changed what was read of %s", k.is.path)
+		if !reflect.DeepEqual(again, is) {
+			out = fmt.Errorf("something has changed what was read of %s", is.path)
 		}
 		return out == nil
 	})
