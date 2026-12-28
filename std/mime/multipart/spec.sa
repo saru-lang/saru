@@ -1,38 +1,26 @@
-# Several texts or files in one body, after RFC 2046 and RFC 7578, as a browser
-# sends the fields and files of a form. A line that begins with "--" and a boundary
-# stands before each part, and one with "--" after the boundary too stands at the end.
-
 use std::encoding::hex
 use std::mime
 use std::net::header
 
 pub type Part(headers: List[header.Header], data: bytes):
-    # The name of the field that a part belongs to.
     fn name(self) -> Option[bytes]:
         return formValue(self, "name")
 
-    # What the file in a part was called, without the folders before it, which only
-    # the sender knows.
     fn fileName(self) -> Option[bytes]:
         called = try formValue(self, "filename")
         cut = called.findLastAny("/\\")
         return Some(called[cut.value + 1:]) if cut is Some else Some(called)
 
-pub type Problem = Truncated  # the body ends too early
-    | Malformed  # it is something else
+pub type Problem = Truncated | Malformed
 
-# What stands before a part, or at the end. next is where the part begins.
 type Edge(last: bool, next: int)
 
-# The data of a part ends before the line break in front of the edge.
 type Found(end: int, edge: Edge)
 
-# Whether s can be the boundary of a body.
 fn isBoundary(s: bytes) -> bool:
     return 0 < len(s) <= 70 and mime.isWord(s)
 
-# A boundary from at least 16 bytes that nobody can foresee, as rand.bytes gives
-# them, so that no part can hold it.
+# What cannot be promised yet: nobody can foresee it, if chance is random, so that no part has it.
 fn newBoundary(chance: bytes) -> string:
     require 16 <= len(chance) <= 35
     return hex.encode(chance)
@@ -41,11 +29,9 @@ pub law madeMarksAreMarks(chance: bytes):
     require 16 <= len(chance) <= 35 and all(0 <= c < 256 for c in chance)
     ensure isBoundary(newBoundary(chance))
 
-# What the header Content-Type says of a body with a form.
 fn contentType(boundary: string) -> string:
     return "multipart/form-data; boundary=" + boundary
 
-# The boundary that this header gives, of a form or of another body with parts.
 fn boundaryOf(kind: bytes) -> Option[bytes]:
     m = try mime.parse(kind)
     if m.kind.bytes[:10] != "multipart/":
@@ -88,13 +74,13 @@ fn find(s: bytes, boundary: bytes, i: int) -> f: Option[Found]:
         return Some(Found(i, edge(s, boundary, i + 2).value))
     return find(s, boundary, i + 1)
 
-fn parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
-    decreases len(s) - e.next
-    if e.last:
+fn parts(s: bytes, boundary: bytes, ahead: Edge) -> Result[List[Part], Problem]:
+    decreases len(s) - ahead.next
+    if ahead.last:
         return Ok([])
-    if e.next < 0 or e.next > len(s):
+    if ahead.next < 0 or ahead.next > len(s):
         return Err(Malformed)
-    match header.decode(s, e.next):
+    match header.decode(s, ahead.next):
         case Err(why):
             return Err(Truncated if why is header.Truncated else Malformed)
         case Ok(head):
@@ -104,8 +90,6 @@ fn parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
             rest = try parts(s, boundary, f.value.edge)
             return Ok([Part(head.headers, s[head.next:f.value.end])] + rest)
 
-# The parts of a body. What stands before the first and after the last is no
-# part of it.
 fn decode(s: bytes, boundary: bytes) -> Result[List[Part], Problem]:
     require isBoundary(boundary)
     first = edge(s, boundary, 0)
@@ -126,7 +110,6 @@ pub law comesBack(ps: List[Part], boundary: bytes):
     )
     ensure decode(encode(ps, boundary), boundary) == Ok(ps)
 
-# The first n parts.
 fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
     decreases n
     require all(header.areSafe(p.headers) for p in ps)
@@ -140,8 +123,6 @@ fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
         + ps[n - 1].data
         + "\r\n"
 
-# The parts of a form.
-
 fn field(name: bytes, value: bytes) -> Part:
     require header.isText(name)
     form = mime.Media("form-data", [mime.Parameter("name", name)])
@@ -152,7 +133,6 @@ pub law fieldComesBack(name: bytes, value: bytes):
     ensure header.areValid(field(name, value).headers)
     ensure field(name, value).name() == Some(name) and field(name, value).fileName() is None
 
-# kind is what mime.typeByEnding gives, for example.
 fn file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     require header.isText(name) and header.isText(called) and header.isValue(kind)
     form = mime.Media(
@@ -170,6 +150,11 @@ pub law fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     ensure all(c != '/' and c != '\\' for c in called)
         == (file(name, called, kind, data).fileName() == Some(called))
 
-fn formValue(p: Part, name: bytes) -> Option[bytes]:
-    m = try mime.parse(try header.get(p.headers, "Content-Disposition"))
+pub law writesAForm():
+    ensure encode([field("a", "b")], "X")
+        == "--X\r\nContent-Disposition: form-data; name=a\r\n\r\nb\r\n--X--\r\n"
+    ensure file("a", "C:\\b/c.txt", "text/plain", "").fileName() == Some("c.txt")
+
+fn formValue(part: Part, name: bytes) -> Option[bytes]:
+    m = try mime.parse(try header.get(part.headers, "Content-Disposition"))
     return value(m.parameters, name) if m.kind == "form-data" else None
