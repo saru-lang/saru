@@ -375,6 +375,9 @@ func doc(dir, module string, asJSON bool) error {
 			}
 			fmt.Println(e.Text)
 		}
+		if r.Guide != "" {
+			fmt.Printf("\nhow it is used: saru doc guide %s\n", r.Guide)
+		}
 		for _, d := range r.Diagnostics {
 			fmt.Fprintln(os.Stderr, d)
 		}

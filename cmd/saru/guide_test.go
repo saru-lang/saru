@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/guide"
+	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
 var (
@@ -162,5 +163,21 @@ func TestDocOfGuideAndLibrary(t *testing.T) {
 		if l.Purpose == "" {
 			t.Errorf("%s has no purpose", l.Name)
 		}
+	}
+}
+
+func TestDocNamesThePageOfAType(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"Option", "Result", "Void", "Shared", "Atomic", "Channel", "Sender", "Receiver", "Coroutine"} {
+		r, err := toolchain.Doc(word, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page, ok := guide.Page(r.Guide); !ok || !strings.Contains(strings.ToLower(page), strings.ToLower(word)) {
+			t.Errorf("the page %q says nothing of %s", r.Guide, word)
+		}
+	}
+	if r, err := toolchain.Doc("List", ""); err != nil || r.Guide != "" {
+		t.Errorf("%v, %v", r, err)
 	}
 }
