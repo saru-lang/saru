@@ -44,7 +44,16 @@ type compiler struct {
 	guards  bool
 	fragile map[string]bool
 	copies  *Copies
+	// said has, for each piece of code that define or code made, what it changes.
+	said map[string]stores
 }
+
+// stores is of which types the elements are that some code may change, in memory that was there
+// before it. A load behind a call has to know that. So whoever makes code or a call says it, and
+// alters compares what was said with what the code does.
+type stores map[string]*core.Type
+
+var nothing = stores{}
 
 // lowering turns one function into code, and those it calls in place.
 type lowering struct {
@@ -61,6 +70,8 @@ type lowering struct {
 	answers func(param int, word func(*Value) Word) []Word
 	// comparing has the types whose values are being compared in place.
 	comparing []string
+	// changed is what the code made so far changes.
+	changed stores
 }
 
 // frame is one activation of a function that is being lowered.
@@ -97,6 +108,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, bare 
 	prog = decided(prog, entry, target)
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
+		said:    map[string]stores{},
 		bare:    bare,
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
 		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
@@ -214,7 +226,7 @@ func forgetFields(prog *core.Program) {
 func (c *compiler) start(name string, words int) (*lowering, []*Value) {
 	f := &Func{Name: name, Params: words}
 	c.funcs = append(c.funcs, f)
-	l := &lowering{compiler: c, builder: &builder{Func: f}, vars: 1}
+	l := &lowering{compiler: c, builder: &builder{Func: f}, vars: 1, changed: stores{}}
 	l.begin(l.block())
 	in := make([]*Value, words)
 	for i := range in {
@@ -350,7 +362,32 @@ func (l *lowering) set(p place, vs []*Value) {
 	}
 	for i, k := range p.at {
 		v := l.store(l.shape(p.elem).sizes[k], vs[i], p.base, l.spread(p.elem).at[k])
-		l.write(l.class(p.elem, k), v)
+		l.alters(p.elem, k, v)
+	}
+}
+
+// alters says that v changed word k of elements of type t.
+func (l *lowering) alters(t *core.Type, k int, v *Value) {
+	l.write(l.class(t, k), v)
+	l.changed[t.String()] = t
+}
+
+// altered says that a call may have changed all elements in such memory.
+func (l *lowering) altered(what stores, call *Value) {
+	for _, n := range slices.Sorted(maps.Keys(what)) {
+		for k := range l.words(what[n]) {
+			l.alters(what[n], k, call)
+		}
+	}
+}
+
+// admits stops the compiler if the code of a function changes more than was said of it: whoever
+// calls it would go on with what it read before.
+func (l *lowering) admits(name string, said stores) {
+	for n := range l.changed {
+		if said[n] == nil {
+			panic(fmt.Sprintf("%s changes elements of type %s and does not say so", name, n))
+		}
 	}
 }
 
@@ -1296,13 +1333,7 @@ func (l *layouts) passing(f *core.Fn) passing {
 
 // wrote says that a call changed all the memory that f may change.
 func (l *lowering) wrote(f *core.Fn, call *Value) {
-	writes := l.graph.writes[f.Name]
-	for _, n := range slices.Sorted(maps.Keys(writes)) {
-		t := writes[n]
-		for k := range l.words(t) {
-			l.write(l.class(t, k), call)
-		}
-	}
+	l.altered(l.graph.writes[f.Name], call)
 }
 
 // invoke calls the code of f, and returns its result and what became of the
@@ -1476,6 +1507,11 @@ func (c *compiler) function(f *core.Fn) {
 		if f.Result.Kind == core.Unit {
 			l.leave(nil)
 		}
+		if Careful {
+			said := maps.Clone(c.graph.writes[f.Name])
+			maps.Copy(said, c.graph.drops)
+			l.admits(f.Name, said)
+		}
 	})
 }
 
@@ -1579,7 +1615,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		}
 		c := l.emit(Copy, 0, l.element(v[0], v[1], t), given[0], l.op(Mul, given[1], l.num(stride)), l.op(Mul, l.op(Sub, v[2], v[1]), l.num(stride)))
 		for k := range l.words(t) {
-			l.write(l.class(t, k), c)
+			l.alters(t, k, c)
 		}
 		v[1] = n
 	case "reserve":
@@ -1593,7 +1629,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		l.dropAll(t, v, how{})
 		return nil
 	case core.Turned:
-		l.surely("turn", t, func(l *lowering, in []*Value) { l.turn(t, in[0], in[1]) }, v[0], v[1])
+		l.surely("turn", t, stores{t.String(): t}, func(l *lowering, in []*Value) { l.turn(t, in[0], in[1]) }, v[0], v[1])
 		return nil
 	case "pop", core.Taken:
 		v[1] = l.op(Sub, v[1], l.num(1))
@@ -1634,15 +1670,16 @@ func (l *lowering) room(v []*Value, n *Value, t *core.Type) []*Value {
 }
 
 // helper calls code that works on the words of a type. It returns n words. What
-// is too much for the registers goes through the frame of the caller.
-func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowering, in []*Value) []*Value, words ...*Value) []*Value {
-	return l.use(l.define(kind+" "+t.String(), len(words), n, nil, body), n, words...)
+// is too much for the registers goes through the frame of the caller. Whoever adds one says what
+// it changes.
+func (l *lowering) helper(kind string, t *core.Type, n int, changes stores, body func(l *lowering, in []*Value) []*Value, words ...*Value) []*Value {
+	return l.use(l.define(kind+" "+t.String(), len(words), n, changes, nil, body), n, words...)
 }
 
 // surely is helper for what never fails: without room on the stack the program
 // ends.
-func (l *lowering) surely(kind string, t *core.Type, body func(l *lowering, in []*Value), words ...*Value) {
-	l.use(l.code(kind+" "+t.String(), len(words), 0, func(l *lowering, in []*Value) []*Value {
+func (l *lowering) surely(kind string, t *core.Type, changes stores, body func(l *lowering, in []*Value), words ...*Value) {
+	l.use(l.code(kind+" "+t.String(), len(words), 0, changes, func(l *lowering, in []*Value) []*Value {
 		body(l, in)
 		return nil
 	}), 0, words...)
@@ -1667,6 +1704,7 @@ func (l *lowering) use(name string, n int, words ...*Value) []*Value {
 	}
 	given = append(given, words...)
 	call := l.risky(used, name, given...)
+	l.altered(l.said[name], call)
 	made := make([]*Value, n)
 	for i := range made {
 		if out {
@@ -1681,8 +1719,8 @@ func (l *lowering) use(name string, n int, words ...*Value) []*Value {
 // define makes sure that there is a helper of this name for so many words, which
 // returns n, and gives the name. If it takes over what the words are, owned says
 // what that is.
-func (l *lowering) define(name string, many, n int, owned func(in []*Value) hold, body func(l *lowering, in []*Value) []*Value) string {
-	return l.code(name, many, n, func(l *lowering, in []*Value) []*Value {
+func (l *lowering) define(name string, many, n int, changes stores, owned func(in []*Value) hold, body func(l *lowering, in []*Value) []*Value) string {
+	return l.code(name, many, n, changes, func(l *lowering, in []*Value) []*Value {
 		if owned != nil {
 			id := l.hold(owned(in))
 			l.deep()
@@ -1694,8 +1732,9 @@ func (l *lowering) define(name string, many, n int, owned func(in []*Value) hold
 	})
 }
 
-func (l *lowering) code(name string, many, n int, body func(l *lowering, in []*Value) []*Value) string {
+func (l *lowering) code(name string, many, n int, changes stores, body func(l *lowering, in []*Value) []*Value) string {
 	in, out := many > Registers-1, n > Registers
+	l.said[name] = changes
 	l.later(name, func() {
 		count := many
 		if in {
@@ -1721,6 +1760,7 @@ func (l *lowering) code(name string, many, n int, body func(l *lowering, in []*V
 			}
 		}
 		result := body(m, regs)
+		m.admits(name, changes)
 		if out {
 			for k, v := range result {
 				m.store(8, v, to, int64(8*k))
@@ -1860,7 +1900,7 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 			l.emit(Copy, 0, ptr, v[0], bytes)
 			return []*Value{ptr, n, n}
 		}
-		ptr := l.helper("clone all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+		ptr := l.helper("clone all", t.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 			to := l.emit(Alloc, 0, in[2])
 			l.each(in[0], in[1], t.Elem, func(at, i *Value) {
 				defer l.let(l.keep(&core.Type{Kind: core.Vec, Elem: t.Elem}, []*Value{to, i, in[1]}))
@@ -1877,7 +1917,7 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 	case l.prog.Type(t.Name).Struct:
 		return l.cloneFields(t, 0, v)
 	}
-	return l.helper("clone", t, len(v), func(l *lowering, in []*Value) []*Value {
+	return l.helper("clone", t, len(v), nothing, func(l *lowering, in []*Value) []*Value {
 		out := l.fresh(len(in))
 		l.variants(t, in[0], func(k int) { l.writes(out, l.cloneFields(t, k, in)) })
 		return l.reads(out)
@@ -1921,7 +1961,7 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 		if l.flat(t.Elem) && l.spread(t.Elem).stride == l.spread(u.Elem).stride {
 			r = l.emit(Same, 0, v[0], w[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)))
 		} else {
-			r = l.helper("same "+t.Elem.String()+" and", u.Elem, 1, func(l *lowering, in []*Value) []*Value {
+			r = l.helper("same "+t.Elem.String()+" and", u.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 				return l.alike(in[0], in[1], in[2], t.Elem, u.Elem, func(v, w []*Value, next, no *Block) { l.equal(t.Elem, u.Elem, v, w, next, no) })
 			}, v[0], w[0], v[1])[0]
 		}
@@ -1930,7 +1970,7 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 		// One that is part of itself has code of its own, which can come back to itself.
 		pair := t.String() + " and " + u.String()
 		if slices.Contains(l.comparing, pair) {
-			r := l.helper("same value "+t.String()+" and", u, 1, func(l *lowering, in []*Value) []*Value {
+			r := l.helper("same value "+t.String()+" and", u, 1, nothing, func(l *lowering, in []*Value) []*Value {
 				return []*Value{l.either(func(yes, no *Block) { l.equal(t, u, in[:len(v)], in[len(v):], yes, no) }, func(yes bool) *Value { return l.num(truth(yes)) })}
 			}, append(slices.Clone(v), w...)...)[0]
 			l.branch(r, yes, no)
@@ -1991,7 +2031,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 	case t.IsSeq() && l.flat(t.Elem):
 		return l.emit(Digest, 0, v[0], l.op(Mul, v[1], l.num(l.spread(t.Elem).stride)), h)
 	case t.IsSeq():
-		return l.helper("hash all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+		return l.helper("hash all", t.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 			h := l.fresh(1)[0]
 			l.write(h, mix(l, in[2], in[1]))
 			l.each(in[0], in[1], t.Elem, func(at, _ *Value) {
@@ -2017,7 +2057,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 	if d.Struct {
 		return fields(l, 0, v, h)
 	}
-	return l.helper("hash", t, 1, func(l *lowering, in []*Value) []*Value {
+	return l.helper("hash", t, 1, nothing, func(l *lowering, in []*Value) []*Value {
 		h := l.fresh(1)[0]
 		l.write(h, mix(l, in[len(in)-1], in[0]))
 		l.variants(t, in[0], func(k int) { l.write(h, fields(l, k, in, l.read(h))) })
@@ -2031,7 +2071,7 @@ func (l *lowering) digestPart(t *core.Type, v []*Value, x core.Told, h *Value) *
 	if x.Each == nil {
 		return l.digest(of, words, h)
 	}
-	return l.helper(fmt.Sprint("hash each ", x.Each), of.Elem, 1, func(l *lowering, in []*Value) []*Value {
+	return l.helper(fmt.Sprint("hash each ", x.Each), of.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 		h := l.fresh(1)[0]
 		l.write(h, l.op(Xor, in[2], in[1]))
 		l.each(in[0], in[1], of.Elem, func(at, _ *Value) {
@@ -2067,7 +2107,7 @@ func (l *lowering) told(t, u *core.Type, v, w []*Value, parts []core.Told, yes, 
 		long := l.block()
 		l.branch(l.op(Eq, p[1], q[1]), long, no)
 		l.begin(long)
-		r := l.helper(fmt.Sprint("same ", x.Each, " of ", a.Elem, " and"), b.Elem, 1, func(l *lowering, in []*Value) []*Value {
+		r := l.helper(fmt.Sprint("same ", x.Each, " of ", a.Elem, " and"), b.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 			return l.alike(in[0], in[1], in[2], a.Elem, b.Elem, func(v, w []*Value, next, no *Block) {
 				c, v := l.follow(a.Elem, v, x.Each)
 				d, w := l.follow(b.Elem, w, x.Each)

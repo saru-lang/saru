@@ -218,13 +218,13 @@ func (l *lowering) ends(what string, t *core.Type, v []*Value, do func(l *loweri
 	case t.IsEnd():
 		do(l, t, v[0])
 	case t.IsSeq():
-		l.surely(what+" all", t.Elem, func(l *lowering, in []*Value) {
+		l.surely(what+" all", t.Elem, nothing, func(l *lowering, in []*Value) {
 			l.each(in[0], in[1], t.Elem, func(at, _ *Value) { l.ends(what, t.Elem, l.at(at, t.Elem), do) })
 		}, v[0], v[1])
 	case l.prog.Type(t.Name).Struct:
 		inside(l, 0, v)
 	default:
-		l.surely(what, t, func(l *lowering, in []*Value) {
+		l.surely(what, t, nothing, func(l *lowering, in []*Value) {
 			l.variants(t, in[0], func(k int) { inside(l, k, in) })
 		}, v...)
 	}

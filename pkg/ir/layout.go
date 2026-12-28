@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -113,11 +114,14 @@ func scalar(t *core.Type) bool { return t.IsInt() || t.Kind == core.Bool || t.Ki
 
 // recursive says whether f can run while it is running.
 type callGraph struct {
-	prog       *core.Program
-	calls      map[string][]string
-	sizes      map[string]int
-	sites      map[string]int
-	writes     map[string]map[string]*core.Type
+	prog   *core.Program
+	calls  map[string][]string
+	sizes  map[string]int
+	sites  map[string]int
+	writes map[string]stores
+	// drops is what the functions that are called when a value is given up change, with those of
+	// the scheduler.
+	drops      stores
 	circles    map[string]bool
 	inside     map[string]bool
 	passes     map[string]int // words that a call gives and takes back
@@ -128,7 +132,7 @@ type callGraph struct {
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, map[string]bool{}}
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]stores{}, stores{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, map[string]bool{}}
 	talks := false
 	shapes := &layouts{prog, map[string]*shape{}, map[string]*spread{}}
 	var visit func(f *core.Fn)
@@ -136,7 +140,7 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		if g.writes[f.Name] != nil {
 			return
 		}
-		g.writes[f.Name] = map[string]*core.Type{}
+		g.writes[f.Name] = stores{}
 		if f.Constant {
 			return // no code is made of it
 		}
@@ -167,10 +171,12 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			case e.Kind == core.Call:
 				g.calls[f.Name] = append(g.calls[f.Name], e.Name)
 				g.sites[e.Name]++
-			case e.Kind == core.Builtin && (e.Name == "push" || e.Name == "append" || e.Name == "swap"):
+			case e.Kind == core.Builtin && (e.Name == "push" || e.Name == "append" || e.Name == "swap" || e.Name == core.Turned):
 				t := e.Args[0].Args[0].Type.Elem
 				g.writes[f.Name][t.String()] = t
 				size += 6
+			case e.Kind == core.Each: // the list that it makes
+				g.writes[f.Name][e.Type.Elem.String()] = e.Type.Elem
 			}
 			if e.Kind == core.Borrow && e.Mut {
 				g.changes(f, e.Args[0])
@@ -217,12 +223,27 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		changed = false
 		for n, calls := range g.calls {
 			for _, m := range calls {
-				for k, t := range g.writes[m] {
-					if g.writes[n][k] == nil {
-						g.writes[n][k], changed = t, true
+				for _, by := range []*core.Fn{prog.Fn(m), g.gently(prog.Fn(m))} {
+					if by == nil {
+						continue
+					}
+					for k, t := range g.writes[by.Name] {
+						if g.writes[n][k] == nil {
+							g.writes[n][k], changed = t, true
+						}
 					}
 				}
 			}
+		}
+	}
+	for _, t := range prog.Types {
+		if t.Drop != "" {
+			maps.Copy(g.drops, g.writes[t.Drop])
+		}
+	}
+	for _, n := range slices.Concat(scheduling, talking, publishing) {
+		if !gentle[n] {
+			maps.Copy(g.drops, g.writes[prog.Coroutines+n])
 		}
 	}
 	for n := range g.writes {

@@ -90,7 +90,7 @@ func (l *lowering) when(c *Value, run func()) {
 // freer frees a value of type t that nobody owns any more, given its address.
 func (l *lowering) freer(t *core.Type, h how) string {
 	owned := func(in []*Value) hold { return hold{what: orphan, t: t, vals: in, how: h} }
-	return l.define(h.of("free shared")+" "+t.String(), 1, 0, owned, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("free shared")+" "+t.String(), 1, 0, l.graph.drops, owned, func(l *lowering, in []*Value) []*Value {
 		size := l.num(l.owners(t) + 8)
 		id := l.hold(hold{what: memory, t: aByte, vals: []*Value{in[0], size}})
 		l.dropped(t, l.at(in[0], t), h)
@@ -107,7 +107,7 @@ func (l *lowering) alone(p place, t *core.Type) {
 	box := l.getWord(p, 0)
 	l.when(l.op(Ne, l.onWord("observe", box, l.owners(of)), l.num(1)), func() {
 		l.copies.copied(l, of, box)
-		l.set(p, l.helper("copy shared", of, 1, func(l *lowering, in []*Value) []*Value {
+		l.set(p, l.helper("copy shared", of, 1, nothing, func(l *lowering, in []*Value) []*Value {
 			return []*Value{l.shared(of, l.clone(of, l.at(in[0], of), false))}
 		}, box))
 		l.unshares(t, box, how{})
@@ -161,7 +161,7 @@ func (l *lowering) weight(t *core.Type, v []*Value) *Value {
 		if !l.prog.Owns(t.Elem) {
 			return bytes
 		}
-		return l.op(Add, bytes, l.helper("weigh all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+		return l.op(Add, bytes, l.helper("weigh all", t.Elem, 1, nothing, func(l *lowering, in []*Value) []*Value {
 			out := l.fresh(1)[0]
 			l.write(out, l.num(0))
 			l.each(in[0], in[1], t.Elem, func(at, _ *Value) {
@@ -174,7 +174,7 @@ func (l *lowering) weight(t *core.Type, v []*Value) *Value {
 	case l.prog.Type(t.Name).Struct:
 		return sum(l, 0, v)
 	}
-	return l.helper("weigh", t, 1, func(l *lowering, in []*Value) []*Value {
+	return l.helper("weigh", t, 1, nothing, func(l *lowering, in []*Value) []*Value {
 		out := l.fresh(1)[0]
 		l.variants(t, in[0], func(k int) { l.write(out, sum(l, k, in)) })
 		return []*Value{l.read(out)}

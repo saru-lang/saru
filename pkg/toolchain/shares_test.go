@@ -299,7 +299,7 @@ func TestRandomShares(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "f")
 			for _, starves := range []bool{false, true} {
 				if wrong, ran := unlike(t, exe, b.String(), nil, starves, native.Options{CheckMemory: true, Target: target, Starve: starves}); wrong != "" || !ran {
-					t.Errorf("%s\n%s", wrong, b.String())
+					t.Errorf("seed %d: %s\n%s", seed, wrong, b.String())
 				}
 			}
 		})
