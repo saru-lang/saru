@@ -404,13 +404,16 @@ func (m *machine) lists(t *Term, at *frame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if j.Cmp(i) <= 0 { // ListLen says so, wherever the two are
+			return []any{}, nil
+		}
 		from, err := place(i, n+1)
 		if err != nil {
 			return nil, err
 		}
 		to, err := place(j, n+1)
-		if err != nil || to < from {
-			return nil, errOpen
+		if err != nil {
+			return nil, err
 		}
 		return l[from:to:to], nil
 	}

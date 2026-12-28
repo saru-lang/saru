@@ -70,11 +70,25 @@ Feature: Proving a package
     Then the claim is refused
 
   @proving/one-limit-for-a-function
-  Scenario: A function that is too large says so
-    Given a function whose claims together need more steps than one function may take
+  Scenario: A function in which too much is known says so
+    Given a function through which many ways lead, or with many facts at each line
     When it is checked
-    Then the message says to move a part of it into a function or a lemma of its own
-    And it names the claim that took the most steps
+    Then it is proved, or the message says to move a part of it into a function or a lemma of its own
+    And no claim fails because of what the other claims of the function took
+
+  @proving/steps-in-full
+  Scenario: A step that is written out in full passes at the first check
+    Given a proof whose steps keep to the rules that the guide lists
+    When it is checked
+    Then it is proved without a search
+    And other names, another order of what is known and facts about something else change nothing
+    And a copy with a wrong step is refused
+
+  @proving/kind-of-step
+  Scenario: A claim that no rule shows says what kind of step is missing
+    Given a claim about a product of two unknowns, a call within a call, one of several cases or a function that only promises
+    When it is checked and not proved
+    Then the note says which of these it is and what to write
 
   @proving/all-mistakes-at-once
   Scenario: All mistakes that keep a package from being read are named at once
@@ -82,7 +96,14 @@ Feature: Proving a package
     When it is checked
     Then each of them is named
     And nothing is named that only follows from another one
-    And nothing of the package is proved
+
+  @proving/the-others-are-proved
+  Scenario: One mistake does not keep the rest of a package from its proofs
+    Given a package with a mistake in one function
+    When it is checked
+    Then the mistake is named
+    And the claims of the other functions are proved or refused as without it
+    And the function with the mistake is not listed as taken at its word
 
   @proving/too-weak
   Scenario: A claim that no proof can show says which promise is too weak

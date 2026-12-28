@@ -91,7 +91,7 @@ func TestStepsGrowWithTheCode(t *testing.T) {
 	}
 }
 
-// One function never takes more than its limit and that of the claim it is at.
+// A function with many parts is proved, or says that too much is known in it.
 //
 // [spec: proving/one-limit-for-a-function]
 func TestOneFunctionHasALimit(t *testing.T) {

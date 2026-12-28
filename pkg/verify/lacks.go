@@ -23,11 +23,15 @@ func (c *claim) lacks() string {
 		by := core.Plain(l.By)
 		return of + " cannot be computed, since " + by + " has only a promise; assert what it gives, and before that what each call of " + by + " in it gives"
 	case prover.Multiplying:
-		return "nothing is known by itself of " + of + ", a product of two unknowns; call a law or a lemma that says what the proof needs of it"
+		return "nothing is known by itself of " + of + ", a product of two unknowns; call a lemma about it, or one of the laws int.productIsNotNegative, int.productGrows and int.productIsWithin"
 	case prover.Opening:
 		return "the meaning of a call is taken once, and it leads to " + of + ", which stays as it is; assert what that is equal to, or call a lemma about it"
 	case prover.Choosing:
-		return "it is known that " + of + ", but not which; prove the claim for each case, with if and else"
+		says := "it is known that " + of + ", but not which; prove the claim for each case"
+		if first := bare(c.reads().write(l.Of.Args[0])); len(l.Of.Args) == 2 && len(of) <= 80 {
+			return says + ", with `if " + first + ":` and `else:`"
+		}
+		return says + ", with if, elif and else"
 	}
 	return ""
 }

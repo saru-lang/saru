@@ -130,8 +130,8 @@ No rule does these, so write them:
 | A lemma, a law, or what an interface promises | a call of it with its values |
 | Something smaller of the same kind | a call of the lemma itself |
 | A known `all(…)` for a term that nothing names yet | an `assert` that names it, such as `assert xs[i] >= 1` |
-| A product or a quotient of two unknowns | a call of a law or a lemma about it |
-| The value of a function that only promises something, such as `s.find(".")` | an `assert` of what it gives, and why: nothing computes it |
+| A product of two unknowns | a call of `int.productIsNotNegative(a, b)`, `int.productGrows(less, more, by)` or `int.productIsWithin(a, b, mostA, mostB)`, or of a lemma |
+| The value of a function of which only `ensure` lines are known | an `assert` that follows from these lines, since nothing computes it |
 
 ## Steps that check finds
 

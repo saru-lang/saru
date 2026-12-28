@@ -106,9 +106,9 @@ const (
 	// cannot be proved takes the longest.
 	patience = 4
 
-	// FunctionLimit is what the claims of a function mostly take together at the most, which is
-	// about a second on an ordinary processor. Those that share the ranges of loops or the
-	// ways through the function keep to it, and else each claim has a limit of its own.
+	// FunctionLimit is what is shared by the claims of a function may take: what is sought for the
+	// ranges of loops, and the ways through it. It is about a second on an ordinary processor.
+	// Each claim has a limit of its own.
 	FunctionLimit = 700000
 )
 

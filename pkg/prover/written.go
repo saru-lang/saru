@@ -129,8 +129,8 @@ func (s *search) decide() *result {
 		}
 		step := s.nextPlace()
 		if step == nil {
-			if s.lack != nil && s.lack.Kind == NothingKnown {
-				*s.lack = s.lacking()
+			if s.stuck != nil {
+				s.stuck()
 			}
 			return nil
 		}

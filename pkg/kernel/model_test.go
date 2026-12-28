@@ -294,3 +294,25 @@ func TestRulesAreTrue(t *testing.T) {
 		}
 	}
 }
+
+// A part that does not end behind its beginning has no elements, wherever that is. Any other is
+// computed only if both ends are places in the list. What is computed is what the model says.
+func TestPartsAreComputed(t *testing.T) {
+	list := Empty(ListOf(Int))
+	for n := int64(0); n <= 4; n++ {
+		for from := int64(-2); from <= n+2; from++ {
+			for to := int64(-2); to <= n+2; to++ {
+				part := Slice(list, Num(from), Num(to))
+				is, _, err := Value(&Env{}, part, 1000)
+				known := to <= from || 0 <= from && to <= n
+				if (err == nil) != known {
+					t.Errorf("%v: %v", part, err)
+				}
+				if err == nil && !value(is).(bool) {
+					t.Errorf("%v is not what the model says", is)
+				}
+			}
+		}
+		list = Push(list, Num(n+10))
+	}
+}

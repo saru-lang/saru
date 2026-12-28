@@ -66,9 +66,10 @@ type search struct {
 	// another one of its group, and the last one to none.
 	truths  map[int]int
 	waiting waiting
-	// givens is how many facts were given, and lack gets what is missing, if somebody asks.
+	// givens is how many facts were given, and stuck is told where nothing new follows, if
+	// somebody asks for that.
 	givens int
-	lack   *Lacking
+	stuck  func()
 	// ranges has what the claim says something of for all, if written is on.
 	ranges []ranged
 	goal   map[int]bool

@@ -30,6 +30,21 @@ fn sides(shape: Shape) -> int:
         case Line(length): return length
         case Box(width, height): return width + height
 
+type Decimal(isNegative: bool, digits: bytes, power: int)
+
+fn placeOfE(s: bytes, at: int) -> int:
+    decreases len(s) - at
+    if at < 0 or at >= len(s):
+        return len(s)
+    return at if s[at] == 'e' else placeOfE(s, at + 1)
+
+fn decimal(s: bytes) -> Decimal:
+    plain = s[1:] if s.startsWith("-") else s
+    end = placeOfE(plain, 0)
+    point = plain[:end].find(".")
+    digits = plain[:end] if point is None else plain[:point.value] + plain[point.value + 1:end]
+    return Decimal(s.startsWith("-"), digits, len(plain[end + 1:]) - (0 if point is None else end - point.value - 1))
+
 fn isStop(c: int) -> bool:
     return c == '[' or c == ']' or c == ','
 
@@ -112,6 +127,20 @@ var steps = map[string]struct{ right, from, to string }{
     ensure (a + b)[1:] == a[1:] + b
     pass
 `, "len(a) > 0", "len(b) > 0"},
+	"a part behind the end": {`lemma f():
+    ensure decimal("1.50") == Decimal(false, "150", -2)
+    pass
+`, "-2", "-1"},
+	"a call of known values is computed": {`lemma f(s: bytes, n: int):
+    require s == "1.50" and n == placeOfE(s, 0)
+    ensure s[:n] == "1.50" and s[n + 1:] == ""
+    pass
+`, "n == placeOfE(s, 0)", "n == placeOfE(s, 1) - 1"},
+	"one of a few": {`lemma f(s: bytes, at: int):
+    require 0 <= at < len(s) and isStop(s[at])
+    ensure wordEnd(s, at) == at
+    pass
+`, "isStop(s[at])", "not isStop(s[at])"},
 	"what has no variables": {`lemma f():
     ensure total([1, 2, 3]) == 6
     pass
@@ -144,6 +173,7 @@ func inFull(t *testing.T, code string) (claims []*Obligation, shown []bool) {
 	return claims, shown
 }
 
+// [spec: proving/steps-in-full]
 func TestStepsInFull(t *testing.T) {
 	for name, c := range steps {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +196,8 @@ func TestStepsInFull(t *testing.T) {
 
 // Names, the order and facts that have nothing to do with a claim change nothing, unless these
 // facts contradict each other, from which anything follows.
+//
+// [spec: proving/steps-in-full]
 func TestStepsInFullAmongOthers(t *testing.T) {
 	var others []*Obligation
 	for _, c := range steps {
