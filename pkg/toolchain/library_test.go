@@ -494,7 +494,7 @@ impl f(s: bytes) -> bytes:
     if s[0] == 'g':
         return gzip.compress(rest)
     if s[0] == 'n':
-        return gzip.compressNamed(gzip.Header("a name", "a comment", time.fromUnix(1000000000, time.second)), rest)
+        return gzip.compressNamed(gzip.Header("a name", "a comment", Some(time.fromUnix(1000000000, time.second))), rest)
     if s[0] == 'p':
         return inPieces(rest)
     if s[0] == 'z':
