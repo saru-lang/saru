@@ -806,6 +806,10 @@ func (w *writer) shape(low, left *core.Expr) {
 			d.Checks = append(d.Checks, each(passed))
 		}
 	}
+	// The numbers of a range that passed are in the range.
+	if w.body.Kind == core.Var && w.body.Name == round {
+		d.Checks = append(d.Checks, each(built(core.And, e, boolean, built(core.Le, e, boolean, low, got), built(core.Lt, e, boolean, got, n))))
+	}
 }
 
 // instead puts an expression in place of each one that reads like old.
@@ -940,7 +944,8 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 			&core.Stmt{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, j, sub1(n)), Then: []*core.Stmt{same(next, there)}})
 	default:
 		passed := bool2(core.Or, replaced(w.cond, old), replaced(w.cond, now))
-		add(core.Set, []core.Param{k, elem}, within, bool2(core.Or, bool2(core.Eq, next, was), bool2(core.And, early, passed)))
+		add(core.Set, []core.Param{k, elem}, within, bool2(core.Or, bool2(core.Eq, next, was), bool2(core.And, early, passed)),
+			grows(n, set, set), grows(n, xs, xs))
 	}
 	if !alone {
 		return
