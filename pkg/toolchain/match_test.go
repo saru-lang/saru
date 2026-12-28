@@ -13,15 +13,23 @@ import (
 // written, and expects the same of both.
 func runsAlike(t *testing.T, spec, code, want string) {
 	t.Helper()
-	dir := write(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	r, f, err := proved(write(t, map[string]string{"spec.sa": spec, "a.sa": code}), "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.OK {
+		t.Fatalf("%v", r.Diagnostics)
+	}
+	// What is proved does not depend on the passes, and TestProgramsFromOneLoad shows that one
+	// program leaves nothing behind for the next.
 	for _, without := range [][]string{nil, ir.Passes} {
 		exe := filepath.Join(t.TempDir(), "run")
-		r, err := Build(dir, "run", exe, native.Options{Target: tested(t), Without: without, CheckMemory: true})
+		made, err := executable(r.program, f, native.Options{Target: tested(t), Without: without, CheckMemory: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !r.OK {
-			t.Fatalf("%v", r.Diagnostics)
+		if err := writeProgram(exe, made); err != nil {
+			t.Fatal(err)
 		}
 		got, err := output(t, exe, "7")
 		if err != nil || strings.TrimSpace(got) != strings.TrimSpace(want) {

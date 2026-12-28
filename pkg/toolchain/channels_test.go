@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
@@ -328,8 +329,14 @@ const chatterSpec = "fn talks(kind: int, n: int) -> int:\n    ensure true\n"
 
 func program(t *testing.T, code, spec, fn string) string {
 	t.Helper()
+	return programOf(t, loaded(t, code, spec), fn)
+}
+
+// programOf makes the program for each system, and gives the one that runs here.
+func programOf(t *testing.T, prog *core.Program, fn string) string {
+	t.Helper()
 	target := tested(t)
-	exe, prog := filepath.Join(t.TempDir(), fn), loaded(t, code, spec)
+	exe := filepath.Join(t.TempDir(), fn)
 	for _, each := range targets(t) {
 		if made := compiled(t, prog, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {

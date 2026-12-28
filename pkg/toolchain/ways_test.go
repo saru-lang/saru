@@ -19,6 +19,7 @@ func ways(t *testing.T, code, spec, fn string) []way {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "bare")
 	prog := loaded(t, code, spec)
+	usual := programOf(t, prog, fn)
 	made, err := executable(prog, prog.Fn(fn), bare(tested(t)))
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +27,7 @@ func ways(t *testing.T, code, spec, fn string) []way {
 	if err := writeProgram(exe, made); err != nil {
 		t.Fatal(err)
 	}
-	return []way{{"as made", program(t, code, spec, fn)}, {"bare", exe}}
+	return []way{{"as made", usual}, {"bare", exe}}
 }
 
 func bare(target string) native.Options {
