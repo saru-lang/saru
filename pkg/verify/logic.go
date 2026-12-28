@@ -53,6 +53,8 @@ type Obligation struct {
 	tooMany bool
 	// broken says why the claims of the function could not be stated, which is a fault of Saru.
 	broken string
+	// alone says that no other claim was stated, whatever was asked for.
+	alone bool
 }
 
 func (o *Obligation) all() kernel.Sequent {

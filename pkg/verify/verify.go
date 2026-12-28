@@ -132,12 +132,15 @@ func Plain(full string) string {
 func Verify(prog *core.Program, opt Options) (*Report, error) {
 	todo, doubts := claims(prog, opt.StdProved, opt.Allowed, opt.Among)
 	if opt.Only != "" {
-		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !Named(o.Fn, opt.Only) })
+		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !o.alone && !Named(o.Fn, opt.Only) })
 		doubts = slices.DeleteFunc(doubts, func(d *doubt) bool { return !Named(d.fn, opt.Only) })
 	}
 	if opt.Among != nil {
 		doubts = nil
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
+			if o.alone {
+				return false
+			}
 			if o.from != nil {
 				return !opt.Among(o.from.fn.Pos)
 			}

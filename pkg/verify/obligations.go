@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,7 +21,19 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 
 // claims gives the obligations of the functions that among names by their place, or of all,
 // and the doubts whether they say anything.
-func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
+func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) (out []*Obligation, doubts []*doubt) {
+	defer func() {
+		switch why := recover().(type) {
+		case nil:
+		case notAsLifted:
+			g := &gen{env: &kernel.Env{}}
+			o := g.broken(why.name, why.pos, "the form in which claims have "+core.Plain(why.name)+" "+why.why)
+			o.alone = true
+			out, doubts = []*Obligation{o}, nil
+		default:
+			panic(why)
+		}
+	}()
 	g := declared(prog, stdProved, nil)
 	rests := g.rests()
 	early, humble := g.shielded(rests)
@@ -276,7 +289,7 @@ func (g *gen) defs(ds []*core.Def) {
 			}
 			if e.Kind == core.Make {
 				if to := g.lends(e.Type); to != nil && to.Group == d.Group {
-					g.term(to.Body, g.whichever(to, g.made(e.Type, e.Variant, args)), guard, met)
+					g.term(g.bodyOf(to), g.whichever(to, g.made(e.Type, e.Variant, args)), guard, met)
 				}
 				return
 			}
@@ -316,6 +329,7 @@ func (g *gen) defs(ds []*core.Def) {
 			}
 		}
 		def.Body = g.term(d.Body, params, within, met)
+		g.isAsLifted(d, params, def.Body)
 		if len(within) > 0 {
 			def.Body = choose(kernel.And(within...), def.Body, outside)
 		}
@@ -343,12 +357,19 @@ func (g *gen) defs(ds []*core.Def) {
 			g.lemmas(d, false)
 			return
 		}
+		if of := g.bodyOf(d); of != d.Body {
+			def.Body = g.term(of, params, nil, nil)
+		}
+		if g.oneOf(d) {
+			g.isLikeTheFirst(def, cmp.Or(made[g.named(d.Name)], g.env.Defs[g.named(d.Name)]), d.Pos)
+			continue
+		}
 		made[d.Name] = def
 	}
 	g.apartFromClaims()
 	maps.Copy(g.env.Defs, made)
 	for _, d := range ds {
-		g.lemmas(d, !g.itself(d))
+		g.lemmas(d, !g.itself(d) && !g.oneOf(d))
 	}
 }
 
@@ -419,7 +440,7 @@ func (g *gen) measured(d *core.Def) (of map[string]bool, leans bool) {
 	met = func(e *core.Expr, _, args []*kernel.Term) {
 		if e.Kind == core.Make {
 			if to := g.lends(e.Type); to != nil && to.Group == d.Group {
-				g.term(to.Body, g.whichever(to, g.made(e.Type, e.Variant, args)), nil, met)
+				g.term(g.bodyOf(to), g.whichever(to, g.made(e.Type, e.Variant, args)), nil, met)
 			}
 			return
 		}
@@ -486,7 +507,7 @@ func (g *gen) sound(d *core.Def, at env) (out []*kernel.Term) {
 					generic := g.prog.Def(d.Generic)
 					counts = counts && !d.Gathers && d.Instance && (generic == nil || g.leads[generic.Name][name])
 				}
-				counts = counts && (d.Instance || g.env.Defs[name] != nil && !slices.Contains(d.Circular, name))
+				counts = counts && (d.Instance || g.env.Defs[name] != nil && !slices.ContainsFunc(d.Circular, func(n string) bool { return n == name || g.named(n) == name }))
 			})
 			if counts {
 				out = append(out, f)
@@ -1238,6 +1259,25 @@ func eachAssigned(b []*core.Stmt, visit func(string)) {
 	}
 }
 
+// variants gives what the values of a type are made of.
+func (g *gen) variants(t *core.TypeDecl) (out []kernel.Variant) {
+	if l := g.liftedAs(&core.Type{Kind: core.Named, Name: t.Name}); l != nil {
+		w := kernel.Variant{Name: t.Logic[0].Name}
+		for i, p := range l.parts {
+			w.Fields, w.Names = append(w.Fields, g.sortOf(p.Type)), append(w.Names, heldName(i))
+		}
+		return []kernel.Variant{w}
+	}
+	for _, v := range t.Logic {
+		w := kernel.Variant{Name: v.Name}
+		for _, f := range v.Fields {
+			w.Fields, w.Names = append(w.Fields, g.sortOf(f.Type)), append(w.Names, f.Name)
+		}
+		out = append(out, w)
+	}
+	return
+}
+
 // declared begins with the types and defs of a program. before says of which types the module was
 // proved before, or is nil if stdProved tells.
 func declared(prog *core.Program, stdProved bool, before func(*core.TypeDecl) bool) *gen {
@@ -1254,13 +1294,10 @@ func declared(prog *core.Program, stdProved bool, before func(*core.TypeDecl) bo
 			g.env.Opaque[kernel.Sort(t.Name)] = true
 			continue
 		}
-		d := &kernel.Data{Name: t.Name}
-		for _, v := range t.Logic {
-			w := kernel.Variant{Name: v.Name}
-			for _, f := range v.Fields {
-				w.Fields, w.Names = append(w.Fields, g.sortOf(f.Type)), append(w.Names, f.Name)
-			}
-			d.Variants = append(d.Variants, w)
+		d := &kernel.Data{Name: t.Name, Variants: g.variants(t)}
+		if of := g.sortOf(&core.Type{Kind: core.Named, Name: t.Name}); of != kernel.Sort(t.Name) {
+			g.holdsLikeTheFirst(d, g.env.Data[of], t.Pos)
+			continue
 		}
 		g.env.Data[kernel.Sort(t.Name)] = d
 	}
