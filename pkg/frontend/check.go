@@ -105,7 +105,11 @@ type checker struct {
 	// inner takes note that the code at hand sees private fields.
 	inner *bool
 	scope map[string]*binding
-	taken map[string]int
+	// facts has the cases that values are known to be.
+	facts []*fact
+	// requires has what is required ahead of the body at hand, and is checked elsewhere.
+	requires []*core.Expr
+	taken    map[string]int
 	// sought has the defs that proofs or promises speak of, but for code that only
 	// says that it gives what its def does. The checks of the others wait in
 	// unmade. leads has what the body of a def speaks of, making is the def whose
@@ -169,7 +173,7 @@ func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, false, nil, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
-	c.hoisted, c.loops = nil, nil
+	c.hoisted, c.loops, c.facts, c.requires = nil, nil, nil, nil
 	for _, p := range ps {
 		if c.scope[p.Name] != nil {
 			core.Fail(pos, "duplicate", "%s is declared twice", p.Name)
@@ -186,7 +190,7 @@ func (c *checker) aside(run func()) {
 	c.scope, c.taken, c.called = was.scope, was.taken, was.called
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = was.before, was.judged, was.proof, was.fnc, was.result, was.returns, was.owner
 	c.live, c.declared, c.done, c.top = was.live, was.declared, was.done, was.top
-	c.hoisted, c.loops, c.inner, c.here, c.looks = was.hoisted, was.loops, was.inner, was.here, was.looks
+	c.hoisted, c.loops, c.facts, c.requires, c.inner, c.here, c.looks = was.hoisted, was.loops, was.facts, was.requires, was.inner, was.here, was.looks
 }
 
 func (c *checker) measure(es []*core.Expr) {
@@ -268,7 +272,13 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			if t.nameless {
 				owner = t.owner
 			}
-			c.derived(t, func() { c.body(f, owner) })
+			var requires []*core.Expr
+			if t.implements != nil {
+				if of := c.specs[c.absolute(t.implements.text)]; of != nil {
+					requires = of.Requires
+				}
+			}
+			c.derived(t, func() { c.body(f, owner, requires) })
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -960,7 +970,10 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 func (c *checker) clauses(f *core.Fn) {
 	c.before = true
 	for i, e := range f.Requires {
-		c.tried(func() { f.Requires[i] = c.ghost(e, boolean) })
+		c.tried(func() {
+			f.Requires[i] = c.ghost(e, boolean)
+			c.learns(c.granted(f.Requires[i]))
+		})
 	}
 	c.tried(func() { c.measure(f.Decreases) })
 	c.before = false
@@ -973,8 +986,9 @@ func (c *checker) clauses(f *core.Fn) {
 	c.result = nil
 }
 
-func (c *checker) body(f *core.Fn, owner string) {
+func (c *checker) body(f *core.Fn, owner string, requires []*core.Expr) {
 	c.begin(f.Params, f.Pos)
+	c.requires = requires
 	c.fnc, c.proof, c.owner = f, f.Proof, owner
 	f.Locals = map[string]core.Param{}
 	c.clauses(f)
@@ -1014,7 +1028,8 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 	if c.mistakes != nil {
 		c.mistakes.blocks++
 	}
-	outer, before := c.scope, c.declared
+	outer, before, known := c.scope, c.declared, c.facts
+	defer func() { c.facts = stillKnown(known, c.facts) }()
 	c.scope = map[string]*binding{}
 	for k, v := range outer {
 		c.scope[k] = v
@@ -1123,9 +1138,12 @@ func (c *checker) snapshot() map[string]bool {
 // branches checks alternatives that start alike, and makes them end alike: a
 // variable moved in one of them is freed in the others.
 func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)) {
-	start := c.snapshot()
+	start, known := c.snapshot(), c.facts
+	left := known
+	defer func() { c.facts = left }()
 	ends := make([]map[string]bool, len(bodies))
 	for i := range bodies {
+		c.facts = known
 		c.live, c.done = map[string]bool{}, false
 		for n := range start {
 			c.live[n] = true
@@ -1133,6 +1151,7 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 		run(i)
 		if !c.done {
 			ends[i] = c.live
+			left = stillKnown(left, c.facts)
 		}
 	}
 	var all map[string]bool
@@ -1290,17 +1309,23 @@ func (c *checker) stmt(s *core.Stmt) {
 		if s.Then != nil {
 			c.steps(s, name)
 		}
+		c.learns(factsOf(s.Expr, true))
 	case core.Block:
 		s.Then = c.block(s.Then)
 	case core.If:
 		s.Expr = c.condition(s.Expr)
+		var after []*fact
 		c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
-			if i == 0 {
-				s.Then = c.block(s.Then)
-			} else {
-				s.Else = c.block(s.Else)
+			body := &s.Then
+			if i == 1 {
+				body = &s.Else
+			}
+			c.knowing(factsOf(s.Expr, i == 0), func() { *body = c.block(*body) })
+			if c.done { // what follows runs only after the other branch
+				after = factsOf(s.Expr, i == 1)
 			}
 		})
+		c.learns(after)
 	case core.While:
 		c.while(s)
 	case core.For:
@@ -1609,6 +1634,7 @@ func (c *checker) assign(s *core.Stmt) {
 			core.Fail(s.Pos, "reference", "a mut view cannot be replaced; assign its elements")
 		}
 		s.Expr = c.outermost(s.Expr, b.typ)
+		c.forget(b.id)
 		if c.prog.Owns(b.typ) {
 			s.DropOld = c.live[b.id] || b.mode == core.MutRef
 			if b.mode == core.Own {
@@ -1709,6 +1735,7 @@ func (c *checker) writable(e *core.Expr, b *binding) {
 func (c *checker) changes(e *core.Expr) {
 	root := core.Root(e)
 	c.writable(root, c.byID(root.Name))
+	c.forget(root.Name)
 	for at := e; at != root; at = at.Args[0] {
 		in := at.Args[0]
 		c.parted(at)

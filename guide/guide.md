@@ -214,7 +214,7 @@ fn fee(payment: Payment, day: Option[int]) -> int:
         case None: return base
 ```
 
-The first case that fits is taken, and together they have to cover all. After `if day is None: return base`, `day.value` can be read too.
+The first case that fits is taken, and together they have to cover all. After `if day is None: return base`, `day.value` can be read too. So can `payment.number` behind `payment is Card and`, `payment is Card implies`, `if payment is Card:` or a `require payment is Card`. Cases may have fields of the same name, and such a test says which one is meant.
 
 ### Failures
 

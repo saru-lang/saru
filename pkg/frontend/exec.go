@@ -127,18 +127,35 @@ func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
 		cases = d.Machine
 	}
 	found := false
+	var have []string
+	for _, of := range cases {
+		if slices.ContainsFunc(of.Fields, func(f core.Param) bool { return f.Name == e.Name }) {
+			have = append(have, core.Plain(of.Name))
+		}
+	}
+	known := -1
+	if len(have) > 1 {
+		if known = c.knownCase(e.Args[0]); known < 0 {
+			x := asWritten(e.Args[0])
+			core.Fail(e.Pos, "type", "several cases of %s have a field %s, so ask first which one it is: %s is %s and ahead of %s.%s, or if %s is %s, or use match",
+				t, e.Name, x, have[0], x, e.Name, x, have[0])
+		}
+	}
 	for v, of := range cases {
+		if known >= 0 && v != known {
+			continue
+		}
 		for i, f := range of.Fields {
 			if f.Name != e.Name {
 				continue
-			}
-			if found {
-				core.Fail(e.Pos, "type", "several cases of %s have a field %s; use match", t, e.Name)
 			}
 			found = true
 			c.visible(e, c.made[t.Name].of, f)
 			e.Variant, e.Index, e.Type = v, i, f.Type
 		}
+	}
+	if !found && known >= 0 {
+		core.Fail(e.Pos, "type", "%s is known to be %s here, which has no field %s", asWritten(e.Args[0]), core.Plain(cases[known].Name), e.Name)
 	}
 	if !found {
 		core.Fail(e.Pos, "type", "no case of %s has a field %s%s", t, e.Name, c.nowOf(t, e.Name)+c.behind(e))
@@ -325,7 +342,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.And, core.Or:
 		e.Args[0] = c.value(e.Args[0], boolean)
 		before := maps.Clone(c.live)
-		c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
+		c.knowing(factsOf(e.Args[0], e.Kind == core.And), func() {
+			c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
+		})
 		if !maps.Equal(c.live, before) {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
@@ -339,11 +358,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			want = lentText(want)
 		}
 		c.steady(e.Pos, func() {
-			e.Args[1] = c.value(e.Args[1], want)
+			c.knowing(factsOf(e.Args[0], true), func() { e.Args[1] = c.value(e.Args[1], want) })
 			if t := e.Args[1].Type; c.prog.Owns(t) {
 				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
 			}
-			e.Args[2] = c.value(e.Args[2], want)
+			c.knowing(factsOf(e.Args[0], false), func() { e.Args[2] = c.value(e.Args[2], want) })
 		})
 		a, b := e.Args[1].Type, e.Args[2].Type
 		switch e.Type = a; {
