@@ -28,4 +28,4 @@ The signatures of `ecdsa`, `rsa`, `ed25519` and `mldsa` draw no chance: the same
 
 ## Floats
 
-A proof knows the bits of a float and the order of floats, so what is promised in these terms is exact, as for `math.round` and `math.mod`. Of whole numbers that become floats, and of the whole part of a float, it knows what is exact too. Of arithmetic such as `x * y` it knows only that the code takes the same steps as the promise, not how close the result is to the exact number. `math.sin` and the like therefore promise nothing, and their error is measured.
+A proof knows the bits of a float and the order of floats, so what is promised in these terms is exact, as for `math.round` and `math.mod`. Of whole numbers that become floats, and of the whole part of a float, it knows what is exact too, and the kernel computes both ([float.go](../pkg/kernel/float.go)), which a test compares with the processor. Of arithmetic such as `x * y` it knows only that the code takes the same steps as the promise, not how close the result is to the exact number. `math.sin` and the like therefore promise nothing, and their error is measured.

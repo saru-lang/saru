@@ -207,9 +207,23 @@ func (s *search) samePlaces() (added bool, end *result) {
 		groups[kind] = append(groups[kind], k)
 	}
 	s.looks += len(pairs)
+	forms := newJoiner(s)
 	for _, p := range pairs {
 		i, j := s.eq.find(p.a), s.eq.find(p.b)
 		if i == j || !s.composed(p.a) && !s.composed(p.b) {
+			continue
+		}
+		if s.written {
+			name := fmt.Sprintf("joined:%d:%d", min(i, j), max(i, j))
+			if s.lemmas[name] {
+				continue
+			}
+			if added, all, end := s.sameJoined(forms, p.a, p.b, p.gen); added {
+				if all {
+					s.once(name)
+				}
+				return true, end
+			}
 			continue
 		}
 		name := fmt.Sprintf("alike:%d:%d", min(i, j), max(i, j))
@@ -432,12 +446,20 @@ func (s *search) takenFrom(t *kernel.Term) *kernel.Term {
 func (s *search) showEqual(a, b *kernel.Term, gen int) (bool, *result) {
 	return s.show(kernel.Eq(a, b), gen, func(first int, not *kernel.Term) *result {
 		left := s.budget
-		s.budget = min(left, alikeEffort)
+		most := alikeEffort
+		if s.written {
+			most = writtenEffort
+		}
+		s.budget = min(left, most)
 		left -= s.budget
 		was := *s
-		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = true, false, nil, nil, nil, false, false, true
+		if s.written {
+			s.limit = maxGeneration
+		}
+		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare, s.written = true, false, nil, nil, nil, false, false, true, false
 		other := s.branch(func() *result { return s.add(first+1, not, 0) })
-		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = was.folded, was.outward, was.goal, was.alls, was.ors, was.helping, was.thorough, was.bare
+		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare, s.written = was.folded, was.outward, was.goal, was.alls, was.ors, was.helping, was.thorough, was.bare, was.written
+		s.limit = was.limit
 		s.budget += left
 		return other
 	})
