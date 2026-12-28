@@ -54,10 +54,9 @@ A promise that takes few steps for any input needs no other code: `n % 2 == 0` i
 ## Copies
 
 - A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` is for a value that two owners need.
-- A part of a list, a text or a record is a view, `xs[a:b]` or `view T`, and copies nothing. An `impl` can give one back where the promise says `T`.
-- `for x in move xs` takes the elements out of a list that nobody needs any more.
+- An `impl` can give back a view where the promise says `T`.
 - `reserve(n)` ahead of a loop that pushes `n` elements saves the copies that growing takes.
 
 ## Measure
 
-`saru perf DIR ARGUMENTS` runs the program and shows the lines that take the time, those of `spec.sa` too. Use an input as large as it will be, since most of these mistakes cannot be seen with ten elements. If a line of `spec.sa` stands high in the list, the function has no `impl` of its own and needs one.
+`saru perf DIR ARGUMENTS` runs the program and shows the lines that take the time, those of `spec.sa` too. Use an input as large as it will be and that takes 50 ms or more, since most of these mistakes cannot be seen with ten elements. If a line of `spec.sa` stands high in the list, the function has no `impl` of its own and needs one. Below the lines stands which changes of a `Shared` made a copy because it had other owners, how often and of how many bytes.

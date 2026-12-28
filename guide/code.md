@@ -81,7 +81,7 @@ fn host(address: bytes) -> bytes:
         case Some(parts): return parts.after.clone()
 ```
 
-- `string.from(b)` gives an `Option[string]`, and `string.fromValid(b)` a string without a test where `string.isText(b)` is proved. `char.from(n)` and `char.fromValid(n)` do the same for a number, and `c.code` is the number of a `char`.
+- `string.fromValid(b)` gives a string without a test where `string.isText(b)` is proved. `char.from(n)` and `char.fromValid(n)` do for a number what those of `string` do for `bytes`, and `c.code` is the number of a `char`.
 - Being given where `bytes` are wanted holds for one `string` and not within another value: a `List[string]` is no `List[bytes]`.
 - `f"{{"` is one brace. `bytes` stand only in an `f"…"` that is `bytes` itself. A float has no one way to be written, so write `x.text()`, the shortest that reads back as `x`, or `x.formatFixed(2)`.
 - What gives a place, as `find`, is there for `bytes` alone: `s.bytes.find("x")`. What has `Ascii` in its name changes and compares the letters of ASCII alone, as protocols want it: `s.toLowerAscii()`, `s.isSameIgnoringAsciiCase(t)`.
@@ -109,7 +109,7 @@ impl ranked(move scores: List[int]) -> List[int]:
 ```
 
 - `saru doc List` shows the methods. One that changes the list, as `sort` and `insert` do, stands alone on a variable, and gives the changed list on where the value has no name yet, as after `filter`. In promises it always gives the list as it is then: `ensure xs == old(xs).sort()`.
-- `push`, `append`, `pop`, `truncate(n)`, which leaves the first `n`, `clear`, `reserve` and `swap(i, j)` belong to the language. `xs.append(ys)` copies the elements of `ys`, faster than a loop, and `ys` may be a part of `xs`.
+- `xs.truncate(n)` leaves the first `n`, and `xs.swap(i, j)` changes the places of two. `xs.append(ys)` copies the elements of `ys`, faster than a loop, and `ys` may be a part of `xs`.
 - `for` also goes through a value whose type has a method `receive` that gives an `Option`, as a channel or a connection.
 - `==` compares values of any type, lists by their elements. No type can have a method `clone(self)` or `replace(self, x)` of its own.
 - Laws go by the type, as `List.sortHas(xs, y)`, and so do those of `Map`, `Set`, `string` and `bytes`.
@@ -201,10 +201,10 @@ fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
     return Ok(max(try price(prices, a), try price(prices, b)))
 ```
 
-- `x is Some` and `x is Ok` ask which case it is, and `match` tells them apart. `x.value` is what it has then, and `x.why` the reason where `x is Err`. `try x` gives the value, or returns the `None` or the `Err` from the function at hand.
-- `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, `else` says what to return: `try find(id) else Err(Missing)`, or `else why: Err(Unreadable(why))` where the failure is of use.
+- `x.value` is what `x` has where `x is Some` or `x is Ok`, and `x.why` the reason where `x is Err`.
+- The `else` of a `try` also stands where an `Option` meets a `Result`: `try find(id) else Err(Missing)`.
 - What a statement tries runs before the rest of it, from left to right. So `try` cannot stand where it may not run: on the right of `and` or `or`, in one side of an `if` within a statement but that of `return`, or in the condition of a loop.
-- `errors.Other(number)` is a failure of the system that has no name of its own. The number is that of macOS, or that of Linux and 1000.
+- `errors.Other(number)` is a failure of the system that has no name of its own. The number is that of macOS, or for a failure that only Linux has, 1000 more than its number there.
 - The success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`. `try f(x)` stands alone when `f` gives one.
 
 ## Ownership
@@ -245,5 +245,5 @@ fn takeBirds(mut tree: Tree) -> List[string]:
 | types | `u8` to `u64`, `view T`, `fn(A) -> B` |
 | of every value | `x.clone()`, `x.replace(y)`, and `r.with(name = y)` of a record |
 | of a list | `push`, `append`, `pop`, `truncate`, `clear`, `reserve`, `swap` |
-| of an `f64` | `f64.sqrt(x)`, and so `abs`, `floor`, `ceil`, `trunc`, `fma`, `isNan`, `bits` and `ofBits` |
+| of an `f64` | what `saru doc guide numbers` lists |
 | ahead of a bracket | `len`, `range`, and `sum`, `all`, `any`, `size`, `set`, `hash`, `embed`, `old` |

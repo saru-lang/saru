@@ -244,7 +244,7 @@ fn savePort(path: bytes, port: int) -> Result[Void, errors.Problem]:
 ### Text
 
 - A `string` is valid UTF-8, and a `char` one character. What comes from outside is `bytes`: files, their names, arguments, connections. `string.from(b)` gives an `Option[string]`, and a `string` can be given where `bytes` are wanted.
-- `f"{name}: {count}\n"` writes numbers, strings, `bool`, times and types with a method `text`. `b.quote()` shows any `bytes` as text.
+- `f"{name}: {count}\n"` writes numbers, strings, `bool`, times and types that implement `Written` (`saru doc guide types`). `b.quote()` shows any `bytes` as text.
 - A string has no `s[i]`, `s[a:b]` or `len(s)`: use `s.countChars()`, `for c in s`, `s.split(",")`, `s.trim()`, `s.startsWith("a")`, or work on `s.bytes`.
 
 ### Maps and sets
@@ -377,7 +377,7 @@ with these lines it passes:
 | `performance` | you write an `impl`, or decide that a function needs none |
 | `numbers` | code uses floats, bits or stored sizes such as `u8` |
 | `coroutines` | something runs beside the rest, waits, or is shared |
-| `programs` | you write a command with options, use files, time, a log or another package, or publish one |
+| `programs` | you write a command with options, use files, time, a log or another package, publish one, or promise what a function does outside of the program |
 | `testing` | a program is there and somebody will use it, or a test fails |
 | `http` | you write a server, a web application or a client for HTTP |
 | `grammar` | you want to know every form that a file can take |
