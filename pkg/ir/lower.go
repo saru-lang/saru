@@ -1507,9 +1507,11 @@ func (c *compiler) function(f *core.Fn) {
 		if f.Result.Kind == core.Unit {
 			l.leave(nil)
 		}
-		said := maps.Clone(c.graph.writes[f.Name])
-		maps.Copy(said, c.graph.drops)
-		l.admits(f.Name, said)
+		if Careful {
+			said := maps.Clone(c.graph.writes[f.Name])
+			maps.Copy(said, c.graph.drops)
+			l.admits(f.Name, said)
+		}
 	})
 }
 

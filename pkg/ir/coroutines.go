@@ -37,12 +37,19 @@ var gentle = map[string]bool{
 // instead gives that function for f, unless the scheduler or what is below it
 // calls f.
 func (l *lowering) instead(f *core.Fn) *core.Fn {
-	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
-	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, inner)
-	if !l.graph.coroutines || f.Module != "std/internal/syscall" || !gentle[name] || inside {
+	if l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, inner) {
 		return nil
 	}
-	return l.prog.Fn(l.prog.Coroutines + name)
+	return l.graph.gently(f)
+}
+
+// gently gives the function of the scheduler that may stand in the place of f, or nil.
+func (g *callGraph) gently(f *core.Fn) *core.Fn {
+	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+	if !g.coroutines || f.Module != "std/internal/syscall" || !gentle[name] {
+		return nil
+	}
+	return g.prog.Fn(g.prog.Coroutines + name)
 }
 
 // asks calls the code of f. The scheduler is told of a call of the system that
