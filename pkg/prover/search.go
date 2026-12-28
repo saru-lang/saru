@@ -177,14 +177,15 @@ var (
 		{folded, 1, 1500000, 0, true}, {plainOnly, 1, 1000000, 0, true}, {usual, 2, 1000000, 0, true}, {folded, 2, 1000000, 0, true}, {thorough, 3, 1000000, 0, true},
 		{usual, 1, 1000000, 0, true}, {thorough, 2, 1000000, 0, true},
 	}
-	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
-	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
-	fromGoal = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
-	joined   = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
-	joinedBy = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
-	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
-	ofTables = []try{{withLaws, 2, 34000, 0, false}}
-	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
+	glance       = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
+	briefly      = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
+	fromGoalSoon = []try{{outward, 4, 3000, 1, false}, {outward, 1, 3000, 8, false}, {outward, 3, 3000, 8, false}}
+	fromGoal     = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
+	joined       = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
+	joinedBy     = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
+	first        = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
+	ofTables     = []try{{withLaws, 2, 34000, 0, false}}
+	helped       = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
 // AtOnce finds nine of ten proofs in few steps.
@@ -198,6 +199,14 @@ func FromGoal(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	n := newNotes()
 	n.joins = true
 	return n.schedule(env, sq, fromGoal, e)
+}
+
+// FromGoalSoon gives up where FromGoal goes on. Nearly all that it finds takes few steps, and
+// what is not found then costs more than the other ways need.
+func FromGoalSoon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	n := newNotes()
+	n.joins = true
+	return n.schedule(env, sq, fromGoalSoon, e)
 }
 
 // Soon searches after AtOnce in the ways that are enough for nearly all claims that hold.

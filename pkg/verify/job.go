@@ -294,8 +294,9 @@ func (j *job) within(most int) error {
 	stages := []func() error{
 		func() error { return j.with(byNote) },
 		func() error { return j.try(atOnce, len(j.claims)) },
-		func() error { return j.try(fromGoal, len(j.claims)) },
+		func() error { return j.try(fromGoalSoon, len(j.claims)) },
 		func() error { return j.try(soon, len(j.claims)) },
+		func() error { return j.try(fromGoal, len(j.claims)) },
 		func() error { return j.with(bySmaller) },
 		func() error { return j.try(helpedSoon, patience) },
 		func() error { return j.try(helpedWithTables, patience) },
@@ -509,6 +510,7 @@ var (
 	helpedOfLists    = search{with: prover.HelpedJoined, joins: true}
 	atOnce           = search{alone: prover.AtOnce}
 	fromGoal         = search{alone: prover.FromGoal, joins: true}
+	fromGoalSoon     = search{alone: prover.FromGoalSoon, joins: true}
 	soon             = search{alone: prover.Soon}
 	rest             = search{alone: prover.Rest}
 	helpedSoon       = search{with: prover.HelpedSoon}
