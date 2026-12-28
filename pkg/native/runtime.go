@@ -20,10 +20,11 @@ const (
 //
 // Blocks of up to 1 KB come in steps of 16 bytes, larger ones in powers of
 // two. A block beyond 1 MB has pages of its own, and the last few of those
-// that came back are kept for the next that asks for as much: new pages cost
-// more than most programs do with them. When a sequence grows beyond 128 KB it
-// gets 16 times the addresses that it needs, which cost nothing until they are
-// written to, so that it seldom moves again.
+// that came back are kept for the next that asks for about as much: new pages
+// cost more than most programs do with them. Of a very large one only the start
+// keeps its memory. When a sequence grows beyond 128 KB it gets 16 times the
+// addresses that it needs, which cost nothing until they are written to, so
+// that it seldom moves again.
 const (
 	fine      = 64 // blocks of 16*n bytes are in list n
 	classes   = fine + 12
@@ -48,7 +49,7 @@ const (
 	farSize   = 1 << farBits
 
 	keptPages = 4
-	keptSize  = 1 << 24 // larger ones go back to the system at once
+	keptSize  = 1 << 24 // what lies behind so much of a kept block takes no memory
 
 	// The stack of main is mainStack bytes long, or half of that and so on down to leastStack
 	// if the system gives no more. Only the pages in use take memory. The last stackSpare bytes
@@ -441,16 +442,20 @@ func (c *Compiler) alloc() {
 	c.Ret()
 }
 
-// pages rounds a size up to whole pages.
+// pages rounds a size up to whole pages, and to three binary digits behind the first one, so
+// that a list which is a little longer each time gets the pages that were kept. What is asked
+// for beyond the need is never written to and takes no memory. It changes x2.
 func (c *Compiler) pages(r Reg) {
-	bits := 14
-	if c.Linux {
-		bits = 16 // the largest that Linux has
-	}
-	c.Load(16, 1<<bits-1)
+	c.Subi(2, r, 1)
+	c.Clz(2, 2)
+	c.Load(16, 60)
+	c.Sub(2, 16, 2) // these blocks are beyond 1 MB, so the step is 128 KB or more
+	c.Load(16, 1)
+	c.Lsl(16, 16, 2)
+	c.Subi(16, 16, 1)
 	c.Add(r, r, 16)
-	c.Lsri(r, r, bits)
-	c.Lsli(r, r, bits)
+	c.Lsr(r, r, 2)
+	c.Lsl(r, r, 2)
 }
 
 // saveAll keeps x2 to x15, x19, x20 and the return address while the system
@@ -477,6 +482,18 @@ func (c *Compiler) loadAll() {
 
 // mmap gets x1 bytes of empty pages.
 func (c *Compiler) mmap(failed string) { c.mapped(failed, false) }
+
+// fresh puts empty pages in place of the x1 bytes at x0.
+func (c *Compiler) fresh() {
+	c.Load(2, 3)
+	c.Load(3, 0x1052)
+	if c.Linux {
+		c.Load(3, 0x4032)
+	}
+	c.Load(4, ^uint64(0))
+	c.Load(5, 0)
+	c.System(SysMmap)
+}
 
 // mapped does so, for a stack without huge pages: the first use of such a one would take 2 MB.
 func (c *Compiler) mapped(failed string, stack bool) {
@@ -527,7 +544,16 @@ func (c *Compiler) free() {
 	if !c.Tidy { // where a use after this has to fail
 		c.Load(16, keptSize)
 		c.Cmp(1, 16)
-		c.Bcond(Hi, "give back")
+		c.Bcond(Ls, "keep")
+		c.Mov(19, 0)
+		c.Mov(20, 1)
+		c.Add(0, 0, 16)
+		c.Sub(1, 1, 16)
+		c.fresh()
+		c.Mov(0, 19)
+		c.Mov(1, 20)
+		c.Bcond(Hs, "give back")
+		c.Label("keep")
 		// It comes first, and the one that was kept longest makes room.
 		for i := range keptPages {
 			c.Ldr(2, 28, heapKept+2*i)
