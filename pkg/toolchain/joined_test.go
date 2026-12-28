@@ -341,6 +341,7 @@ lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: E
         len(before + "(" + write(left) + ") " + sign(operator) + " "),
         levels
     ) == Ok(Part(right, len(before + "(" + write(left) + ") " + sign(operator) + " ") + 2 + write(right).countBytes()))
+    ensure true
     depthIsNotNegative(left)
     depthIsNotNegative(right)
     text = before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after
