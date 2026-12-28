@@ -264,14 +264,14 @@ func (c *checker) each(e *core.Expr, t *core.Type, owned bool, run func()) {
 	c.scope = outer
 }
 
-// wantedOf gives the type that is wanted of what all, any or in go over. A text that is written
+// wantedOf gives the type that is wanted of what all, any or in goes over. A text that is written
 // out is its bytes there, in code as in a promise.
-func (c *checker) wantedOf(e *core.Expr, machine bool) *core.Type {
-	if e.Kind != core.All && e.Kind != core.Any {
+func (c *checker) wantedOf(kind core.Kind, over *core.Expr, machine bool) *core.Type {
+	if kind != core.All && kind != core.Any {
 		return nil
 	}
-	t := c.listedText(e.Args[0], nil, machine)
-	if t == ownBytes && !joins(e.Args[0]) {
+	t := c.listedText(over, nil, machine)
+	if t == ownBytes && !joins(over) {
 		return peekText // it lies in the program, so nothing is copied
 	}
 	return t
@@ -301,7 +301,7 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 		if a := e.Args[0]; a.Kind == core.ListOf {
 			e.Args[0] = c.value(a, nil)
 			e.Args[0] = c.look(e.Args[0])
-		} else if t := c.wantedOf(e, true); t != nil {
+		} else if t := c.wantedOf(e.Kind, a, true); t != nil {
 			e.Args[0] = c.lookAs(a, t)
 		} else {
 			e.Args[0] = c.look(a)
@@ -384,7 +384,8 @@ func (c *checker) wholeMeans(e *core.Expr, lists, bodies int, elem *core.Type) (
 		c.within(e.Name, integer, func(id string) { out = c.eachMeans(logic, id, bodies, elem) })
 		return append([]*core.Expr{c.ghost(logic, whole)}, out...)
 	}
-	list := c.ghost(duplicate(e.Args[0]), c.wantedOf(e, false))
+	of := duplicate(e.Args[0]) // names in it are looked up as those of a promise
+	list := c.ghost(of, c.wantedOf(e.Kind, of, false))
 	if !list.Type.IsSeq() {
 		notListed(list)
 	}

@@ -132,7 +132,8 @@ impl run(n: int) -> bytes:
 // A text after in, or in all and any, is its bytes, in code as in a promise.
 func TestTextsAreListsOfBytes(t *testing.T) {
 	t.Parallel()
-	spec := `fn isMark(byte: int) -> bool:
+	spec := `const ends: List[bytes] = [[1, 0], [2, 0]]
+fn isMark(byte: int) -> bool:
     require 0 <= byte < 256
     return byte in ",;"
 fn isPlain(byte: int) -> bool:
@@ -161,6 +162,8 @@ impl run(n: int) -> bytes:
     for byte in some:
         out.push('m' if isMark(byte) else '-')
         out.push('p' if isPlain(byte) else '-')
+    if out in ends or out[:0] in ends:
+        out.clear()
     int.appendTo(mut out, count("a b\tc x\xff!"))
     return out
 `
