@@ -579,7 +579,7 @@ func executable(prog *core.Program, f *core.Fn, o native.Options) ([]byte, error
 	return code, err
 }
 
-func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.Mark, error) {
+func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, *native.Image, error) {
 	compile, machine := arm64.Program, elf.ARM64
 	if o.Target == LinuxX86 {
 		compile, machine = x86.Program, elf.X86
@@ -589,9 +589,9 @@ func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.M
 		return nil, nil, err
 	}
 	if o.Target == MacOS {
-		return macho.Executable(m.Code, m.Needs, m.Data, m.Places), m.Marks, nil
+		return macho.Executable(m.Code, m.Needs, m.Data, m.Places), m, nil
 	}
-	return elf.Executable(m.Code, machine), m.Marks, nil
+	return elf.Executable(m.Code, machine), m, nil
 }
 
 // proved gives a function of a package, or where it begins if it is a program, and nil

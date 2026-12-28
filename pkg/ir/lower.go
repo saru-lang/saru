@@ -42,6 +42,7 @@ type compiler struct {
 	// what its invariants say.
 	guards  bool
 	fragile map[string]bool
+	copies  *Copies
 }
 
 // lowering turns one function into code, and those it calls in place.
@@ -76,8 +77,8 @@ type frame struct {
 // Compile lowers entry and all it needs. Its command line is that of
 // ~main, which reads the arguments and prints the result. With tidy, the
 // program frees all memory before it ends. Each function goes to made as soon as
-// all of its code is there.
-func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made func(*Func)) (funcs []*Func, err error) {
+// all of its code is there. The places that may copy what a share has go to copies.
+func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, copies *Copies, made func(*Func)) (funcs []*Func, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(Unsupported)
@@ -93,7 +94,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
-		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks,
+		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
 	}
 	told := 0
 	tell := func() {

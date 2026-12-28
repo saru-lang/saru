@@ -111,6 +111,9 @@ func (c *Compiler) start() {
 	if c.profiled {
 		c.watch()
 	}
+	if c.copies {
+		c.told(ir.CopiesAt, CopyBytes)
+	}
 	c.Pin()
 	c.Mov(0, 19)
 	c.Mov(1, 20)

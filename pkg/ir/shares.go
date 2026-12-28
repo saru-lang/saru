@@ -1,6 +1,8 @@
 package ir
 
 import (
+	"slices"
+
 	"github.com/saru-lang/saru/pkg/core"
 )
 
@@ -104,11 +106,79 @@ func (l *lowering) alone(p place, t *core.Type) {
 	p = l.inside(p, l.shape(t).fields[0][0], of)
 	box := l.getWord(p, 0)
 	l.when(l.op(Ne, l.onWord("observe", box, l.owners(of)), l.num(1)), func() {
+		l.copies.copied(l, of, box)
 		l.set(p, l.helper("copy shared", of, 1, func(l *lowering, in []*Value) []*Value {
 			return []*Value{l.shared(of, l.clone(of, l.at(in[0], of), false))}
 		}, box))
 		l.unshares(t, box, how{})
 	})
+}
+
+// Copies has the places where a change of what a Shared has may copy it, as others own it too.
+// A program where they are Counted has, for the one at i, two words that begin at CopiesAt +
+// 16*i: how often it made a copy, and how many bytes the copies have.
+type Copies struct {
+	Counted bool
+	Places  []Place
+}
+
+const (
+	CopiesAt   = 0x210000000000 // an address that nothing else takes
+	MostCopies = 1 << 14        // places that are counted
+)
+
+func (c *Copies) copied(l *lowering, t *core.Type, box *Value) {
+	if l.here == nil {
+		return
+	}
+	i := slices.Index(c.Places, *l.here)
+	if i < 0 {
+		i = len(c.Places)
+		c.Places = append(c.Places, *l.here)
+	}
+	if !c.Counted || i >= MostCopies {
+		return
+	}
+	at := l.num(CopiesAt + 16*int64(i))
+	l.onWord("add", at, 0, l.num(1))
+	size := l.op(Add, l.num(l.owners(t)+8), l.weight(t, l.at(box, t)))
+	l.onWord("add", l.num(CopiesAt+16*int64(i)+8), 0, size)
+}
+
+// weight gives how many bytes a clone of a value takes, besides the words of the value itself.
+func (l *lowering) weight(t *core.Type, v []*Value) *Value {
+	sum := func(l *lowering, k int, v []*Value) *Value {
+		out := l.num(0)
+		for i := range l.prog.Type(t.Name).Machine[k].Fields {
+			of, words := l.piece(t, k, i, v)
+			out = l.op(Add, out, l.weight(of, words))
+		}
+		return out
+	}
+	switch {
+	case t.Kind == core.Vec:
+		bytes := l.op(Mul, v[1], l.num(l.spread(t.Elem).stride))
+		if !l.prog.Owns(t.Elem) {
+			return bytes
+		}
+		return l.op(Add, bytes, l.helper("weigh all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
+			out := l.fresh(1)[0]
+			l.write(out, l.num(0))
+			l.each(in[0], in[1], t.Elem, func(at, _ *Value) {
+				l.write(out, l.op(Add, l.read(out), l.weight(t.Elem, l.at(at, t.Elem))))
+			})
+			return []*Value{l.read(out)}
+		}, v[0], v[1])[0])
+	case t.Kind != core.Named || !l.prog.Owns(t) || l.isShared(t):
+		return l.num(0)
+	case l.prog.Type(t.Name).Struct:
+		return sum(l, 0, v)
+	}
+	return l.helper("weigh", t, 1, func(l *lowering, in []*Value) []*Value {
+		out := l.fresh(1)[0]
+		l.variants(t, in[0], func(k int) { l.write(out, sum(l, k, in)) })
+		return []*Value{l.read(out)}
+	}, v...)[0]
 }
 
 // parts says that a change of e reaches into what a Shared has.

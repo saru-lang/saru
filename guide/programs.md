@@ -60,7 +60,7 @@ The field `maxSize` is `--max-size 3` or `--max-size=3`, and a field `n` is `-n 
 | --- | --- |
 | `saru run DIR ARGUMENTS` | Without a `main.sa`, the name of a function of `spec.sa` stands after `DIR`. An `int` is read from an argument, `bytes` from the file that its argument names, and a last `List[int]` from all that remain. The result is printed |
 | `saru build -o FILE DIR` | `--target linux-arm64` builds for another system: `macos-arm64`, `linux-arm64` or `linux-x86-64`. `--json` gives the result as JSON, here and with `check`, `doc` and `perf` |
-| `saru perf DIR ARGUMENTS` | Shows which lines take the time. An input that takes 50 ms or more gives the clearest picture |
+| `saru perf DIR ARGUMENTS` | Shows which lines take the time, and which changes of a `Shared` made a copy because it had other owners, how often and of how many bytes. An input that takes 50 ms or more gives the clearest picture |
 | `--check-memory` | With `run` and `build`, the program overwrites freed memory and says so and exits with 9 if any is left at the end. That is a mistake of Saru, to be reported. `saru test` builds programs in this way |
 | `--without all` | With `run` and `build`, leaves out optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported |
 | `saru version` | Says which `saru` this is |

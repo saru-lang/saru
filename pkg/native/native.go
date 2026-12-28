@@ -32,6 +32,7 @@ type Compiler struct {
 	HasCoroutines bool
 	room          map[string]int
 	profiled      bool
+	copies        bool // counted
 	heeds         bool // it watches signals
 	guarded       bool // it has coroutines that may fail alone
 	starves       bool // it may be told to have no memory
@@ -50,6 +51,7 @@ type Compiler struct {
 type Options struct {
 	CheckMemory bool     // overwrite freed memory and fail on a leak
 	Profile     bool     // write down where the program is, a thousand times a second
+	Copies      bool     // count the copies of what a share has
 	Target      string   // the system and the processor
 	Without     []string // the ir.Passes to leave out
 	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
@@ -65,6 +67,8 @@ type Image struct {
 	Data   []byte
 	Places []int
 	Marks  []Mark // in the order of the code
+	// Copies has the places that may copy what a share has, as Options.Copies counts them.
+	Copies []ir.Place
 }
 
 // Mark says what the code is for from At on, up to the next mark. A part of the
@@ -86,7 +90,8 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	turns := make(chan bool, runtime.GOMAXPROCS(0))
 	limits := traits.Limits
 	limits.Without = o.Without
-	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, func(f *ir.Func) {
+	copies := &ir.Copies{Counted: o.Copies}
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, copies, func(f *ir.Func) {
 		turns <- true
 		wg.Go(func() {
 			ir.Optimize(f, limits)
@@ -99,7 +104,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	}
 	c := &Compiler{
 		Traits: traits,
-		Linux:  o.Target != core.MacOS, Tidy: o.CheckMemory, profiled: o.Profile, funcs: map[string]*ir.Func{},
+		Linux:  o.Target != core.MacOS, Tidy: o.CheckMemory, profiled: o.Profile, copies: o.Copies, funcs: map[string]*ir.Func{},
 		harms: map[string]Regs{}, busy: map[string]bool{}, room: map[string]int{}, texts: map[string]string{},
 	}
 	for _, f := range funcs {
@@ -140,7 +145,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	for i := range c.marks {
 		c.marks[i].At = at(c.marks[i].At)
 	}
-	return &Image{code, c.Needs, data, places, c.marks}, nil
+	return &Image{code, c.Needs, data, places, c.marks, copies.Places}, nil
 }
 
 // dataSize is how many bytes follow the code, but for the table of the calls that fail.
@@ -312,7 +317,7 @@ func (c *Compiler) function(f *ir.Func) {
 
 // Listing shows the code of a program before it becomes instructions.
 func Listing(prog *core.Program, entry *core.Fn, limits ir.Limits) (string, error) {
-	funcs, err := ir.Compile(prog, entry, false, core.MacOS, func(f *ir.Func) { ir.Optimize(f, limits) })
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS, &ir.Copies{}, func(f *ir.Func) { ir.Optimize(f, limits) })
 	out := ""
 	for _, f := range funcs {
 		out += f.String() + "\n"

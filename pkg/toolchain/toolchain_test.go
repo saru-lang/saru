@@ -1350,6 +1350,71 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 	}
 }
 
+// Only a change while somebody else owns the value makes a copy, and only that is told.
+func TestPerfNamesCopies(t *testing.T) {
+	hosted(t)
+	const code = `type Row = List[int]:
+    fn new() -> Row:
+        ensure result == []
+
+    fn add(mut self, x: int):
+        ensure self == old(self) + [x]
+
+fn work(n: int) -> int:
+    require 0 <= n <= 1000
+    ensure true
+`
+	const row = `impl Row:
+    s: Shared[List[int]]
+
+    represents self.s.value
+
+    impl new() -> Row:
+        return Row(Shared.new([]))
+
+    impl add(mut self, x: int):
+        self.s.value.push(x)
+
+`
+	kept := row + `impl work(n: int) -> int:
+    mut row = Row.new()
+    mut kept = row.clone()
+    for i in range(n):
+        row.add(i)
+        KEEP
+    return 1 if kept == row else 0
+`
+	alone := strings.NewReplacer("    mut kept = row.clone()\n", "", "        KEEP\n", "", "1 if kept == row else 0", "0").Replace(kept)
+	// The list of round i has i numbers of 8 bytes, and the Shared three words and the count.
+	for name, c := range map[string]struct {
+		code         string
+		times, bytes int64
+	}{
+		"a clone in each round": {strings.Replace(kept, "KEEP", "kept = row.clone()", 1), 1000, 1000*32 + 8*999*1000/2},
+		"one at the beginning":  {strings.Replace(kept, "KEEP", "pass", 1), 1, 32},
+		"none":                  {alone, 0, 0},
+	} {
+		r, f, err := proved(write(t, map[string]string{"spec.sa": code, "a.sa": c.code}), "work")
+		if err != nil || f == nil {
+			t.Fatal(name, err, r)
+		}
+		got, err := copies(r.program, f, t.TempDir(), []string{"1000"}, nil)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if c.times == 0 && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].Times != c.times || got[0].Bytes != c.bytes || got[0].Function != "Row~.add" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	_, p, err := Perf(write(t, map[string]string{"spec.sa": code, "a.sa": strings.Replace(kept, "KEEP", "kept = row.clone()", 1)}), "work", []string{"1000"}, nil)
+	if err != nil || len(p.Copies) != 1 || p.Copies[0].Text != "self.s.value.push(x)" {
+		t.Error(err, p)
+	}
+}
+
 func TestPrivateNames(t *testing.T) {
 	t.Parallel()
 	inner := map[string]string{
