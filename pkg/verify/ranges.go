@@ -39,8 +39,18 @@ type loops struct {
 	// facts is mostly the same.
 	known map[*core.Stmt][]guess
 	found []*Obligation
+	// by has, for each of found, the loop and which of its ranges it is about.
+	by [][2]int
 	// depth is how many loops are being gone through in the search.
 	depth int
+	// asking says that claims are only listed, so no loop is looked at.
+	asking int
+	// following says that what the claims ask of the heads of loops is looked for as well.
+	following bool
+	// patient is how many steps are left for questions that take longer than most.
+	patient int
+	// help has the lemmas that these may rest on though no step calls them.
+	help *help
 	// list has the ranges of each loop, in the order of the claims. If given is
 	// set, it came from an earlier check and is not looked for.
 	list  [][]guess
@@ -48,10 +58,15 @@ type loops struct {
 	next  int
 	// grown tells of each variable at the head of a loop how far it can go.
 	grown map[string]*growth
+	// kept says it all in words.
+	kept []Kept
 }
 
 // rangesLimit is how many steps the search for the ranges of a function may take.
 const rangesLimit = 250000
+
+// followingLimit is how many it may take with what the claims ask of the heads of loops.
+const followingLimit = 1200000
 
 // guess is a range that a variable of a loop may keep to.
 type guess struct {
@@ -73,6 +88,8 @@ const (
 	// ofSmaller is not a range. It chooses the smaller case of a lemma that has
 	// the number At. By has a bit for each require that is a condition of it.
 	ofSmaller
+	// follows is what a claim after the loop or within it asks of its head. It has the number At.
+	follows
 )
 
 // growth is what is known of a variable at the head of a loop.
@@ -93,7 +110,7 @@ type growth struct {
 // again states the claims of the function once more, in the same order, and
 // with them those about the ranges that it found, or about those that an earlier
 // check noted.
-func (w *way) again(noted *note, of []*claim) (same []*Obligation, l *loops) {
+func (w *way) again(noted *note, of []*claim, following bool, h *help) (same []*Obligation, l *loops) {
 	g := w.g.apart(w.env)
 	g.ways, g.asks = w.ways, true
 	g.most = math.MaxInt // its facts were counted when it was stated first
@@ -101,10 +118,13 @@ func (w *way) again(noted *note, of []*claim) (same []*Obligation, l *loops) {
 	if g.alone(w.fn) {
 		limit = casesLimit
 	}
-	g.loops = &loops{effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
+	if following {
+		limit = followingLimit
+	}
+	g.loops = &loops{following: following, patient: patientLimit, help: h, effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
 	if noted != nil {
 		g.loops.list, g.loops.given = noted.Ranges, true
-	} else {
+	} else if !following {
 		g.loops.about = about(w.fn, of)
 	}
 	g.function(w.fn)
@@ -190,6 +210,10 @@ type ranging struct {
 	*gen
 	loop  *core.Stmt
 	start *state
+	// names has what the loop changes, in the order in which that stands in it.
+	names []string
+	// at is what the head knows the variables as, while claims are looked at.
+	at env
 	// left is what gets smaller with each round, if it is one number.
 	left  *core.Expr
 	conds []func(env) *kernel.Term
@@ -205,7 +229,7 @@ func (r *ranging) says(x guess, at env) *kernel.Term {
 	switch x.Kind {
 	case notNegative:
 		return kernel.Le(kernel.Num(0), n)
-	case untilEnd:
+	case untilEnd, follows:
 		return r.conds[x.At](at)
 	}
 	most := kernel.Num(0)
@@ -238,7 +262,10 @@ func (r *ranging) ends(e *core.Expr, ints []string) (out []guess) {
 }
 
 // keeps finds the ranges of a loop that begins at start.
-func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.Term {
+func (g *gen) keeps(s *core.Stmt, start *state, head heads, rest func(*state)) []func(env) *kernel.Term {
+	if g.loops.asking > 0 {
+		return nil
+	}
 	r := &ranging{gen: g, loop: s, start: start.fork()}
 	changed := map[string]bool{}
 	assigned(s.Then, changed)
@@ -248,19 +275,27 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 			ints = append(ints, n)
 		}
 	}
-	if len(ints) == 0 {
+	if len(ints) == 0 && !g.loops.following {
 		return nil
 	}
 	if len(s.Decreases) == 1 && !s.Hears {
 		r.left = s.Decreases[0]
 	}
 	conds := r.ends(s.Expr, ints)
+	var asked []guess
+	if g.loops.following {
+		asked = r.follows(changed, head, rest)
+	}
 	// Up to here all goes as it did when a note was written, which counts loops and
 	// conditions.
 	if g.loops.given {
-		return r.all(r.noted(ints))
+		some := r.noted(ints)
+		if g.loops.depth == 0 {
+			r.tells(some)
+		}
+		return r.all(some)
 	}
-	other := func(n string) bool { return !g.loops.about[n] }
+	other := func(n string) bool { return g.loops.about != nil && !g.loops.about[n] }
 	ints = slices.DeleteFunc(ints, other)
 	conds = slices.DeleteFunc(conds, func(x guess) bool { return other(x.Name) })
 	var some []guess
@@ -269,11 +304,17 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 			some = append(some, x)
 		}
 	}
+	for _, x := range asked {
+		if g.showsAt(start.hyps, r.says(x, start.env)) {
+			some = append(some, x)
+		}
+	}
 	for _, n := range ints {
 		if x := (guess{Name: n}); g.holds(start.hyps, r.says(x, start.env)) {
 			some = append(some, x)
 		}
 	}
+	some = r.inOrder(some)
 	before := g.loops.known[s]
 	var at env
 	var ends []*state
@@ -286,7 +327,12 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 		at, rounds = r.round(some, head)
 		ends = rounds
 		kept := slices.DeleteFunc(slices.Clone(some), func(x guess) bool {
-			return slices.ContainsFunc(rounds, func(end *state) bool { return !g.holds(end.hyps, r.says(x, end.env)) })
+			return slices.ContainsFunc(rounds, func(end *state) bool {
+				if x.Kind == follows {
+					return !g.showsAt(end.hyps, r.says(x, end.env))
+				}
+				return !g.holds(end.hyps, r.says(x, end.env))
+			})
 		})
 		if settled = len(kept) == len(some); settled {
 			for _, n := range ints {
@@ -301,11 +347,13 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 				}
 			}
 		}
-		some = kept
+		some = r.inOrder(kept)
 	}
+	some = r.needed(some)
 	g.loops.known[s] = some
 	if g.loops.depth == 0 {
 		g.loops.list = append(g.loops.list, some)
+		r.tells(some)
 	}
 	for _, n := range ints {
 		if at == nil || r.left != nil && counts(r.left, n) {
@@ -330,6 +378,61 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 	return r.all(some)
 }
 
+// inOrder puts the limits of numbers ahead of what else holds at the head of a loop, since a
+// search looks first at what stands nearest to the goal.
+func (r *ranging) inOrder(some []guess) (out []guess) {
+	var rest []guess
+	for _, x := range some {
+		if x.Kind != follows || r.says(x, r.start.env).Op == kernel.OpLe {
+			out = append(out, x)
+		} else {
+			rest = append(rest, x)
+		}
+	}
+	return append(out, rest...)
+}
+
+// howLong is how many parts a term has.
+func howLong(t *kernel.Term) int {
+	n := 1
+	for _, a := range t.Args {
+		n += howLong(a)
+	}
+	return n
+}
+
+// needed leaves out what follows from the rest, the longest first, since a search takes longer
+// the more is known.
+func (r *ranging) needed(some []guess) []guess {
+	if r.at == nil {
+		return some
+	}
+	says := make([]*kernel.Term, len(some))
+	order := make([]int, len(some))
+	for i, x := range some {
+		says[i], order[i] = r.says(x, r.at), i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return howLong(says[b]) - howLong(says[a]) })
+	gone := make([]bool, len(some))
+	for _, i := range order {
+		hyps := slices.Clone(r.start.hyps)
+		for k, f := range says {
+			if k != i && !gone[k] {
+				hyps = append(hyps, f)
+			}
+		}
+		gone[i] = r.gen.holds(hyps, says[i]) ||
+			says[i].Op != kernel.OpLe && r.gen.showsWithin(kernel.Sequent{Hyps: hyps, Goal: says[i]}, followsLimit)
+	}
+	var out []guess
+	for i, x := range some {
+		if !gone[i] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 func (r *ranging) all(some []guess) []func(env) *kernel.Term {
 	out := make([]func(env) *kernel.Term, len(some))
 	for i, x := range some {
@@ -342,14 +445,26 @@ func (r *ranging) all(some []guess) []func(env) *kernel.Term {
 // known wherever another round begins.
 func (r *ranging) round(some []guess, head heads) (env, []*state) {
 	g := r.gen
+	by := g.loops.by
 	out, count, doubts, returns, rounds, found := g.out, g.count, g.doubts, g.returns, g.rounds, g.loops.found
-	at, body, _ := head(r.all(some))
+	at, body, _ := head(r.all(r.needed(some)))
 	g.loops.depth++
 	var ends []*state
-	next := func(st *state) { ends = append(ends, st) }
+	next := func(st *state) {
+		if g.loops.asking > 0 { // a loop within this one asks what is claimed after it
+			for _, x := range some {
+				if x.Kind == follows {
+					g.prove(st, r.loop.Pos, "", r.says(x, st.env))
+				}
+			}
+			return
+		}
+		ends = append(ends, st)
+	}
 	g.rounds = append(rounds[:len(rounds):len(rounds)], round{next, func(*state) {}})
 	g.block(r.loop.Then, body, next)
 	g.out, g.count, g.doubts, g.returns, g.rounds, g.loops.found = out, count, doubts, returns, rounds, found
+	g.loops.by = by
 	g.loops.depth--
 	return at.env, ends
 }
@@ -362,6 +477,9 @@ func (r *ranging) noted(ints []string) []guess {
 	}
 	return slices.DeleteFunc(slices.Clone(l.list[l.next-1]), func(x guess) bool {
 		grown := x.Kind == grows || x.Kind == falls
+		if x.Kind == follows {
+			return x.At < 0 || x.At >= len(r.conds)
+		}
 		return !slices.Contains(ints, x.Name) || x.Kind > falls || x.At < 0 || x.Kind == untilEnd && x.At >= len(r.conds) ||
 			grown && (x.By == nil || x.By.Sign() < 0 || x.By.Sign() > 0 && r.left == nil)
 	})

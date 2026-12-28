@@ -818,6 +818,13 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 			answer = g.meaning(s.Returns, at)
 		}
 		out = append(out, contract{pos: s.Returns.Pos, what: "the result equals spec " + s.Name, f: same(result, answer)})
+		if d := g.prog.Def(s.Name); !caller && g.loops != nil && g.loops.asking > 0 && d != nil && d.Pos == s.Pos {
+			args := make([]*kernel.Term, len(s.Params))
+			for i, p := range s.Params {
+				args[i] = at[p.Name]
+			}
+			out = append(out, contract{f: same(result, kernel.App(g.named(d.Name), g.sortOf(d.Result), args...))})
+		}
 	}
 	if !s.Law {
 		at[s.Result.Name] = result
@@ -1155,14 +1162,23 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	}
 	var ranges []func(env) *kernel.Term
 	if g.loops != nil && !g.ghost {
-		ranges = g.keeps(s, st, head)
+		ranges = g.keeps(s, st, head, rest)
+	}
+	nth := 0
+	if g.loops != nil {
+		if nth = len(g.loops.list) - 1; g.loops.given {
+			nth = g.loops.next - 1
+		}
 	}
 	hold := func(st *state, when string) {
 		claims := g.out
-		for _, says := range ranges {
-			f := says(st.env)
+		for i, says := range ranges {
+			f, had := says(st.env), len(g.out)
 			g.prove(st, s.Pos, "a range that the loop keeps to holds "+when, f)
 			st.assume(f)
+			for range g.out[had:] {
+				g.loops.by = append(g.loops.by, [2]int{nth, i})
+			}
 		}
 		if ranges != nil {
 			g.loops.found = append(g.loops.found, g.out[len(claims):]...)
@@ -1195,9 +1211,14 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 }
 
 func assigned(b []*core.Stmt, out map[string]bool) {
+	eachAssigned(b, func(name string) { out[name] = true })
+}
+
+// eachAssigned visits the names of what is assigned to, in the order in which they stand.
+func eachAssigned(b []*core.Stmt, visit func(string)) {
 	for _, s := range b {
 		if s.Kind == core.Assign {
-			out[core.Root(s.Place).Name] = true
+			visit(core.Root(s.Place).Name)
 		}
 		if s.Ghost {
 			continue
@@ -1205,14 +1226,14 @@ func assigned(b []*core.Stmt, out map[string]bool) {
 		if s.Expr != nil && s.Expr.Name != core.Taken {
 			for _, a := range s.Expr.Args {
 				if a.Kind == core.Borrow && a.Mut {
-					out[core.Root(a.Args[0]).Name] = true
+					visit(core.Root(a.Args[0]).Name)
 				}
 			}
 		}
-		assigned(s.Then, out)
-		assigned(s.Else, out)
+		eachAssigned(s.Then, visit)
+		eachAssigned(s.Else, visit)
 		for _, a := range s.Arms {
-			assigned(a.Body, out)
+			eachAssigned(a.Body, visit)
 		}
 	}
 }

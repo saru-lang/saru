@@ -45,6 +45,8 @@ type Report struct {
 	Costliest []Cost
 	// Took has all functions.
 	Took []Cost
+	// Loops has what was found of loops for claims that need it.
+	Loops []Kept
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -160,6 +162,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	for _, j := range jobs {
 		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent
 		r.Failures = append(r.Failures, j.failures...)
+		r.Loops = append(r.Loops, j.told...)
 		if j.over && len(j.failures) == 0 {
 			r.Over[j.fn] = j.spent
 		}

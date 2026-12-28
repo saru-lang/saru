@@ -49,6 +49,8 @@ type Result struct {
 	// and Costliest has the functions that took the most of it.
 	Steps     int           `json:"steps"`
 	Costliest []verify.Cost `json:"costliest"`
+	// Loops has what was found of the loops whose invariants are not enough for all claims.
+	Loops []verify.Kept `json:"loops,omitempty"`
 	// Over has the functions that needed what the list of the library allows them.
 	Over map[string]int `json:"-"`
 	// Recalled has the functions of which some proof was kept, so Over may lack them.
@@ -349,6 +351,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if o.part {
 		part = o.among
 	}
+	root.Lenient = true
 	prog, d := frontend.Part(root, std.Module, part)
 	r.declared = root.Declared
 	if d != nil {
@@ -366,7 +369,6 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	}
 	r.Took.Loading = time.Since(start)
 	r.program, r.loaded = prog, len(prog.Fns)
-	r.Diagnostics = append(r.Diagnostics, root.Unread...)
 	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
@@ -433,7 +435,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
 	r.Steps, r.Costliest, r.Over, r.spent, r.Recalled = report.Steps, report.Costliest, report.Over, report.Took, report.Recalled
-	r.Trusted = report.Trusted
+	r.Trusted, r.Loops = report.Trusted, report.Loops
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {
@@ -446,7 +448,8 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 	}
 	if len(r.Diagnostics) == 0 {
-		r.Diagnostics = append(r.Diagnostics, unfixed(prog, own)...)
+		// A name that nothing reads may be what a proof still needs.
+		r.Diagnostics = append(append(r.Diagnostics, root.Unread...), unfixed(prog, own)...)
 		tell(r.Diagnostics...)
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
