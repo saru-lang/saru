@@ -50,7 +50,7 @@ declaration = "use" NAME { "::" NAME } [ "as" NAME ]
 function   = ( [ "opaque" ] "fn" | "impl" | "proof" | "lemma" ) NAME [ generics ] params [ "->" answer ] [ BLOCK(claim | statement) ]
 answer     = ( [ NAME ":" ] gives | "(" [ NAME ":" ] gives { "," [ NAME ":" ] gives } ")" ) [ "from" NAME { "," NAME } ]
 
-generics   = "[" LIST( NAME [ ":" path ] ) "]"
+generics   = "[" LIST( NAME [ ":" path { "+" path } ] ) "]"
 params     = "(" LIST( [ "mut" | "move" | "ghost" ] ( "self" | NAME ":" type [ "=" expr ] ) ) ")"
 fields     = "(" LIST( [ "ghost" ] NAME [ "as" TEXT ] ":" type ) ")"
 cases      = NAME [ "as" TEXT ] [ fields ] { "|" NAME [ "as" TEXT ] [ fields ] }

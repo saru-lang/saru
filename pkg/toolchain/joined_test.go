@@ -11,7 +11,7 @@ import (
 func TestListsOfTheSamePartsAreTheSame(t *testing.T) {
 	t.Parallel()
 	for name, source := range map[string]string{
-		"the same list put together in another way": `type Slot(from: int, to: int)
+		"the same list put together in another way": `type Slot(from: int, to: int) implements Clone
 
 fn isBusy(xs: List[Slot], m: int) -> bool:
     return any(x.from <= m < x.to for x in xs)
@@ -88,7 +88,7 @@ lemma underSet(xs: List[int], v: int):
     ensure sums(set(xs, len(xs) - 1, v)) == sums(xs[:len(xs) - 1] + [v])
     pass
 `,
-		"what holds of all, one more at a time": `type Slot(from: int, to: int):
+		"what holds of all, one more at a time": `type Slot(from: int, to: int) implements Clone:
     invariant 0 <= self.from < self.to <= 1440
 
     fn covers(self, minute: int) -> bool:
@@ -124,7 +124,7 @@ lemma changes(out: List[Slot], xs: List[Slot], i: int, m: int):
     ensure isBusy(set(out, len(out) - 1, Slot(out[len(out) - 1].from, max(out[len(out) - 1].to, xs[i].to))), m) == isBusy(xs[:i + 1], m)
     pass
 `,
-		"a loop that changes the last element": `type Slot(from: int, to: int):
+		"a loop that changes the last element": `type Slot(from: int, to: int) implements Clone:
     invariant 0 <= self.from < self.to <= 1440
 
     fn covers(self, minute: int) -> bool:
@@ -378,7 +378,7 @@ lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: E
 // program alone would soon not show any more that they stay apart.
 func TestValuesOfAProofWithinAnother(t *testing.T) {
 	t.Parallel()
-	const slots = `type Slot(from: int, to: int)
+	const slots = `type Slot(from: int, to: int) implements Clone
 
 fn isBusy(busy: List[Slot], minute: int) -> bool:
     return any(slot.from <= minute < slot.to for slot in busy)

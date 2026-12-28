@@ -222,15 +222,13 @@ type C(a: int, xs: List[int]) implements Clone
 
 type Rep(xs: List[int]) implements Clone
 
-type Handler(run: fn(int) -> int) implements Clone
-
-type Named(clone: fn() -> int) implements Clone
+type Named(clone: int) implements Clone
 
 fn words(cs: List[C]) -> List[List[int]]:
     return [c.xs.clone() for c in cs]
 
-law copies(cs: List[C], r: Rep, h: Handler):
-    ensure cs.clone() == cs and r.clone() == r and h.clone() == h
+law copies(cs: List[C], r: Rep, named: Named):
+    ensure cs.clone() == cs and r.clone() == r and named.clone() == named
     ensure words(cs.clone()) == [c.xs for c in cs]
 
 fn go(n: int) -> int:
@@ -245,7 +243,7 @@ impl Rep:
     invariant 0 <= self.n <= len(self.data)
     represents Rep(self.data[:self.n])
 
-proof copies(cs: List[C], r: Rep, h: Handler):
+proof copies(cs: List[C], r: Rep, named: Named):
     pass
 
 fn lasts(cs: List[C]) -> List[int]:
@@ -276,7 +274,7 @@ impl go(n: int) -> int:
     cs = [C(n, [n]), C(1, [4, n])]
     v = one(cs[1].xs[1:2])
     assert v == cs[1].xs.clone()[1:]
-    named = sameName(Named(fn() = 7))
+    named = sameName(Named(7))
     assert named.clone() == named
     out, inbox = Channel[int].new(1)
     other = again(out)

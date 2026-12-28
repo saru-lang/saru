@@ -561,8 +561,9 @@ func (p *parser) list(open, close string, item func()) {
 	p.out.close(p.at - 1)
 }
 
-// typeParams parses [T, U: Interface, V: Interface + Clone] after a name. A method has those of its type. It can name
-// one of them again, as in fn values[V: Clone](self), to be there only where V can be copied.
+// typeParams parses [T, U: Interface, V: Interface + Clone] after a name. A method has those of
+// its type. It can name one of them again to ask more of it, as in fn values[V: Clone](self),
+// and is there only for those types then.
 func (p *parser) typeParams() []typeParam {
 	out := slices.Clone(p.owner)
 	if !p.is("[") {
@@ -585,11 +586,19 @@ func (p *parser) typeParams() []typeParam {
 		}
 		switch i := slices.IndexFunc(out, func(of typeParam) bool { return of.name == q.name }); {
 		case i < 0:
-		case i < len(p.owner) && q.clone != nil && q.bound == nil:
-			out[i].clone = q.clone
-			return
+		case i < len(p.owner) && q.clone == nil && q.bound == nil:
+			core.Fail(name.pos, "duplicate", "%[1]s is the %[1]s of %[2]s here already; a new type parameter of the method needs another name, and [%[1]s: %[3]s] asks more of this one", q.name, p.self.Name, cloneWord)
 		case i < len(p.owner):
-			core.Fail(name.pos, "duplicate", "%s is a type parameter of the type that this method belongs to; give the one of the method another name", q.name)
+			if q.bound != nil && out[i].bound != nil && q.bound.text != out[i].bound.text {
+				core.Fail(q.bound.pos, "syntax", "%s says that %s implements %s, and a type parameter asks for one interface and for %s beside it", p.self.Name, q.name, out[i].bound.text, cloneWord)
+			}
+			if q.bound != nil {
+				out[i].bound = q.bound
+			}
+			if q.clone != nil {
+				out[i].clone = q.clone
+			}
+			return
 		default:
 			core.Fail(name.pos, "duplicate", "type parameter %s is declared twice", q.name)
 		}

@@ -221,7 +221,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	from := c.asking(t.Pos)
 	args = c.unmarked(t, t.mod, t.params, typesOf(t.Params, t.Result), args)
 	if !t.Proof {
-		c.clonesOf(from, t.params, args)
+		c.clonesOf(from, t.Name, t.params, args)
 	}
 	name := c.fnName(t, args)
 	if f := c.prog.Fn(name); f != nil {
@@ -1106,7 +1106,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 	n := len(c.hoisted)
 	run()
 	for _, h := range c.hoisted[n:] {
-		if c.owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
+		if c.prog.Owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
 			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name: write value = ... in a line of its own ahead of this, and value here")
 		}
 	}

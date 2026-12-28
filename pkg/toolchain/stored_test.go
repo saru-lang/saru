@@ -6,7 +6,7 @@ import (
 )
 
 const small = `
-type Small(n: int):
+type Small(n: int) implements Clone:
     invariant 0 <= self.n < 100
 
     fn next(self) -> Small:
@@ -76,7 +76,7 @@ func TestAlwaysHoldsHoweverItIsStored(t *testing.T) {
 }
 
 const carried = `
-type Small(n: int):
+type Small(n: int) implements Clone:
     invariant 0 <= self.n < 100
 
     fn next(self) -> Option[Small]:

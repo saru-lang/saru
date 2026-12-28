@@ -405,7 +405,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	}
 	logic = c.unmarkedOf(e, logic)
 	if machine {
-		c.clonesOf(pos, e.params, args)
+		c.clonesOf(pos, e.name, e.params, args)
 	}
 	if spec := instanceName(e.name, logic); spec != t.Name {
 		t.Spec = spec

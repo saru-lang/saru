@@ -322,7 +322,7 @@ func TestWhatTypesSayOfPartsIsKnown(t *testing.T) {
 func TestAHandleOfWhatThereIsNot(t *testing.T) {
 	t.Parallel()
 	library := map[string]string{
-		"std/odd/spec.sa": `type Never(n: int):
+		"std/odd/spec.sa": `type Never(n: int) implements Clone:
     invariant 5 <= self.n and self.n < 3
 
 type Held(first: Never, more: Set[Never])

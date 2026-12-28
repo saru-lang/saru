@@ -347,7 +347,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.knowing(factsOf(e.Args[0], e.Kind == core.And), func() {
 			c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
 		})
-		if !maps.Equal(c.live, before) {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(before)), func(name string) bool { return !c.live[name] }) {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
 		e.Type = boolean
@@ -360,11 +360,15 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			want = lentText(want)
 		}
 		c.steady(e.Pos, func() {
+			before := maps.Clone(c.live)
 			c.knowing(factsOf(e.Args[0], true), func() { e.Args[1] = c.value(e.Args[1], want) })
-			if t := e.Args[1].Type; c.owns(t) && !c.onlyMoves(e.Pos, t, "within a statement, if chooses between values that can be copied") {
+			first := c.live
+			c.live = before
+			if t := e.Args[1].Type; c.prog.Owns(t) {
 				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
 			}
 			c.knowing(factsOf(e.Args[0], false), func() { e.Args[2] = c.value(e.Args[2], want) })
+			maps.DeleteFunc(c.live, func(name string, _ bool) bool { return !first[name] })
 		})
 		a, b := e.Args[1].Type, e.Args[2].Type
 		switch e.Type = a; {
@@ -641,7 +645,7 @@ func (c *checker) passing(e *core.Expr) {
 
 // fleeting says that e is the result of a call that lives in registers alone.
 func (c *checker) fleeting(e *core.Expr) bool {
-	return (e.Kind == core.Call || e.Kind == core.Make) && e.Type != nil && e.Type.Kind == core.Named && !c.owns(e.Type) && !c.prog.Views(e.Type)
+	return (e.Kind == core.Call || e.Kind == core.Make) && e.Type != nil && e.Type.Kind == core.Named && !c.prog.Owns(e.Type) && !c.prog.Views(e.Type)
 }
 
 func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
@@ -657,7 +661,7 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	c.looks = true
 	e = c.value(e, want)
-	if c.owns(e.Type) || e.Type.Kind == core.Named || e.Type.Kind == core.Lent {
+	if c.prog.Owns(e.Type) || e.Type.Kind == core.Named || e.Type.Kind == core.Lent {
 		return behind(c.hoist(e))
 	}
 	return e

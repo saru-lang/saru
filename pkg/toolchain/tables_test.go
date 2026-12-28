@@ -137,7 +137,7 @@ func TestLoopsWithTables(t *testing.T) {
 	t.Parallel()
 	const spec = `
 type Point(x: int, name: string) implements Clone
-type Even(n: int):
+type Even(n: int) implements Clone:
     invariant self.n % 2 == 0
 
 # Where a value of xs is, for each that is not skipped.

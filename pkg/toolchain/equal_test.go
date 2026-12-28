@@ -163,7 +163,7 @@ func madeAlike(seed int) (code, want string) {
 // values are compared.
 func TestNoNewsOfWhatIsHidden(t *testing.T) {
 	t.Parallel()
-	const spec = `type Two(n: int):
+	const spec = `type Two(n: int) implements Clone:
     fn of(n: int, extra: int) -> Two:
         ensure result.n == n
 `
@@ -225,7 +225,7 @@ fn place[T](xs: List[T], x: T) -> int:
 // types can be said of them.
 func TestWhatNoCodeForAllTypesCompares(t *testing.T) {
 	t.Parallel()
-	const spec = `type Sum(total: int):
+	const spec = `type Sum(total: int) implements Clone:
     fn of(a: int, b: int) -> Sum:
         require 0 <= a <= 100 and 0 <= b <= 100
         ensure result.total == a + b

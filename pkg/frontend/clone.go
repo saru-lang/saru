@@ -33,9 +33,12 @@ func (p *parser) asksForClone(f *fnDecl) bool {
 }
 
 // needsClone requires that a value of type t can be there twice.
-func (c *checker) needsClone(pos core.Pos, t *core.Type, why string) {
+func (c *checker) needsClone(pos core.Pos, t *core.Type, why string) { c.asksFor(pos, t, why, "") }
+
+// asksFor requires it for what who says.
+func (c *checker) asksFor(pos core.Pos, t *core.Type, why, who string) {
 	for of := c.clones(t, map[string]bool{}); of != nil; of = c.clones(t, map[string]bool{}) {
-		c.lacksWord(of, func() { core.Fail(pos, "owner", "%s", c.oneOwner(t, of, why)) })
+		c.lacksWord(of, func() { core.Fail(pos, "owner", "%s%s", who, c.oneOwner(t, of, why)) })
 	}
 }
 
@@ -214,7 +217,9 @@ func (c *checker) oneOwner(t, of *core.Type, why string) string {
 		return fmt.Sprintf("a %[1]s may be of a type that cannot be %[2]s; write [%[1]s: %[3]s]", name, why, cloneWord)
 	}
 	out := fmt.Sprintf("a %s has one owner", of.Shown())
-	if d.Mixed {
+	if by := c.opaque[of.Name]; d.Mixed && by != nil && by.sig != nil {
+		out = fmt.Sprintf("a %s owns what it reads, whatever that is, so it has one owner", of.Shown())
+	} else if d.Mixed {
 		out = fmt.Sprintf("a %s may be of any type that implements it, so it has one owner", of.Shown())
 	}
 	if !core.Same(t, of) {
@@ -255,11 +260,12 @@ func (c *checker) keepsClone(d *typeDecl, t *core.Type) {
 	}
 }
 
-// clonesOf requires of the types that a declaration is given what it asks for with Clone.
-func (c *checker) clonesOf(pos core.Pos, params []typeParam, args []*core.Type) {
+// clonesOf requires of the types that the declaration of that name is given what it asks for
+// with Clone.
+func (c *checker) clonesOf(pos core.Pos, name string, params []typeParam, args []*core.Type) {
 	for i, p := range params {
 		if p.clone != nil && i < len(args) {
-			c.needsClone(pos, args[i], "copied")
+			c.asksFor(pos, args[i], "copied", fmt.Sprintf("%s takes only a %s that can be copied: ", core.Plain(name), p.name))
 		}
 	}
 }

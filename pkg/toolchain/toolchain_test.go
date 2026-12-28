@@ -814,7 +814,7 @@ fn two() -> int:
     c.up()
     return c.get()`,
 		"interfaces": sizedType + `
-type S(n: int) implements Sized:
+type S(n: int) implements Clone, Sized:
     fn sizeOf(self) -> int:
         return self.n if self.n > 0 else 0
 fn f[T: Sized](xs: List[T]):
@@ -822,7 +822,7 @@ fn f[T: Sized](xs: List[T]):
 fn g(s: S):
     f([s.clone()])`,
 		"small numbers": `
-type Mixed(a: u8, b: u32, c: u16, d: int)
+type Mixed(a: u8, b: u32, c: u16, d: int) implements Clone
 fn f(n: int, m: Mixed) -> int:
     require 0 <= n < 70000
     ensure result == n + m.a + m.b + m.c
@@ -1888,7 +1888,7 @@ impl ops(a: int, b: int) -> int:
     return a - b
 impl even(n: int) -> bool:
     return n % 2 == 0
-type Mixed(a: u8, b: u32, c: u16, d: int)
+type Mixed(a: u8, b: u32, c: u16, d: int) implements Clone
 impl kept(n: int, step: int) -> List[int]:
     mut xs: List[int] = []
     for i in range(9):

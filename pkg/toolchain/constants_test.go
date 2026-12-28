@@ -48,9 +48,9 @@ const both = [weekdays, ["x"]]
 const mean = 1.5
 const halves = [mean, 0.5]
 
-type Point(x: int, y: int)
+type Point(x: int, y: int) implements Clone
 type Shape = Dot | Line(a: Point, b: Point) | Named(name: bytes, sizes: List[int]) | Tree(left: Shape, n: int)
-type Length(n: int) implements Times:
+type Length(n: int) implements Clone, Times:
     fn times(self, k: int) -> Length:
         require 0 <= self.n * k <= 1000000
         return Length(self.n * k)

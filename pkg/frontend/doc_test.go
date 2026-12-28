@@ -33,10 +33,11 @@ func TestExportsOfLibrary(t *testing.T) {
 		}
 	}
 	for of, method := range map[string]string{
-		"std/builtin/map Map":       "pub impl getOr(self, key: K, missing: V) -> view V from self, missing:",
-		"std/builtin/set Set":       "pub impl add(mut self, x: T) -> bool:",
-		"std/builtin/string string": "pub impl from(move text: bytes) -> Option[string]:",
-		"std/builtin/string char":   "pub impl countBytes(self) -> n: int:",
+		"std/builtin/map Map":        "pub impl getOr(self, key: K, missing: V) -> view V from self, missing:",
+		"std/builtin/set Set":        "pub impl add(mut self, x: T) -> bool:",
+		"std/builtin/string string":  "pub impl from(move text: bytes) -> Option[string]:",
+		"std/builtin/string char":    "pub impl countBytes(self) -> n: int:",
+		"std/collections/sorted Map": "# It is there only where K can be copied.\n    pub impl keys[K: Clone](self) -> List[K]:",
 	} {
 		if !strings.Contains(types[of], "\n    "+method+"\n") {
 			t.Errorf("%s has no line %q:\n%s", of, method, types[of])
@@ -117,6 +118,22 @@ func TestPublicModules(t *testing.T) {
 	for name, want := range map[string]bool{"std::uuid": true, "std::net::http": true, "std::internal::h2": false, "std::internal::syscall": false} {
 		if std.Public(name) != want {
 			t.Errorf("Public(%q) is %v", name, !want)
+		}
+	}
+}
+
+// A method that asks more of a parameter of its type says for which types it is there.
+func TestWhereMethodsAreThere(t *testing.T) {
+	t.Parallel()
+	of := &part{head: []string{"pub type Pool[T, K: Ordered](items: List[T], keys: List[K]):"}}
+	for head, want := range map[string]string{
+		"fn len(self) -> int:":                                         "",
+		"fn each[T: Clone](self) -> List[T]:":                          "# It is there only where T can be copied.",
+		"fn least[T: Ordered + Clone, K: Clone](self, other: T) -> T:": "# It is there only where T implements Ordered and can be copied and K can be copied.",
+		"fn same[U: Clone](self, other: U) -> U:":                      "",
+	} {
+		if got := asksMore(of, &part{head: []string{"    " + head}}); got != want {
+			t.Errorf("%s: %q, not %q", head, got, want)
 		}
 	}
 }

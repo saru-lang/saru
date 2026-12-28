@@ -276,7 +276,7 @@ func TestOperatorsThatAreRefused(t *testing.T) {
 		{"the order of any type", "", "fn go[T: Ordered](a: T, b: T) -> bool:\n    return a < b\n", "type", "write a.before(b)"},
 		{"a number ahead of any type", "interface Sized:\n    fn times(self, n: int) -> Self\n", "fn go[T: Sized](a: T) -> T:\n    return 2 * a\n", "type", "a number stands to the right of a T"},
 		{"a law where types are open", "interface Odd[B]:\n    law same(self):\n        ensure true\n", "", "syntax", "leaves types open"},
-		{"one that uses the system", "type P(n: int) implements Plus:\n    fn plus(self, b: P) -> P:\n        return b\n", "use std::log\nimpl P:\n    impl plus(self, b: P) -> P:\n        log.print(\"added\")\n        return b\n", "effect", "it only computes"},
+		{"one that uses the system", "type P(n: int) implements Clone, Plus:\n    fn plus(self, b: P) -> P:\n        return b\n", "use std::log\nimpl P:\n    impl plus(self, b: P) -> P:\n        log.print(\"added\")\n        return b\n", "effect", "it only computes"},
 		{"an operator on bits", moments, momentsImpl + "fn go(a: Length) -> Length:\n    return a & a\n", "type", "expected int, found Length"},
 	} {
 		t.Run(c.name, func(t *testing.T) { settles(t, map[string]string{"spec.sa": c.spec, "a.sa": c.impl}, c.code, c.says) })

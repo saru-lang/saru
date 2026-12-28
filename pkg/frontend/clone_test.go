@@ -68,7 +68,7 @@ func TestWhatIsThereTwiceSaysSo(t *testing.T) {
 		"three interfaces":              {"", "interface Named:\n    fn name(self) -> string\n\nfn f[T: Ordered + Clone + Named](x: T) -> int:\n    return 1\n", "declare an interface with the functions of Ordered and Named"},
 		"Clone twice":                   {"", "fn f[T: Clone + Clone](x: T) -> int:\n    return 1\n", "Clone stands there twice"},
 		"a parameter declared twice":    {"", "fn f[T, T](x: T) -> int:\n    return 1\n", "type parameter T is declared twice"},
-		"a parameter of the type":       {"", "type Pool[T](items: List[T]):\n    fn f[T](self, x: T) -> int:\n        return 1\n", "T is a type parameter of the type that this method belongs to"},
+		"a parameter of the type":       {"", "type Pool[T](items: List[T]):\n    fn f[T](self, x: T) -> int:\n        return 1\n", "T is the T of Pool here already"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
