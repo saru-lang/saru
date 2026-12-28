@@ -65,7 +65,7 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 			return taken(list, want)
 		}
 		if !list.Type.IsSeq() {
-			core.Fail(list.Pos, "type", "expected a list, found %s", list.Type)
+			notListed(list)
 		}
 		elem = list.Type.Elem
 		count = built(core.Len, e, integer, list)
