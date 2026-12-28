@@ -121,7 +121,7 @@ func TestLibraries(t *testing.T) {
     return good
 `,
 		"channels": `
-    out, inbox = channel[int](4)
+    out, inbox = Channel[int].new(4)
     first = spawn elsewhere(out)
     second = spawn elsewhere(out)
     out.close()

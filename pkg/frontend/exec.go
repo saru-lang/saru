@@ -166,7 +166,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	if want != nil && want.Kind == core.Lent {
 		of = want.Elem
 	}
-	if e.Kind == core.Call && e.Name == latestType {
+	if e.Kind == core.Call && e.Name == atomicType {
 		c.publishes(e, of)
 		return c.fit(e, want)
 	}
@@ -695,7 +695,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	}
 	c.calledHere(e, t)
 	e.Args[0] = r
-	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Latest {
+	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Atomic {
 		unnamed(e)
 	}
 	if t.Kind == core.Coroutine && e.Name != "replace" {
@@ -706,7 +706,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 		c.talk(e)
 		return r, fresh
 	}
-	if t.Kind == core.Latest && e.Name != "replace" {
+	if t.Kind == core.Atomic && e.Name != "replace" {
 		c.publish(e)
 		return r, fresh
 	}
@@ -861,7 +861,7 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 		} else if t != nil {
 			core.Fail(e.Pos, "not-executable", "%s is a law, which only a proof can call: write it in a block that begins with proof:", e.Name)
 		}
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e))
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e)+languageNow(e.Name))
 	}
 	if e.Index != spelled {
 		c.callable(t.mod, t.Name)

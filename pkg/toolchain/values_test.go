@@ -343,7 +343,7 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 		{"no function", "fn f(xs: List[int]) -> int:\n    return xs[0](1)", "type", "is no function"},
 		{"no such name", "fn f() -> int:\n    g: fn(int) -> int = other\n    return g(1)", "unknown-name", "no fn named other"},
 		{"another function type", "fn f(move g: fn(bool) -> int) -> fn(int) -> int:\n    return g", "type", "expected"},
-		{"what gives something else each time", "fn now(p: Latest[int]) -> int:\n    return p.now().value\nfn f(move p: Latest[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "share", "Latest"},
+		{"what gives something else each time", "fn now(p: Atomic[int]) -> int:\n    return p.get().value\nfn f(move p: Atomic[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "shared", "Atomic"},
 		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(move p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
 		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.stderr().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
 		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(move r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
@@ -462,7 +462,7 @@ impl results() -> List[int]:
 		{"a type that takes types", "    c: Cell[bytes] = Cell(fn() = \"abc\", fn(t) = f\"{t}{t}\")\n    out.push(len(c.turn(c.get())))\n    d: Cell[bool] = Cell(fn() = true, fn(b) = not b)\n    out.push(1 if d.turn(d.get()) else 0)\n", "6 0"},
 		{"values that are stored in another way", "    mut m: Map[int, int] = Map[int, int].new()\n    m.put(3, 4)\n    t = Table(m, fn(m) = m.len())\n    out.push(t.find(t.names))\n", "1"},
 		{"an option and a map", "    a: Option[fn(int) -> int] = Some(adder(4))\n    match a:\n        case Some(g):\n            out.push(g(1))\n        case None:\n            out.push(0)\n    mut m: Map[int, fn(int) -> int] = Map[int, fn(int) -> int].new()\n    m.put(1, inc)\n    m.put(2, adder(9))\n    m.put(1, adder(8))\n    out.push(m.getOr(1, inc)(1))\n    d = adder(0)\n    g = m.getOr(2, d)\n    out.push(g(1) + m.getOr(3, d)(5))\n", "5 9 15"},
-		{"a share", "    s = Share([1, 2, 3])\n    t = s.clone()\n    g: fn(int) -> int = fn(x) = s.value[x % 3]\n    h = Share(g)\n    k = h.clone()\n    out.push(h.value(4) + k.value(5) + len(t.value))\n", "8"},
+		{"a share", "    s = Shared.new([1, 2, 3])\n    t = s.clone()\n    g: fn(int) -> int = fn(x) = s.value[x % 3]\n    h = Shared.new(g)\n    k = h.clone()\n    out.push(h.value(4) + k.value(5) + len(t.value))\n", "8"},
 		{"a coroutine", "    g = adder(7)\n    t = spawn twice(g, 1)\n    out.push(t.wait())\n", "15"},
 		{"shapes in shapes", "    n = 5\n    s: Shape = Group([Square(1), Group([Square(2), Group([]), Square(3)]), Square(4)])\n    out.push(s.area())\n    out.push(s.seen(fn(x) = x * n))\n    out.push(s.seen(adder(1)))\n", "10 50 14"},
 	} {
@@ -479,7 +479,7 @@ impl results() -> List[int]:
 func TestFunctionsAreSent(t *testing.T) {
 	t.Parallel()
 	got := numbered(t, `impl results() -> List[int]:
-    send, inbox = channel[fn(int) -> int](2)
+    send, inbox = Channel[fn(int) -> int].new(2)
     xs = [5, 6]
     _ = send.send(fn(x) = xs[x % 2])
     _ = send.send(fn(x) = x + 1)

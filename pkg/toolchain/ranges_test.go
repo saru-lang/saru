@@ -229,7 +229,7 @@ impl f(n: int) -> int:
     return s
 
 fn open(n: int) -> Receiver[int]:
-    _, inbox = channel[int](1)
+    _, inbox = Channel[int].new(1)
     return inbox
 `, "nothing counts the rounds of the loop in line 5, so an invariant has to limit s"},
 		{"a promise that is too narrow by one", `

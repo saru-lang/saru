@@ -384,7 +384,7 @@ func (l *lowering) place(e *core.Expr) place {
 	case core.Index:
 		var p place
 		var i *Value
-		if parts(e) { // the number may come from what takes another share
+		if parts(e) { // the number may come from what takes another Shared
 			i = l.value(e.Args[1])[0]
 			p = l.place(e.Args[0])
 		} else {
@@ -538,7 +538,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		for i, a := range e.Args {
 			vs := l.value(a)
 			f := l.prog.Type(e.Type.Name).Machine[e.Variant].Fields[i]
-			if l.isShare(e.Type) {
+			if l.isShared(e.Type) {
 				vs = []*Value{l.shared(f.Type, vs)}
 			} else if f.Boxed {
 				id := l.keep(f.Type, vs)
@@ -588,7 +588,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	case core.Start:
 		return one(l.coroutine(e))
 	case core.Channel:
-		return one(l.opened(e))
+		return l.opened(e)
 	case core.Publish:
 		return one(l.published(e))
 	}
@@ -1136,7 +1136,7 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		}
 	}
 	for i, p := range f.Params {
-		// After all that may take another share of the same value.
+		// After all that may take another Shared of the same value.
 		if p.Mode == core.MutRef && out[i] == nil {
 			at := l.place(e.Args[i].Args[0])
 			out[i] = &at
@@ -1489,7 +1489,7 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 		return []*Value{end}
 	} else if t.IsEnd() && e.Name != "replace" {
 		return l.talk(e)
-	} else if t.Kind == core.Latest && e.Name != "replace" {
+	} else if t.Kind == core.Atomic && e.Name != "replace" {
 		return l.publish(e)
 	}
 	if e.Name == "clone" {
@@ -1781,9 +1781,9 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 		if !h.given {
 			l.giveUp(t, v[0])
 		}
-	case t.Kind == core.Latest:
+	case t.Kind == core.Atomic:
 		l.use(l.dropper(t, how{}), 0, v...)
-	case l.isShare(t):
+	case l.isShared(t):
 		l.unshares(t, v[0], h)
 	case t.Kind == core.Vec:
 		id := l.hold(hold{what: memory, t: t.Elem, vals: []*Value{v[0], v[2]}})
@@ -1865,7 +1865,7 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 		return []*Value{ptr, n, n}
 	case !l.prog.Owns(t):
 		return v
-	case l.isShare(t):
+	case l.isShared(t):
 		l.shares(t, v[0])
 		return v
 	case l.prog.Type(t.Name).Struct:

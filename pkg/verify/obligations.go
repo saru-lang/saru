@@ -1065,7 +1065,9 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 	}
 	for _, a := range s.Arms {
 		arm := st.fork()
-		arm.assume(g.is(t, s.Expr.Type, a.Variant))
+		if is := g.is(t, s.Expr.Type, a.Variant); is.Op != kernel.OpTrue || !strings.HasPrefix(s.Expr.Type.Name, core.Several) {
+			arm.assume(is) // several values are always that, and two ends of a channel are no news
+		}
 		arm.env = g.bind(a, t, s.Expr.Type, arm.env)
 		if !g.ghost {
 			for i, f := range g.prog.Type(s.Expr.Type.Name).Machine[a.Variant].Fields {

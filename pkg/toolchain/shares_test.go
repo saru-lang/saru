@@ -16,10 +16,10 @@ use std::fs
 type Table(names: List[bytes], n: int):
     invariant self.n >= 0
 type Room(names: List[bytes], n: int)
-type Wrap(room: Share[Room], more: List[Share[Room]])
-type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
+type Wrap(room: Shared[Room], more: List[Shared[Room]])
+type Tree = Leaf | Node(left: Shared[Tree], n: int, right: Shared[Tree])
 type Pack(file: fs.File, n: int)
-fn change(mut names: List[bytes], r: Share[Room]):
+fn change(mut names: List[bytes], r: Shared[Room]):
     names.push("x")
 `
 
@@ -28,12 +28,12 @@ func TestRightSharesAreProved(t *testing.T) {
 	t.Parallel()
 	for name, code := range map[string]string{
 		"a share is its value": `
-fn f(n: int) -> Share[Room]:
+fn f(n: int) -> Shared[Room]:
     ensure result.value.n == n and len(result.value.names) == 1
-    return Share(Room(["a"], n))`,
+    return Shared.new(Room(["a"], n))`,
 		"nobody sees a change": `
 fn f():
-    mut a = Share(Room(["a"], 1))
+    mut a = Shared.new(Room(["a"], 1))
     b = a.clone()
     a.value.n = 2
     a.value.names.push("b")
@@ -49,10 +49,10 @@ type Two(a: List[int], b: List[int])
 fn more(mut a: List[int], mut b: List[int]):
     a.push(1)
     b.push(2)
-fn f(mut s: Share[Two]):
+fn f(mut s: Shared[Two]):
     more(mut s.value.a, mut s.value.b)`,
 		"a tree": `
-fn f(t: Share[Tree]) -> int:
+fn f(t: Shared[Tree]) -> int:
     decreases size(t)
     match t.value:
         case Leaf:
@@ -60,19 +60,19 @@ fn f(t: Share[Tree]) -> int:
         case Node(l, _, _):
             return f(l)`,
 		"what a place has": `
-fn f(place: Latest[Table]) -> int:
+fn f(place: Atomic[Table]) -> int:
     ensure result >= 0
-    return place.now().value.n`,
+    return place.get().value.n`,
 		"a place of several owners": `
-fn f(places: Share[Latest[Table]]) -> int:
+fn f(places: Shared[Atomic[Table]]) -> int:
     ensure result >= 0
-    places.value.set(Share(Table([], 3)))
-    return places.value.now().value.n`,
+    places.value.set(Table([], 3))
+    return places.value.get().value.n`,
 		"a place in a message": `
-fn f(out: Sender[Share[Latest[Table]]], t: Share[Latest[Table]]):
+fn f(out: Sender[Shared[Atomic[Table]]], t: Shared[Atomic[Table]]):
     _ = out.send(t.clone())`,
 		"a file for many": `
-fn f(p: Share[Pack]) -> Share[Pack]:
+fn f(p: Shared[Pack]) -> Shared[Pack]:
     return p.clone()`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -86,50 +86,56 @@ fn f(p: Share[Pack]) -> Share[Pack]:
 func TestWrongSharesAreRejected(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
-		{"a place keeps nothing", `fn f(place: Latest[Room]):
-    place.set(Share(Room([], 3)))
-    t = place.now()
+		{"a place keeps nothing", `fn f(place: Atomic[Room]):
+    place.set(Room([], 3))
+    t = place.get()
     assert t.value.n == 3 #!`, "unproved", ""},
-		{"two looks differ", `fn f(place: Latest[Room]):
-    a = place.now()
-    b = place.now()
+		{"two looks differ", `fn f(place: Atomic[Room]):
+    a = place.get()
+    b = place.get()
     assert a.value.n == b.value.n #!`, "unproved", ""},
-		{"a value that breaks its promise", `fn f(place: Latest[Table], n: int):
-    place.set(Share(Table([], n))) #!`, "unproved", ""},
-		{"a view", `fn f(s: Share[view bytes]): #!
-    pass`, "share", "looks into memory"},
-		{"an end of a channel", `fn f(s: Share[Sender[int]]): #!
-    pass`, "share", "end of a channel"},
-		{"an end in a place", `fn f(s: Latest[List[Sender[int]]]): #!
-    pass`, "share", "end of a channel"},
-		{"a coroutine", `fn f(s: Share[Coroutine[int]]): #!
+		{"a value that breaks its promise", `fn f(place: Atomic[Table], n: int):
+    place.set(Table([], n)) #!`, "unproved", ""},
+		{"a view", `fn f(s: Shared[view bytes]): #!
+    pass`, "shared", "looks into memory"},
+		{"an end of a channel", `fn f(s: Shared[Sender[int]]): #!
+    pass`, "shared", "end of a channel"},
+		{"an end in a place", `fn f(s: Atomic[List[Sender[int]]]): #!
+    pass`, "shared", "end of a channel"},
+		{"a coroutine", `fn f(s: Shared[Coroutine[int]]): #!
     pass`, "coroutine", ""},
-		{"a place that holds itself", `type Ring(next: List[Share[Latest[Ring]]]) #!`, "share", "hold itself"},
-		{"a change that needs another file", `fn f(mut p: Share[Pack]):
+		{"a place that holds itself", `type Ring(next: List[Shared[Atomic[Ring]]]) #!`, "shared", "hold itself"},
+		{"a change that needs another file", `fn f(mut p: Shared[Pack]):
     p.value.n = 3 #!`, "owner", ""},
-		{"a second place", `fn f(place: Latest[Room]) -> Latest[Room]:
+		{"a second place", `fn f(place: Atomic[Room]) -> Atomic[Room]:
     return place.clone() #!`, "unknown-name", "has no method clone"},
-		{"a copy of what has a place", `type Has(place: Latest[Room])
+		{"a copy of what has a place", `type Has(place: Atomic[Room])
 fn f(h: Has) -> Has:
-    return h.clone() #!`, "share", "one owner"},
-		{"places compared", `type Has(place: Latest[Room])
+    return h.clone() #!`, "shared", "one owner"},
+		{"places compared", `type Has(place: Atomic[Room])
 fn f(a: Has, b: Has) -> bool:
-    _ = a.place.now()
-    return a == b #!`, "share", "compared"},
-		{"a value without a share", `fn f(place: Latest[int]):
-    place.set(3) #!`, "type", ""},
-		{"a place of a value", `fn f():
-    _ = Latest(3) #!`, "type", "takes a Share"},
-		{"moved out", `fn f(move s: Share[Room]) -> Room:
+    _ = a.place.get()
+    return a == b #!`, "shared", "compared"},
+		{"a Shared where the value goes", `fn f(place: Atomic[int]):
+    place.set(Shared.new(3)) #!`, "type", ""},
+		{"a value without new", `fn f():
+    _ = Shared(3) #!`, "syntax", "made with Shared.new(...)"},
+		{"a place without new", `fn f():
+    _ = Atomic(3) #!`, "syntax", "made with Atomic.new(...)"},
+		{"the word before", `fn f():
+    _ = Share(3) #!`, "unknown-name", "it is called Shared now"},
+		{"the type before", `fn f(place: Latest[int]): #!
+    pass`, "unknown-type", "it is called Atomic now"},
+		{"moved out", `fn f(move s: Shared[Room]) -> Room:
     return s.value #!`, "moved", ""},
 		{"a change while a part is in view", `fn f() -> int:
-    mut s = Share(Room(["a"], 1))
+    mut s = Shared.new(Room(["a"], 1))
     v = s.value.names[0][0:1]
     s.value.n = 2
     s.value.names.clear()
     return len(v) #!`, "ended-view", ""},
 		{"another part in view", `fn f() -> int:
-    mut s = Share(Room(["a"], 1))
+    mut s = Shared.new(Room(["a"], 1))
     v = s.value.names[0][0:1]
     s.value.n = 2
     return len(v) #!`, "ended-view", ""},
@@ -141,15 +147,15 @@ fn f(a: Has, b: Has) -> bool:
 		{"a part read and another changed", `type Two(a: List[int], b: List[int])
 fn more(mut a: List[int], b: List[int]):
     a.append(b)
-fn f(mut s: Share[Two]):
+fn f(mut s: Shared[Two]):
     more(mut s.value.a, s.value.b) #!`, "aliasing", ""},
-		{"a list added to itself", `fn f(mut s: Share[List[int]]):
+		{"a list added to itself", `fn f(mut s: Shared[List[int]]):
     s.value.append(s.value) #!`, "aliasing", ""},
-		{"its name", `type Share(n: int) #!`, "reserved", ""},
+		{"its name", `type Shared.new(n: int) #!`, "reserved", ""},
 		{"a nameless function", `fn apply(g: fn(int) -> int) -> int:
     return g(1)
-fn f(place: Latest[Room]) -> int:
-    return apply(fn(x) = x + place.now().value.n) #!`, "share", ""},
+fn f(place: Atomic[Room]) -> int:
+    return apply(fn(x) = x + place.get().value.n) #!`, "shared", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code := shareHead + c.code + "\n"
@@ -176,8 +182,8 @@ func TestPlacesGiveNoSteadyAnswer(t *testing.T) {
 	t.Parallel()
 	const reads = `
 fn look(n: int) -> int:
-    place = Latest(Share(n))
-    return place.now().value
+    place = Atomic.new(n)
+    return place.get().value
 `
 	r := check(t, map[string]string{"spec.sa": "fn g(n: int) -> int:\n    ensure true\nlaw same(n: int):\n    ensure g(n) == g(n)\n", "a.sa": reads + "impl g(n: int) -> int:\n    return look(n)\nproof same(n: int):\n    pass\n"})
 	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "effect" {
@@ -214,10 +220,10 @@ func TestPlaceAlone(t *testing.T) {
 	t.Parallel()
 	exe := program(t, `
 impl f(n: int) -> int:
-    place = Latest(Share(n))
-    first = place.now()
-    place.set(Share(7))
-    second = place.now()
+    place = Atomic.new(n)
+    first = place.get()
+    place.set(7)
+    second = place.get()
     return 6 if first.value == n and second.value == 7 else 0
 `, "fn f(n: int) -> int:\n    ensure true\n", "f")
 	if got, err := output(t, exe, "5"); err != nil || strings.TrimSpace(got) != "6" {
@@ -226,21 +232,21 @@ impl f(n: int) -> int:
 }
 
 const randomShares = `
-type Room(names: List[bytes], n: int, next: List[Share[Room]])
+type Room(names: List[bytes], n: int, next: List[Shared[Room]])
 fn text(n: int) -> bytes:
     mut out: bytes = []
     for i in range(n % 7 if n > 0 else 0):
         out.push('a' + i)
     return out
-fn room(n: int) -> Share[Room]:
-    return Share(Room([text(n)], n, []))
-fn name(mut names: List[bytes], from: Share[Room], n: int):
+fn room(n: int) -> Shared[Room]:
+    return Shared.new(Room([text(n)], n, []))
+fn name(mut names: List[bytes], from: Shared[Room], n: int):
     names.push(text(from.value.n))
     names.push(text(n))
-fn hang(mut r: Room, move other: Share[Room]):
+fn hang(mut r: Room, move other: Shared[Room]):
     if len(r.next) < 3:
         r.next.push(other)
-fn show(r: Share[Room], mut out: List[int], deep: int):
+fn show(r: Shared[Room], mut out: List[int], deep: int):
     decreases deep
     if deep <= 0:
         return

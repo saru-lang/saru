@@ -205,7 +205,7 @@ func (e *writer) show(t *kernel.Term) string {
 	case kernel.OpRank:
 		return "size(" + s(0) + ")"
 	case kernel.OpCon:
-		name := core.Plain(e.Data[t.Sort].Variants[t.Variant].Name)
+		name := core.Written(e.Data[t.Sort].Variants[t.Variant].Name)
 		if e.names != nil && !e.exact && t.Sort == core.StringName {
 			if text, ok := readable(t.Args[0]); ok {
 				return strconv.Quote(text)

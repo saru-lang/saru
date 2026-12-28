@@ -87,7 +87,7 @@ impl f(n: int) -> int:
     if first != 0:
         return first
     # The signals that nobody has looked at are gone with the first watcher.
-    out, inbox = channel[int](4)
+    out, inbox = Channel[int].new(4)
     wanted = [signal.terminate, signal.userTwo()]
     passing = spawn passOn(wanted, out)
     _ = time.sleep(50 * time.millisecond)

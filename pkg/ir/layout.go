@@ -47,7 +47,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8, 8}
 	case core.Lent:
 		*s = *l.shape(t.Elem)
-	case core.Coroutine, core.Sender, core.Receiver, core.Latest:
+	case core.Coroutine, core.Sender, core.Receiver, core.Atomic:
 		s.sizes = []int{8}
 	case core.Named:
 		d := l.prog.Type(t.Name)
@@ -121,8 +121,8 @@ type callGraph struct {
 	circles    map[string]bool
 	inside     map[string]bool
 	passes     map[string]int // words that a call gives and takes back
-	coroutines bool           // whether any call runs as a coroutine, or a channel or a Latest is made
-	// published has the types of the values that a Latest may have.
+	coroutines bool           // whether any call runs as a coroutine, or a channel or an Atomic is made
+	// published has the types of the values that an Atomic may have.
 	published map[string]bool
 }
 

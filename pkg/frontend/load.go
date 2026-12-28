@@ -573,7 +573,7 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view
-		case (k == core.Slice || k == core.Lent) && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || k == core.Latest || p.Type.IsEnd()):
+		case (k == core.Slice || k == core.Lent) && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || k == core.Atomic || p.Type.IsEnd()):
 			p.Mode = core.Ref
 		case p.Mode == unsettled:
 			p.Mode = core.Own

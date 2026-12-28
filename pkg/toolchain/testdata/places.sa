@@ -1,7 +1,7 @@
 type Table(names: List[bytes], n: int):
     invariant self.n >= 0
 
-type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
+type Tree = Leaf | Node(left: Shared[Tree], n: int, right: Shared[Tree])
 
 impl places(kind: int, n: int) -> int:
     if n < 1 or n > 100000:
@@ -33,14 +33,14 @@ fn whole(t: Table) -> bool:
 # One coroutine puts new values there, which others read and never see go back.
 fn replaced(n: int) -> int:
     require 0 < n <= 100000
-    place = Latest(Share(made(0)))
+    place = Atomic.new(made(0))
     mut readers: List[Coroutine[int]] = []
     for i in range(6):
         invariant len(readers) == i
         readers.push(spawn follows(place, n))
     for i in range(n):
         invariant len(readers) == 6
-        place.set(Share(made(i)))
+        place.set(made(i))
     return all6(readers)
 
 fn all6(move ts: List[Coroutine[int]]) -> int:
@@ -53,11 +53,11 @@ fn all6(move ts: List[Coroutine[int]]) -> int:
             good += 1
     return good
 
-fn follows(place: Latest[Table], n: int) -> int:
+fn follows(place: Atomic[Table], n: int) -> int:
     mut last = 0
-    mut kept: List[Share[Table]] = []
+    mut kept: List[Shared[Table]] = []
     for i in range(n if n > 0 else 0):
-        t = place.now()
+        t = place.get()
         if t.value.n < last or not whole(t.value):
             return 0
         last = t.value.n
@@ -70,29 +70,28 @@ fn follows(place: Latest[Table], n: int) -> int:
             kept.clear()
     return 1
 
-# The same value is in two places, and coroutines move it between them.
+# Two places have the same value, and coroutines take what one has to the other.
 fn twoPlaces(n: int) -> int:
     require 0 < n <= 100000
-    first = Share(made(1))
-    a = Latest(first.clone())
-    b = Latest(first)
+    a = Atomic.new(made(1))
+    b = Atomic.new(made(1))
     mut ts: List[Coroutine[int]] = []
     for i in range(6):
         invariant len(ts) == i
         ts.push(spawn moves(a, b, n, i))
     return all6(ts)
 
-fn moves(a: Latest[Table], b: Latest[Table], n: int, own: int) -> int:
+fn moves(a: Atomic[Table], b: Atomic[Table], n: int, own: int) -> int:
     require 0 <= own < 6
     for i in range(n if n > 0 else 0):
-        x = a.now()
+        x = a.get()
         if not whole(x.value):
             return 0
-        b.set(x.clone())
-        y = b.now()
-        a.set(y)
+        b.set(x.value.clone())
+        y = b.get()
+        a.set(y.value.clone())
         if i % 8 == own:
-            a.set(Share(made(i)))
+            a.set(made(i))
         if not whole(x.value):
             return 0
     return 1
@@ -100,8 +99,8 @@ fn moves(a: Latest[Table], b: Latest[Table], n: int, own: int) -> int:
 # Shares are given up by other coroutines than those that took them.
 fn handed(n: int) -> int:
     require 0 < n <= 100000
-    place = Latest(Share(made(0)))
-    out, inbox = channel[Share[Table]](32)
+    place = Atomic.new(made(0))
+    out, inbox = Channel[Shared[Table]].new(32)
     mut takers: List[Coroutine[int]] = []
     mut users: List[Coroutine[int]] = []
     for i in range(6):
@@ -111,17 +110,17 @@ fn handed(n: int) -> int:
     out.close()
     for i in range(n):
         invariant len(users) == 6
-        place.set(Share(made(i)))
+        place.set(made(i))
     return all6(users)
 
-fn sends(place: Latest[Table], out: Sender[Share[Table]], n: int) -> int:
+fn sends(place: Atomic[Table], out: Sender[Shared[Table]], n: int) -> int:
     for _ in range(n if n > 0 else 0):
-        t = place.now()
+        t = place.get()
         _ = out.send(t.clone())
         _ = out.send(t)
     return 1
 
-fn uses(inbox: Receiver[Share[Table]]) -> int:
+fn uses(inbox: Receiver[Shared[Table]]) -> int:
     mut good = 1
     for t in inbox:
         more = t.clone()
@@ -132,42 +131,42 @@ fn uses(inbox: Receiver[Share[Table]]) -> int:
 # More places than a worker has marks for.
 fn manyPlaces(n: int) -> int:
     require 0 < n <= 100000
-    mut places: List[Latest[Table]] = []
+    mut places: List[Atomic[Table]] = []
     for i in range(40):
         invariant len(places) == i
-        places.push(Latest(Share(made(i))))
+        places.push(Atomic.new(made(i)))
     mut ts: List[Coroutine[int]] = []
     for i in range(6):
         invariant len(ts) == i and len(places) == 40
         ts.push(spawn wanders(places, n, i))
     return all6(ts)
 
-fn wanders(places: List[Latest[Table]], n: int, own: int) -> int:
+fn wanders(places: List[Atomic[Table]], n: int, own: int) -> int:
     require len(places) == 40 and 0 <= own < 6
-    mut kept: List[Share[Table]] = []
+    mut kept: List[Shared[Table]] = []
     for i in range(n if n > 0 else 0):
         k = (i * 7 + own if i < 1000000 else 0) % 40
-        t = places[k].now()
+        t = places[k].get()
         if not whole(t.value):
             return 0
         kept.push(t)
         if len(kept) > 30:
             kept.clear()
         if i % 5 == own:
-            places[(k + 1) % 40].set(Share(made(i)))
+            places[(k + 1) % 40].set(made(i))
     return 1
 
 # Each coroutine changes what it shares with the others, and nobody sees it.
 fn apart(n: int) -> int:
     require 0 < n <= 100000
-    first = Share(made(5))
+    first = Shared.new(made(5))
     mut ts: List[Coroutine[int]] = []
     for i in range(6):
         invariant len(ts) == i and first.value.n == 5
         ts.push(spawn changes(first.clone(), n))
     return all6(ts)
 
-fn changes(move given: Share[Table], n: int) -> int:
+fn changes(move given: Shared[Table], n: int) -> int:
     for i in range(n if n > 0 else 0):
         mut t = given.clone()
         t.value = made(i)
@@ -179,37 +178,37 @@ fn changes(move given: Share[Table], n: int) -> int:
 # read them.
 fn grown(n: int) -> int:
     require 0 < n <= 100000
-    place = Latest(Share(Leaf))
+    place = Atomic.new(Leaf)
     mut ts: List[Coroutine[int]] = []
     for i in range(6):
         invariant len(ts) == i
         ts.push(spawn walks(place, n))
     for i in range(n):
         invariant len(ts) == 6
-        place.set(with(place.now(), i * 7919 % 1009))
+        place.set(with(place.get().value, i * 7919 % 1009))
     return all6(ts)
 
-fn with(t: Share[Tree], n: int) -> Share[Tree]:
+fn with(t: Tree, n: int) -> Tree:
     decreases size(t)
-    match t.value:
+    match t:
         case Leaf:
-            return Share(Node(Share(Leaf), n, Share(Leaf)))
+            return Node(Shared.new(Leaf), n, Shared.new(Leaf))
         case Node(l, m, r):
             if n < m:
-                return Share(Node(with(l, n), m, r.clone()))
-            return Share(Node(l.clone(), m, with(r, n)))
+                return Node(Shared.new(with(l.value, n)), m, r.clone())
+            return Node(l.clone(), m, Shared.new(with(r.value, n)))
 
-fn walks(place: Latest[Tree], n: int) -> int:
+fn walks(place: Atomic[Tree], n: int) -> int:
     mut last = 0
     for _ in range(n if n < 200 else 200):
-        t = place.now()
+        t = place.get()
         found = nodes(t)
         if found < last:
             return 0
         last = found
     return 1
 
-fn nodes(t: Share[Tree]) -> int:
+fn nodes(t: Shared[Tree]) -> int:
     decreases size(t)
     match t.value:
         case Leaf:

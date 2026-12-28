@@ -197,12 +197,12 @@ func (c *checker) lies(pos core.Pos, name string, t *core.Type) {
 			why = "looks into memory that something else owns"
 		case c.prog.Ends(t):
 			why = "has an end of a channel"
-		case c.prog.Latest(t):
-			why = "has a Latest, whose value changes"
+		case c.prog.Atomic(t):
+			why = "has an Atomic, whose value changes"
 		case c.prog.Single(t):
 			why = "is closed when its owner gives it up"
 		case c.prog.Holds(t, func(t *core.Type) bool { return t.Kind == core.Named && c.prog.Type(t.Name).Shared }):
-			why = "has a Share, which counts its owners"
+			why = "has a Shared, which counts its owners"
 		case c.prog.Partial(t):
 			why = "has a field that only proofs know"
 		}
@@ -243,7 +243,7 @@ func (c *checker) unusedConstants(m *module) {
 func (c *checker) fixed() {
 	for _, f := range c.prog.Fns {
 		if f.Constant && (!c.prog.Sure(f) || c.prog.Varies(f) || f.Acts != core.Quiet) {
-			core.Fail(f.Pos, "effect", "%s is worked out when the program is built, so it cannot use the system, a channel, a coroutine or a Latest", core.ConstantNamed(f.Name))
+			core.Fail(f.Pos, "effect", "%s is worked out when the program is built, so it cannot use the system, a channel, a coroutine or an Atomic", core.ConstantNamed(f.Name))
 		}
 	}
 }

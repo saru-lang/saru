@@ -126,6 +126,21 @@ func (c *checker) nowOfCall(e *core.Expr) string {
 	return ""
 }
 
+// languageNow does it for a type that the compiler makes, or for the word that made one.
+func languageNow(name string) string {
+	name, _, _ = strings.Cut(name, ".")
+	for _, r := range std.Renames() {
+		if r.Old != name || !strings.HasPrefix(r.Module, "std::builtin::") {
+			continue
+		}
+		if strings.Contains(r.New, "(") {
+			return "; write " + r.New
+		}
+		return "; it is called " + r.New + " now"
+	}
+	return ""
+}
+
 func moduleNow(path string) string {
 	r, ok := std.Now("", usePath(path))
 	if slices.Contains(std.AtHome(), usePath(path)) {

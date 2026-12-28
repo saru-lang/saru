@@ -15,7 +15,7 @@ import (
 //
 // A type is thin if it has one case with one field, and that is all there is to say of it: no
 // invariant, no drop, no field for proofs alone, and what it stands for is what is in that
-// field, or in the field of that, and so on. A Share is thin as well. For each value of the
+// field, or in the field of that, and so on. A Shared is thin as well. For each value of the
 // field there is one of the type and the other way round, so to call both by one name changes
 // nothing that a proof can speak of: the parts, the cases, and what is equal, which the program
 // finds out by comparing the parts. A method that a type has of its own is called by its name,

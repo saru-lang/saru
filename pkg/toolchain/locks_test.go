@@ -25,64 +25,64 @@ fn timedOut(r: Result[Void, errors.Problem]) -> bool:
 fn basic() -> Result[int, errors.Problem]:
     a = try fs.openToEdit("a")
     b = try fs.openToEdit("a")
-    if a.lock(0, 10, fs.Shared, time.zero) is Err:
+    if a.lock(0, 10, fs.Read, time.zero) is Err:
         return Ok(1)
-    if b.lock(0, 10, fs.Shared, time.zero) is Err:
+    if b.lock(0, 10, fs.Read, time.zero) is Err:
         return Ok(2)
     started0 = time.monotonic()
-    r0 = b.lock(0, 10, fs.Exclusive, time.zero)
+    r0 = b.lock(0, 10, fs.Write, time.zero)
     elapsed0 = time.monotonic() - started0
     if not timedOut(r0):
         return Ok(3)
     if elapsed0 > 100 * time.millisecond:
         return Ok(4)
     started1 = time.monotonic()
-    r1 = b.lock(0, 10, fs.Exclusive, 200 * time.millisecond)
+    r1 = b.lock(0, 10, fs.Write, 200 * time.millisecond)
     elapsed1 = time.monotonic() - started1
     if not timedOut(r1):
         return Ok(5)
     if elapsed1 < 200 * time.millisecond or elapsed1 > 5 * time.second:
         return Ok(6)
-    if a.lock(20, 10, fs.Exclusive, time.zero) is Err:
+    if a.lock(20, 10, fs.Write, time.zero) is Err:
         return Ok(7)
-    if not timedOut(b.lock(20, 10, fs.Exclusive, time.zero)):
+    if not timedOut(b.lock(20, 10, fs.Write, time.zero)):
         return Ok(8)
-    if b.lock(30, 10, fs.Exclusive, time.zero) is Err:
+    if b.lock(30, 10, fs.Write, time.zero) is Err:
         return Ok(9)
     if a.unlock(20, 10) is Err:
         return Ok(10)
-    if b.lock(20, 10, fs.Exclusive, time.zero) is Err:
+    if b.lock(20, 10, fs.Write, time.zero) is Err:
         return Ok(11)
     c = try fs.openToEdit("c")
-    if c.lock(0, 10, fs.Shared, time.zero) is Err:
+    if c.lock(0, 10, fs.Read, time.zero) is Err:
         return Ok(12)
-    if c.lock(0, 10, fs.Exclusive, time.zero) is Err:
+    if c.lock(0, 10, fs.Write, time.zero) is Err:
         return Ok(13)
     s1 = try fs.openToEdit("s")
     s2 = try fs.openToEdit("s")
-    if s1.lock(0, 10, fs.Shared, time.zero) is Err:
+    if s1.lock(0, 10, fs.Read, time.zero) is Err:
         return Ok(14)
-    if s2.lock(0, 10, fs.Shared, time.zero) is Err:
+    if s2.lock(0, 10, fs.Read, time.zero) is Err:
         return Ok(15)
-    if not timedOut(s1.lock(0, 10, fs.Exclusive, time.zero)):
+    if not timedOut(s1.lock(0, 10, fs.Write, time.zero)):
         return Ok(16)
     if s2.unlock(0, 10) is Err:
         return Ok(17)
-    if s1.lock(0, 10, fs.Exclusive, time.zero) is Err:
+    if s1.lock(0, 10, fs.Write, time.zero) is Err:
         return Ok(18)
     e = try fs.openToEdit("e")
-    if e.lock(100, 5, fs.Exclusive, time.zero) is Err:
+    if e.lock(100, 5, fs.Write, time.zero) is Err:
         return Ok(19)
     f = try fs.openToEdit("e")
-    if not timedOut(f.lock(100, 5, fs.Exclusive, time.zero)):
+    if not timedOut(f.lock(100, 5, fs.Write, time.zero)):
         return Ok(20)
-    if f.lock(105, 5, fs.Exclusive, time.zero) is Err:
+    if f.lock(105, 5, fs.Write, time.zero) is Err:
         return Ok(21)
     if e.unlock(101, 2) is Err:
         return Ok(22)
-    if f.lock(101, 2, fs.Exclusive, time.zero) is Err:
+    if f.lock(101, 2, fs.Write, time.zero) is Err:
         return Ok(23)
-    if not timedOut(f.lock(100, 1, fs.Exclusive, time.zero)):
+    if not timedOut(f.lock(100, 1, fs.Write, time.zero)):
         return Ok(24)
     return Ok(0)
 
@@ -94,11 +94,11 @@ fn release(move f: fs.File, ms: int) -> int:
 fn handoff() -> Result[int, errors.Problem]:
     a = try fs.openToEdit("h")
     b = try fs.openToEdit("h")
-    if a.lock(0, 10, fs.Exclusive, time.zero) is Err:
+    if a.lock(0, 10, fs.Write, time.zero) is Err:
         return Ok(1)
     t = spawn release(a, 50)
     started = time.monotonic()
-    r = b.lock(0, 10, fs.Exclusive, time.second)
+    r = b.lock(0, 10, fs.Write, time.second)
     elapsed = time.monotonic() - started
     _ = t.wait()
     if r is Err:
@@ -109,23 +109,23 @@ fn handoff() -> Result[int, errors.Problem]:
 
 fn lockAndLeave(path: bytes, start: int, count: int) -> Result[Void, errors.Problem]:
     f = try fs.openToEdit(path)
-    return f.lock(start, count, fs.Exclusive, time.zero)
+    return f.lock(start, count, fs.Write, time.zero)
 
 fn lifetime() -> Result[int, errors.Problem]:
     if lockAndLeave("d", 0, 10) is Err:
         return Ok(1)
     g = try fs.openToEdit("d")
-    if g.lock(0, 10, fs.Exclusive, time.zero) is Err:
+    if g.lock(0, 10, fs.Write, time.zero) is Err:
         return Ok(2)
     h = try fs.openToEdit("g")
-    if h.lock(0, 10, fs.Exclusive, time.zero) is Err:
+    if h.lock(0, 10, fs.Write, time.zero) is Err:
         return Ok(3)
     if lockAndLeave("g", 20, 10) is Err:
         return Ok(4)
     probe = try fs.openToEdit("g")
-    if not timedOut(probe.lock(0, 10, fs.Exclusive, time.zero)):
+    if not timedOut(probe.lock(0, 10, fs.Write, time.zero)):
         return Ok(5)
-    if probe.lock(20, 10, fs.Exclusive, time.zero) is Err:
+    if probe.lock(20, 10, fs.Write, time.zero) is Err:
         return Ok(6)
     return Ok(0)
 
@@ -141,11 +141,11 @@ fn says(out: process.Output, text: bytes) -> bool:
 
 fn writerBlocks() -> Result[int, errors.Problem]:
     f = try fs.openToEdit("db")
-    if f.lock(0x40000000, 1, fs.Exclusive, time.zero) is Err:
+    if f.lock(0x40000000, 1, fs.Write, time.zero) is Err:
         return Ok(1)
-    if f.lock(0x40000001, 1, fs.Exclusive, time.zero) is Err:
+    if f.lock(0x40000001, 1, fs.Write, time.zero) is Err:
         return Ok(2)
-    if f.lock(0x40000002, 510, fs.Exclusive, time.zero) is Err:
+    if f.lock(0x40000002, 510, fs.Write, time.zero) is Err:
         return Ok(3)
     read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run()
     if not failed(read) or not says(read, "database is locked"):
@@ -154,7 +154,7 @@ fn writerBlocks() -> Result[int, errors.Problem]:
 
 fn sharedAllowsRead() -> Result[int, errors.Problem]:
     f = try fs.openToEdit("db")
-    if f.lock(0x40000002, 510, fs.Shared, time.zero) is Err:
+    if f.lock(0x40000002, 510, fs.Read, time.zero) is Err:
         return Ok(1)
     read = try process.command("sqlite3", ["db", "SELECT * FROM t"]).run()
     if failed(read) or not says(read, "1"):
@@ -174,14 +174,14 @@ fn sqliteBlocks() -> Result[int, errors.Problem]:
     if n <= 0 or not answer.contains("1"):
         return Ok(2)
     f = try fs.openToEdit("db")
-    if not timedOut(f.lock(0x40000002, 510, fs.Shared, time.zero)):
+    if not timedOut(f.lock(0x40000002, 510, fs.Read, time.zero)):
         return Ok(3)
     try p.stdin.value.write("COMMIT;\n")
     p.closeStdin()
     end = try p.wait()
     if end != process.Code(0):
         return Ok(4)
-    if f.lock(0x40000002, 510, fs.Shared, time.zero) is Err:
+    if f.lock(0x40000002, 510, fs.Read, time.zero) is Err:
         return Ok(5)
     return Ok(0)
 

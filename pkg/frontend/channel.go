@@ -9,7 +9,7 @@ import (
 // too. The one for sending is closed when all that had it gave it up.
 
 const (
-	channelWord  = "channel"
+	channelType  = "Channel"
 	senderType   = "Sender"
 	receiverType = "Receiver"
 	sends        = "send"
@@ -30,38 +30,6 @@ const (
 
 // talks are the methods that the ends of a channel have.
 var talks = map[string]bool{sends: true, receives: true, closes: true, twins: true}
-
-// channel reads what makes a channel, behind the names for its two ends.
-func (p *parser) channel(names ...token) []*core.Stmt {
-	if p.ghost {
-		core.Fail(names[0].pos, "ghost", "a channel is for code that runs")
-	}
-	for i, n := range names {
-		if p.bound(n.text) != nil {
-			core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
-		}
-		p.know(n, false)
-		if n.text == unwanted {
-			names[i].text = p.aside()
-		}
-	}
-	at := p.next()
-	p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: at.pos}
-	p.src.uses[errorsUse] = token{text: errorsPath, pos: at.pos}
-	if !p.is("[") {
-		core.Fail(at.pos, "syntax", "channel needs the type of its messages, as in channel[int](16)")
-	}
-	made, other := node(core.Channel, at.pos), node(core.Channel, at.pos, node(core.Var, at.pos))
-	p.list("[", "]", func() { made.Targs = append(made.Targs, p.typ()) })
-	if made.Args = p.args(); len(made.Args) != 1 || len(made.Targs) != 1 {
-		core.Fail(at.pos, "syntax", "channel takes one type and how many messages may wait in it, as in channel[int](16)")
-	}
-	other.Args[0].Name, other.Index = names[0].text, 1
-	return []*core.Stmt{
-		{Kind: core.Let, Pos: names[0].pos, Name: names[0].text, Expr: made},
-		{Kind: core.Let, Pos: names[1].pos, Name: names[1].text, Expr: other},
-	}
-}
 
 // end gives the type that Sender[T] or Receiver[T] means.
 func (c *checker) end(pos core.Pos, t *core.Type, machine bool) *core.Type {
@@ -97,15 +65,20 @@ func (c *checker) message(pos core.Pos, t *core.Type) {
 	})
 }
 
-// channel checks what makes a channel or gives its other end.
+// channel checks Channel[T].new(n), which gives both ends of a new one.
 func (c *checker) channel(e *core.Expr) {
-	if e.Index == 1 {
-		e.Args[0] = c.place(e.Args[0])
-		e.Type = &core.Type{Kind: core.Receiver, Elem: e.Args[0].Type.Elem}
-		return
+	if len(e.Targs) != 1 {
+		core.Fail(e.Pos, "type", "%s needs the type of its messages, as in %s[int].new(16)", channelType, channelType)
+	}
+	if len(e.Args) != 1 {
+		core.Fail(e.Pos, "type", "%s.%s takes how many messages may wait, as in %s[int].new(16)", channelType, creates, channelType)
+	}
+	ends := make([]*core.Type, 2)
+	for i, name := range []string{senderType, receiverType} {
+		ends[i] = c.end(e.Pos, &core.Type{Kind: core.Named, Name: name, Args: e.Targs}, true)
 	}
 	e.Args[0] = c.value(e.Args[0], word64)
-	e.Type = c.end(e.Pos, &core.Type{Kind: core.Named, Name: senderType, Args: e.Targs}, true)
+	e.Type = c.library(e.Pos, severalOf(2), ends...)
 }
 
 // talk checks a call of a method of an end.
@@ -230,11 +203,11 @@ func (c *checker) single(pos core.Pos, t *core.Type, why string) {
 	if c.prog.Ends(t) {
 		core.Fail(pos, "channel", "an end of a channel has one owner and stands for no value, so nothing that holds one can be %s", why)
 	}
-	if c.prog.Latest(t) && (why == "compared" || why == "hashed") {
-		core.Fail(pos, "share", "what a %s has changes from one moment to the next, so nothing that holds one can be %s", latestType, why)
+	if c.prog.Atomic(t) && (why == "compared" || why == "hashed") {
+		core.Fail(pos, "shared", "what an %s has changes from one moment to the next, so nothing that holds one can be %s", atomicType, why)
 	}
-	if c.prog.Single(t) && c.prog.Latest(t) {
-		core.Fail(pos, "share", "a %s has one owner, so nothing that holds one can be %s; several owners have it as a %s[%s[T]]", latestType, why, shareType, latestType)
+	if c.prog.Single(t) && c.prog.Atomic(t) {
+		core.Fail(pos, "shared", "an %s has one owner, so nothing that holds one can be %s; several owners have it as a %s[%s[T]]", atomicType, why, sharedType, atomicType)
 	}
 	if c.prog.Single(t) || c.prog.Closes(t) && (why == "compared" || why == "hashed") {
 		core.Fail(pos, "owner", "a %s is closed when its owner gives it up, so there is only one, and nothing that holds one can be %s", t, why)

@@ -93,7 +93,7 @@ impl Asks:
         return response.status == 200
 
     fn serve(self, request: http.Request, client: net.Address) -> http.Response:
-        told, heard = channel[bytes](100)
+        told, heard = Channel[bytes].new(100)
         mut all_: bytes = []
         place = request.field("to")
         if place is Some:

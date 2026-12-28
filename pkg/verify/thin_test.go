@@ -53,16 +53,16 @@ func TestThinTypes(t *testing.T) {
 		want  string
 	}{
 		"a list in a field": {[]*core.TypeDecl{kept("Row", numbers, numbers)}, "Row"},
-		"through a Share":   {[]*core.TypeDecl{share("Share", numbers), kept("Row", named("Share"), numbers)}, "Row Share"},
+		"through a Shared":  {[]*core.TypeDecl{share("Shared", numbers), kept("Row", named("Shared"), numbers)}, "Row Shared"},
 		"it holds itself": {[]*core.TypeDecl{
-			share("Share", listOf(named("Value~"))), kept("Items", named("Share"), listOf(named("Value"))),
-			cases("Value~", "Value", named("Items")), cases("Value", "", listOf(named("Value")))}, "Items Share Value~"},
+			share("Shared", listOf(named("Value~"))), kept("Items", named("Shared"), listOf(named("Value"))),
+			cases("Value~", "Value", named("Items")), cases("Value", "", listOf(named("Value")))}, "Items Shared Value~"},
 		"nothing but itself":                  {[]*core.TypeDecl{share("A", named("A")), kept("Row", numbers, numbers)}, "Row"},
 		"nothing but each other":              {[]*core.TypeDecl{share("A", named("B")), share("B", named("A")), kept("Row", numbers, numbers)}, "Row"},
 		"a list of itself":                    {[]*core.TypeDecl{share("A", listOf(named("A"))), kept("Row", numbers, numbers)}, "Row"},
 		"one that holds a circle":             {[]*core.TypeDecl{share("C", named("A")), share("A", named("B")), share("B", named("A")), kept("Row", numbers, numbers)}, "Row"},
 		"a number":                            {[]*core.TypeDecl{kept("Count", &core.Type{Kind: core.Int}, &core.Type{Kind: core.Int})}, ""},
-		"any type at all":                     {[]*core.TypeDecl{{Name: "T", Opaque: true}, share("Share", named("T")), kept("Row", numbers, numbers)}, "Row"},
+		"any type at all":                     {[]*core.TypeDecl{{Name: "T", Opaque: true}, share("Shared", named("T")), kept("Row", numbers, numbers)}, "Row"},
 		"with an invariant":                   {[]*core.TypeDecl{always(kept("Row", numbers, numbers))}, ""},
 		"a second field":                      {[]*core.TypeDecl{{Name: "Row", Struct: true, Model: field(numbers), Logic: []core.Variant{{Fields: append(hasOnly(numbers)[0].Fields, hasOnly(numbers)[0].Fields...)}}}}, ""},
 		"with a drop":                         {[]*core.TypeDecl{{Name: "Row", Struct: true, Model: field(numbers), Logic: hasOnly(numbers), Drop: "Row.drop"}}, ""},
@@ -104,10 +104,10 @@ func TestMeasuredTypes(t *testing.T) {
 	size := &core.Expr{Kind: core.Size, Args: []*core.Expr{{Kind: core.Var, Name: "x", Type: listOf(named("Outer"))}}}
 	prog := &core.Program{Defs: []*core.Def{{Name: "deep", Body: size}, {Name: "ends", Decreases: []*core.Expr{{Kind: core.Size, Args: []*core.Expr{{Kind: core.Var, Name: "y", Type: named("Other")}}}}}}}
 	prog.Index()
-	for name, of := range map[string]*core.Type{"Outer": named("Share"), "Share": listOf(named("Outer")), "Other": listOf(named("Share"))} {
+	for name, of := range map[string]*core.Type{"Outer": named("Shared"), "Shared": listOf(named("Outer")), "Other": listOf(named("Shared"))} {
 		prog.AddType(&core.TypeDecl{Name: name, Struct: true, Logic: hasOnly(of)})
 	}
-	if got := slices.Sorted(maps.Keys(measured(prog))); !slices.Equal(got, []string{"Outer", "Share"}) {
+	if got := slices.Sorted(maps.Keys(measured(prog))); !slices.Equal(got, []string{"Outer", "Shared"}) {
 		t.Errorf("got %v", got)
 	}
 }

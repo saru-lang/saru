@@ -1485,7 +1485,7 @@ func (c *checker) match(s *core.Stmt) {
 				continue
 			}
 			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Move}
-			if !s.Move && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Latest) {
+			if !s.Move && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Atomic) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)

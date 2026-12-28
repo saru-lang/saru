@@ -68,7 +68,7 @@ type Pieces(n: int) implements stream.Handler:
 fn runBoth(listener: net.Listener, by: tls.Config, pieces: int):
     require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
-    place = Latest(Share(http.newServerTls(by)))
+    place = Atomic.new(http.newServerTls(by))
     if pieces == 1:
         stream.serveTls(listener, place, Pieces(1), limits)
     else:

@@ -30,12 +30,12 @@ type Items = List[Value]:
 `
 
 const meantItems = `impl Items:
-    shared: Share[List[Value]]
+    shared: Shared[List[Value]]
 
     represents self.shared.value
 
     impl of(move items: List[Value]) -> Items:
-        return Items(Share(items))
+        return Items(Shared.new(items))
 
     impl list(self) -> view List[Value]:
         return self.shared.value
@@ -192,7 +192,7 @@ fn more(move x: Value, n: int) -> Value:
         case Text(text): return Text(text)
 `
 
-// meantProgram makes lists from others in every way, so that owners of one Share are in
+// meantProgram makes lists from others in every way, so that owners of one Shared are in
 // several of them, and some change what they have.
 func meantProgram(r *rand.Rand) string {
 	var p strings.Builder

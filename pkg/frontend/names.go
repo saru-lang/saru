@@ -292,11 +292,11 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if e == nil && (t.Name == senderType || t.Name == receiverType) {
 		return c.end(pos, t, machine)
 	}
-	if e == nil && t.Name == latestType {
-		return c.latest(pos, t, machine)
+	if e == nil && t.Name == atomicType {
+		return c.atomic(pos, t, machine)
 	}
 	if e == nil {
-		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name])
+		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name]+languageNow(t.Name))
 	}
 	args := make([]*core.Type, len(t.Args))
 	for i, a := range t.Args {
@@ -409,7 +409,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		core.Fail(pos, "type", "%s needs itself for ever larger types", e.name)
 	}
 	c.made[t.Name] = made{e, args}
-	d := &core.TypeDecl{Name: t.Name, Shared: e.name == shareType}
+	d := &core.TypeDecl{Name: t.Name, Shared: e.name == sharedType}
 	if d.Shared && machine {
 		c.shared(pos, args[0])
 	}
@@ -497,7 +497,7 @@ func (c *checker) onlySaid(t *core.Type) bool {
 
 // mathematical says whether t is a type that only specifications have.
 func mathematical(t *core.Type) bool {
-	return t.Kind == core.Int || t.Kind == core.List || (t.IsEnd() || t.Kind == core.Latest) && mathematical(t.Elem) || t.Spec == "" && slices.ContainsFunc(t.Args, mathematical)
+	return t.Kind == core.Int || t.Kind == core.List || (t.IsEnd() || t.Kind == core.Atomic) && mathematical(t.Elem) || t.Spec == "" && slices.ContainsFunc(t.Args, mathematical)
 }
 
 func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Variant {

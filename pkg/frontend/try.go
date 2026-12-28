@@ -9,21 +9,21 @@ import (
 )
 
 // These types belong to the language: Option, Result, Void for a Result that
-// tells no more than that all went well, and Share. With the first ones comes the
+// tells no more than that all went well, and Shared. With the first ones comes the
 // word try, which gives the value of one of them or hands its failure to the
 // caller.
 const (
 	outcomes = `type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
 type Void = Void
-type Share[T](value: T)
+type Shared[T](value: T)
 `
 	optionType = "Option"
 	resultType = "Result"
 )
 
 // owned are the names that mean the same in every module.
-var owned = map[string]bool{optionType: true, resultType: true, core.Void: true, "Some": true, "None": true, "Ok": true, "Err": true, shareType: true, latestType: true}
+var owned = map[string]bool{optionType: true, resultType: true, core.Void: true, "Some": true, "None": true, "Ok": true, "Err": true, sharedType: true, atomicType: true, channelType: true}
 
 // language is the module that declares them.
 func language() *module {

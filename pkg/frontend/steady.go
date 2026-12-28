@@ -109,7 +109,7 @@ func (c *checker) steadies() {
 				}
 			}
 			if !c.prog.Sure(f) || c.prog.Varies(f) {
-				core.Fail(at, "effect", "promises cannot speak of what %s gives: it uses the system, a channel or a Latest, so it may give something else each time", s.Name)
+				core.Fail(at, "effect", "promises cannot speak of what %s gives: it uses the system, a channel or an Atomic, so it may give something else each time", s.Name)
 			}
 		}
 	}

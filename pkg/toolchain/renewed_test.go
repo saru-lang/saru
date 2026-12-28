@@ -20,7 +20,7 @@ use std::internal::syscall
 use std::net
 use std::net::http
 use std::time
-type Renewed(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
+type Renewed(by: Shared[Atomic[http.ServerTls]], next: http.ServerTls) implements http.Handler:
     fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
@@ -38,8 +38,8 @@ fn begin(first: http.ServerTls, next: http.ServerTls) -> int:
             int.appendTo(mut out, l.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
-            by = Share(Latest(Share(first.clone())))
-            http.serveTls(l, by.value, Renewed(by.clone(), Share(next.clone())), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
+            by = Shared.new(Atomic.new(first.clone()))
+            http.serveTls(l, by.value, Renewed(by.clone(), next.clone()), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
             return 0
         case Err(_):
             return 1
