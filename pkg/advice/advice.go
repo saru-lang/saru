@@ -265,11 +265,13 @@ func (a *adviser) with(ideas []idea) map[string]string {
 		old := strings.Split(out[file], "\n")
 		at := 0
 		for _, x := range sorted(ideas) {
-			if x.file == file {
-				lines = append(append(lines, old[at:min(x.line, len(old))]...), strings.Split(x.text, "\n")...)
-				if at = min(x.line, len(old)); x.instead {
-					at++
-				}
+			if x.file != file || x.instead && x.line < at { // another one has replaced the line
+				continue
+			}
+			to := max(at, min(x.line, len(old)))
+			lines = append(append(lines, old[at:to]...), strings.Split(x.text, "\n")...)
+			if at = to; x.instead {
+				at++
 			}
 		}
 		out[file] = strings.Join(append(lines, old[at:]...), "\n")
