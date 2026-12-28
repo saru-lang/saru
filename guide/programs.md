@@ -67,7 +67,7 @@ The field `maxSize` is `--max-size 3` or `--max-size=3`, and a field `n` is `-n 
 
 A program exits with 2 when its arguments cannot be read, 3 when they break the `require` of the function, 4 when memory runs out and 5 when the stack does, which it says on the standard error, 7 when every coroutine waits, and 8 when the processor is older than x86-64-v3.
 
-`main` has a stack of 1 GB, of which only what is used takes memory. A system with a limit on addresses may give less, down to 8 MB, and then the message names the size. In a container with less memory than that, the system ends a program that goes too deep with 137, before it can say anything.
+`main` has a stack of 1 GB, or 512 MB in a program with coroutines, of which only what is used takes memory. A system with a limit on addresses may give less, down to 8 MB, and then the message names the size. In a container with less memory than that, the system ends a program that goes too deep with 137, before it can say anything.
 
 ## Time
 

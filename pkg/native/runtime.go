@@ -53,7 +53,11 @@ const (
 	// The stack of main is mainStack bytes long, or half of that and so on down to leastStack
 	// if the system gives no more. Only the pages in use take memory. The last stackSpare bytes
 	// are for what does not look whether there is room.
-	mainStack  = 1 << 30
+	mainStack = 1 << 30
+	// With 1 GB, Linux 7.0 on 4 processors had two threads share one while another was idle, and
+	// with this it did not.
+	mainStackAmongCoroutines = 512 << 20
+
 	leastStack = 8 << 20
 	stackSpare = 1 << 20
 	// systemStack is what the system gives a thread on macOS, and mostly on Linux.
@@ -137,7 +141,7 @@ func (c *Compiler) recursive() bool {
 // stack gets the stack for main. A program without coroutines goes on there, and otherwise the
 // scheduler runs main on it.
 func (c *Compiler) stack() {
-	c.Load(9, mainStack)
+	c.Load(9, c.mainStack())
 	c.Str(9, 28, heapMain+1)
 	c.Label("ask for a stack")
 	c.Ldr(1, 28, heapMain+1)
@@ -162,6 +166,14 @@ func (c *Compiler) stack() {
 	c.Ldr(9, 28, heapMain+1)
 	c.Add(9, 0, 9)
 	c.Addi(SP, 9, 0)
+}
+
+// mainStack is how large the stack of main should be.
+func (c *Compiler) mainStack() uint64 {
+	if c.HasCoroutines {
+		return mainStackAmongCoroutines
+	}
+	return mainStack
 }
 
 func (c *Compiler) heapWords() int {
@@ -215,7 +227,7 @@ func (c *Compiler) noStack() {
 	say(theStack)
 	c.Ldr(0, 28, heapMain+1)
 	c.Cbz(0, "as it should be")
-	c.Load(1, mainStack)
+	c.Load(1, c.mainStack())
 	c.Cmp(0, 1)
 	c.Bcond(Eq, "as it should be")
 	say(ofSize)
