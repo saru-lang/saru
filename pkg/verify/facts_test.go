@@ -19,7 +19,7 @@ import (
 // library, up to three deep, and some with conditions on what is shown and on what is not.
 const factTypes = `use std::collections::deque
 
-type Bar(n: int)
+type Bar(n: int) implements Clone
 
 type Own(has: Set[Bar]) implements Clone
 
