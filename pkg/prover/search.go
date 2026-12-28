@@ -70,6 +70,8 @@ type search struct {
 	steps  []pending
 	next   int
 	limit  int
+	// splits says that it uses the lemmas that tell all of a list by its parts.
+	splits bool
 	// outward says that defs are taken apart from the goal on.
 	outward bool
 	// around has the values that what the goal measures is a part of.
@@ -157,8 +159,8 @@ type try struct {
 var (
 	atOnce = []try{{folded, 1, 8000, 0, false}, {plainOnly, 1, 2000, 0, false}}
 	soon   = []try{
-		{usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
-		{thorough, 2, 8000, 28, false},
+		{ofParts, 2, 6000, 0, false}, {usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
+		{thorough, 2, 8000, 28, false}, {ofParts, 2, 30000, 0, false},
 	}
 	rest = []try{
 		{folded, 3, 25000, 0, true}, {thorough, 2, 3000, 8, false}, {folded, 1, 1000, 8, false}, {usual, 1, 35000, 0, true},
@@ -345,6 +347,13 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
 		}
+		if t.mode == ofParts && !has(sq.Goal, func(t *kernel.Term) bool {
+			return t.Op == kernel.OpApp && env.Defs[t.Name] != nil && slices.ContainsFunc(env.Defs[t.Name].Lemmas, func(l *kernel.Lemma) bool {
+				return l.Tells && t.Args[l.Arg].Op == kernel.OpConcat
+			})
+		}) {
+			continue
+		}
 		if t.mode >= withHelpers && !slices.ContainsFunc(n.helpers, func(h *Helper) bool {
 			return h.Foreign == (t.mode >= withLaws) && (!h.Foreign || h.about(sq.Goal))
 		}) {
@@ -389,6 +398,9 @@ const (
 	// for elements of joined lists and of parts of lists, and computes calls that could be unfolded
 	// just as well. This matters seldom and takes effort away from other steps.
 	thorough
+	// ofParts is usual with the lemmas of defs that say something of a whole list, for a goal
+	// that says so of lists that are joined.
+	ofParts
 	// withHelpers is usual with the helpers, and eagerly also uses them where
 	// what they require is not known to hold.
 	withHelpers
@@ -418,7 +430,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed || m == outward, outward: m == outward,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
 	n.quit = false
 	if s.outward {

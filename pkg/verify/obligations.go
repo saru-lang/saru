@@ -632,7 +632,7 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 		g.function(l.Fn)
 	}
 	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice, core.Call: kernel.OpApp}
-	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add, List: l.List}
+	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add, Tells: l.Tells, List: l.List}
 	at := env{}
 	for _, p := range l.Fn.Params {
 		at[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
