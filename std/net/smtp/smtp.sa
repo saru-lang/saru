@@ -103,6 +103,35 @@ pub impl Client:
         ensure result == Client(host, [], false, limit, true)
         return Client(host.clone(), [], false, limit, Plain(conn), [], name.clone())
 
+    fn begin(mut self) -> Result[Void, Problem]:
+        ensure self == old(self).with(can = self.can) and effects.connectCount() == 0
+        ensure self.secret implies effects.isSecret()
+        _ = try self.ask("", 2)
+        proof:
+            asked = effects
+        told = self.greet()
+        proof:
+            asksMore(asked, effects[len(asked):])
+        return told
+
+    fn beginSafe(mut self) -> Result[Void, Problem]:
+        ensure self.limit == old(self).limit
+            and self.host == old(self).host
+            and (result is Err or self.secret and self.open)
+        ensure effects.connectCount() == 0 and effects.isSecret()
+        ensure result is Err
+            or any(a is effects.TlsStarted and a.host == self.host for a in effects)
+        self.wait()
+        safe = self.encrypt()
+        proof:
+            agreed = effects
+        try safe
+        begun = self.begin()
+        proof:
+            asksMore(agreed, effects[len(agreed):])
+            hasGreeted(self.host, agreed, effects[len(agreed):])
+        return begun
+
     fn transfer(
         mut self, from: string, to: List[string], wide: bool, message: bytes
     ) -> Result[Void, Problem]:
@@ -489,16 +518,16 @@ pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Cl
                 dialed = effects
                 effects.connectCountOfOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
-            ready = c.ask("", 2)
+            begun = c.begin()
             proof:
-                effects.joined(dialed, effects[len(dialed):])
+                asksMore(dialed, effects[len(dialed):])
                 asked = effects
-            _ = try ready
-            told = c.greet()
+            if begun is Ok:
+                return Ok(c)
+            giveUp(c)
             proof:
-                effects.joined(asked, effects[len(asked):])
-            try told
-            return Ok(c)
+                asksMore(asked, effects[len(asked):])
+            return Err(begun.why.clone())
         case Err(why):
             return Err(Lost(why))
 
@@ -511,6 +540,10 @@ fn hostOf(address: bytes) -> Result[bytes, Problem]:
         case None:
             return Err(Lost(errors.Invalid))
 
+fn giveUp(move client: Client):
+    ensure effects.connectCount() == 0 and effects.sent() == [] and effects.isSecret()
+    pass
+
 pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
     match net.connect(address):
@@ -519,24 +552,16 @@ pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result
                 dialed = effects
                 effects.connectCountOfOne(effects[0])
             mut c = Client.over(conn, host, name, limit)
-            c.wait()
-            safe = c.encrypt()
+            begun = c.beginSafe()
             proof:
                 asksMore(dialed, effects[len(dialed):])
                 hasGreeted(host, dialed, effects[len(dialed):])
-                agreed = effects
-            try safe
-            ready = c.ask("", 2)
-            proof:
-                asksMore(agreed, effects[len(agreed):])
-                hasGreeted(host, agreed, effects[len(agreed):])
                 asked = effects
-            _ = try ready
-            told = c.greet()
+            if begun is Ok:
+                return Ok(c)
+            giveUp(c)
             proof:
                 asksMore(asked, effects[len(asked):])
-                hasGreeted(host, asked, effects[len(asked):])
-            try told
-            return Ok(c)
+            return Err(begun.why.clone())
         case Err(why):
             return Err(Lost(why))

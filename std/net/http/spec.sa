@@ -527,7 +527,7 @@ type Client(
     ghost openSites: List[Site],
     ghost history: History,
     ghost bodyRead: bytes
-) implements io.Reader:
+) implements io.Reader, net.Closing:
     invariant 0 <= self.mostRedirects
         and 0 <= self.largestBody < 0x1000000000000
         and self.tls.isValid()
@@ -1358,7 +1358,18 @@ pub fn isTo(line: effects.Peer, site: Site) -> bool:
     return line == effects.plain(site.address())
 
 pub fn areAt(site: Site, done: List[effects.Effect]) -> bool:
-    return all(isAt(site, effect) for effect in done)
+    return all(isAt(site, effect) or closesIdleElsewhere(site, effect) for effect in done)
+
+pub law nothingIsSentElsewhere(site: Site, done: List[effects.Effect]):
+    require areAt(site, done)
+    ensure all(effect is effects.Sent implies isTo(effect.peer, site) for effect in done)
+    ensure all(
+        effect is effects.ConnectStarted implies effect.peer == effects.plain(site.address())
+        for effect in done
+    )
+    ensure all(
+        effect is effects.TlsStarted implies effect.address == site.address() for effect in done
+    )
 
 fn isAt(site: Site, effect: effects.Effect) -> bool:
     match effect:
@@ -1376,8 +1387,13 @@ fn isAt(site: Site, effect: effects.Effect) -> bool:
             return isTo(line, site) or line == effects.plain(site.address())
         case SendEnded(line):
             return isTo(line, site)
+        case ConnectionClosed(address):
+            return address == site.address()
         case _:
             return false
+
+fn closesIdleElsewhere(site: Site, effect: effects.Effect) -> bool:
+    return effect is effects.ConnectionClosed and effect.address != site.address()
 
 pub fn hasIdentityOnlyFor(site: Site, done: List[effects.Effect]) -> bool:
     return all(
@@ -1452,7 +1468,11 @@ pub fn withCookies(
     )
 
 pub fn isEnded(done: List[effects.Effect]) -> bool:
-    return len(done) > 0 and done[len(done) - 1] is effects.ReceiveEnded
+    told = withoutClosed(done)
+    return len(told) > 0 and told[len(told) - 1] is effects.ReceiveEnded
+
+fn withoutClosed(done: List[effects.Effect]) -> List[effects.Effect]:
+    return [effect for effect in done if effect is not effects.ConnectionClosed]
 
 pub fn isComplete(stage: bodies.Stage, received: bytes, hasEnded: bool) -> bool:
     return bodies.after(stage, received) is bodies.Over
@@ -1539,6 +1559,16 @@ pub fn hasGoodResponse(
         and h2.areShort(request.toMessage("").toHeaders("https"))
         and decoded is Whole
         and len(decoded.response.body) <= largestBody
+
+pub law closingChangesNothing(
+    request: ClientRequest, done: List[effects.Effect], more: List[effects.Effect], largestBody: int
+):
+    require more.hasOnlyClosed()
+    ensure isOneRequest(request, done + more) == isOneRequest(request, done)
+        and hasReceivedHttp2(done + more) == hasReceivedHttp2(done)
+    ensure responseIn(request.method, done + more) == responseIn(request.method, done)
+        and hasGoodResponse(request, done + more, largestBody)
+            == hasGoodResponse(request, done, largestBody)
 
 pub law failsForReason(
     client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site], largestBody: int

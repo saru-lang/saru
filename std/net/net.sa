@@ -180,7 +180,7 @@ fn replyByDatagram(server: bytes, asked: bytes) -> Datagrams:
     id = syscall.dialAt("", syscall.place(server, 53), true)
     if id < 0:
         return Datagrams(None, strays)
-    socket = DatagramSocket.of(id)
+    socket = Socket(id)
     until = ticksAfter(datagramTime)
     _ = syscall.send(socket.id, asked)
     for _ in range(mostStrays):
@@ -197,15 +197,14 @@ fn replyByDatagram(server: bytes, asked: bytes) -> Datagrams:
 
 fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
     require (len(server) == 4 or len(server) == 16) and 12 <= len(asked) < 65536
-    match reachPlace("", syscall.place(server, 53), streamTime, effects.plain("")):
+    match reachPlace("", syscall.place(server, 53), streamTime):
         case Err(_):
             return None
-        case Ok(made):
-            mut connection = made
-            connection.setTimeout(streamTime)
+        case Ok(socket):
+            until = ticksAfter(streamTime)
             mut whole: bytes = [len(asked) // 256, len(asked) % 256]
             whole.append(asked)
-            if connection.put(whole) is Err:
+            if socket.put(whole, until) is Err:
                 return None
             mut came: bytes = []
             for _ in range(65537):
@@ -213,12 +212,9 @@ fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
                     size = came[0] * 256 + came[1]
                     if len(came) >= 2 + size:
                         return Some(came[2:2 + size].clone())
-                match connection.obtain(mut came, 65536, -1):
-                    case Ok(n):
-                        if n == 0:
-                            return None
-                    case Err(_):
-                        return None
+                count = pull(socket.id, mut came, 65536, until, -1)
+                if count <= 0:
+                    return None
             return None
 
 fn nameServers() -> List[bytes]:

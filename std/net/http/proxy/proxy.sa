@@ -129,10 +129,20 @@ pub impl Proxy:
         require request.isValid() and isPlain(client)
         ensure result.isSafe() and isAnswer(request, effects, self.most, result)
         mut c = client
-        match move fetched(mut c, request, self.most):
+        got = fetched(mut c, request, self.most)
+        proof:
+            did = effects
+            assert isFetched(request, did, self.most, got)
+        if got is Ok:
+            c.clearCookies()
+            self.putBack(c)
+        else:
+            giveUp(c)
+        proof:
+            http.closingChangesNothing(request, did, effects[len(did):], self.most)
+            assert isFetched(request, effects, self.most, got)
+        match move got:
             case Ok(response):
-                c.clearCookies()
-                _ = self.back.send(Idle(c), time.zero)
                 if not 100 <= response.status < 1000:
                     return failed(502)
                 proof:
@@ -140,6 +150,11 @@ pub impl Proxy:
                 return toResponse(response)
             case Err(why):
                 return failed(504 if why is TimedOut else 502)
+
+    fn putBack(self, move client: http.Client):
+        require isPlain(client)
+        ensure effects.hasOnlyClosed()
+        _ = self.back.send(Idle(client), time.zero)
 
     fn taken(self) -> http.Client:
         ensure isPlain(result) and effects == []
@@ -285,6 +300,23 @@ lemma goesOn(
     ensure b.isSingle(request, jar, open) and b.allEffects() == a.allEffects() + did
     effects.joined(a.reading, did)
     http.requestsJoined(a.reading, did)
+
+fn isFetched(
+    request: http.ClientRequest,
+    did: List[effects.Effect],
+    most: int,
+    got: Result[http.ClientResponse, errors.Problem]
+) -> bool:
+    return http.isOneRequest(request, did)
+        and (
+            http.hasReceivedHttp2(did)
+                or got is Ok and http.responseIn(request.method, did) == http.Whole(got.value)
+                or got is Err and not http.hasGoodResponse(request, did, most)
+        )
+
+fn giveUp(move client: http.Client):
+    ensure effects.hasOnlyClosed()
+    pass
 
 type Idle(client: http.Client):
     invariant isPlain(self.client)

@@ -3,8 +3,8 @@ use std::time
 
 # What cannot be promised yet: all that a program does outside. The list leaves out:
 #
-# - the end of connections, listeners and sockets, when their value is given up
 # - the directories that std::fs opens on the way to a file, and that it closes them
+# - what std::net asks to find the address of a name: files of the system, and servers of DNS
 # - what windows, sound and the graphics processor do
 # - what the library asks the system for itself, which std::internal::own does: the clock for
 #   deadlines, pauses, the age of cookies, the lines of syslog, and how long certificates and tickets
@@ -15,7 +15,8 @@ use std::time
 pub type Peer(address: bytes, isSecure: bool, host: bytes, protocol: bytes)
 
 # What cannot be promised yet: how much of the data of Sent went out if ConnectionFailed comes next,
-# and what a coroutine does that CoroutineStarted tells of.
+# what a coroutine does that CoroutineStarted tells of, and that the line stays open at a
+# ConnectionClosed as long as somebody has what tryClone gave.
 pub type Effect = ConnectStarted(peer: Peer)
     | TlsStarted(address: bytes, host: bytes, hasIdentity: bool)
     | Sent(peer: Peer, data: bytes)
@@ -23,6 +24,7 @@ pub type Effect = ConnectStarted(peer: Peer)
     | ReceiveEnded(peer: Peer)
     | ConnectionFailed(peer: Peer)
     | SendEnded(peer: Peer)
+    | ConnectionClosed(address: bytes)
     | CoroutineStarted
     | Unspecified(action: string)
     | FileAccessed(step: disk.Step)
@@ -120,11 +122,16 @@ fn isWith(peer: Peer, effect: Effect) -> bool:
             return other == peer
         case SendEnded(other):
             return other == peer
+        case ConnectionClosed(address):
+            return address == peer.address
         case _:
             return false
 
 pub fn hasOnlyBackground(effects: List[Effect]) -> bool:
     return all(a is Unspecified or a is CoroutineStarted for a in effects)
+
+pub fn hasOnlyClosed(effects: List[Effect]) -> bool:
+    return all(a is ConnectionClosed for a in effects)
 
 pub fn receiving(peer: Peer, data: bytes, failed: bool) -> List[Effect]:
     return ([Received(peer, data)] if data != "" else [])
@@ -161,7 +168,11 @@ pub law talkingStartsNoTls(peer: Peer, data: bytes, failed: bool):
 
 pub fn startingTls(address: bytes, host: bytes, hasIdentity: bool, failed: bool) -> List[Effect]:
     return [TlsStarted(address, host, hasIdentity)]
-        + ([ConnectionFailed(secret(address, host, ""))] if failed else [])
+        + (
+            [ConnectionFailed(secret(address, host, "")), ConnectionClosed(address)]
+                if failed
+                else []
+        )
 
 pub fn connecting(peer: Peer, failed: bool) -> List[Effect]:
     return [ConnectStarted(peer)] + ([ConnectionFailed(peer)] if failed else [])
@@ -237,6 +248,15 @@ pub fn hasOnlyWritten(effects: List[Effect], path: bytes, mode: disk.OpenMode, d
 
 pub fn hasNoFileAccesses(effects: List[Effect]) -> bool:
     return all(a is not FileAccessed for a in effects)
+
+pub law aboutClosed(effects: List[Effect]):
+    require hasOnlyClosed(effects)
+    ensure connectCount(effects) == 0 and tlsCount(effects) == 0 and hasNoFileAccesses(effects)
+    ensure sent(effects) == [] and sentBytes(effects) == "" and receivedBytes(effects) == ""
+    ensure not hasLost(effects)
+        and not hasEnded(effects)
+        and not hasSent(effects)
+        and not hasReceived(effects)
 
 pub law noFileAccessesJoined(a: List[Effect], b: List[Effect]):
     ensure hasNoFileAccesses(a + b) == (hasNoFileAccesses(a) and hasNoFileAccesses(b))

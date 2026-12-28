@@ -11,7 +11,7 @@ import (
 // knows what it does, no promise about effects is proved.
 func TestEffectsOfValuesGivenUp(t *testing.T) {
 	t.Parallel()
-	const uses = "use std::errors\nuse std::fs\nuse std::fs::disk\n\n"
+	const uses = "use std::crypto::tls\nuse std::errors\nuse std::fs\nuse std::fs::disk\nuse std::net\nuse std::net::http\n\n"
 	const closed = "effects.FileAccessed(disk.Closed(%s))"
 	of := func(ids ...string) string {
 		var out []string
@@ -22,6 +22,7 @@ func TestEffectsOfValuesGivenUp(t *testing.T) {
 	}
 	const pair = "type Pair(left: fs.File, right: Option[fs.File])\n\n"
 	const holder = "interface Holder:\n    fn drop(self):\n        ensure %s\n\ntype OnDisk(file: fs.File) implements Holder\n\n"
+	const rooms = "type Room(line: Option[net.Connection], next: Option[Hall]) implements net.Closing\n\ntype Hall(more: %s, back: Option[Room]) implements net.Closing\n\n"
 	quiet := strings.ReplaceAll(holder, "%s", "effects.connectCount() == 0")
 	for name, c := range map[string]struct {
 		code  string
@@ -43,7 +44,22 @@ func TestEffectsOfValuesGivenUp(t *testing.T) {
 		"a list":                    {"fn f(move files: List[fs.File]) -> int:\n    ensure effects.connectCount() == 0\n    return len(files)\n", false},
 		"a list that is emptied":    {"fn f(mut files: List[fs.File]):\n    ensure effects.connectCount() == 0\n    files.clear()\n", false},
 		"the end of a list":         {"fn f(mut files: List[fs.File]):\n    require len(files) > 0\n    ensure effects.connectCount() == 0\n    files.truncate(0)\n", false},
-		"a message nobody takes":    {"fn f(move file: fs.File, out: Sender[fs.File]):\n    ensure effects.connectCount() == 0\n    _ = out.send(file)\n", false},
+		"a message nobody takes":    {"fn f(move file: fs.File, out: Sender[fs.File]):\n    ensure effects.connectCount() == 0\n    _ = out.send(file)\n", true},
+		"a message that may stay":   {"fn f(move file: fs.File, out: Sender[fs.File]):\n    ensure effects == []\n    _ = out.send(file)\n", false},
+		"a message that comes":      {"fn f(inbox: Receiver[fs.File]) -> Option[fs.File]:\n    ensure effects == []\n    return inbox.receive()\n", true},
+		"the end of a Sender":       {"fn f(move out: Sender[fs.File]):\n    ensure effects == []\n    out.close()\n", true},
+		"the end of a Receiver":     {"fn f(move inbox: Receiver[fs.File]):\n    ensure effects.connectCount() == 0\n    inbox.close()\n", false},
+		"a connection":              {"fn f(move line: net.Connection):\n    ensure effects == [effects.ConnectionClosed(line.to.address)]\n    pass\n", true},
+		"a connection with TLS":     {"fn f(move line: net.TlsConnection):\n    ensure effects == [effects.ConnectionClosed(line.to.address)]\n    pass\n", true},
+		"a connection not told":     {"fn f(move line: net.Connection):\n    ensure effects == []\n    pass\n", false},
+		"TLS takes it over":         {"fn f(move line: net.Connection, by: tls.Config) -> bool:\n    require by.isValid()\n    ensure effects == [effects.TlsStarted(line.to.address, \"\", true)] + ([] if result else [effects.ConnectionFailed(effects.secret(line.to.address, \"\", \"\"))]) + [effects.ConnectionClosed(line.to.address)]\n    return line.acceptTls(by) is Ok\n", true},
+		"an attempt that may fail":  {"fn f(place: bytes) -> bool:\n    ensure effects == effects.connecting(effects.plain(place), not result) + ([effects.ConnectionClosed(place)] if result else [])\n    return net.connect(place) is Ok\n", true},
+		"a listener":                {"fn f(move door: net.Listener):\n    ensure effects == [effects.Unspecified(\"close listener\")]\n    pass\n", true},
+		"a datagram socket":         {"fn f(move socket: net.DatagramSocket):\n    ensure effects == [effects.Unspecified(\"close datagram socket\")]\n    pass\n", true},
+		"an HTTP client":            {"fn f(move client: http.Client):\n    ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()\n    pass\n", true},
+		"two that hold each other":  {strings.ReplaceAll(rooms, "%s", "net.Connection") + "fn f(move room: Room):\n    ensure effects.connectCount() == 0\n    pass\n", true},
+		"one of them does more":     {strings.ReplaceAll(rooms, "%s", "fs.File") + "fn f() -> int:\n    return 1\n", false},
+		"an empty list":             {"fn f(move files: List[fs.File]) -> int:\n    require files == []\n    ensure effects == []\n    return 1\n", true},
 		"a value of any type":       {"fn f[T](move held: T):\n    ensure effects.connectCount() == 0\n    pass\n", false},
 		"a caller of such code":     {"fn g[T](move held: T) -> int:\n    return 1\n\nfn f(move file: fs.File) -> int:\n    ensure effects == []\n    return g(file)\n", false},
 		"where it holds no file":    {"fn g[T](move held: T) -> int:\n    return 1\n\nfn f(names: List[bytes]) -> int:\n    ensure effects == []\n    return g(names.clone())\n", true},

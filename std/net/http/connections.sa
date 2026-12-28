@@ -9,7 +9,7 @@ const mostIdle = 8
 
 type SiteConnection(
     site: Site, link: Link, http2: Option[h2.Caller], hasWaited: bool, ghost line: effects.Peer
-):
+) implements net.Closing:
     invariant isLinked(self.link, self.line)
         and (self.http2 is Some) == (self.line.protocol == "h2")
 
@@ -31,6 +31,9 @@ impl SiteConnection:
 
     fn isOpen(self) -> bool:
         return self.link is not Closed
+
+    fn closing(self) -> List[effects.Effect]:
+        return [effects.ConnectionClosed(self.line.address)] if self.isOpen() else []
 
     fn isHttp2(self) -> bool:
         return self.http2 is Some
@@ -62,6 +65,15 @@ impl SiteConnection:
             and requestsIn(done) == []
             and (before.isOpen() or done == [] and not self.isOpen())
 
+    fn forget(move self):
+        require not self.isOpen()
+        ensure effects == []
+        giveUp(self.link, self.line)
+
+    fn leave(move self):
+        ensure effects == self.closing()
+        giveUp(self.link, self.line)
+
     fn wait(mut self):
         ensure self == old(self).with(hasWaited = true) and effects == []
         self.hasWaited = true
@@ -70,8 +82,9 @@ impl SiteConnection:
         ensure not self.isOpen()
             and self.isSame(old(self))
             and self.http2 == old(self).http2
-            and effects == []
-        self.link = Closed
+            and effects == old(self).closing()
+        held = self.link.replace(Closed)
+        giveUp(held, self.line)
 
     fn read(
         mut self, timeout: time.Duration, mut into: bytes, most: int
@@ -82,7 +95,9 @@ impl SiteConnection:
         ensure result is Err or 0 <= result.value <= most
         ensure self.isSame(old(self)) and self.http2 == old(self).http2
         ensure self.isOpen() == (result is Ok and result.value > 0)
-        ensure effects == effects.receiving(self.line, into[len(old(into)):], result is Err)
+        ensure isSaid(
+            effects.receiving(self.line, into[len(old(into)):], result is Err), self.line, effects
+        )
             if old(self).isOpen()
             else effects == [] and result is Err
         match move self.link.replace(Closed):
@@ -108,7 +123,7 @@ impl SiteConnection:
         ensure self.isSame(old(self))
             and self.http2 == old(self).http2
             and self.isOpen() == (result is Ok)
-        ensure effects == effects.sending(self.line, data, result is Err)
+        ensure isSaid(effects.sending(self.line, data, result is Err), self.line, effects)
             if old(self).isOpen()
             else effects == [] and result is Err
         match move self.link.replace(Closed):
@@ -142,17 +157,23 @@ impl SiteConnection:
                 pass
             case Unsecured(stream):
                 stays = stream.readAvailable(mut into)
+                proof:
+                    before = effects
+                    comesUnrequested(effects)
                 if stays:
                     self.link = Unsecured(stream)
                 proof:
-                    comesUnrequested(effects)
+                    foundStaleBefore(before, effects[len(before):])
             case Secured(stream):
                 mut open = stream
                 stays = open.readAvailable(mut into)
+                proof:
+                    before = effects
+                    comesUnrequested(effects)
                 if stays:
                     self.link = Secured(open)
                 proof:
-                    comesUnrequested(effects)
+                    foundStaleBefore(before, effects[len(before):])
 
     fn beginHttp2(mut self, headers: List[header.Header], body: bytes, mut frames: bytes) -> int:
         require self.isHttp2() and h2.isRequest(headers) and h2.areShort(headers)
@@ -199,7 +220,8 @@ impl SiteConnection:
         mut received: bytes = []
         got = self.read(timeout, mut received, http2Piece)
         proof:
-            aboutReading(self.line, received[0:], got is Err)
+            if old(self).isOpen():
+                aboutRead(self.line, received[0:], got is Err, effects)
             assert effects.isOnlyWith(self.line)
                 and requestsIn(effects) == []
                 and effects.connectCount() == 0
@@ -219,10 +241,10 @@ impl SiteConnection:
         ensure self.isOpen() == (old(self).isOpen() and result is Ok)
         if frames == "":
             return Ok
-        proof:
-            aboutWriting(self.line, frames, false)
-            aboutWriting(self.line, frames, true)
         wrote = self.write(timeout, frames)
+        proof:
+            if old(self).isOpen():
+                aboutWritten(self.line, frames, wrote is Err, effects)
         assert effects.isOnlyWith(self.line)
             and requestsIn(effects) == []
             and effects.connectCount() == 0
@@ -258,9 +280,32 @@ impl SiteConnection:
                 self.http2 = Some(caller)
             case None:
                 pass
+        proof:
+            asked = self
+            assert asked.isSame(old(self)) and asked.isOpen() == old(self).isOpen()
         _ = self.writeFrames(timeout, frames)
-        if isOver:
-            self.close()
+        assert self.isAfter(asked, effects) and self.isSame(old(self))
+        if not isOver:
+            return
+        proof:
+            before = effects
+            was = self
+        self.close()
+        proof:
+            closesAfter(old(self), was, self, before, effects[len(before):])
+
+fn giveUp(move link: Link, ghost line: effects.Peer):
+    require isLinked(link, line)
+    ensure effects == ([] if link is Closed else [effects.ConnectionClosed(line.address)])
+    match move link:
+        case Closed:
+            pass
+        case Unsecured(stream):
+            proof:
+                assert stream.to.address == line.address
+        case Secured(stream):
+            proof:
+                assert stream.to.address == line.address
 
 lemma comesUnrequested(done: List[effects.Effect]):
     require all(
@@ -274,6 +319,27 @@ lemma comesUnrequested(done: List[effects.Effect]):
         assert done[0] is effects.Received
             or done[0] is effects.ReceiveEnded
             or done[0] is effects.ConnectionFailed
+
+lemma foundStaleBefore(first: List[effects.Effect], second: List[effects.Effect]):
+    require second.hasOnlyClosed()
+    ensure hasFoundStale(first) implies hasFoundStale(first + second)
+    ensure second == [] implies first + second == first
+    effectsJoin(first, second)
+
+lemma closesAfter(
+    start: SiteConnection,
+    middle: SiteConnection,
+    end: SiteConnection,
+    first: List[effects.Effect],
+    second: List[effects.Effect]
+):
+    require middle.isAfter(start, first) and end.isSame(middle) and not end.isOpen()
+    require second == middle.closing()
+    ensure end.isAfter(start, first + second)
+    closesOne(end.line, first, second)
+    assert end.isSame(start)
+    if not start.isOpen():
+        assert first == [] and second == []
 
 type Settings(
     mostRedirects: int,
@@ -309,12 +375,12 @@ fn variable(name: bytes) -> bytes:
         case None:
             return ""
 
-type Pool(settings: Settings, idle: List[SiteConnection]):
+type Pool(settings: Settings, idle: List[SiteConnection]) implements net.Closing:
     invariant self.isSound()
 
 impl Pool:
     fn isSound(self) -> bool:
-        return all(connection.isOpen() for connection in self.idle)
+        return all(connection.isOpen() and connection.isUsable() for connection in self.idle)
             and (
                 self.settings.proxy is Direct
                     implies all(connection.isDirect() for connection in self.idle)
@@ -322,7 +388,8 @@ impl Pool:
 
     fn connectWith(mut self, move tls: net.ClientTls):
         require tls.isValid()
-        ensure self == Pool(old(self).settings.with(tls = tls), []) and effects == []
+        ensure self == Pool(old(self).settings.with(tls = tls), []) and effects.hasOnlyClosed()
+        closeAll(mut self.idle)
         set = self.settings.clone()
         self.settings = Settings(
             set.mostRedirects,
@@ -332,7 +399,6 @@ impl Pool:
             set.proxyVariables.clone(),
             tls
         )
-        self.idle.clear()
 
     fn sites(self) -> List[Site]:
         return sitesOf(self.idle)
@@ -340,16 +406,27 @@ impl Pool:
     fn keep(mut self, move connection: SiteConnection):
         require connection.isOpen()
             and (self.settings.proxy is Direct implies connection.isDirect())
-        ensure self.settings == old(self).settings and effects == []
+        ensure self.settings == old(self).settings and effects.hasOnlyClosed()
         ensure connection.isUsable() implies connection.site in self.sites()
+        if not connection.canTakeRequest():
+            connection.leave()
+            return
         if len(self.idle) >= mostIdle:
-            _ = removeAt(mut self.idle, 0)
+            proof:
+                staySound(self.idle, 0)
+            oldest = removeAt(mut self.idle, 0)
+            oldest.leave()
         mut waiting = connection
         waiting.wait()
         proof:
             before = self.idle
             sitesGrow(before, waiting)
+            assert waiting.isOpen() and waiting.isUsable()
+            kept = before + [waiting]
+            assert all(connection.isOpen() and connection.isUsable() for connection in before)
+            assert all(connection.isOpen() and connection.isUsable() for connection in kept)
         self.idle.push(waiting)
+        assert self.idle == kept
 
     fn reuse(mut self, site: Site) -> SiteConnection:
         ensure self.settings == old(self).settings
@@ -396,26 +473,26 @@ impl Pool:
             mut connection = removeAt(mut self.idle, i)
             proof:
                 staySound(waiting, i)
-            if connection.canTakeRequest():
-                checkIdle(mut connection, self.settings.timeout)
-                proof:
-                    more = effects[len(before):]
-                    assert effects == before + more
-                    effectsJoin(before, more)
-                    greetsNobodyOn(connection.line, more)
-                    greetsNobodyElse(site, more)
-                    identityJoins(site, before, more)
-                    sitesJoin(site, before, more)
-                    if self.settings.proxy is Direct:
-                        lineIsAt(connection.line, site, more)
-                if connection.isOpen():
-                    return connection
+                if before == []:
+                    assert old(self).idle[i].isUsable()
+                    assert hasSite(old(self).idle[i:], site) and hasSite(old(self).idle, site)
+                assert site in old(self).sites()
+                assert self.isSound()
+            checkIdle(mut connection, self.settings.timeout)
+            proof:
+                looksOn(
+                    site, connection, self.settings.proxy is Direct, before, effects[len(before):]
+                )
+            if connection.isOpen():
+                return connection
+            connection.forget()
         return SiteConnection.none()
 
     fn send(
         mut self, mut reader: ResponseReader, address: url.Url, message: RequestMessage
     ) -> Result[ClientResponse, errors.Problem]:
         require address.isValid() and address.scheme in ["http", "https"] and message.isValid()
+        require not reader.connection.isOpen()
         ensure self.settings == old(self).settings
         ensure isDone(
             self.settings.proxy,
@@ -468,6 +545,7 @@ impl Pool:
         mayReuse: bool
     ) -> Attempt:
         require address.isValid() and address.scheme in ["http", "https"] and message.isValid()
+        require not reader.connection.isOpen()
         ensure self.settings == old(self).settings
         ensure isTry(
             self.settings.proxy,
@@ -481,15 +559,18 @@ impl Pool:
         ensure self.hasResponse(reader, siteOf(address), message.method, effects, result.response)
             if result is Received
             else reader.isEmpty()
-        reader = ResponseReader.none()
+        renew(mut reader, ResponseReader.none())
         connected = self.connect(address, mayReuse)
         proof:
             ready = effects
             made = connected
             hasWaiting = siteOf(address) in old(self).sites()
+            assert isConnecting(
+                self.settings.proxy, siteOf(address), mayReuse, hasWaiting, ready, made
+            )
         match move connected:
             case Ok(connection):
-                reader = ResponseReader.new(connection)
+                renew(mut reader, ResponseReader.new(connection))
             case Err(why):
                 proof:
                     failsToConnect(
@@ -505,9 +586,36 @@ impl Pool:
         proxy = self.proxyFor(address)
         outcome = reader.sendRequest(self.settings.timeout, message, proxy)
         proof:
-            sent = requestsIn(effects[len(ready):])
-            assert hasSentRequest(made.value, message, proxy is Some, sent)
-            assert hasSentRequest(made.value, message, self.settings.proxy is not Direct, sent)
+            exchanged = effects[len(ready):]
+            hasProxy = self.settings.proxy is not Direct
+            assert reader.connection.isSame(made.value)
+            assert isConnecting(
+                self.settings.proxy, made.value.site, mayReuse, hasWaiting, ready, Ok(made.value)
+            )
+            throughProxy(made.value, message, proxy is Some, hasProxy, exchanged, outcome)
+        if outcome is not Received:
+            proof:
+                left = reader.connection
+                answered = effects
+            reader.empty()
+            proof:
+                rest = effects[len(answered):]
+                assert left.line == made.value.line and rest == left.closing()
+                assert effects[len(ready):] == exchanged + rest
+                leavesAfter(made.value, message, hasProxy, exchanged, rest, outcome)
+                sendsOver(
+                    self.settings.proxy,
+                    message,
+                    made.value,
+                    mayReuse,
+                    hasWaiting,
+                    ready,
+                    exchanged + rest,
+                    outcome
+                )
+                assert effects == ready + (exchanged + rest)
+            return outcome
+        proof:
             sendsOver(
                 self.settings.proxy,
                 message,
@@ -515,27 +623,26 @@ impl Pool:
                 mayReuse,
                 hasWaiting,
                 ready,
-                effects[len(ready):],
+                exchanged,
                 outcome
             )
-            if outcome is Received:
-                assert reader.connection.isHttp2() == made.value.isHttp2()
-                assert reader.connection.site == siteOf(address)
-                assert self.settings.proxy is Direct implies reader.connection.isDirect()
-                assert reader.isReadable()
-                if reader.connection.isHttp2():
-                    assert hasReceivedHttp2(effects)
-                else:
-                    assert not reader.http2.isActive()
-                    assert reader.hasBegun(
-                        message.method, receivedIn(effects[len(ready):]), outcome.response
-                    )
-                    assert receivedIn(effects) == receivedIn(effects[len(ready):])
-                assert self.hasResponse(
-                    reader, siteOf(address), message.method, effects, outcome.response
+            assert effects == ready + exchanged and exchanged.hasReceived()
+            assert self.settings.proxy is Direct implies made.value.isDirect()
+            assert reader.connection.isHttp2() == made.value.isHttp2()
+            assert reader.connection.site == siteOf(address)
+            assert self.settings.proxy is Direct implies reader.connection.isDirect()
+            assert reader.isReadable()
+            if reader.connection.isHttp2():
+                assert hasReceivedHttp2(effects)
+            else:
+                assert not reader.http2.isActive()
+                assert reader.hasBegun(
+                    message.method, receivedIn(effects[len(ready):]), outcome.response
                 )
-        if outcome is not Received:
-            reader = ResponseReader.none()
+                assert receivedIn(effects) == receivedIn(effects[len(ready):])
+            assert self.hasResponse(
+                reader, siteOf(address), message.method, effects, outcome.response
+            )
         return outcome
 
     fn connect(
@@ -551,36 +658,37 @@ impl Pool:
             effects,
             result
         )
+        if not mayReuse:
+            return self.connectAnew(address)
         site = siteOf(address)
-        if mayReuse:
-            waiting = self.reuse(site)
-            proof:
-                opensNone(effects)
-            if waiting.isOpen():
-                return Ok(waiting)
+        waiting = self.reuse(site)
+        proof:
+            opensNone(effects)
+        if waiting.isOpen():
+            return Ok(waiting)
+        waiting.forget()
         proof:
             looked = effects
+            hasWaiting = site in old(self).sites()
+            assert hasFoundStale(looked) if hasWaiting else looked == []
+        opened = self.connectAnew(address)
+        proof:
+            connectsAfter(
+                self.settings.proxy, site, hasWaiting, looked, effects[len(looked):], opened
+            )
+        return opened
+
+    fn connectAnew(self, address: url.Url) -> Result[SiteConnection, errors.Problem]:
+        require address.isValid() and address.scheme in ["http", "https"]
+        ensure isConnecting(self.settings.proxy, siteOf(address), false, false, effects, result)
+        proof:
             assert address.port is None or 0 <= address.port.value < 65536
         proxy = self.proxyFor(address)
-        opened = openConnection(site, proxy, self.settings.tls, self.settings.timeout)
+        opened = openConnection(siteOf(address), proxy, self.settings.tls, self.settings.timeout)
         proof:
-            dialed = effects[len(looked):]
-            opensNone(looked)
-            effectsJoin(looked, dialed)
-            opensAnother(looked, dialed)
-            sitesJoin(site, looked, dialed)
-            identityJoins(site, looked, dialed)
-            if looked == []:
-                assert looked + dialed == dialed
-            assert opensAtMostOne(effects, mayReuse and site in old(self).sites())
-            assert self.settings.proxy is Direct
-                implies areAt(site, effects)
-                    and requestsIn(effects) == []
-                    and (mayReuse or not effects.hasReceived())
-            if opened is Ok:
-                assert isReady(self.settings.proxy, site, mayReuse, effects, opened.value)
-            else:
-                assert isUnreachable(self.settings.proxy, effects, opened.why)
+            none: List[effects.Effect] = []
+            opensAnother(none, effects)
+            assert none + effects == effects
         return opened
 
     fn hasResponse(
@@ -611,8 +719,38 @@ impl Pool:
             case Through(server):
                 return Some(server.clone())
 
+    fn drop(mut self):
+        ensure self.idle == []
+        ensure effects.hasOnlyClosed() and effects.connectCount() == 0
+        ensure effects.sent() == [] and effects.sentBytes() == "" and effects.receivedBytes() == ""
+        ensure effects.hasNoFileAccesses()
+        closeAll(mut self.idle)
+        proof:
+            effects.aboutClosed(effects)
+
+fn closeAll(mut idle: List[SiteConnection]):
+    ensure idle == [] and effects.hasOnlyClosed()
+    while len(idle) > 0:
+        invariant effects.hasOnlyClosed()
+        decreases len(idle)
+        last = idle.pop()
+        last.leave()
+
 fn sitesOf(idle: List[SiteConnection]) -> List[Site]:
     return [connection.site for connection in idle if connection.isUsable()]
+
+lemma staySound(idle: List[SiteConnection], i: int):
+    require 0 <= i < len(idle)
+    ensure all(connection.isOpen() and connection.isUsable() for connection in idle)
+        implies idle[i].isOpen()
+            and idle[i].isUsable()
+            and all(
+                connection.isOpen() and connection.isUsable()
+                for connection in idle[:i] + idle[i + 1:]
+            )
+    ensure all(connection.isDirect() for connection in idle)
+        implies idle[i].isDirect()
+            and all(connection.isDirect() for connection in idle[:i] + idle[i + 1:])
 
 fn removeAt(mut idle: List[SiteConnection], i: int) -> SiteConnection:
     require 0 <= i < len(idle)
@@ -648,15 +786,6 @@ lemma searchesOn(idle: List[SiteConnection], i: int, site: Site):
         == (idle[i].site == site and idle[i].isUsable() or hasSite(idle[i + 1:], site))
     ensure hasSite(idle[i:], site) implies hasSite(idle, site)
 
-lemma staySound(idle: List[SiteConnection], i: int):
-    require 0 <= i < len(idle)
-    ensure all(connection.isOpen() for connection in idle)
-        implies idle[i].isOpen()
-            and all(connection.isOpen() for connection in idle[:i] + idle[i + 1:])
-    ensure all(connection.isDirect() for connection in idle)
-        implies idle[i].isDirect()
-            and all(connection.isDirect() for connection in idle[:i] + idle[i + 1:])
-
 fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
     require connection.isOpen() and connection.isUsable()
     ensure connection.isAfter(old(connection), effects)
@@ -669,20 +798,73 @@ fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
         requestsNeedSending(effects)
     if received == "":
         return
+    proof:
+        looked = effects
     if not connection.isHttp2():
         connection.close()
+        proof:
+            closesOne(connection.line, looked, effects[len(looked):])
         return
+    answerWaiting(mut connection, timeout, received)
+    proof:
+        effectsJoin(looked, effects[len(looked):])
+        effects.joinedOn(connection.line, looked, effects[len(looked):])
+
+fn answerWaiting(mut connection: SiteConnection, timeout: time.Duration, received: bytes):
+    require connection.isHttp2()
+    ensure connection.isAfter(old(connection), effects)
+        and (connection.isOpen() implies connection.isUsable())
     mut response = Http2Response.none()
     mut frames: bytes = []
     connection.takeFrames(received, mut response, mut frames)
-    proof:
-        before = effects
     _ = connection.writeFrames(timeout, frames)
+    if connection.canTakeRequest():
+        return
     proof:
-        effectsJoin(before, effects[len(before):])
-        effects.joinedOn(connection.line, before, effects[len(before):])
-    if not connection.canTakeRequest():
-        connection.close()
+        written = effects
+        was = connection
+    connection.close()
+    proof:
+        closesAfter(old(connection), was, connection, written, effects[len(written):])
+
+lemma looksOn(
+    site: Site,
+    connection: SiteConnection,
+    isDirect: bool,
+    first: List[effects.Effect],
+    second: List[effects.Effect]
+):
+    require second.isOnlyWith(connection.line)
+        and second.connectCount() == 0
+        and requestsIn(second) == []
+        and (second.hasSent() implies second.hasReceived())
+    require first.connectCount() == 0
+        and requestsIn(first) == []
+        and (first.hasSent() implies first.hasReceived())
+        and hasIdentityOnlyFor(site, first)
+    require first == [] or hasFoundStale(first)
+    require second == [] and connection.isOpen() or hasFoundStale(second)
+    require isDirect implies isTo(connection.line, site) and areAt(site, first)
+    ensure (first + second).connectCount() == 0
+        and requestsIn(first + second) == []
+        and ((first + second).hasSent() implies (first + second).hasReceived())
+        and hasIdentityOnlyFor(site, first + second)
+    ensure isDirect implies areAt(site, first + second)
+    ensure connection.isOpen() or hasFoundStale(first + second)
+    effectsJoin(first, second)
+    if first == []:
+        assert first + second == second
+    greetsNobodyOn(connection.line, second)
+    greetsNobodyElse(site, second)
+    identityJoins(site, first, second)
+    sitesJoin(site, first, second)
+    if isDirect:
+        lineIsAt(connection.line, site, second)
+
+fn renew(mut reader: ResponseReader, move next: ResponseReader):
+    require not reader.connection.isOpen()
+    ensure reader == next and effects == []
+    reader = next
 
 pub impl siteOf(address: url.Url) -> Site:
     return Site(address.scheme.clone(), address.host.clone(), effectivePort(address))
@@ -698,4 +880,7 @@ lemma goesOn(
     ensure end.isAfter(start, first + second)
     effectsJoin(first, second)
     effects.joinedOn(end.line, first, second)
-    assert end.isSame(start)
+    assert end.isSame(start) and first.isOnlyWith(end.line) and second.isOnlyWith(end.line)
+    assert requestsIn(first + second) == requestsIn(first) + requestsIn(second)
+    if not start.isOpen():
+        assert first == [] and second == [] and not end.isOpen()

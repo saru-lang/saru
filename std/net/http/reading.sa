@@ -100,6 +100,7 @@ impl BodyReader:
             proof:
                 more = effects[len(before):]
                 goesOn(old(connection), was, connection, before, more)
+                assert connection.isAfter(old(connection), effects)
                 effectsJoin(before, more)
                 receivedJoins(before, more)
                 restIsNext(self)
@@ -112,11 +113,15 @@ impl BodyReader:
                 return Err(errors.Truncated)
             proof:
                 ending = self
+                isHeard(more)
+                assert isEnded(effects)
                 assert self.decoder.stage is Endless and self.used == len(self.buffer)
             self.hasEnded = true
             assert self.decoded() == ending.decoded()
                 and self.bodySoFar() == ending.bodySoFar()
                 and self.isWhole()
+            assert self.decoded() == self.received
+                and bodies.after(self.first, self.received) is bodies.Endless
             return Ok(0)
 
     fn hasRead(
@@ -195,7 +200,8 @@ impl BodyReader:
         self.used = 0
         got = connection.read(timeout, mut self.buffer, readSize)
         proof:
-            aboutReading(connection.line, self.buffer[0:], got is Err)
+            if old(connection).isOpen():
+                aboutRead(connection.line, self.buffer[0:], got is Err, effects)
             assert effects.isOnlyWith(connection.line)
                 and requestsIn(effects) == []
                 and effects.connectCount() == 0
@@ -438,7 +444,7 @@ impl ResponseReader:
         encoded = encodeFor(message, self.connection.site.scheme, proxy)
         wrote = self.connection.write(timeout, encoded)
         proof:
-            aboutWriting(self.connection.line, encoded, wrote is Err)
+            aboutWritten(self.connection.line, encoded, wrote is Err, effects)
             noResponseYet(message.method)
         if wrote is Err:
             return Retry if canRetry and wrote.why is not TimedOut else Failed(wrote.why)
@@ -469,7 +475,7 @@ impl ResponseReader:
             proof:
                 assert self.connection.isSame(old(self).connection)
                 added = received[len(already):]
-                aboutReading(self.connection.line, added, got is Err)
+                aboutRead(self.connection.line, added, got is Err, effects[len(before):])
                 effectsJoin(before, effects[len(before):])
                 effects.joinedOn(self.connection.line, before, effects[len(before):])
                 receivedJoins(before, effects[len(before):])
@@ -502,7 +508,7 @@ impl ResponseReader:
 
     fn finish(mut self, timeout: time.Duration):
         ensure self.connection.isAfter(old(self).connection, effects)
-            and (old(self).http2.isActive() or effects == [])
+            and (old(self).http2.isActive() or effects.hasOnlyClosed())
         ensure old(self).isKept() implies self.connection.isOpen() and self.connection.isUsable()
         if self.http2.isActive():
             self.connection.finishHttp2(timeout, self.http2)
@@ -510,6 +516,10 @@ impl ResponseReader:
         endsHere = self.body.endsHere()
         if not self.isReusable or not endsHere:
             self.leave()
+            proof:
+                none: List[effects.Effect] = []
+                closesOne(self.connection.line, none, effects)
+                assert none + effects == effects
 
     fn leave(mut self):
         ensure not self.connection.isOpen()
@@ -517,12 +527,18 @@ impl ResponseReader:
             and self.connection.isSame(old(self).connection)
             and self.body == old(self).body
             and self.http2 == old(self).http2
-            and effects == []
+            and effects == old(self).connection.closing()
         self.connection.close()
         self.isReusable = false
 
+    fn empty(mut self):
+        ensure self.isEmpty() and effects == old(self).connection.closing()
+        self.leave()
+        left = self.handOver()
+        left.forget()
+
     fn handOver(mut self) -> SiteConnection:
-        ensure result == old(self).connection and self.isEmpty()
+        ensure result == old(self).connection and self.isEmpty() and effects == []
         connection = self.connection.replace(SiteConnection.none())
         self.isReusable = false
         self.http2 = Http2Response.none()

@@ -70,9 +70,16 @@ pub impl Client:
             sitesJoin(site, read.reading, more)
             regroups(read.before + effectsOf(read.roundTrips), read.reading, more)
             if not hasReceivedHttp2(last.effects):
-                assert more == [] and read.reading + more == read.reading
+                closes(read.reading, more)
             self.history = read.with(reading = read.reading + more)
             self.bodyRead = response.body
+            if not hasReceivedHttp2(last.effects):
+                assert self.history.received() == read.received()
+                assert self.history.isWhole() == read.isWhole()
+                assert self.history.hasBody(response.body)
+                resultIsShown(
+                    self.history, hasOwn, self.pool.settings.largestBody, Ok(response.body)
+                )
             staysFor(
                 history,
                 self.history,
@@ -235,7 +242,7 @@ pub impl Client:
                         more = effects[len(soFar):]
                         done = roundTrip.with(effects = roundTrip.effects + more)
                         assert site == siteOf(roundTrip.request.url)
-                            and (more == [] or hasReceivedHttp2(roundTrip.effects))
+                            and (more.hasOnlyClosed() or hasReceivedHttp2(roundTrip.effects))
                         staysFair(self.pool.settings.proxy, roundTrip, more)
                         addsRoundTrip(
                             self.pool.settings.proxy,
@@ -282,7 +289,7 @@ pub impl Client:
             if got is Ok:
                 keptAt = keepCookies(mut self.jar, request.url, got.value.headers)
         else:
-            self.reader = ResponseReader.none()
+            renew(mut self.reader, ResponseReader.none())
         proof:
             roundTrip = RoundTrip(
                 request, old(self).jar, sentAt, keptAt, old(self).pool.sites(), effects, got
@@ -378,7 +385,7 @@ pub impl Client:
         ensure effects.connectCount() == 0
             and requestsIn(effects) == []
             and effects.tlsCount() == 0
-            and (old(self).reader.http2.isActive() or effects == [])
+            and (old(self).reader.http2.isActive() or effects.hasOnlyClosed())
         ensure self.pool.settings.proxy is Direct
             implies areAt(old(self).reader.connection.site, effects)
         ensure old(self).reader.connection.isOpen() or effects == [] and self.pool == old(self).pool
@@ -391,10 +398,18 @@ pub impl Client:
                 lineIsAt(
                     old(self).reader.connection.line, old(self).reader.connection.site, effects
                 )
+            said = effects
+            site = old(self).reader.connection.site
         connection = self.reader.handOver()
         if connection.isOpen():
             self.pool.keep(connection)
+        else:
+            connection.leave()
         proof:
+            more = effects[len(said):]
+            closes(said, more)
+            closesAnywhere(site, more)
+            sitesJoin(site, said, more)
             self.history = History([], [], [])
             self.bodyRead = ""
 
@@ -592,7 +607,7 @@ lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
         and more.connectCount() == 0
         and requestsIn(more) == []
         and more.tlsCount() == 0
-    require more == []
+    require more.hasOnlyClosed()
         or hasReceivedHttp2(roundTrip.effects)
             and (proxy is Direct implies areAt(siteOf(roundTrip.request.url), more))
     ensure roundTrip.with(effects = roundTrip.effects + more).isFair(proxy)
@@ -601,6 +616,10 @@ lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
     if more == []:
         assert now == roundTrip
     else:
+        if more.hasOnlyClosed():
+            closes(roundTrip.effects, more)
+            closesAnywhere(siteOf(roundTrip.request.url), more)
+            assert now.start() == roundTrip.start()
         effectsJoin(roundTrip.effects, more)
         staysOn(roundTrip.effects, more)
         sendsNoMore(roundTrip.effects, more)
@@ -609,12 +628,23 @@ lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
         identityJoins(siteOf(roundTrip.request.url), roundTrip.effects, more)
         assert len(roundTrip.effects) > 0 and now.effects[0] == roundTrip.effects[0]
         assert requestsIn(now.effects) == requestsIn(roundTrip.effects)
+        assert hasSharedConnection(now.effects) == hasSharedConnection(roundTrip.effects)
+        assert hasReceivedHttp2(roundTrip.effects) implies hasReceivedHttp2(now.effects)
         assert now.cookies() == roundTrip.cookies() and now.message() == roundTrip.message()
+        assert now.response == roundTrip.response and now.request == roundTrip.request
+        exactStays(roundTrip, now)
         assert roundTrip.isExact() implies now.isExact()
         assert now.usesWaiting():
             if siteOf(roundTrip.request.url) not in roundTrip.openSites:
                 assert now.effects[0] is effects.ConnectStarted
         assert now.hasHead(now.response.value)
+
+lemma exactStays(before: RoundTrip, now: RoundTrip):
+    require requestsIn(now.effects) == requestsIn(before.effects)
+        and hasSharedConnection(now.effects) == hasSharedConnection(before.effects)
+        and (hasReceivedHttp2(before.effects) implies hasReceivedHttp2(now.effects))
+    require now == before.with(effects = now.effects)
+    ensure before.isExact() implies now.isExact()
 
 fn keepCookies(mut jar: cookie.Jar, address: url.Url, headers: List[header.Header]) -> time.Time:
     ensure jar == withCookies(old(jar), address, headers, result)
@@ -754,11 +784,19 @@ lemma bodyReadsOn(
     if done == []:
         assert history.reading + done == history.reading
         assert reader.received == before.received + "" and before.received + "" == before.received
-    assert isEnded(now.reading) == (isEnded(history.reading) if done == [] else isEnded(done))
+    onlyClosedIsNothing(done)
+    assert isEnded(now.reading)
+        == (isEnded(history.reading) if done.hasOnlyClosed() else isEnded(done))
     if reader.hasEnded:
         assert before.hasEnded or isEnded(done)
         assert before.hasEnded implies done == [] and isEnded(history.reading)
         assert isEnded(now.reading)
+    if isEnded(now.reading) and done.hasOnlyClosed():
+        closes(history.reading, done)
+        assert isEnded(history.reading) and receivedIn(done) == ""
+        assert reader.received == before.received
+        assert before.hasEnded or bodies.after(before.first, before.received) is not bodies.Endless
+        assert before.hasEnded implies reader.hasEnded
     assert isEnded(now.reading)
         implies reader.hasEnded or bodies.after(reader.first, reader.received) is not bodies.Endless
     assert lastOf(now.roundTrips) == last and reader.bodySoFar() == body + data
@@ -798,6 +836,10 @@ pub impl get(address: bytes) -> Result[ClientResponse, errors.Problem]:
                         and last.isFair(client.proxy)
                         and last.effects.hasReceived()
                     receivesAll(client.history)
+                told = effects
+            leave(client)
+            proof:
+                effects.joined(told, effects[len(told):])
             return response
         case None:
             return Err(errors.Invalid)
@@ -809,3 +851,7 @@ lemma receivesAll(history: History):
     effects.joined(before, lastOf(history.roundTrips).effects)
     effects.joined(history.before, effectsOf(history.roundTrips))
     effects.joined(history.before + effectsOf(history.roundTrips), history.reading)
+
+fn leave(move client: Client):
+    ensure effects.hasOnlyClosed()
+    pass

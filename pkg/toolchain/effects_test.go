@@ -14,7 +14,7 @@ const asks = `use std::net
 
 fn ask(place: bytes, data: bytes) -> bool:
     ensure effects.connectCount() == 1
-    ensure result implies effects == [effects.ConnectStarted(effects.plain(place)), effects.Sent(effects.plain(place), data)]
+    ensure result implies effects == [effects.ConnectStarted(effects.plain(place)), effects.Sent(effects.plain(place), data), effects.ConnectionClosed(place)]
 `
 
 // What a function says that it does outside of the program is what its code
@@ -134,9 +134,10 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 	apart := []string{"std::internal::syscall", "std::internal::own", "std::internal::coroutines", "std::internal::machine", "std::internal::entry"}
 	// These give up values that call another library, which no line tells yet.
 	untold := []string{"std::internal::objc", "std::window", "std::gpu", "std::sound"}
-	// The directories that std::fs goes through by itself are opened and closed without a line,
-	// and connections and listeners do not tell of their end yet.
-	quiet := []string{"Folder.drop", "Listener.drop", "Connection.drop", "DatagramSocket.drop"}
+	// The directories that std::fs goes through by itself are opened and closed without a line.
+	// A Socket that no Connection has yet belongs to an attempt, which ConnectionFailed ends, or
+	// to a question to DNS. The Connection tells of the end of its own.
+	quiet := []string{"Folder.drop", "Socket.drop"}
 	// These ask nobody, and nothing follows an exit.
 	computes := []string{"here", "ended", "place", "placeOfFile", "addressIn", "portIn", "entryKind", "userOne", "userTwo", "exit"}
 	for _, m := range std.Modules() {

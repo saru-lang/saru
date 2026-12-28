@@ -26,6 +26,9 @@ func (g *gen) unknownEffects() *kernel.Term {
 // did adds effects to those of the function at hand. The first ones are the list, so
 // that a promise about them reads as the callee has made it.
 func (g *gen) did(st *state, effects *kernel.Term) {
+	if effects.Op == kernel.OpEmpty {
+		return
+	}
 	if so := st.env[core.EffectsName]; so.Op != kernel.OpEmpty {
 		effects = kernel.Concat(so, effects)
 	}

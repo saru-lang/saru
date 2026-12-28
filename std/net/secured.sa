@@ -120,7 +120,7 @@ pub impl TlsConnection:
         while true:
             invariant into == old(into) and self.to == old(self).to
             invariant self.canSend() == old(self).canSend()
-            invariant tls.isSound(self.state)
+            invariant tls.isSound(self.state) and self.line.to.address == self.to.address
             invariant 0 <= self.at <= len(self.early)
             if self.at < len(self.early) or self.state.theirs.isClosed:
                 given = self.taken(mut into, most)
@@ -143,7 +143,7 @@ pub impl TlsConnection:
             invariant self.state.theirs == old(self).state.theirs
                 and self.canSend() == old(self).canSend()
             invariant done == 0 or self.canSend()
-            invariant tls.isSound(self.state)
+            invariant tls.isSound(self.state) and self.line.to.address == self.to.address
             invariant 0 <= self.at <= len(self.early)
             decreases len(data) - done
             if self.state.stage is not Open or self.state.ours.isClosed:
@@ -275,6 +275,20 @@ impl ClientTls:
         assert ok == self.isValid()
         return ok
 
+type Agreed(state: tls.Session, early: bytes)
+
+impl Agreed:
+    state: tls.Session
+    early: bytes
+
+    invariant tls.isSound(self.state) and self.state.stage is Open
+
+    fn over(move self, move line: Connection, ghost host: bytes) -> TlsConnection:
+        ensure result.to == effects.secret(line.to.address, host, self.state.protocol)
+            and result.state == self.state
+            and effects == []
+        return TlsConnection.of(line, self.state, self.early, host)
+
 impl toProblem(why: tls.Problem) -> errors.Problem:
     ensure result.isPossible()
     match why:
@@ -321,11 +335,9 @@ pub impl connectTlsWith(
                 effects += effects.connecting(effects.plain(address), true)
             return Err(errors.Invalid)
 
-fn greeted(move c: Connection, by: tls.Config) -> Result[TlsConnection, errors.Problem]:
+fn greeted(c: Connection, by: tls.Config) -> Result[Agreed, errors.Problem]:
     require by.isValid()
-    ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol)
-        if result is Ok
-        else result.why.isPossible()
+    ensure result is Ok or result.why.isPossible()
     chance = own.generateBytes(32)
     secret = own.generateBytes(64)
     salt = own.generateBytes(32)
@@ -357,7 +369,7 @@ fn greeted(move c: Connection, by: tls.Config) -> Result[TlsConnection, errors.P
             case Met(first):
                 try c.put(first.reply)
                 trusted = trustedOf(by.clients.clone())
-                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone(), "")
+                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone())
 
 fn trustedOf(clients: tls.Clients) -> List[x509.Certificate]:
     match clients:
@@ -369,18 +381,15 @@ fn trustedOf(clients: tls.Clients) -> List[x509.Certificate]:
             return trusted.clone()
 
 fn agreeServer(
-    move c: Connection,
+    c: Connection,
     move given: tls.Session,
     move first: bytes,
     trusted: List[x509.Certificate],
     now: time.Time,
-    keys: List[bytes],
-    ghost host: bytes
-) -> Result[TlsConnection, errors.Problem]:
+    keys: List[bytes]
+) -> Result[Agreed, errors.Problem]:
     require tls.isSound(given) and all(len(k) == 32 for k in keys)
-    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol)
-        if result is Ok
-        else result.why.isPossible()
+    ensure result is Ok or result.why.isPossible()
     mut state = given
     mut came = first
     mut reply: bytes = []
@@ -403,7 +412,7 @@ fn agreeServer(
                 if len(reply) > 0:
                     try c.put(reply)
             if state.stage is Open:
-                return Ok(TlsConnection.of(c, state, data, host))
+                return Ok(Agreed(state, data))
             return Err(errors.Malformed)
         match state.stage:
             case Broken(why):
@@ -418,16 +427,12 @@ fn some(c: Connection) -> Result[bytes, errors.Problem]:
     n = try c.obtain(mut came, piece, -1)
     return Ok(came) if n > 0 else Err(errors.Truncated)
 
-fn greeting(
-    move c: Connection, host: bytes, by: ClientTls
-) -> Result[TlsConnection, errors.Problem]:
+fn greeting(c: Connection, host: bytes, by: ClientTls) -> Result[Agreed, errors.Problem]:
     require by.isValid()
     ensure result is Err
         or result.value.state.protocol == ""
         or result.value.state.protocol in by.protocols
-    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol)
-        if result is Ok
-        else result.why.isPossible()
+    ensure result is Ok or result.why.isPossible()
     name = small(host)
     if len(name) < 1 or len(name) > 253:
         return Err(errors.UnknownHost)
@@ -453,24 +458,21 @@ fn greeting(
         case None:
             trusted = roots()
     came = try some(c)
-    agreed = try agreeClient(c, first.state.clone(), came, trusted, now, by.identity.clone(), host)
+    agreed = try agreeClient(c, first.state.clone(), came, trusted, now, by.identity.clone())
     if agreed.state.protocol != "" and not agreed.state.protocol in by.protocols:
         return Err(errors.Malformed)
     return Ok(agreed)
 
 fn agreeClient(
-    move c: Connection,
+    c: Connection,
     move given: tls.Session,
     move first: bytes,
     trusted: List[x509.Certificate],
     now: time.Time,
-    id: Option[tls.Identity],
-    ghost host: bytes
-) -> Result[TlsConnection, errors.Problem]:
+    id: Option[tls.Identity]
+) -> Result[Agreed, errors.Problem]:
     require tls.isSound(given) and (id is None or id.value.isValid())
-    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol)
-        if result is Ok
-        else result.why.isPossible()
+    ensure result is Ok or result.why.isPossible()
     mut state = given
     mut came = first
     mut reply: bytes = []
@@ -489,7 +491,7 @@ fn agreeClient(
         if state.stage is Open:
             proof:
                 assert state.stage is Open
-            return Ok(TlsConnection.of(c, state, data, host))
+            return Ok(Agreed(state, data))
         match state.stage:
             case Broken(why):
                 return Err(toProblem(why))
