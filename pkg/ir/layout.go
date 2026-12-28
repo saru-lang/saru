@@ -181,6 +181,9 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			if e.Kind == core.Borrow && e.Mut {
 				g.changes(f, e.Args[0])
 			}
+			if e.Apart { // the Shared may get another address, whatever is changed behind it
+				g.changes(f, e.Args[0])
+			}
 		})
 		g.sizes[f.Name] = size
 		if f.Result != nil && !prog.Generic(f.Result) {
@@ -306,13 +309,11 @@ const (
 	largeFn = 4000
 )
 
-// changes records whose elements an assignment to a place writes.
+// changes records whose elements an assignment to a place writes. What leads to the place may
+// change as well, where that is Apart: graph sees to that for each expression by itself.
 func (g *callGraph) changes(f *core.Fn, e *core.Expr) {
 	for e.Kind == core.Field {
 		if in := g.prog.Type(e.Args[0].Type.Name); in.Machine[e.Variant].Fields[e.Index].Boxed {
-			if e.Apart { // the share may get another address
-				g.changes(f, e.Args[0])
-			}
 			break
 		}
 		e = e.Args[0]
