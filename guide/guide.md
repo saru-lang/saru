@@ -5,7 +5,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 ## How to work
 
 1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
-2. Write the code beside it, and run `saru check DIR` until it ends with `0 failed`.
+2. Write the code beside it, and run `saru check DIR` until it ends with `0 failed`. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
 3. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, and `style` is code that is hard to read.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, tell the person instead of changing it: a weaker promise is proved more easily and says less.
@@ -70,7 +70,7 @@ fn main(args: List[bytes]) -> int:
         case Err(_): return 1
 ```
 
-`saru run DIR 3 5` proves it, runs it and prints 8. `readOrder` has no `impl`, because a function whose promise says its answer runs as it is written there. `main` promises nothing, so keep it to reading, calling and writing.
+`saru run DIR 3 5` proves it, runs it and prints 8. `readOrder` has no `impl`, because a function whose promise says its answer runs as it is written there. That is right where its steps are few, as here. `main` promises nothing, so keep it to reading, calling and writing.
 
 ## The spec decides what the code does
 
@@ -360,6 +360,7 @@ with these lines it passes:
 | `saru doc DIR` | the same for a package, and `saru doc DIR MODULE` for a module that it uses |
 | `saru run DIR ARGUMENTS` | proves a program and runs it |
 | `saru build -o FILE DIR` | proves it and writes an executable |
+| `saru perf DIR ARGUMENTS` | runs it and shows which lines take the time |
 
 ## The other pages
 
@@ -371,6 +372,7 @@ with these lines it passes:
 | `code` | a promise, a pattern, a text, a list or a constant needs a form that is not here |
 | `types` | a type gets methods, operators, an invariant or another way of storing it, code is for any type, one list holds different types, or functions are values |
 | `formats` | values come from or go to JSON, XML, a database or a format of your own |
+| `performance` | you write an `impl`, or decide that a function needs none |
 | `numbers` | code uses floats, bits or stored sizes such as `u8` |
 | `coroutines` | something runs beside the rest, waits, or is shared |
 | `programs` | you write a command with options, use files, time, a log or another package, or publish one |
