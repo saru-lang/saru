@@ -5,7 +5,7 @@ use std::math
 use std::time
 use std::window
 
-const pixels = 80  # 4 bytes for each: blue, green, red and opacity
+const pixels = 80
 
 pub impl Gpu:
     device: int
@@ -31,12 +31,12 @@ pub impl Gpu:
             return Err(NoRoom)
         return Ok(Vertices.of(b, len(data) // each))
 
-    pub impl newSurface(self, w: window.Window) -> Result[Surface, Problem]:
+    pub impl newSurface(self, screen: window.Window) -> Result[Surface, Problem]:
         if not isMain():
             return Err(NotMain)
         room = objc.pool()
         app = objc.send(objc.class("NSApplication\0"), "sharedApplication\0", 0, 0, 0, 0)
-        of = objc.send(app, "windowWithWindowNumber:\0", w.id(), 0, 0, 0)
+        of = objc.send(app, "windowWithWindowNumber:\0", screen.id(), 0, 0, 0)
         content = objc.send(of, "contentView\0", 0, 0, 0, 0)
         layer = made("CAMetalLayer\0")
         tell(layer, "setDevice:\0", self.device)
@@ -48,8 +48,7 @@ pub impl Gpu:
             objc.send(self.queue, "retain\0", 0, 0, 0, 0),
             objc.send(of, "retain\0", 0, 0, 0, 0)
         )
-        # From this the layer knows how many pixels it has.
-        _ = objc.sendFloats(layer, "setContentsScale:\0", 0, 0, 0, w.scale(), 0.0, 0.0, 0.0)
+        _ = objc.sendFloats(layer, "setContentsScale:\0", 0, 0, 0, screen.scale(), 0.0, 0.0, 0.0)
         objc.drain(room)
         return Ok(out)
 
@@ -65,8 +64,8 @@ pub impl Gpu:
             height,
             0
         )
-        tell(how, "setUsage:\0", 4)  # to draw there
-        tell(how, "setStorageMode:\0", 0)  # memory that the program sees as well
+        tell(how, "setUsage:\0", 4)
+        tell(how, "setStorageMode:\0", 0)
         texture = objc.send(self.device, "newTextureWithDescriptor:\0", how, 0, 0, 0)
         objc.drain(room)
         if texture == 0:
@@ -97,7 +96,6 @@ pub impl Gpu:
         tell(how, "setFragmentFunction:\0", second)
         color = target(how)
         tell(color, "setPixelFormat:\0", pixels)
-        # What is there stays as far as the new color is not opaque.
         tell(color, "setBlendingEnabled:\0", 1)
         tell(color, "setSourceRGBBlendFactor:\0", 4)
         tell(color, "setDestinationRGBBlendFactor:\0", 5)
@@ -143,7 +141,6 @@ extern fn compiled(device: int, name: int, text: int, options: int, mut why: vie
     require len(why) == 1
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
 
-# What the system says of an error.
 fn said(error: int) -> string:
     words = objc.read(objc.send(error, "localizedDescription\0", 0, 0, 0, 0))
     match string.from(words.clone()):
@@ -153,7 +150,6 @@ fn said(error: int) -> string:
 fn release(object: int):
     tell(object, "release\0", 0)
 
-# What the first color goes to, of a pass or a pipeline.
 fn target(of: int) -> int:
     colors = objc.send(of, "colorAttachments\0", 0, 0, 0, 0)
     return objc.send(colors, "objectAtIndexedSubscript:\0", 0, 0, 0, 0)
@@ -197,8 +193,6 @@ pub impl Surface:
     pub impl newFrame(self, background: Color) -> Option[Frame]:
         if not isMain():
             return None
-        # Bit 1 says that somebody sees the window. The system lets a program draw
-        # without a pause where nobody does.
         if objc.send(self.window, "occlusionState\0", 0, 0, 0, 0) & 2 == 0:
             _ = time.sleep(50 * time.millisecond)
         room = objc.pool()
@@ -220,13 +214,12 @@ pub impl Surface:
         release(self.queue)
         release(self.window)
 
-# A frame on a texture. It owns the drawable.
 fn begun(queue: int, texture: int, drawable: int, background: Color) -> Frame:
     ensure result.isOpen
     how = objc.send(objc.class("MTLRenderPassDescriptor\0"), "renderPassDescriptor\0", 0, 0, 0, 0)
     to = target(how)
     tell(to, "setTexture:\0", texture)
-    tell(to, "setLoadAction:\0", 2)  # begin with the color
+    tell(to, "setLoadAction:\0", 2)
     tell(to, "setStoreAction:\0", 1)
     _ = objc.sendFloats(
         to,
@@ -272,7 +265,6 @@ pub impl Canvas:
             invariant len(out) == i
             out.push(0)
         if not syscall.linux:
-            # From the first pixel of the only layer on, all of them.
             region: List[int] = [0, 0, 0, self.width, self.height, 1]
             fetch(
                 self.texture,
@@ -305,7 +297,7 @@ extern fn fetch(
 pub impl Frame:
     commands: int
     encoder: int
-    drawable: int  # 0 for a canvas
+    drawable: int
     pub isOpen: bool
 
     pub impl setData(self, data: bytes):
@@ -317,11 +309,11 @@ pub impl Frame:
                 self.encoder, objc.name("setFragmentBytes:length:atIndex:\0"), data, len(data), 1
             )
 
-    pub impl draw(self, s: Shader, v: Vertices, first: int, count: int):
+    pub impl draw(self, shader: Shader, vertices: Vertices, first: int, count: int):
         if count == 0:
             return
-        tell(self.encoder, "setRenderPipelineState:\0", s.id())
-        _ = objc.send(self.encoder, "setVertexBuffer:offset:atIndex:\0", v.id(), 0, 0, 0)
+        tell(self.encoder, "setRenderPipelineState:\0", shader.id())
+        _ = objc.send(self.encoder, "setVertexBuffer:offset:atIndex:\0", vertices.id(), 0, 0, 0)
         _ = objc.send(self.encoder, "drawPrimitives:vertexStart:vertexCount:\0", 3, first, count, 0)
 
     pub impl submit(mut self):
@@ -363,7 +355,6 @@ pub impl open() -> Result[Gpu, Problem]:
 extern fn firstDevice() -> int:
     macos-arm64 = "MTLCreateSystemDefaultDevice" in "/System/Library/Frameworks/Metal.framework/Metal"
 
-# Has the program load the library with CAMetalLayer.
 extern fn moment() -> f64:
     macos-arm64 = "CACurrentMediaTime" in "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
 

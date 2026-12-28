@@ -5,10 +5,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -69,5 +71,39 @@ func TestLibrary(t *testing.T) {
 		}
 	default:
 		t.Errorf("there are fewer hints now, so run STYLE=less go test ./pkg/style, which lowers %s:\n%s", allowed, strings.Join(fewer, "\n"))
+	}
+}
+
+// gap begins the one kind of comment that the library has, and only in spec.sa.
+const gap = "# What cannot be promised yet"
+
+// head is in a comment at the start of a file with a license, or that a program writes.
+var head = regexp.MustCompile(`Copyright|writes this file|go run \./cmd/`)
+
+// What a comment would say, a promise or a name says in the library. Only what no
+// promise can say yet stands in a comment, in spec.sa above what it is about.
+func TestLibraryHasNoOtherComments(t *testing.T) {
+	t.Parallel()
+	for _, name := range std.Modules() {
+		for file, text := range std.Module(strings.ReplaceAll(name, "::", "/")) {
+			o, d := frontend.Sketch(file, text)
+			if d != nil {
+				t.Fatal(d)
+			}
+			for i := 0; i < len(o.Comments); {
+				first := i
+				var block strings.Builder
+				for ; i < len(o.Comments) && o.Comments[i].Pos.Line == o.Comments[first].Pos.Line+i-first; i++ {
+					block.WriteString(o.Comments[i].Text + "\n")
+				}
+				at := o.Comments[first].Pos
+				if at.Line == 1 && head.MatchString(block.String()) {
+					continue
+				}
+				if filepath.Base(file) != "spec.sa" || !strings.HasPrefix(block.String(), gap) {
+					t.Errorf("%s:%d: a promise or a name says this, or a comment in spec.sa that begins with %q", file, at.Line, gap)
+				}
+			}
+		}
 	}
 }

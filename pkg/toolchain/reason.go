@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -18,7 +19,7 @@ var textName = regexp.MustCompile(`string\.(text'[0-9a-f]{64})('?@\d+)?(\.bytes)
 var asked = regexp.MustCompile(`^(\w+(?:\.\w+)+)\(.*\)$`)
 
 // explain writes the texts of the program into what could not be proved. Where a
-// function of the library says what is missing, it adds what stands above that one.
+// function of the library says what is missing, it adds the laws that show what that one takes.
 func explain(prog *core.Program, failures []*core.Diagnostic) {
 	texts := map[string]string{}
 	for _, d := range prog.Defs {
@@ -49,7 +50,7 @@ func explain(prog *core.Program, failures []*core.Diagnostic) {
 		if m := asked.FindStringSubmatch(f.Goal); m != nil {
 			for _, d := range prog.Defs {
 				if core.Plain(d.Name) == m[1] && strings.HasPrefix(d.Pos.File, "std/") {
-					f.Note = above(d.Pos)
+					f.Note = lawsAbout(d.Pos, m[1])
 					break
 				}
 			}
@@ -69,12 +70,22 @@ func literal(e *core.Expr) *string {
 	return nil
 }
 
-// above gives the comment above a place in the library as one line.
-func above(at core.Pos) string {
-	lines := strings.Split(std.Module(path.Dir(at.File))[at.File], "\n")
-	var out []string
-	for i := at.Line - 2; i >= 0 && i < len(lines) && strings.HasPrefix(lines[i], "# "); i-- {
-		out = append([]string{strings.TrimPrefix(lines[i], "# ")}, out...)
+// example is a law of the library for no values in particular, and so one with examples.
+var example = regexp.MustCompile(`(?m)^pub law (\w+)\(\):\n((?:    .*\n)+)`)
+
+// lawsAbout names the laws beside a function of the library whose examples speak of it.
+func lawsAbout(at core.Pos, function string) string {
+	module := path.Dir(at.File)
+	call := regexp.MustCompile(`\b` + function[strings.LastIndex(function, ".")+1:] + `\(`)
+	var laws []string
+	for _, l := range example.FindAllStringSubmatch(std.Module(module)[at.File], -1) {
+		if call.MatchString(l[2]) {
+			laws = append(laws, l[1])
+		}
 	}
-	return strings.Join(out, " ")
+	if len(laws) == 0 {
+		return ""
+	}
+	name := strings.ReplaceAll(module, "/", "::")
+	return fmt.Sprintf("saru doc %s shows what %s takes by %s", name, function, strings.Join(laws, " and "))
 }

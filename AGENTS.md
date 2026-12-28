@@ -17,7 +17,7 @@ A spec is written before the code, from what is wanted and not from what the cod
 - A definition that promises rest on gets laws of its own, since nothing else checks it. That ignoring case works the same in both directions is such a law.
 - The model of the world outside, such as `effects` and `std::fs::disk`, says what other programs may do between two steps. A promise that needs them to keep still is none.
 
-Saru is written without comments. What one would say belongs in the spec, as a promise or as a name that needs no explanation, because a comment is not proved and goes wrong unnoticed. There is one reason for a comment today: `spec.sa` cannot express something yet. The comment then says what is missing, so that a promise can take its place, and goes when that is written. Code beside the spec has none. The comments that `std` still has go in the same way, each when a promise or a name says it.
+Saru is written without comments. What one would say belongs in the spec, as a promise or as a name that needs no explanation, because a comment is not proved and goes wrong unnoticed. There is one reason for a comment today: `spec.sa` cannot express something yet. The comment then says what is missing, so that a promise can take its place, and goes when that is written. Code beside the spec has none. [library_test.go](pkg/style/library_test.go) holds `std` to that: such a comment begins with "What cannot be promised yet", and besides these only a license or the name of the program that writes a file stands at its head.
 
 How much time and memory something takes cannot be promised yet. A mistake of that kind is repaired in the code, and [#269](https://github.com/saru-lang/saru/issues/269) lists it.
 

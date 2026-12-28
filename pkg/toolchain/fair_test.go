@@ -75,14 +75,14 @@ const fairSpec = `fn fair(coroutines: int, rounds: int) -> List[int]:
 // fairly makes the program with a scheduler that looks every so many
 // nanoseconds whether a coroutine has to let others run.
 func fairly(t *testing.T, target, watch string) []byte {
-	const usual = "const watch = 2000000 "
+	const usual = "const watch = 2000000\n"
 	module := func(name string) map[string]string {
 		files := std.Module(name)
 		if name == "std/internal/coroutines" {
 			found := false
 			for name, text := range files {
 				found = found || strings.Contains(text, usual)
-				files[name] = strings.Replace(text, usual, "const watch = "+watch+" ", 1)
+				files[name] = strings.Replace(text, usual, "const watch = "+watch+"\n", 1)
 			}
 			if !found {
 				t.Fatal("the scheduler does not say how often it looks")

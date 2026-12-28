@@ -279,7 +279,7 @@ fn read(s: bytes, layout: string) -> string:
 }
 
 // A layout that is wrong is refused where it stands, without a proof, and the message
-// has the layout and says how one looks.
+// has the layout and names the law that shows how one looks.
 //
 // [spec: time/wrong-layout]
 func TestWrongLayoutsAreRefused(t *testing.T) {
@@ -297,7 +297,7 @@ func TestWrongLayoutsAreRefused(t *testing.T) {
 			t.Errorf("%s is accepted", wrong)
 			continue
 		}
-		if d := r.Diagnostics[0]; d.Code != "unproved" || d.Goal != "time.isLayout("+wrong+")" || !strings.Contains(d.Note, "2006-01-02 or YYYY-MM-DD is written %Y-%m-%d") {
+		if d := r.Diagnostics[0]; d.Code != "unproved" || d.Goal != "time.isLayout("+wrong+")" || d.Note != "saru doc std::time shows what time.isLayout takes by piecesOfALayout" {
 			t.Errorf("%s is told %s, %s, %s", wrong, d, d.Goal, d.Note)
 		}
 	}

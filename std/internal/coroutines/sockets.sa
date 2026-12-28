@@ -1,57 +1,39 @@
 use std::internal::machine
 use std::internal::syscall
 
-# Sockets that wait. Unlike the files of waits.sa they are closed by the library
-# alone, so the queue of the system watches each from its first wait until then,
-# and a wait takes no call of the system. The queue tells only of what is new. So
-# a word says for each direction that there was nothing when somebody looked last
-# and that nothing came since.
-#
-# Several coroutines may wait for a socket at once, and each wait stands in a
-# list. One with a limit of time is known to the times as well, and ends like the
-# note of a channel: who puts a 1 in its word claimAt ends it, and the coroutine
-# that waited takes it out of both places, under the lock of each, before it goes
-# on.
-
-# The words of a socket after its lock.
-const quietAt = 1  # 1 when there is no input, and the next word for room to write
+const quietAt = 1
 const stateOf = 3
-const roundAt = 4  # how many sockets had this number before
-const listOf = 5  # the waits for input, and in the next word those for room
+const roundAt = 4
+const listOf = 5
 const socketSize = 64
 
-# What stateOf says, added up.
-const watched = 1  # the queue tells of input
-const finished = 2  # the other side sends no more
-const shut = 4  # nobody waits for it any more
-const watchedRoom = 8  # the queue tells of room to write
+const watched = 1
+const finished = 2
+const shut = 4
+const watchedRoom = 8
 
-# The words of a wait besides those in waits.sa and channels.sa.
-const listedAt = 3  # 1 while it is in the list
-const linkAt = 14  # the next one there
-const hostAt = 15  # the listener that ends the wait when it is shut down, or -1
+const listedAt = 3
+const linkAt = 14
+const hostAt = 15
 const socketWait = 128
 
-const ofSocket = -3  # what fileAt has, unlike that of any other wait
+const ofSocket = -3
 
-# What comes of a wait.
 const over = 0
 const came = 1
 const stopped = 2
-const waits = 3  # it goes on
-const unknown = 4  # the queue cannot tell
+const waits = 3
+const unknown = 4
 
-const rounds = 1099511627775  # how much of roundAt a token has
+const rounds = 1099511627775
 
-const slice = 50000000  # nanoseconds after which a thread looks for a stop
+const slice = 50000000
 
 pub impl attend(file: int, what: int):
-    # The queue is made here if there is none yet, for what this says must hold.
     socket = socketOf(machine.get(machine.self(), allAt), file)
     if socket != 0:
         machine.release(socket, quietAt + what, 1)
 
-# The words of a socket, or 0 if the queue cannot watch it.
 fn socketOf(shared: int, file: int) -> int:
     if file < 0 or file >= files:
         return 0
@@ -74,10 +56,8 @@ pub impl await(file: int, what: int, until: int, host: int) -> int:
     if machine.get(worker, aloneAt) != 0 or file < 0 or file >= files or socket == 0:
         return hang(shared, file, what, until, host)
     if machine.observe(socket, quietAt + what) == 0:
-        # A listener that is shut has nothing to give, whatever it had.
         return stopped if host == file and isShut(shared, file) else came
     if machine.observe(shared, mostAt) < file:
-        # Before the wait looks at its host, so that one of the two sees the other.
         hold(shared)
         if machine.get(shared, mostAt) < file:
             machine.release(shared, mostAt, file)
@@ -118,7 +98,6 @@ pub impl await(file: int, what: int, until: int, host: int) -> int:
     machine.free(wait, socketWait)
     return how if how == over or how == came else stopped
 
-# Does what await does, but holds up the thread.
 fn hang(shared: int, file: int, what: int, until: int, host: int) -> int:
     ensure 0 <= result <= 2
     worker = machine.self()
@@ -146,8 +125,6 @@ fn isShut(shared: int, file: int) -> bool:
         return false
     return machine.observe(machine.get(shared, socketsAt) + socketSize * file, stateOf) & shut != 0
 
-# Puts a wait in the list of its socket, unless something comes of it at once or
-# the queue cannot watch the socket.
 fn enlist(shared: int, socket: int, file: int, what: int, wait: int) -> int:
     require 0 <= file < files and 0 <= what <= 1
     ensure result == came or result == stopped or result == waits or result == unknown
@@ -174,9 +151,6 @@ fn enlist(shared: int, socket: int, file: int, what: int, wait: int) -> int:
     release(socket)
     return out
 
-# What the queue tells of a socket. It is odd, unlike the address of a wait, and
-# has the round, for the queue may still tell of a socket that is closed when
-# another one has its number.
 fn tokenOf(file: int, round: int) -> int:
     require 0 <= file < files
     return 1 + 2 * (file + files * (round & rounds))
@@ -190,7 +164,6 @@ fn expectBy(shared: int, wait: int, until: int) -> bool:
     release(timers)
     return soonest
 
-# Takes a wait out of the list, whose lock the caller holds.
 fn strike(socket: int, what: int, wait: int):
     require 0 <= what <= 1
     mut before = 0
@@ -220,7 +193,6 @@ pub impl stop(listener: int):
     mut found = collect(socket, 0, -1, 0)
     release(socket)
     syscall.stop(listener)
-    # A wait that is not in its list yet will see that the listener is shut.
     for file in range(machine.observe(shared, mostAt) + 1):
         other = socketOf(shared, file)
         if other != 0:
@@ -238,9 +210,6 @@ pub impl stop(listener: int):
             push(worker, mine)
             call(shared)
 
-# Takes the waits out of a list, whose lock the caller holds, but those for
-# another host if there is one. Those that nobody else ends come ahead of the
-# others, and are what the result adds to those.
 fn collect(socket: int, what: int, host: int, others: int) -> int:
     require 0 <= what <= 1
     mut found = others
@@ -257,8 +226,6 @@ fn collect(socket: int, what: int, host: int, others: int) -> int:
         at = next
     return found
 
-# Ends the waits of a list that collect gave. The coroutines that have left for
-# them come ahead of those in ready.
 fn wakeAll(first: int, how: int, ready: int) -> int:
     mut out = ready
     mut at = first
@@ -274,7 +241,7 @@ fn settle(wait: int, how: int, ready: int) -> int:
     machine.put(wait, cameAt, how)
     waiter = machine.swap(wait, stateAt, done)
     if waiter == begun:
-        return ready  # it has not left yet, and will not
+        return ready
     machine.put(waiter, nextAt, ready)
     return waiter
 
@@ -293,8 +260,6 @@ pub impl hangUp(file: int) -> int:
 pub impl ticks() -> int:
     return machine.clock()
 
-# Does what the queue tells of a socket: 1 for input, 2 for room to write and 4
-# for the end of the input, added up.
 fn happened(shared: int, token: int, what: int, ready: int) -> int:
     require 0 <= token
     socket = socketOf(shared, token // 2 % files)
@@ -312,7 +277,6 @@ fn happened(shared: int, token: int, what: int, ready: int) -> int:
     release(socket)
     return wakeAll(found, came, ready)
 
-# The time of a wait is over. The times do not have it any more.
 fn tooLate(wait: int, ready: int) -> int:
     machine.put(wait, timeAt, 0)
     if machine.swap(wait, claimAt, 1) != 0:
