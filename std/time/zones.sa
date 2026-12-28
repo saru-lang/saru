@@ -1,4 +1,5 @@
 use std::errors
+use std::fs::disk
 use std::internal::syscall
 
 const directory: bytes = "/usr/share/zoneinfo/"
@@ -260,30 +261,57 @@ pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
     return stored(path, name)
 
 fn stored(path: bytes, name: bytes) -> Result[Zone, errors.Problem]:
-    ensure all(a is effects.Unspecified for a in effects)
+    ensure effects.areFileAccesses() and isFileRead(path, effects.steps())
+    ensure result == decoded(name, contentOf(effects.steps()))
     ensure result is Err or result.value.name == name and result.value.isInOrder()
     ensure result is Ok or result.why.isPossible()
-    ended = try syscall.ended(path) else Err(errors.NotFound)
-    file = syscall.openTo(ended, 0, 0)
-    proof:
-        effects += [effects.Unspecified("read time zone")]
-    if file < 0:
-        return Err(errors.fromNumber(-file))
-    mut data: bytes = []
-    length = syscall.length(file)
-    if 0 < length < 1099511627776:
-        data.reserve(length + 1)
-    failure = syscall.readAll(file, mut data)
-    _ = syscall.close(file)
-    if failure < 0:
-        return Err(errors.fromNumber(-failure))
-    found = try decodeZone(name, data) else Err(errors.Invalid)
-    return Ok(found)
+    content = fileRead(path)
+    match content:
+        case Err(why):
+            return Err(why)
+        case Ok(data):
+            found = try decodeZone(name, data) else Err(errors.Invalid)
+            return Ok(found)
+
+fn fileRead(path: bytes) -> Result[bytes, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
+    ensure effects.areFileAccesses() and disk.isReading(path, result, effects.steps())
+    file = opened(path)
+    match file:
+        case Err(why):
+            proof:
+                effects += [effects.FileAccessed(disk.Failed(path, why))]
+            return Err(why)
+        case Ok(id):
+            mut data: bytes = []
+            length = syscall.length(id)
+            if 0 < length < 1099511627776:
+                data.reserve(length + 1)
+            failure = syscall.readAll(id, mut data)
+            _ = syscall.close(id)
+            done = errors.toVoid(failure)
+            proof:
+                effects += [
+                    effects.FileAccessed(disk.Opened(path, disk.ReadOnly, id)),
+                    effects.FileAccessed(
+                        disk.Read(id, data, true) if done is Ok else disk.Failed("", done.why)
+                    ),
+                    effects.FileAccessed(disk.Closed(id))
+                ]
+            try done
+            return Ok(data)
+
+fn opened(path: bytes) -> Result[int, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
+    ended = try syscall.ended(path) else Err(errors.Invalid)
+    return errors.toResult(syscall.openTo(ended, 0, 0))
 
 pub impl isZoneName(name: bytes) -> bool
 
 pub impl local() -> Result[Zone, errors.Problem]:
     variable = variableOf("TZ")
+    proof:
+        asked = effects
     match sourceOf(variable):
         case Nowhere:
             return Ok(utc())
@@ -294,7 +322,26 @@ pub impl local() -> Result[Zone, errors.Problem]:
             rule = try decodeRule(name) else Err(errors.NotFound)
             return Ok(rule)
         case Stored(path):
-            found = stored(path, nameOf(path))
+            name = linkedName(path)
+            proof:
+                link = effects[1:]
+            found = stored(path, name)
+            proof:
+                read = effects[2:]
+                assert effects == asked + (link + read)
+                assert effects[1:] == link + read
+                effects.stepsJoined(link, read)
+                assert len(link) == 1 and len(link.steps()) == 1
+                both = link.steps() + read.steps()
+                assert both[0] == link.steps()[0] and both[1:] == read.steps()
+                fromLink(found, variable, path, name, link.steps()[0], read.steps())
+                assert effects[1:].steps() == [link.steps()[0]] + read.steps()
+                assert effects[0] == effects.VariableRead("TZ", variable)
+                assert isLocal(
+                    Ok(utc()) if found == Err(errors.NotFound) and variable is None else found,
+                    variable,
+                    effects[1:].steps()
+                )
             if found == Err(errors.NotFound) and variable is None:
                 return Ok(utc())
             return found
@@ -320,23 +367,64 @@ fn findVariable(name: bytes) -> Option[bytes]:
             start = i + 1
     return None
 
-fn nameOf(path: bytes) -> bytes:
-    ensure all(a is effects.Unspecified for a in effects)
-    match syscall.ended(path):
-        case Some(ended):
-            mut target: bytes = []
-            target.reserve(4096)
-            length = syscall.readLink(ended, mut target)
-            proof:
-                effects += [effects.Unspecified("read time zone")]
-            if length >= 0:
-                parts = target.split("/")
-                for i in range(len(parts)):
-                    if parts[i] == "zoneinfo" and i + 1 < len(parts):
-                        return bytes.join(parts[i + 1:], "/")
-        case None:
-            pass
-    return path.clone()
+fn linkedName(path: bytes) -> bytes:
+    ensure len(effects) == 1
+        and effects.areFileAccesses()
+        and result == nameOf(path, effects.steps()[0])
+    match linkRead(path):
+        case Err(_):
+            return path.clone()
+        case Ok(target):
+            parts = target.split("/")
+            for i in range(len(parts)):
+                invariant nameIn(parts, 0) == nameIn(parts, i)
+                if parts[i] == "zoneinfo" and i + 1 < len(parts):
+                    return bytes.join(parts[i + 1:], "/")
+            return path.clone()
+
+fn linkRead(path: bytes) -> Result[bytes, errors.Problem]:
+    ensure effects
+        == [
+            effects.FileAccessed(
+                disk.SymlinkRead(path, result.value)
+                    if result is Ok
+                    else disk.Failed(path, result.why)
+            )
+        ]
+    found = targetOf(path)
+    proof:
+        effects += [
+            effects.FileAccessed(
+                disk.SymlinkRead(path, found.value) if found is Ok else disk.Failed(path, found.why)
+            )
+        ]
+    return found
+
+fn targetOf(path: bytes) -> Result[bytes, errors.Problem]:
+    ended = try syscall.ended(path) else Err(errors.Invalid)
+    mut target: bytes = []
+    target.reserve(4096)
+    length = syscall.readLink(ended, mut target)
+    _ = try errors.toResult(length)
+    return Ok(target)
+
+lemma fromLink(
+    found: Result[Zone, errors.Problem],
+    variable: Option[bytes],
+    path: bytes,
+    name: bytes,
+    link: disk.Step,
+    read: List[disk.Step]
+):
+    require sourceOf(variable) == Stored(path) and name == nameOf(path, link)
+    require isFileRead(path, read) and found == decoded(name, contentOf(read))
+    ensure isLocal(
+        Ok(utc()) if found == Err(errors.NotFound) and variable is None else found,
+        variable,
+        [link] + read
+    )
+    both = [link] + read
+    assert both[0] == link and both[1:] == read
 
 pub impl decodeRule(text: bytes) -> Option[Zone]
 
