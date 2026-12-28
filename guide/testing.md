@@ -14,7 +14,7 @@ Write none for each rule of the spec. A rule is a promise, and holds for every i
 
 ## Starting a program
 
-The files in `tests/` belong together, and `check` and `build` leave them out. Each `fn` there without parameters and without a result is a test, and the others are helpers.
+The files in `tests/` belong together, and `check` and `build` leave them out. A `fn` there without parameters and without a result is a test if no other `fn` calls it, and every other is a helper, which some test has to use.
 
 <!-- main.sa
 use std::os
