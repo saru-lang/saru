@@ -435,15 +435,20 @@ func (n *notes) plain(t *kernel.Term) bool {
 	return is
 }
 
-// attempt also says whether a higher limit or more effort could make a
-// difference, whether patience could, and how much it spent.
-func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.Step, more, cut bool, used int) {
+func newSearch(env *kernel.Env, n *notes, t try) *search {
 	limit, m, effort := t.limit, t.mode, t.effort
-	s := &search{
+	return &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
 		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
+}
+
+// attempt also says whether a higher limit or more effort could make a
+// difference, whether patience could, and how much it spent.
+func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.Step, more, cut bool, used int) {
+	m, effort := t.mode, t.effort
+	s := newSearch(env, n, t)
 	n.quit = false
 	if s.outward {
 		s.goal = map[int]bool{}

@@ -183,7 +183,9 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 		return s.relate(id, f, gen)
 	}
 	oldA, oldB := s.eq.members[ra.Key()], s.eq.members[rb.Key()]
-	joined := append(append([]*kernel.Term{}, s.eq.group(ra)...), facts...)
+	// What is added behind a list is gone again before anything else is, so that no list that
+	// somebody still has changes.
+	joined := append(s.eq.group(ra), facts...)
 	s.eq.members[ra.Key()] = joined
 	delete(s.eq.members, rb.Key())
 	for _, m := range facts {
@@ -193,7 +195,7 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 		s.undo = append(s.undo, func() { s.eq.rep[k] = old })
 	}
 	usersA, usersB := s.eq.users[ra.Key()], s.eq.users[rb.Key()]
-	s.eq.users[ra.Key()] = append(append([]known{}, usersA...), usersB...)
+	s.eq.users[ra.Key()] = append(usersA, usersB...)
 	ka, kb := ra.Key(), rb.Key()
 	s.undo = append(s.undo, func() {
 		s.eq.members[ka], s.eq.members[kb] = oldA, oldB
