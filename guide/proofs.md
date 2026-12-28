@@ -51,7 +51,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 4. **The only case left.** Of `if`, `match` and a known `or`, the case that remains when all others are ruled out.
 5. **A claim in parts.** Each side of an `and`, both directions of an equality of truths, and each case where one side of the claim is an `if` or a `match`.
 6. **Induction** by a call of the lemma itself for something smaller, below `decreases`.
-7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and for each number of a range of at most 16 whose ends are known.
+7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known.
 8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is.
 9. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
 
@@ -129,7 +129,7 @@ No rule does these, so write them:
 | One of several cases that are all possible | `if`, `elif` and `else`, or `match`, with the steps of each |
 | A lemma, a law, or what an interface promises | a call of it with its values |
 | Something smaller of the same kind | a call of the lemma itself |
-| A known `all(…)` for a term that nothing names yet | an `assert` that names it, such as `assert xs[i] >= 1` |
+| A known `all(…)` or a claimed `any(…)` for a term that nothing names yet | an `assert` that says it of this term, such as `assert xs[i] >= 1` |
 | A product of two unknowns | a call of `int.productIsNotNegative(a, b)`, `int.productGrows(less, more, by)` or `int.productIsWithin(a, b, mostA, mostB)`, or of a lemma |
 | The value of a function of which only `ensure` lines are known | an `assert` that follows from these lines, since nothing computes it |
 

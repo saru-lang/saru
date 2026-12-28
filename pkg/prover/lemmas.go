@@ -122,6 +122,11 @@ func (s *search) lemmaRound() (bool, *result) {
 			return true, r
 		}
 	}
+	if s.written {
+		if r := s.instances(terms, s.named, try); r != nil || added {
+			return true, r
+		}
+	}
 	return false, nil
 }
 

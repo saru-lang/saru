@@ -59,6 +59,8 @@ type search struct {
 	written bool
 	// native has the terms that the claim and the facts speak of themselves, if written is on.
 	native map[int]bool
+	// numbers has those of native that are whole numbers.
+	numbers []known
 	// claimed has what the claim is put together from, if written is on: its parts, the two
 	// sides of what is equal, and what calls and conditions there give.
 	claimed map[int]bool
