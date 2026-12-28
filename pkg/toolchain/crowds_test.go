@@ -1,14 +1,10 @@
 package toolchain
 
 import (
-	"context"
-	"errors"
 	"math/rand"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
@@ -177,10 +173,7 @@ func TestProgramsFromOneLoad(t *testing.T) {
 
 // output runs a program that has to end soon.
 func output(t *testing.T, exe string, args ...string) (string, error) {
-	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
-	defer stop()
-	out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
-	return string(out), err
+	return starting.run(false, exe, args...)
 }
 
 const crowdsSpec = `
@@ -253,8 +246,8 @@ func TestDepths(t *testing.T) {
 			t.Errorf("%v gives %q, %v", c, out, err)
 		}
 	}
-	var exit *exec.ExitError
-	if _, err := output(t, exe, "0", "100000000"); !errors.As(err, &exit) || exit.ExitCode() != native.ExitNoStack {
+	_, err := output(t, exe, "0", "100000000")
+	if code, _ := exitCode(err); code != native.ExitNoStack {
 		t.Errorf("got %v", err)
 	}
 }

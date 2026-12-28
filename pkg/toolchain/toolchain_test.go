@@ -33,6 +33,14 @@ import (
 // run cannot hide that the prover no longer finds it. Those of the standard
 // library take too long for that.
 func TestMain(m *testing.M) {
+	if os.Getenv(startsPrograms) != "" {
+		startPrograms()
+		return
+	}
+	var err error
+	if starting, err = newStarter(); err != nil {
+		panic(err)
+	}
 	ir.Careful = true
 	flag.Parse()
 	// A check uses several processors by itself, and where somebody works, the tests
@@ -65,7 +73,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		code := m.Run()
-		if err := frontend.KeptAsRead(); err != nil {
+		if err := errors.Join(frontend.KeptAsRead(), starting.end()); err != nil {
 			fmt.Println("FAIL:", err)
 			return max(code, 1)
 		}
@@ -2018,11 +2026,10 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 				args = append(args, interp.IntValue(ns[0]))
 			}
 		}
-		out, err := exec.Command(path, text...).Output()
+		out, err := starting.run(true, path, text...)
 		ok, _ := interp.Admits(prog, f.Implements, args)
 		if !ok {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != native.ExitPrecondition {
+			if code, _ := exitCode(err); code != native.ExitPrecondition {
 				t.Fatalf("%s %v: precondition not enforced: %v", f.Name, text, err)
 			}
 			continue
@@ -2042,7 +2049,7 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 			}
 			plain = strings.Join(parts, " ")
 		}
-		if got := strings.TrimSpace(string(out)); got != plain {
+		if got := strings.TrimSpace(out); got != plain {
 			t.Fatalf("%s %v: machine code gives %s, interpreter %s", f.Name, text, got, plain)
 		}
 	}

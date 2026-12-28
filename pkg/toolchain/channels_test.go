@@ -2,7 +2,6 @@ package toolchain
 
 import (
 	_ "embed"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -433,7 +432,7 @@ func TestSilence(t *testing.T) {
 		for range 40 {
 			got, err := output(t, exe, strconv.Itoa(kind))
 			if kind < 4 {
-				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every coroutine waits, and nothing can wake one\n" {
+				if code, _ := exitCode(err); code != 7 || got != "every coroutine waits, and nothing can wake one\n" {
 					t.Fatalf("%d gives %q, %v", kind, got, err)
 				}
 			} else if err != nil || got != "7\n" {

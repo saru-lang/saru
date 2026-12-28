@@ -1,10 +1,8 @@
 package toolchain
 
 import (
-	"errors"
 	"math"
 	"math/rand"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -459,8 +457,7 @@ func TestOldProcessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := output(t, exe, "5")
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != ir.ExitProcessor || !strings.HasPrefix(out, "this processor is too old") {
+	if code, _ := exitCode(err); code != ir.ExitProcessor || !strings.HasPrefix(out, "this processor is too old") {
 		t.Errorf("got %q, %v", out, err)
 	}
 }

@@ -1,12 +1,10 @@
 package toolchain
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -192,10 +190,8 @@ func (c *comparison) differs(dir, target string, without []string) (ran int, at 
 		for _, p := range want.Parts {
 			parts = append(parts, p.String())
 		}
-		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
-		out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
-		stop()
-		got := strings.TrimSpace(string(out))
+		out, err := starting.run(false, exe, args...)
+		got := strings.TrimSpace(out)
 		if got != strings.Join(parts, " ") || err != nil {
 			return ran, xs, fmt.Sprintf("the machine code gives %q, %v, and the interpreter %q", got, err, strings.Join(parts, " ")), nil
 		}
