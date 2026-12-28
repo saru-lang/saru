@@ -1,32 +1,26 @@
-# Bytes as text after RFC 4648, with four characters for each three bytes.
-# There are two alphabets, and the one for web addresses has '-' and '_' in
-# place of '+' and '/'.
-
 pub type Alphabet = Standard | Url
 
-fn encoded(data: bytes, a: Alphabet, padded: bool) -> bytes:
+fn encoded(data: bytes, alphabet: Alphabet, padded: bool) -> bytes:
     whole = len(data) // 3
     if len(data) % 3 == 0:
-        return threes(data, a, whole)
-    return threes(data, a, whole) + four(data[3 * whole:], a, padded)
+        return threes(data, alphabet, whole)
+    return threes(data, alphabet, whole) + four(data[3 * whole:], alphabet, padded)
 
-# The first n threes of bytes.
-fn threes(data: bytes, a: Alphabet, n: int) -> bytes:
+fn threes(data: bytes, alphabet: Alphabet, n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
-    return threes(data, a, n - 1) + four(data[3 * n - 3:3 * n], a, true)
+    return threes(data, alphabet, n - 1) + four(data[3 * n - 3:3 * n], alphabet, true)
 
-# The characters for 1 to 3 bytes. "=" fills up the last four if padded.
-fn four(s: bytes, a: Alphabet, padded: bool) -> bytes:
+fn four(s: bytes, alphabet: Alphabet, padded: bool) -> bytes:
     x = s[0]
     y = s[1] if len(s) > 1 else 0
     z = s[2] if len(s) > 2 else 0
     out: bytes = [
-        letter(x // 4, a),
-        letter(x % 4 * 16 + y // 16, a),
-        letter(y % 16 * 4 + z // 64, a),
-        letter(z % 64, a)
+        letter(x // 4, alphabet),
+        letter(x % 4 * 16 + y // 16, alphabet),
+        letter(y % 16 * 4 + z // 64, alphabet),
+        letter(z % 64, alphabet)
     ]
     if len(s) == 1:
         return out[:2] + ("==" if padded else "")
@@ -34,93 +28,94 @@ fn four(s: bytes, a: Alphabet, padded: bool) -> bytes:
         return out[:3] + ("=" if padded else "")
     return out
 
-fn letter(n: int, a: Alphabet) -> int:
+fn letter(n: int, alphabet: Alphabet) -> int:
     if n < 26:
         return 'A' + n
     if n < 52:
         return 'a' + n - 26
     if n < 62:
         return '0' + n - 52
-    match a:
+    match alphabet:
         case Standard:
             return '+' if n == 62 else '/'
         case Url:
             return '-' if n == 62 else '_'
 
-fn encode(data: bytes, a: Alphabet, padded: bool) -> string:
-    return string.fromValid(encoded(data, a, padded))
+fn encode(data: bytes, alphabet: Alphabet, padded: bool) -> string:
+    return string.fromValid(encoded(data, alphabet, padded))
 
-# A text that is too long for the memory goes piece by piece: whole threes of bytes
-# are written, and whole fours of characters are read, each piece by itself.
+pub law givesTheExampleOfRfc4648():
+    ensure encode("foobar", Standard, true) == "Zm9vYmFy" and encode("fo", Standard, true) == "Zm8="
+
+pub law writesForWebAddresses():
+    ensure encode([0xfb, 0xff], Standard, true) == "+/8="
+    ensure encode([0xfb, 0xff], Url, false) == "-_8"
+
 pub law encodesInPieces(a: bytes, b: bytes, by: Alphabet, padded: bool):
     require len(a) % 3 == 0
     ensure encode(a + b, by, padded) == encode(a, by, padded) + encode(b, by, padded)
 
-# So it goes wherever a line or a word goes.
-pub law encodesPlainly(data: bytes, a: Alphabet, padded: bool):
+pub law encodesPlainly(data: bytes, alphabet: Alphabet, padded: bool):
     require all(0 <= b < 256 for b in data)
-    ensure all('+' <= c <= 'z' for c in encode(data, a, padded).bytes)
+    ensure all('+' <= c <= 'z' for c in encode(data, alphabet, padded).bytes)
 
-# What a character stands for.
-fn value(c: int, a: Alphabet) -> Option[int]:
+fn value(c: int, alphabet: Alphabet) -> Option[int]:
     if 'A' <= c <= 'Z':
         return Some(c - 'A')
     if 'a' <= c <= 'z':
         return Some(c - 'a' + 26)
     if '0' <= c <= '9':
         return Some(c - '0' + 52)
-    match a:
+    match alphabet:
         case Standard:
             return Some(62) if c == '+' else Some(63) if c == '/' else None
         case Url:
             return Some(62) if c == '-' else Some(63) if c == '_' else None
 
-# How much of the text comes before one or two "=" that make its length a
-# multiple of four.
 fn bareLength(s: bytes) -> n: int:
     ensure 0 <= n <= len(s)
     if len(s) % 4 != 0 or len(s) == 0 or s[len(s) - 1] != '=':
         return len(s)
     return len(s) - 2 if s[len(s) - 2] == '=' else len(s) - 1
 
-fn bytesOf(s: bytes, a: Alphabet) -> bytes:
+fn bytesOf(s: bytes, alphabet: Alphabet) -> bytes:
     require 2 <= len(s) and len(s) <= 4
-    require all(value(c, a) is Some for c in s)
-    w = value(s[0], a).value
-    x = value(s[1], a).value
-    y = value(s[2], a).value if len(s) > 2 else 0
-    z = value(s[3], a).value if len(s) > 3 else 0
+    require all(value(c, alphabet) is Some for c in s)
+    w = value(s[0], alphabet).value
+    x = value(s[1], alphabet).value
+    y = value(s[2], alphabet).value if len(s) > 2 else 0
+    z = value(s[3], alphabet).value if len(s) > 3 else 0
     return [w * 4 + x // 16, x % 16 * 16 + y // 4, y % 4 * 64 + z][:len(s) - 1]
 
-# "=" at the end may be left out. Anything else must be as encode writes it, or
-# the answer is None.
-fn decode(s: bytes, a: Alphabet) -> Option[bytes]:
+# What cannot be promised yet: decode takes no text but the two that encode writes for the same bytes.
+fn decode(s: bytes, alphabet: Alphabet) -> Option[bytes]:
     bare = s[:bareLength(s)]
     whole = len(bare) // 4
     rest = bare[4 * whole:]
-    if len(rest) == 1 or not all(value(c, a) is Some for c in bare):
+    if len(rest) == 1 or not all(value(c, alphabet) is Some for c in bare):
         return None
     if rest == "":
-        return Some(fours(bare, a, whole))
-    if not endsWell(rest, a):
+        return Some(fours(bare, alphabet, whole))
+    if not endsWell(rest, alphabet):
         return None
-    return Some(fours(bare, a, whole) + bytesOf(rest, a))
+    return Some(fours(bare, alphabet, whole) + bytesOf(rest, alphabet))
 
-pub law comesBack(data: bytes, a: Alphabet, padded: bool):
+pub law comesBack(data: bytes, alphabet: Alphabet, padded: bool):
     require all(0 <= b < 256 for b in data)
-    ensure decode(encode(data, a, padded), a) == Some(data)
+    ensure decode(encode(data, alphabet, padded), alphabet) == Some(data)
 
 pub law decodesInPieces(a: bytes, b: bytes, by: Alphabet):
     require len(a) % 4 == 0 and b != "" and not '=' in a and decode(a, by) is Some
     ensure decode(b, by) is None
         or decode(a + b, by) == Some(decode(a, by).value + decode(b, by).value)
 
-fn fours(s: bytes, a: Alphabet, n: int) -> bytes:
+fn fours(s: bytes, alphabet: Alphabet, n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
-    return fours(s, a, n - 1) + bytesOf(s[4 * n - 4:4 * n], a)
+    return fours(s, alphabet, n - 1) + bytesOf(s[4 * n - 4:4 * n], alphabet)
 
-# Whether the last characters, of which there are 2 or 3, leave no bit unused.
-fn endsWell(s: bytes, a: Alphabet) -> bool:
-    return value(s[1], a).value % 16 == 0 if len(s) == 2 else value(s[2], a).value % 4 == 0
+fn endsWell(s: bytes, alphabet: Alphabet) -> bool:
+    return value(s[1], alphabet).value % 16 == 0
+        if len(s) == 2
+        else value(s[2], alphabet).value % 4 == 0
