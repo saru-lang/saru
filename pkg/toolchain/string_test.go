@@ -129,6 +129,49 @@ impl run(n: int) -> bytes:
 	runsAlike(t, spec, code, "2 12 6 6 true false\nhéllo Zoë 7\né漢 21310 14 3\n:é\n<a|é|漢|-77a,é,漢😀\nalike\nchecked\n")
 }
 
+// A text after in, or in all and any, is its bytes, in code as in a promise.
+func TestTextsAreListsOfBytes(t *testing.T) {
+	t.Parallel()
+	spec := `fn isMark(byte: int) -> bool:
+    require 0 <= byte < 256
+    return byte in ",;"
+fn isPlain(byte: int) -> bool:
+    require 0 <= byte < 256
+    return byte not in "\"\\é" and all(b != byte + 1 for b in "az")
+fn count(text: bytes) -> n: int:
+    ensure 0 <= n <= len(text)
+fn run(n: int) -> bytes:
+    ensure true
+`
+	code := `const spaces = " \t"
+impl isMark(byte: int) -> bool:
+    return byte in ",;"
+impl isPlain(byte: int) -> bool:
+    return byte not in "\"\\é" and all(b != byte + 1 for b in "az")
+impl count(text: bytes) -> int:
+    mut n = 0
+    for i, byte in text:
+        invariant 0 <= n <= i
+        if byte in "xyz" or byte in spaces and n < 100 or any(b == byte for b in "\xff"):
+            n += 1
+    return n
+impl run(n: int) -> bytes:
+    mut out: bytes = []
+    some: bytes = ",;.y\"\xc3\xa9e"
+    for byte in some:
+        out.push('m' if isMark(byte) else '-')
+        out.push('p' if isPlain(byte) else '-')
+    int.appendTo(mut out, count("a b\tc x\xff!"))
+    return out
+`
+	runsAlike(t, spec, code, "mpmp-p---------p5")
+	refusals(t, []refusal{
+		{"its bytes have, as in b: bytes = s", "fn f(b: int) -> bool:\n    x = \"abc\"\n    return b in x\n"},
+		{"its bytes have, as in b: bytes = s", "fn f(b: int, x: string) -> bool:\n    ensure result == (b in x)\n    return true\n"},
+		{"expected int, found string", "fn f(x: string) -> bool:\n    return x in \"abc\"\n"},
+	})
+}
+
 // There is no way to a string whose bytes are not valid, or to take a string and
 // bytes for each other within another type.
 //
