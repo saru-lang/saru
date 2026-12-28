@@ -3,6 +3,7 @@ package prover
 import (
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -169,7 +170,7 @@ func (s *search) slice(k known, try maker) *result {
 			return r
 		}
 	}
-	if !s.deep(k.gen) {
+	if !s.deep(k.gen) && !s.whole(t) {
 		for _, m := range s.eq.group(s.eq.rootOf(l)) {
 			if m.Key() != l.Key() && (m.Op == kernel.OpPush || m.Op == kernel.OpConcat || m.Op == kernel.OpSlice) && !s.whole(m) {
 				if r := give(kernel.Slice(m, from, to), k.gen+1); r != nil {
@@ -325,6 +326,52 @@ func (s *search) inParts() (added bool, end *result) {
 		}
 	}
 	return added, nil
+}
+
+// inEqualSlices reads a slice that is known to be another list where an element in play
+// of the list that it is cut from is: a[k] is a[:n][k], and that is b[:n][k] where the two
+// slices are equal. It names no element that is not in play yet.
+func (s *search) inEqualSlices() (added bool, end *result) {
+	if !s.ofLists || !s.once(fmt.Sprintf("slices:%d", len(s.terms))) {
+		return false, nil
+	}
+	var cuts, reads []known
+	for _, k := range s.terms {
+		switch {
+		case k.t.Op == kernel.OpAt && k.gen <= 1 && !s.deep(k.gen):
+			reads = append(reads, k)
+		case k.t.Op == kernel.OpSlice && k.gen == 0:
+			cuts = append(cuts, k)
+		}
+	}
+	s.looks += len(cuts) * len(reads)
+	if len(reads) == 0 {
+		return false, nil
+	}
+	for _, cut := range cuts {
+		m := cut.t
+		if s.whole(m) || !s.elsewhere(m) {
+			continue
+		}
+		for _, k := range reads {
+			t := kernel.At(m, simplify(kernel.Sub(k.t.Args[1], m.Args[1])))
+			if s.eq.find(k.t.Args[0]) != s.eq.find(m.Args[0]) || s.termSeen[t.Key()] || !s.once("slice"+strconv.Itoa(t.Key())) {
+				continue
+			}
+			added = true
+			if end := s.take(&kernel.Step{Rule: kernel.ListRead, Terms: []*kernel.Term{t}}, k.gen+1); end != nil {
+				return true, end
+			}
+		}
+	}
+	return added, nil
+}
+
+// elsewhere says whether a slice is known to be one of another list.
+func (s *search) elsewhere(m *kernel.Term) bool {
+	return slices.ContainsFunc(s.eq.group(s.eq.rootOf(m)), func(o *kernel.Term) bool {
+		return o.Op == kernel.OpSlice && s.eq.find(o.Args[0]) != s.eq.find(m.Args[0])
+	})
 }
 
 // readsOf adds to out the reads in t of a list at a place that bound tells.
