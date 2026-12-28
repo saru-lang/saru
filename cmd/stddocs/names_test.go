@@ -43,6 +43,7 @@ var exceptions = map[string]string{
 	"crypto::ecdsa.Kind.verify":          signs,
 	"crypto::ed25519.verify":             signs,
 	"crypto::mldsa.Kind.verify":          signs,
+	"crypto::password.verify":            "people look for the name that other languages give, next to that of a signature",
 	"crypto::rsa.PublicKey.verify":       signs,
 	"crypto::rsa.PublicKey.verifyPss":    signs,
 	"crypto::x509.PublicKey.verify":      signs,
