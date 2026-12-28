@@ -37,3 +37,7 @@ The slowest test makes every small change to every package and expects each to b
 ```sh
 MUTANTS=1000 go test -timeout 0 -run Mutants ./pkg/toolchain
 ```
+
+## Releasing
+
+[docs/releasing.md](docs/releasing.md) has the steps, from the trial of the language to the site.
