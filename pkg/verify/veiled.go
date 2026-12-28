@@ -137,8 +137,9 @@ func (g *gen) lifts(e *core.Expr) (out *core.Expr) {
 	for at.Kind == core.Model || at.Kind == core.Call && len(at.Args) == 2 && at.Args[0].Kind == core.Len {
 		at = at.Args[len(at.Args)-1]
 	}
-	// Where a veiled value holds another, the outer one counts, as what it holds is hidden.
-	for ; at.Kind == core.Field; at = at.Args[0] {
+	// Where a veiled value holds another, the outer one counts, as what it holds is hidden. What
+	// it shows may be a part of what that one stands for.
+	for ; at.Kind == core.Field; at = core.Unmeant(at.Args[0]) {
 		of := at.Args[0].Type
 		if !g.veiled(of) {
 			continue

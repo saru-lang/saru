@@ -32,11 +32,14 @@ type Deep(owns: Map[int, Own], rest: List[Own], low: Low)
 
 type Lows(every: Set[Low], by: Map[string, Low])
 
+type Through(least: int, rest: List[Own], numbers: List[int]):
+    invariant self.least >= 10
+
 type Pair(low: Low, owns: Set[Own])
 
 type Choice = Nothing | With(low: Low, bars: Map[int, Set[Bar]])
 
-type Held(n: int, deep: Deep, lows: Map[int, List[Low]], choice: Choice, queue: deque.Deque[Low])
+type Held(n: int, deep: Deep, lows: Map[int, List[Low]], choice: Choice, queue: deque.Deque[Low], through: Through)
 
 type Wide(held: Map[int, Map[int, Set[Own]]], pairs: List[Pair], some: Option[Lows], sets: Set[bytes], few: Set[Few])
 
@@ -85,6 +88,14 @@ impl Lows:
     each: Set[Low]
 
     represents Lows(self.each, self.names)
+
+impl Through:
+    deep: Deep
+    few: Few
+    more: u8
+
+    represents Through(self.deep.low.n, self.deep.rest, self.few.numbers)
+    invariant self.more < 9
 
 impl told(held: Held, wide: Wide, own: Own) -> int:
     return 0
