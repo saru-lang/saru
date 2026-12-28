@@ -15,7 +15,7 @@ import (
 )
 
 // typesProgram makes up to three types that hold each other, directly, in lists and maps, and
-// in types that stand for one of these and store it in a Shared. For each it makes values of a
+// in a Shared, and in types that stand for one of these and store it in a Shared. For each it makes values of a
 // few seeds, each in two ways, which differ only in the order in which its maps are filled, and
 // compares them all. It gives the types and the code.
 func typesProgram(r *rand.Rand) (spec, code string) {
@@ -45,7 +45,7 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 				list = "[" + made(1) + "]"
 			}
 			kind, value := "int", "seed % 2"
-			switch r.Intn(9) {
+			switch r.Intn(10) {
 			case 0:
 			case 1:
 				kind, value = other, made(1)
@@ -60,6 +60,8 @@ func typesProgram(r *rand.Rand) (spec, code string) {
 			case 5:
 				kind = of("List[" + other + "]")
 				value = kind + ".of(" + list + ")"
+			case 6:
+				kind, value = "Shared["+other+"]", "Shared.new("+made(1)+")"
 			default:
 				kind, value = "Map[int, "+other+"]", fmt.Sprintf("map%d", k)
 				fmt.Fprintf(&before, strings.ReplaceAll("    mut MAP: Map[int, %s] = Map.new()\n    MAP.put(1, %s)\n    if back:\n        for more in range(9):\n            MAP.put(100 + more, made%s(0, more, false))\n        for more in range(9):\n            _ = MAP.remove(108 - more)\n    MAP.put(2, %s)\n", "MAP", value), other, made(1), other, made(2))

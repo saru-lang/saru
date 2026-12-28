@@ -115,7 +115,7 @@ func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
 			s.concerned[kernel.Sort(t.Name)], s.concerned[s.sort(t.Model.Type)] = true, true
 		}
 	}
-	if len(s.concerned) == 0 {
+	if len(s.thin)+len(s.concerned) == 0 {
 		return nil
 	}
 	return s

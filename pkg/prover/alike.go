@@ -343,7 +343,11 @@ func (s *search) madeAgain() (added bool, end *result) {
 		sides := s.scope[id].Args[0].Args
 		for _, x := range calls(sides[0]) {
 			for _, y := range calls(sides[1]) {
-				if x.Name != y.Name || s.eq.find(x) == s.eq.find(y) || !s.onlyMadeAgain(x, y) {
+				if x.Name != y.Name || s.eq.find(x) == s.eq.find(y) {
+					continue
+				}
+				again, only := s.onlyMadeAgain(x, y)
+				if !only {
 					continue
 				}
 				if s.sawAgain = true; !s.again {
@@ -352,12 +356,8 @@ func (s *search) madeAgain() (added bool, end *result) {
 				if !s.once(fmt.Sprintf("again:%d:%d", x.Key(), y.Key())) {
 					continue
 				}
-				for i, a := range x.Args {
-					b := y.Args[i]
-					if s.eq.find(a) == s.eq.find(b) {
-						continue
-					}
-					if ok, end := s.showEqual(a, b, s.gens[id]); end != nil {
+				for _, both := range again {
+					if ok, end := s.showEqual(both[0], both[1], s.gens[id]); end != nil {
 						return true, end
 					} else if ok {
 						added = true
@@ -372,16 +372,27 @@ func (s *search) madeAgain() (added bool, end *result) {
 	return false, nil
 }
 
-func (s *search) onlyMadeAgain(a, b *kernel.Term) bool {
+// onlyMadeAgain says whether a and b, which are calls or values of one case, differ only in values
+// of which the one is put together again from the other, and gives these. They may stand within
+// other values.
+func (s *search) onlyMadeAgain(a, b *kernel.Term) (again [][2]*kernel.Term, only bool) {
 	for i, x := range a.Args {
-		if s.eq.find(x) == s.eq.find(b.Args[i]) {
-			continue
-		}
-		if !s.isWholeOf(x, b.Args[i]) && !s.isWholeOf(b.Args[i], x) {
-			return false
+		y := b.Args[i]
+		switch {
+		case s.eq.find(x) == s.eq.find(y):
+		case s.isWholeOf(x, y), s.isWholeOf(y, x):
+			again = append(again, [2]*kernel.Term{x, y})
+		case x.Op == kernel.OpCon && y.Op == kernel.OpCon && x.Variant == y.Variant && x.Sort == y.Sort:
+			within, only := s.onlyMadeAgain(x, y)
+			if !only {
+				return nil, false
+			}
+			again = append(again, within...)
+		default:
+			return nil, false
 		}
 	}
-	return true
+	return again, true
 }
 
 // isWholeOf says that t is put together from all the fields of x.
@@ -396,14 +407,14 @@ func (s *search) isWholeOf(t, x *kernel.Term) bool {
 }
 
 // takenFrom gives the value that has each argument of the constructor t in the field of the
-// same place, and is known to be of that variant, or nil.
+// same place, and is known to be of that variant, or has no other, or nil.
 func (s *search) takenFrom(t *kernel.Term) *kernel.Term {
 	for _, m := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 		if m.Op != kernel.OpField || m.Variant != t.Variant || m.Index != 0 || m.Args[0].Sort != t.Sort {
 			continue
 		}
 		x := m.Args[0]
-		if tag := kernel.Constant(s.known(kernel.Tag(x))); tag == nil || !tag.IsInt64() || tag.Int64() != int64(t.Variant) {
+		if tag := kernel.Constant(s.known(kernel.Tag(x))); len(s.env.Data[t.Sort].Variants) > 1 && (tag == nil || !tag.IsInt64() || tag.Int64() != int64(t.Variant)) {
 			continue
 		}
 		same := true
