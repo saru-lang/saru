@@ -15,6 +15,14 @@ import (
 type Documented struct {
 	Exports     []frontend.Export  `json:"exports"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
+	// Guide is the page of the guide that shows how a type is used which only the compiler
+	// makes, since its declaration cannot say so.
+	Guide string `json:"guide,omitempty"`
+}
+
+var pageOfType = map[string]string{
+	"Option": "code", "Result": "code", "Void": "code",
+	"Shared": "coroutines", "Atomic": "coroutines", "Channel": "coroutines", "Sender": "coroutines", "Receiver": "coroutines", "Coroutine": "coroutines",
 }
 
 // Doc lists what other modules can use of the package in dir, or of the module
@@ -58,7 +66,7 @@ func docOfType(word string) *Documented {
 			continue
 		}
 		if r == nil {
-			r = &Documented{Exports: []frontend.Export{}, Diagnostics: []*core.Diagnostic{}}
+			r = &Documented{Exports: []frontend.Export{}, Diagnostics: []*core.Diagnostic{}, Guide: pageOfType[word]}
 		}
 		r.Exports, r.Diagnostics = append(r.Exports, of.Exports...), append(r.Diagnostics, of.Diagnostics...)
 	}

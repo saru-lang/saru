@@ -201,6 +201,7 @@ fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
     return Ok(max(try price(prices, a), try price(prices, b)))
 ```
 
+- `x is Some` and `x is Ok` ask which case it is, and `match` tells them apart. `x.value` is what it has then, and `x.why` the reason where `x is Err`. `try x` gives the value, or returns the `None` or the `Err` from the function at hand.
 - `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, `else` says what to return: `try find(id) else Err(Missing)`, or `else why: Err(Unreadable(why))` where the failure is of use.
 - What a statement tries runs before the rest of it, from left to right. So `try` cannot stand where it may not run: on the right of `and` or `or`, in one side of an `if` within a statement but that of `return`, or in the condition of a loop.
 - `errors.Other(number)` is a failure of the system that has no name of its own. The number is that of macOS, or that of Linux and 1000.
