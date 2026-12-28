@@ -73,6 +73,9 @@ const (
 func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 	r := rand.New(rand.NewSource(seed))
 	code := randomProgram(r)
+	if seed%10 == 0 {
+		code = partedProgram(r)
+	}
 	var some []string
 	for _, p := range ir.Passes {
 		if r.Intn(2) == 0 {
@@ -1019,6 +1022,55 @@ func (g *random) changeOf(depth int, v variable) {
 		return
 	}
 	g.line(depth, v.name+" = "+g.value(v.kind, 2))
+}
+
+// partedProgram has nothing but the loops of parted, and shows the list after each. Within a
+// larger program too little of what they do reaches the result.
+func partedProgram(r *rand.Rand) string {
+	g := &random{Rand: r}
+	g.line(0, "impl f(xs: List[int]) -> List[int]:")
+	g.line(1, "mut out: List[int] = []")
+	const loops = 6
+	for i := range loops {
+		g.line(1, "for first in range(4):")
+		g.line(2, "mut ys = xs.clone()")
+		g.line(2, fmt.Sprintf("parted%d(mut ys, first)", i))
+		g.line(2, "out.append(ys)")
+		g.line(2, "mut bs: bytes = []")
+		g.line(2, "for x in xs:")
+		g.line(3, "bs.push(x & 7)")
+		g.line(2, fmt.Sprintf("partedBytes%d(mut bs, first)", i))
+		g.line(2, "for b in bs:")
+		g.line(3, "out.push(b)")
+	}
+	g.line(1, "return out")
+	for i := range loops {
+		g.parted(fmt.Sprintf("parted%d", i), "List[int]")
+		g.parted(fmt.Sprintf("partedBytes%d", i), "bytes")
+	}
+	return g.String()
+}
+
+// parted writes a function that goes through a list, compares with one element in each round and
+// writes at counters that begin near it: behind it, so that one read would do, or at it.
+func (g *random) parted(name, kind string) {
+	behind, turn := pickOf(g, 0, 1, 1, 2), "xs.swap(i, at)"
+	g.line(0, fmt.Sprintf("fn %s(mut xs: %s, first: int):", name, kind))
+	g.line(1, "if first < 0 or first + 2 >= len(xs):")
+	g.line(2, "return")
+	g.line(1, fmt.Sprintf("mut at = first + %d", behind))
+	g.line(1, fmt.Sprintf("for i in range(first + %d, len(xs)):", behind+g.Intn(2)))
+	g.line(2, "less = xs[i] "+pickOf(g, "<", "<=", "!=")+" xs[first]")
+	switch g.Intn(4) {
+	case 0:
+		turn = "xs[at] = " + pickOf(g, "xs[first]", "xs[i]", "7")
+	case 1: // what an inner loop writes may be the element too
+		g.line(2, fmt.Sprintf("for j in range(first + %d, at):", g.Intn(2)))
+		g.line(3, "xs[j] = "+strconv.Itoa(g.Intn(9)))
+	}
+	g.line(2, turn)
+	g.line(2, "if less:")
+	g.line(3, "at += 1")
 }
 
 // changing calls a function that changes a variable, if there is one.
