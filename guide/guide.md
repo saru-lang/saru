@@ -297,7 +297,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 - `move` makes the function the owner, and the caller cannot use the value afterwards. Like `view` and `from`, it is about memory, so only an `impl` has it.
 - What is only lent cannot be moved: `x.clone()` copies it, and `name: view T = x.field` gives a part of it a name. `xs.pop()` and `place.replace(x)` take a value out of a list or a variable.
 - A field moves out of a record of one's own, as in `Tree(parsed.items)`. After that the other fields can still be used, and the record as a whole cannot. In code `r.with(count = 3)` moves the other fields too, so write `r.clone().with(count = 3)` where `r` is lent.
-- `xs[a:b]` and `view T` point into a value and copy nothing. It cannot change while a view of it is in use.
+- `xs[a:b]` and `view T` point into a value and copy nothing. It cannot change while a view of it is in use. Which parameters a result looks into follows from the body, and `saru doc` says it where it is less than the signature allows.
 
 ## When a check fails
 
