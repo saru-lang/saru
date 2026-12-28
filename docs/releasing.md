@@ -18,7 +18,15 @@ All steps are about one commit, the one that gets the tag. A commit that is adde
    ```
 
    What Speed finds slower on both processors is repaired, or has its reason in the notes.
-5. **Set the tag.** The workflow Release builds a draft, tries it on three systems and publishes it. When a job for macOS gets no machine, run that job again and nothing else.
+
+   GitHub may have no machine with macOS for hours. The same tests on a Mac count as well, when all of them have passed for this commit and it is said there:
+
+   ```sh
+   go test -c -o toolchain.test ./pkg/toolchain && cd pkg/toolchain
+   OWN_TARGET=1 PROGRAMS=20 TESTS=language,library,examples,runs ../../toolchain.test
+   gh api repos/saru-lang/saru/statuses/<commit> -f state=success -f context="macOS by hand" -f description="<Mac and macOS>"
+   ```
+5. **Set the tag.** The workflow Release builds a draft, tries it on three systems and publishes it. When the job for macOS gets no machine, do its steps on a Mac with the archive of the draft, and then the step of `publish` by hand.
 
    ```sh
    git tag -a vX -m "Saru X" <commit> && git push origin vX
