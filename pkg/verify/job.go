@@ -373,15 +373,11 @@ func (j *job) within(most int) error {
 		return err
 	}
 	// What the claims ask of the heads of loops comes last, so what is proved without it is
-	// proved as if it were not there. It has an allowance of its own.
-	if len(j.open()) > 0 {
+	// proved as if it were not there. It has an allowance of its own. A try of some lines does
+	// without, since there may be many of them and each would search again.
+	if len(j.open()) > 0 && !j.opt.Quick {
 		if err := j.with(byFollowing); err != nil {
 			return err
-		}
-		if slices.ContainsFunc(j.open(), func(c *claim) bool { return c.under != nil && c.under.Following }) {
-			if err := run(late); err != nil {
-				return err
-			}
 		}
 	}
 	err := j.end(j.spent > most)
@@ -890,7 +886,7 @@ func (j *job) widened(what widening, found, wider []*claim) (held bool, err erro
 		for _, how := range ways {
 			failed := 0
 			for _, c := range cs {
-				if c.proved || c.refused || failed == most {
+				if c.proved || c.refused || failed == most || what == byFollowing && j.spent > j.most {
 					continue
 				}
 				if err := j.settle(c, how); err != nil {

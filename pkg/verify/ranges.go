@@ -68,7 +68,7 @@ type loops struct {
 const rangesLimit = 250000
 
 // followingLimit is how many it may take with what the claims ask of the heads of loops.
-const followingLimit = 1200000
+const followingLimit = 600000
 
 // guess is a range that a variable of a loop may keep to.
 type guess struct {
@@ -307,7 +307,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads, rest func(*state)) [
 		}
 	}
 	for _, x := range asked {
-		if g.showsAt(start.hyps, r.says(x, start.env)) {
+		if g.showsAt(start.hyps, r.says(x, start.env), false) {
 			some = append(some, x)
 		}
 	}
@@ -331,7 +331,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads, rest func(*state)) [
 		kept := slices.DeleteFunc(slices.Clone(some), func(x guess) bool {
 			return slices.ContainsFunc(rounds, func(end *state) bool {
 				if x.Kind == follows {
-					return !g.showsAt(end.hyps, r.says(x, end.env))
+					return !g.showsAt(end.hyps, r.says(x, end.env), true)
 				}
 				return !g.holds(end.hyps, r.says(x, end.env))
 			})

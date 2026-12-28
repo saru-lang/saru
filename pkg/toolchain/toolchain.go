@@ -356,6 +356,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	root.Lenient = true
 	prog, d := frontend.Part(root, std.Module, part)
 	r.declared = root.Declared
+	unread := root.Unread // which another look at the package begins anew
 	wrong := d != nil
 	if wrong {
 		// There is no program, only what is wrong. What has no part in that is proved all the
@@ -458,7 +459,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	}
 	if len(r.Diagnostics) == 0 {
 		// A name that nothing reads may be what a proof still needs.
-		r.Diagnostics = append(append(r.Diagnostics, root.Unread...), unfixed(prog, own)...)
+		r.Diagnostics = append(append(r.Diagnostics, unread...), unfixed(prog, own)...)
 		tell(r.Diagnostics...)
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {

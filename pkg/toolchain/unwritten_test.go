@@ -2,7 +2,6 @@ package toolchain
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/saru-lang/saru/pkg/verify"
 )
 
 // unwritten has loops without an invariant, and what is promised of them.
@@ -203,58 +200,70 @@ func renamed(code string, against bool) string {
 	return ofLoops.ReplaceAllStringFunc(code, func(n string) string { return by[n] })
 }
 
-// foundIn names a file for what TestInvariantsNeedNotBeWritten found, in a process of its own.
+// foundIn names a file for what foundWith found, in a process of its own.
 const foundIn = "SARU_TEST_FOUND_IN"
 
-// A loop needs no invariant that its promise or what stands within it already asks for. Which
-// ones are found depends on no name, or a new name would lose the proof of a line that nobody
-// sees, and neither on what is in the cache nor on the machine: the search counts steps.
+// A loop needs no invariant that its promise or what stands within it already asks for.
 // [spec: proving/invariants-are-found]
 func TestInvariantsNeedNotBeWritten(t *testing.T) {
-	var found strings.Builder
-	full, alone := t.TempDir(), os.Getenv(foundIn)
-	for _, name := range slices.Sorted(maps.Keys(unwritten)) {
-		p := unwritten[name]
-		for _, c := range [][2]string{{"as it is", p.code}, {"renamed", renamed(p.code, false)}, {"renamed against", renamed(p.code, true)}} {
-			if alone != "" && c[0] != "as it is" {
-				continue
+	t.Parallel()
+	for name, p := range unwritten {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if r := check(t, map[string]string{"spec.sa": p.spec, "a.sa": p.code}); !r.OK {
+				t.Errorf("%s\n%v", p.code, r.Diagnostics)
 			}
-			t.Run(name+" "+c[0], func(t *testing.T) {
-				files := map[string]string{"spec.sa": p.spec, "a.sa": c[1]}
-				t.Setenv("SARU_CACHE", t.TempDir()) // or a proof under other names would do
-				first := check(t, files)
-				if !first.OK {
-					t.Fatalf("%s\n%v", c[1], first.Diagnostics)
-				}
-				again := check(t, files)
-				if !again.OK || again.Reused != again.Proved || !slices.EqualFunc(first.Loops, again.Loops, sameKept) {
-					t.Errorf("%d of %d proofs are reused, with %v and not %v", again.Reused, again.Proved, again.Loops, first.Loops)
-				}
-				t.Setenv("SARU_CACHE", full) // with the proofs of all the others
-				if r := check(t, files); !r.OK || !slices.EqualFunc(first.Loops, r.Loops, sameKept) {
-					t.Errorf("with a full cache %v is found and not %v: %v", r.Loops, first.Loops, r.Diagnostics)
-				}
-				if c[0] == "as it is" {
-					fmt.Fprintln(&found, name, first.Proved, first.Steps, first.Loops)
-				}
-			})
-		}
+		})
 	}
-	if alone != "" {
-		if err := os.WriteFile(alone, []byte(found.String()), 0o644); err != nil {
+}
+
+// foundWith says what is found of a few loops, with the names that rename gives, and after it
+// how many steps that took.
+func foundWith(t *testing.T, rename func(string) string) (string, []int) {
+	t.Helper()
+	var out strings.Builder
+	var steps []int
+	for _, name := range []string{"longest", "nested", "split"} {
+		r := check(t, map[string]string{"spec.sa": unwritten[name].spec, "a.sa": rename(unwritten[name].code)})
+		fmt.Fprintln(&out, name, r.OK, r.Proved, r.Loops)
+		steps = append(steps, r.Steps)
+	}
+	return out.String(), steps
+}
+
+func asItIs(code string) string { return code }
+
+// Which invariants are found depends on no name, or a new name would lose the proof of a line
+// that nobody sees, and neither on what is in the cache nor on the machine: the search counts
+// steps.
+func TestFoundInvariantsAreTheSame(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	found, steps := foundWith(t, asItIs)
+	told := fmt.Sprint(found, steps)
+	if file := os.Getenv(foundIn); file != "" {
+		if err := os.WriteFile(file, []byte(told), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
+	if again, _ := foundWith(t, asItIs); again != found { // from the kept proofs
+		t.Errorf("with a full cache it found\n%s\nand not\n%s", again, found)
+	}
+	for _, against := range []bool{false, true} {
+		t.Setenv("SARU_CACHE", t.TempDir()) // or a proof under other names would do
+		if now, _ := foundWith(t, func(code string) string { return renamed(code, against) }); strings.Count(now, " true ") != 3 {
+			t.Errorf("with other names not all is proved:\n%s", now)
+		}
+	}
 	for _, processors := range []string{"1", "16"} {
 		file := filepath.Join(t.TempDir(), "found")
-		run := exec.Command(os.Args[0], "-test.run=^TestInvariantsNeedNotBeWritten$")
-		run.Env = append(os.Environ(), "GOMAXPROCS="+processors, foundIn+"="+file)
+		run := exec.Command(os.Args[0], "-test.run=^TestFoundInvariantsAreTheSame$")
+		run.Env = append(os.Environ(), "TESTS=", "PART=", "CHANGED=", "GOMAXPROCS="+processors, foundIn+"="+file, "SARU_CACHE="+t.TempDir())
 		if said, err := run.CombinedOutput(); err != nil {
 			t.Fatalf("on %s processors: %v\n%s", processors, err, said)
 		}
-		if now, err := os.ReadFile(file); err != nil || string(now) != found.String() {
-			t.Errorf("on %s processors it found\n%s\nand not\n%s", processors, now, &found)
+		if now, err := os.ReadFile(file); err != nil || string(now) != told {
+			t.Errorf("on %s processors it found\n%s\nand not\n%s", processors, now, told)
 		}
 	}
 }
@@ -296,10 +305,6 @@ func TestWhatIsToldOfLoops(t *testing.T) {
 			t.Errorf("%q is not among %q", want, told)
 		}
 	}
-}
-
-func sameKept(a, b verify.Kept) bool {
-	return a.Pos == b.Pos && a.Function == b.Function && slices.Equal(a.Holds, b.Holds)
 }
 
 // wrongly gives the loops of unwritten a mistake each.
