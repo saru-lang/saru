@@ -1,0 +1,49 @@
+name: Measure invariants
+on:
+  push:
+    branches: [measure-invariants]
+permissions:
+  contents: read
+concurrency:
+  group: measure-invariants
+  cancel-in-progress: true
+env:
+  GOGC: 400
+  GOMEMLIMIT: 12GiB
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          cache-dependency-path: go.mod
+      - run: |
+          go build -o /tmp/zl.NEW ./cmd/zlines
+          cp -r cmd/zlines /tmp/zlines
+          git worktree add -q /tmp/old "$(git merge-base origin/main HEAD)"
+          cp -r /tmp/zlines /tmp/old/cmd/zlines
+          (cd /tmp/old && go build -o /tmp/zl.OLD ./cmd/zlines)
+          git clone -q https://github.com/saru-lang/jiku /tmp/jiku
+          mkdir out
+          cat > one.sh <<'X'
+          timeout 1200 env PART=$3/10 SHARE=$4 /tmp/zl.$1 $2 > "out/w.$1.$(echo $2 | tr ':/' '__').$3" 2>&1 || true
+          X
+          mods=$(cd std && grep -rl "invariant " --include='*.sa' . | xargs -n1 dirname | sort -u | sed 's|^\./|std::|; s|/|::|g')
+          {
+            for v in OLD NEW; do echo "$v /tmp/jiku ${{ matrix.part }} 1"; done
+            for m in $mods; do for v in OLD NEW; do echo "$v $m ${{ matrix.part }} 0.25"; done; done
+          } | xargs -P 4 -L1 sh one.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: out-${{ matrix.part }}
+          path: out
