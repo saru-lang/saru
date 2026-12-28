@@ -184,7 +184,7 @@ func (j *job) without(l *loops, from *way) *loops {
 		o.from = from
 		settleAll(o.Env, o.all())
 		c := j.claim(o, prover.Limit)
-		for _, how := range []search{atOnce, fromGoal, fromGoalFar, soon, helpedSoon} {
+		for _, how := range []search{byRules, atOnce, fromGoal, fromGoalFar, soon, helpedSoon} {
 			if err := j.settle(c, how); err != nil || c.proved {
 				break
 			}

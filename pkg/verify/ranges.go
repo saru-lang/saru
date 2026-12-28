@@ -24,6 +24,8 @@ type way struct {
 	ways int
 	// sought is how many steps went into what holds where ways meet.
 	sought int
+	// need is what a function has to be allowed for so many ways, or 0 if the limits do.
+	need int
 }
 
 // loops looks for the ranges that the variables of a function's loops keep to.
@@ -69,6 +71,9 @@ const rangesLimit = 250000
 
 // followingLimit is how many it may take with what the claims ask of the heads of loops.
 const followingLimit = 600000
+
+// followingProofs is how many the proofs of that and of the claims with it may take together.
+const followingProofs = FunctionLimit
 
 // guess is a range that a variable of a loop may keep to.
 type guess struct {

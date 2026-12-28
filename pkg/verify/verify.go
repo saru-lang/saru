@@ -27,6 +27,11 @@ type Report struct {
 	// Empty has the promises that say nothing, because no input or no return
 	// ever gets to where they count.
 	Empty []*core.Diagnostic
+	// Searched has the claims whose proof was only found by searching. A step that is written
+	// out in full is not among them, and a change elsewhere can end what a search finds.
+	Searched []Claim
+	// GaveUp is how many claims were too much for the rules for written steps.
+	GaveUp int
 	// Untried counts the claims left after enough others of their function had
 	// failed.
 	Untried int
@@ -47,6 +52,13 @@ type Report struct {
 	Took []Cost
 	// Loops has what was found of loops for claims that need it.
 	Loops []Kept
+}
+
+// Claim is something that was to be proved.
+type Claim struct {
+	Pos      core.Pos `json:"position"`
+	Function string   `json:"function"`
+	What     string   `json:"what"`
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -101,9 +113,13 @@ const (
 	// cannot be proved takes the longest.
 	patience = 4
 
-	// FunctionLimit is how many steps all claims of a function may take together,
-	// which is about a second on an ordinary processor.
+	// FunctionLimit is what is shared by the claims of a function may take: what is sought for the
+	// ranges of loops, and the ways through it. It is about a second on an ordinary processor.
 	FunctionLimit = 700000
+
+	// mostTogether is what the claims of a function may take in all. Each has a limit of its own, and
+	// this is far more than a function takes that somebody writes. It is there so that a check ends.
+	mostTogether = 5 * FunctionLimit
 )
 
 // Named says whether full, such as "map.Map[K, V].find", is what a person means
@@ -170,7 +186,15 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		r.Failures = append(r.Failures, j.failures...)
 		r.Loops = append(r.Loops, j.told...)
 		if j.over && len(j.failures) == 0 {
-			r.Over[j.fn] = j.spent
+			r.Over[j.fn] = max(j.spent, j.need())
+		}
+		for _, c := range j.claims {
+			if c.gaveUp {
+				r.GaveUp++
+			}
+			if c.proved && !c.decided && (opt.Std || !core.Foreign(c.Pos.File)) {
+				r.Searched = append(r.Searched, Claim{c.Pos, j.fn, c.What})
+			}
 		}
 		if slices.ContainsFunc(j.claims, func(c *claim) bool { return c.reused || c.noted != nil }) {
 			r.Recalled[j.fn] = true
