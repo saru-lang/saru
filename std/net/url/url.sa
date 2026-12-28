@@ -30,8 +30,8 @@ impl Url:
         match self.port:
             case None:
                 return true
-            case Some(p):
-                return 0 <= p and p < 65536
+            case Some(port):
+                return 0 <= port and port < 65536
 
     pub impl resolve(self, s: bytes) -> Option[Url]:
         if not writtenOk(s):
@@ -316,39 +316,44 @@ proof resolvesAsInRfc3986(base: Url):
 fn writtenOk(s: bytes) -> bool:
     ensure result == isWritten(s)
     for i in range(len(s)):
-        invariant all(isAllowed(c) for c in s[:i])
+        invariant all(isAllowed(byte) for byte in s[:i])
         invariant all(
             s[k] != '%'
                 or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some
             for k in range(i)
         )
-        c = s[i]
-        if not allowedOk(c):
+        byte = s[i]
+        if not allowedOk(byte):
             return false
-        if c == '%':
+        if byte == '%':
             if i + 2 >= len(s):
                 return false
             if hex.value(s[i + 1]) is None or hex.value(s[i + 2]) is None:
                 return false
     return true
 
-fn allowedOk(c: int) -> bool:
-    ensure result == isAllowed(c)
-    return plainOk(c) or containsByte(":/?#[]@!$&'()*+,;=%", c)
+fn allowedOk(byte: int) -> bool:
+    ensure result == isAllowed(byte)
+    return plainOk(byte) or containsByte(":/?#[]@!$&'()*+,;=%", byte)
 
-fn plainOk(c: int) -> bool:
-    ensure result == isPlain(c)
-    return letterOk(c) or bytes.isDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+fn plainOk(byte: int) -> bool:
+    ensure result == isPlain(byte)
+    return letterOk(byte)
+        or bytes.isDigit(byte)
+        or byte == '-'
+        or byte == '.'
+        or byte == '_'
+        or byte == '~'
 
-fn letterOk(c: int) -> bool:
-    ensure result == isLetter(c)
-    return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
+fn letterOk(byte: int) -> bool:
+    ensure result == isLetter(byte)
+    return 'a' <= byte and byte <= 'z' or 'A' <= byte and byte <= 'Z'
 
-fn containsByte(s: bytes, c: int) -> bool:
-    ensure result == (c in s)
-    for i, x in s:
-        invariant not (c in s[:i])
-        if x == c:
+fn containsByte(s: bytes, wanted: int) -> bool:
+    ensure result == (wanted in s)
+    for i, byte in s:
+        invariant not (wanted in s[:i])
+        if byte == wanted:
             return true
     return false
 
@@ -358,19 +363,19 @@ fn schemeOk(s: bytes) -> bool:
         return false
     if not letterOk(s[0]):
         return false
-    for i, x in s:
+    for i, given in s:
         invariant all(
             isLetter(s[k]) or bytes.isDigit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.'
             for k in range(i)
         )
-        c = x
-        if not (letterOk(c) or bytes.isDigit(c) or c == '+' or c == '-' or c == '.'):
+        byte = given
+        if not (letterOk(byte) or bytes.isDigit(byte) or byte == '+' or byte == '-' or byte == '.'):
             return false
     return true
 
-fn beforeByte(s: bytes, c: int) -> view bytes:
-    ensure result == before(s, c)
-    at = findByte(s, c, 0)
+fn beforeByte(s: bytes, byte: int) -> view bytes:
+    ensure result == before(s, byte)
+    at = findByte(s, byte, 0)
     return s[:at]
 
 fn prefix2(s: bytes) -> view bytes:
@@ -379,9 +384,9 @@ fn prefix2(s: bytes) -> view bytes:
         return s[:len(s)]
     return s[:2]
 
-fn afterByte(s: bytes, c: int) -> view bytes:
-    ensure result == after(s, c)
-    at = findByte(s, c, 0)
+fn afterByte(s: bytes, byte: int) -> view bytes:
+    ensure result == after(s, byte)
+    at = findByte(s, byte, 0)
     if at < len(s):
         return s[at + 1:]
     return s[len(s):]
@@ -738,15 +743,15 @@ fn portOk(port: bytes) -> bool:
 pub impl encode(s: bytes) -> string:
     mut out: bytes = []
     out.reserve(len(s))
-    for i, x in s:
+    for i, given in s:
         invariant out == encodeFirst(s, i)
-        c = x
-        if plainOk(c):
-            out.push(c)
+        byte = given
+        if plainOk(byte):
+            out.push(byte)
         else:
             out.push('%')
-            out.push(capitalVal(c // 16))
-            out.push(capitalVal(c % 16))
+            out.push(capitalVal(byte // 16))
+            out.push(capitalVal(byte % 16))
     proof:
         encodedIsText(s, len(s))
     return string.fromValid(out)
@@ -871,12 +876,12 @@ pub impl decode(s: bytes, plus: bool) -> bytes:
             out.push(hi * 16 + lo)
             i += 3
         else:
-            c = s[i]
-            mut d = c
-            if plus and c == '+':
-                d = ' '
-            assert decodeFrom(s, plus, i) == [d] + decodeFrom(s, plus, i + 1)
-            out.push(d)
+            byte = s[i]
+            mut plain = byte
+            if plus and byte == '+':
+                plain = ' '
+            assert decodeFrom(s, plus, i) == [plain] + decodeFrom(s, plus, i + 1)
+            out.push(plain)
             i += 1
     assert decodeFrom(s, plus, len(s)) == ""
     return out
@@ -885,10 +890,10 @@ pub impl parseQuery(query: bytes) -> List[Field]:
     parts = query.split("&")
     mut out: List[Field] = []
     out.reserve(len(parts))
-    for i, x in parts:
+    for i, pair in parts:
         invariant out == [field(part) for part in parts[:i] if part != ""]
-        if x != "":
-            out.push(oneField(x))
+        if pair != "":
+            out.push(oneField(pair))
     return out
 
 proof readsPercentSigns():
@@ -912,9 +917,9 @@ pub impl get(fs: List[Field], name: bytes) -> Option[bytes]:
     return None
 
 pub impl isClean(s: bytes) -> bool:
-    for i, x in s:
+    for i, byte in s:
         invariant all('!' <= c <= '~' for c in s[:i])
-        if not ('!' <= x <= '~'):
+        if not ('!' <= byte <= '~'):
             assert not all('!' <= c <= '~' for c in s)
             return false
     assert s[:len(s)] == s
