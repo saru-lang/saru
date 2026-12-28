@@ -103,7 +103,6 @@ lemma flagsEndWithin(s: bytes, i: int, f: Flags, on: bool, some: bool):
     if changed is Some:
         flagsEndWithin(s, i + 1, changed.value, on, true)
 
-# The state that a group at i is read with.
 fn enteredState(s: bytes, i: int, f: Flags, names: List[bytes]) -> State:
     require 0 <= i < len(s) and opening(s, i + 1, f) is Some
     name = opening(s, i + 1, f).value.name
@@ -227,7 +226,6 @@ lemma countsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: St
         State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
     )
 
-# Whether what is at i is read as a count.
 fn isCount(s: bytes, i: int) -> bool:
     return not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is Some
 
@@ -466,8 +464,6 @@ fn groupNode(number: int, named: bool, move nodes: List[Node]) -> r: Node:
         return only
     return Either([Way(rest)])
 
-# What is no ")", "|" or "(": quoted text, a count or a simple node. It gives where
-# the text goes on and whether the last node may be repeated.
 fn atomStep(
     s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State
 ) -> r: Option[Read[bool]]:
@@ -527,9 +523,6 @@ fn atomStep(
     st.nodes.push(one.value.value.clone())
     return Some(Read(true, one.value.at))
 
-# readFrom gives the same for the same, said apart because it is costly to find out among other facts.
-# readFrom gives the same for the same. It is said one argument at a time, because the prover does
-# not find this among other facts.
 lemma sameRead(
     s: bytes, i: int, j: int, f: Flags, depth: int, canRepeat: bool, again: bool, a: State, b: State
 ):
@@ -551,7 +544,6 @@ lemma sameState(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, a: Stat
     require 0 <= depth and a == b
     ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, i, f, depth, canRepeat, b)
 
-# copies, but not counting further than one past what is allowed.
 fn copiesCapped(n: Node) -> r: int:
     decreases size(n)
     ensure r == (copies(n) if copies(n) <= mostTimes else mostTimes + 1)
@@ -606,16 +598,14 @@ lemma atLeastBoth(a: int, b: int):
     assert a * b - a == a * (b - 1)
     assert a * b - b == (a - 1) * b
 
-# readFrom, unfolded once for each thing that may stand at i.
-
 lemma stepEnd(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require len(s) <= i and 0 <= i and 0 <= depth <= deepest
     ensure readFrom(s, i, f, depth, canRepeat, st)
         == (Ok(Read(st, i)) if depth == 0 else Err(len(s)))
 
-impl opening(s: bytes, i: int, f: Flags) -> Option[Opening]:
+impl opening(s: bytes, i: int, flags: Flags) -> Option[Opening]:
     if not isAt(s, i, '?'):
-        return Some(Opening(i, f, Some(""), true))
+        return Some(Opening(i, flags, Some(""), true))
     from = i + 3 if isAt(s, i + 1, 'P') and isAt(s, i + 2, '<') else i + 2
     if isAt(s, i + 1, '<') or from == i + 3:
         close = nameEnd(s, from)
@@ -624,8 +614,8 @@ impl opening(s: bytes, i: int, f: Flags) -> Option[Opening]:
         end = close.value
         if end <= from:
             return None
-        return Some(Opening(end + 1, f, Some(s[from:end].clone()), true))
-    new = flagsFrom(s, i + 1, f, true, false)
+        return Some(Opening(end + 1, flags, Some(s[from:end].clone()), true))
+    new = flagsFrom(s, i + 1, flags, true, false)
     if new is None:
         return None
     return Some(Opening(new.value.at + 1, new.value.value, None, s[new.value.at] == ':'))
@@ -645,21 +635,21 @@ impl nameEnd(s: bytes, i: int) -> Option[int]:
         at += 1
     return None
 
-impl flagsFrom(s: bytes, i: int, f: Flags, on: bool, any_: bool) -> Option[Read[Flags]]:
+impl flagsFrom(s: bytes, i: int, flags: Flags, on: bool, any_: bool) -> Option[Read[Flags]]:
     ensure result is None or 0 <= i <= result.value.at < len(s)
     if i < 0:
         return None
     mut at = i
-    mut flags = f
+    mut now = flags
     mut isOn = on
     mut some = any_
     while at < len(s):
         invariant 0 <= i <= at
-        invariant flagsFrom(s, at, flags, isOn, some) == flagsFrom(s, i, f, on, any_)
+        invariant flagsFrom(s, at, now, isOn, some) == flagsFrom(s, i, flags, on, any_)
         decreases len(s) - at
         if s[at] == ')' or s[at] == ':':
             if isOn or some:
-                return Some(Read(flags, at))
+                return Some(Read(now, at))
             return None
         if s[at] == '-':
             if not isOn:
@@ -667,23 +657,23 @@ impl flagsFrom(s: bytes, i: int, f: Flags, on: bool, any_: bool) -> Option[Read[
             isOn = false
             some = false
         else:
-            changed = withFlag(flags, s[at], isOn)
+            changed = withFlag(now, s[at], isOn)
             if changed is None:
                 return None
-            flags = changed.value
+            now = changed.value
             some = true
         at += 1
     return None
 
-impl withFlag(f: Flags, c: int, on: bool) -> Option[Flags]:
-    if c == 'i':
-        return Some(Flags(on, f.everything, f.lines, f.lazy))
-    if c == 's':
-        return Some(Flags(f.folds, on, f.lines, f.lazy))
-    if c == 'm':
-        return Some(Flags(f.folds, f.everything, on, f.lazy))
-    if c == 'U':
-        return Some(Flags(f.folds, f.everything, f.lines, on))
+impl withFlag(flags: Flags, code: int, on: bool) -> Option[Flags]:
+    if code == 'i':
+        return Some(Flags(on, flags.everything, flags.lines, flags.lazy))
+    if code == 's':
+        return Some(Flags(flags.folds, on, flags.lines, flags.lazy))
+    if code == 'm':
+        return Some(Flags(flags.folds, flags.everything, on, flags.lazy))
+    if code == 'U':
+        return Some(Flags(flags.folds, flags.everything, flags.lines, on))
     return None
 
 impl quoteEnd(s: bytes, i: int) -> int:
@@ -699,18 +689,20 @@ impl quoteEnd(s: bytes, i: int) -> int:
         at += 1
     return len(s)
 
-impl quotedFrom(s: bytes, i: int, end: int, f: Flags, move done: List[Node]) -> Option[List[Node]]:
+impl quotedFrom(
+    s: bytes, i: int, end: int, flags: Flags, move done: List[Node]
+) -> Option[List[Node]]:
     mut out = done
     mut at = i
     proof:
-        goal = quotedFrom(s, i, end, f, done)
+        goal = quotedFrom(s, i, end, flags, done)
     while at < end:
-        invariant quotedFrom(s, at, end, f, out) == goal
+        invariant quotedFrom(s, at, end, flags, out) == goal
         decreases end - at
         c = readChar(s, at)
         if c is None or c.value.at <= at:
             return None
-        out.push(oneChar(c.value.value, f))
+        out.push(oneChar(c.value.value, flags))
         at = c.value.at
     return Some(out)
 
@@ -731,7 +723,6 @@ impl counted(s: bytes, i: int) -> Option[Read[Times]]:
         return None
     return Some(Read(Times(least.value, Some(most.value)), most.at + 1))
 
-# numberAt from the start, which stops soon after mostTimes.
 fn numberFrom(s: bytes, i: int) -> r: Read[int]:
     require 0 <= i <= len(s)
     ensure r == numberAt(s, i, 0) and i <= r.at <= len(s)
@@ -745,23 +736,23 @@ fn numberFrom(s: bytes, i: int) -> r: Read[int]:
         at += 1
     return Read(done, at)
 
-impl simple(s: bytes, i: int, f: Flags) -> Option[Read[Node]]:
+impl simple(s: bytes, i: int, flags: Flags) -> Option[Read[Node]]:
     if i < 0 or i >= len(s):
         return None
     c = s[i]
     if c == '.':
         mut newline: List[Class] = []
-        if not f.everything:
+        if not flags.everything:
             newline.push(Class([Span(10, 10)], false))
         return Some(Read(OneOf(newline, true, false), i + 1))
     if c == '^':
         mut start = TextStart
-        if f.lines:
+        if flags.lines:
             start = LineStart
         return Some(Read(At(start), i + 1))
     if c == '$':
         mut stop = TextEnd
-        if f.lines:
+        if flags.lines:
             stop = LineEnd
         return Some(Read(At(stop), i + 1))
     if c == '[':
@@ -769,12 +760,12 @@ impl simple(s: bytes, i: int, f: Flags) -> Option[Read[Node]]:
         classes = classFrom(s, i + 2 if others else i + 1, true, [])
         if classes is None:
             return None
-        return Some(Read(OneOf(classes.value.value.clone(), others, f.folds), classes.value.at))
+        return Some(Read(OneOf(classes.value.value.clone(), others, flags.folds), classes.value.at))
     if c != '\\':
         one = readChar(s, i)
         if one is None:
             return None
-        return Some(Read(oneChar(one.value.value, f), one.value.at))
+        return Some(Read(oneChar(one.value.value, flags), one.value.at))
     if i + 1 >= len(s):
         return None
     e = s[i + 1]
@@ -790,7 +781,7 @@ impl simple(s: bytes, i: int, f: Flags) -> Option[Read[Node]]:
     if letter is Some:
         mut only: List[Class] = []
         only.push(letter.value.clone())
-        return Some(Read(OneOf(only, false, f.folds), i + 2))
+        return Some(Read(OneOf(only, false, flags.folds), i + 2))
     known = unicodeClass(s, i)
     if known is Some:
         match known.value.value:
@@ -801,11 +792,11 @@ impl simple(s: bytes, i: int, f: Flags) -> Option[Read[Node]]:
                     return None
                 mut only: List[Class] = []
                 only.push(found.clone())
-                return Some(Read(OneOf(only, false, f.folds), known.value.at))
+                return Some(Read(OneOf(only, false, flags.folds), known.value.at))
     code = escaped(s, i + 1)
     if code is None:
         return None
-    return Some(Read(oneChar(code.value.value, f), code.value.at))
+    return Some(Read(oneChar(code.value.value, flags), code.value.at))
 
 impl classFrom(s: bytes, i: int, first: bool, move done: List[Class]) -> Option[Read[List[Class]]]:
     mut out = done
@@ -956,13 +947,13 @@ impl unicodeNamed(name: bytes, others: bool) -> Option[Class]:
         spans.push(Span(xs[2 * k], xs[2 * k + 1]))
     return Some(Class(spans, others))
 
-impl letterClass(c: int) -> Option[Class]:
-    if c == 'd' or c == 'D':
-        return Some(Class([Span('0', '9')], c == 'D'))
-    if c == 's' or c == 'S':
-        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], c == 'S'))
-    if c == 'w' or c == 'W':
-        return Some(Class(wordSpans(), c == 'W'))
+impl letterClass(code: int) -> Option[Class]:
+    if code == 'd' or code == 'D':
+        return Some(Class([Span('0', '9')], code == 'D'))
+    if code == 's' or code == 'S':
+        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], code == 'S'))
+    if code == 'w' or code == 'W':
+        return Some(Class(wordSpans(), code == 'W'))
     return None
 
 impl escaped(s: bytes, i: int) -> Option[Read[int]]:
@@ -1002,7 +993,6 @@ impl escaped(s: bytes, i: int) -> Option[Read[int]]:
         return None
     return Some(Read(c, i + 1))
 
-# octal for three digits at most, which is all that is asked for.
 fn octalFrom(s: bytes, i: int) -> r: Read[int]:
     require 0 <= i < len(s)
     ensure r == octal(s, i, 3, 0) and i <= r.at <= i + 3

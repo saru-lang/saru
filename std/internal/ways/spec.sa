@@ -1,21 +1,14 @@
-# What the parts of a regular expression mean: where each leads to from a place
-# in a text, with the way that it prefers first.
-
 use std::internal::patterns
 
-# How far a way through the expression has come, and where each group began and
-# ended last: group k at marks 2 * k and 2 * k + 1, which are -1 before that.
 pub type Point(at: int, marks: List[int])
 
-# Whether one of the classes has a character, or a letter that differs from it
-# only in its case.
-fn isOneOf(c: int, classes: List[patterns.Class], folds: bool) -> bool:
-    return any(isFolded(c, x.spans, folds) != x.others for x in classes)
+fn isOneOf(code: int, classes: List[patterns.Class], folds: bool) -> bool:
+    return any(isFolded(code, x.spans, folds) != x.others for x in classes)
 
-fn isFolded(c: int, spans: List[patterns.Span], folds: bool) -> bool:
-    second = nextCase(c)
+fn isFolded(code: int, spans: List[patterns.Span], folds: bool) -> bool:
+    second = nextCase(code)
     third = nextCase(second)
-    return isIn(c, spans)
+    return isIn(code, spans)
         or folds and (isIn(second, spans) or isIn(third, spans) or isIn(nextCase(third), spans))
 
 pub law oneLetter(c: char, d: char):
@@ -26,11 +19,11 @@ pub law sameLetters(c: char, d: char, spans: List[patterns.Span]):
     require bytes.isCode(c.code) and c.isSameIgnoringCase(d)
     ensure isFolded(c.code, spans, true) == isFolded(d.code, spans, true)
 
-fn nextCase(c: int) -> int:
-    return char.fromValid(c).nextCase().code if bytes.isCode(c) else c
+fn nextCase(code: int) -> int:
+    return char.fromValid(code).nextCase().code if bytes.isCode(code) else code
 
-fn isIn(c: int, spans: List[patterns.Span]) -> bool:
-    return any(s.first <= c <= s.last for s in spans)
+fn isIn(code: int, spans: List[patterns.Span]) -> bool:
+    return any(s.first <= code <= s.last for s in spans)
 
 fn isPlace(place: patterns.Place, s: bytes, i: int) -> bool:
     require 0 <= i <= len(s)
@@ -52,14 +45,14 @@ fn isWord(s: bytes, i: int) -> bool:
     return 0 <= i < len(s)
         and ('a' <= s[i] <= 'z' or 'A' <= s[i] <= 'Z' or '0' <= s[i] <= '9' or s[i] == '_')
 
-# Where the start of a group is marked. A number that code cannot double has none.
 fn mark(number: int) -> int:
     return 2 * number if 0 <= number < 0x40000000 else -2
 
-pub fn marked(p: Point, k: int) -> Point:
-    return Point(p.at, set(p.marks, k, p.at)) if 0 <= k < len(p.marks) else p
+pub fn marked(point: Point, group: int) -> Point:
+    return Point(point.at, set(point.marks, group, point.at))
+        if 0 <= group < len(point.marks)
+        else point
 
-# Where a node leads to from a point, with the way that it prefers first.
 pub fn after(n: patterns.Node, s: bytes, p: Point) -> List[Point]:
     decreases size(n), 0, 0, 0, 0, 0
     if p.at < 0 or p.at > len(s):
@@ -84,27 +77,25 @@ pub fn after(n: patterns.Node, s: bytes, p: Point) -> List[Point]:
         case Repeat(inner, least, most, lazy):
             return again(inner, least, most, lazy, s, p)
 
-# The same for the first n of some nodes, one after the other.
-pub fn sequence(nodes: List[patterns.Node], n: int, s: bytes, p: Point) -> List[Point]:
+pub fn sequence(nodes: List[patterns.Node], n: int, s: bytes, point: Point) -> List[Point]:
     decreases size(nodes), 0, n, 0, 0, 0
     if n <= 0 or n > len(nodes):
-        return [p]
-    before = sequence(nodes, n - 1, s, p)
+        return [point]
+    before = sequence(nodes, n - 1, s, point)
     return spread(nodes[n - 1], s, before, len(before))
 
-# The same for a node from the first k of some points.
 pub fn spread(n: patterns.Node, s: bytes, points: List[Point], k: int) -> List[Point]:
     decreases size(n), 1, k, 0, 0, 0
     if k <= 0 or k > len(points):
         return []
     return spread(n, s, points, k - 1) + after(n, s, points[k - 1])
 
-pub fn choices(ways: List[patterns.Way], n: int, s: bytes, p: Point) -> List[Point]:
+pub fn choices(ways: List[patterns.Way], n: int, s: bytes, point: Point) -> List[Point]:
     decreases size(ways), 0, n, 0, 0, 0
     if n <= 0 or n > len(ways):
         return []
     way = ways[n - 1]
-    return choices(ways, n - 1, s, p) + sequence(way.nodes, len(way.nodes), s, p)
+    return choices(ways, n - 1, s, point) + sequence(way.nodes, len(way.nodes), s, point)
 
 pub fn fewer(n: int) -> int:
     return n - 1 if n > 0 else 0
@@ -112,7 +103,6 @@ pub fn fewer(n: int) -> int:
 pub fn rounds(least: int, most: Option[int]) -> int:
     return (least if least > 0 else 0) + (most.value if most is Some and most.value > 0 else 0)
 
-# The same for nodes that come at least so many times and at most so many.
 pub fn again(
     nodes: List[patterns.Node], least: int, most: Option[int], lazy: bool, s: bytes, p: Point
 ) -> List[Point]:
@@ -127,8 +117,6 @@ pub fn again(
         return more
     return [p] + more if lazy else more + [p]
 
-# What follows the first k points after one round that began at from. A round
-# that takes nothing is the last one, if there is no other limit.
 pub fn onward(
     nodes: List[patterns.Node],
     least: int,

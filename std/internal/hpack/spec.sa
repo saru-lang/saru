@@ -1,39 +1,24 @@
-# How HTTP/2 writes headers in few bytes, after RFC 7541: as numbers of headers that
-# both sides know, and texts in a code in which frequent letters take fewer bits.
+pub const largest = 0x1000000
 
-pub const largest = 0x1000000  # no number that makes sense here is as large
-
-# Numbers
-
-# A number begins in the lower bits of a byte. If they are all 1, more bytes follow
-# with 7 bits each, the lowest first, of which all but the last one are 128 or more.
 type Number(value: int, next: int)
 
 type Sign(sign: int, next: int)
 
 type Text(text: bytes, next: int)
 
-# Headers
-
-# One as it comes and goes: nobody has looked yet whether the name is one. std::internal::h2
-# does, and makes a header.Header of it.
 pub type Field(name: bytes, value: bytes)
 
-# The headers that came last, the newest first, as far as they fit in so many bytes.
 pub type Table(ghost recent: List[Field], most: int)
 
-# A header whose name is a number or a text, and whose value is a text.
 type Placed(header: Field, next: int)
 
 pub type Read(headers: List[Field], table: Table)
 
-# What one side knows of the headers that it reads. Its table has at most limit bytes.
 type Reader(table: Table, limit: int):
     fn new(limit: int) -> Reader:
         require 0 <= limit < largest
         ensure result == Reader(Table([], limit), limit)
 
-    # most is how much room the headers may take.
     fn read(mut self, s: bytes, most: int) -> Option[List[Field]]:
         require 0 <= most < largest
         ensure self.limit == old(self).limit
@@ -42,40 +27,37 @@ type Reader(table: Table, limit: int):
             or read(old(self).table, s, most, old(self).limit)
                 == Some(Read(result.value, self.table))
 
-# None means that the two sides no longer know the same.
-fn read(t: Table, s: bytes, most: int, limit: int) -> Option[Read]:
-    return readFrom(t, s, 0, [], most, limit)
+fn read(table: Table, s: bytes, most: int, limit: int) -> Option[Read]:
+    return readFrom(table, s, 0, [], most, limit)
 
-# The headers in s from a place on, after those in done. most is how much room they may
-# take, and limit how large the other side may make the table. It can do so only ahead
-# of the first header.
-fn readFrom(t: Table, s: bytes, at: int, done: List[Field], most: int, limit: int) -> Option[Read]:
+fn readFrom(
+    table: Table, s: bytes, at: int, done: List[Field], most: int, limit: int
+) -> Option[Read]:
     decreases len(s) - at
     require 0 <= at
     if roomOf(done) > most:
         return None
     if at >= len(s):
-        return Some(Read(done, t))
+        return Some(Read(done, table))
     if s[at] >= 128:
         n = try numberAt(s, at, 7)
-        return readFrom(t, s, n.next, done + [try headerAt(t, n.value)], most, limit)
+        return readFrom(table, s, n.next, done + [try headerAt(table, n.value)], most, limit)
     if s[at] >= 64:
-        f = try fieldAt(t, s, at, 6)
-        return readFrom(joined(t, f.header), s, f.next, done + [f.header], most, limit)
+        f = try fieldAt(table, s, at, 6)
+        return readFrom(joined(table, f.header), s, f.next, done + [f.header], most, limit)
     if s[at] >= 32:
         n = try numberAt(s, at, 5)
         if n.value > limit or len(done) > 0:
             return None
-        return readFrom(Table(fitted(t.recent, n.value), n.value), s, n.next, done, most, limit)
-    f = try fieldAt(t, s, at, 4)
-    return readFrom(t, s, f.next, done + [f.header], most, limit)
+        return readFrom(Table(fitted(table.recent, n.value), n.value), s, n.next, done, most, limit)
+    f = try fieldAt(table, s, at, 4)
+    return readFrom(table, s, f.next, done + [f.header], most, limit)
 
-fn headerAt(t: Table, i: int) -> Option[Field]:
-    if i <= 0 or i > 61 + len(t.recent):
+fn headerAt(table: Table, i: int) -> Option[Field]:
+    if i <= 0 or i > 61 + len(table.recent):
         return None
-    return Some(known()[i - 1] if i <= 61 else t.recent[i - 62])
+    return Some(known()[i - 1] if i <= 61 else table.recent[i - 62])
 
-# The headers that everybody knows.
 fn known() -> List[Field]:
     return [
         Field(":authority", ""),
@@ -141,12 +123,12 @@ fn known() -> List[Field]:
         Field("www-authenticate", "")
     ]
 
-fn fieldAt(t: Table, s: bytes, at: int, bits: int) -> f: Option[Placed]:
+fn fieldAt(table: Table, s: bytes, at: int, bits: int) -> f: Option[Placed]:
     require 0 <= at and 1 <= bits <= 8
     ensure f is None or at < f.value.next <= len(s)
     n = try numberAt(s, at, bits)
     if n.value > 0:
-        named = try headerAt(t, n.value)
+        named = try headerAt(table, n.value)
         value = try textAt(s, n.next)
         if value.next <= at or value.next > len(s):
             return None
@@ -157,15 +139,13 @@ fn fieldAt(t: Table, s: bytes, at: int, bits: int) -> f: Option[Placed]:
         return None
     return Some(Placed(Field(name.text, value.text), value.next))
 
-fn joined(t: Table, h: Field) -> Table:
-    return Table(fitted([h] + t.recent, t.most), t.most)
+fn joined(t: Table, header: Field) -> Table:
+    return Table(fitted([header] + t.recent, t.most), t.most)
 
 fn fitted(hs: List[Field], most: int) -> List[Field]:
     decreases len(hs)
     return hs if len(hs) == 0 or roomOf(hs) <= most else fitted(hs[:len(hs) - 1], most)
 
-# What it knows of those that it writes. limit is how large the table is from the next
-# headers on.
 type Writer(table: Table, limit: int):
     invariant 0 <= self.limit <= self.table.most < largest
 
@@ -173,9 +153,8 @@ type Writer(table: Table, limit: int):
         require 0 <= limit < largest
         ensure result == Writer(Table([], limit), limit)
 
-    # Adds the headers to out. Any way to write them is right if the other side reads
-    # them. What is secret, such as a cookie, is not kept in the table, because then
-    # the length of other headers would tell whether they are the same.
+    # What cannot be promised yet: the length of the headers tells nobody whether two that are
+    # secret, such as a cookie, are the same. So those are not kept in the table.
     fn write(mut self, hs: List[Field], mut out: bytes):
         require all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs)
         ensure out[:len(old(out))] == old(out)
@@ -183,8 +162,6 @@ type Writer(table: Table, limit: int):
             == Some(Read(hs, self.table))
         ensure self.limit == old(self).limit
 
-    # The other side has said how large the table may be. It never gets larger than it
-    # was.
     fn resize(mut self, limit: int):
         require 0 <= limit < largest
         ensure self == old(self).with(limit = limit if limit < old(self).limit else old(self).limit)
@@ -212,8 +189,6 @@ fn moreOf(s: bytes, at: int, now: int, shift: int) -> n: Option[Number]:
         return moreOf(s, at + 1, much, shift + 7)
     return Some(Number(much, at + 1)) if much < largest else None
 
-# Whether s is the code of a text, with fewer than 8 ones after it that fill the last
-# byte.
 pub fn isPacked(s: bytes, text: bytes) -> bool:
     if not all(0 <= b < 256 for b in text):
         return false
@@ -228,17 +203,14 @@ fn coded(s: bytes, n: int) -> List[int]:
         if n <= 0 or n > len(s)
         else coded(s, n - 1) + bitsOf(codeOf(s[n - 1]), sizes()[s[n - 1]])
 
-# The bits of a number, the highest first.
 fn bitsOf(n: int, count: int) -> List[int]:
     decreases count
     return [] if count <= 0 else bitsOf(n // 2, count - 1) + [n % 2]
 
-fn codeOf(c: int) -> int:
-    require 0 <= c < 257
-    return firstOf(sizes()[c]) + howMany(sizes()[c], c)
+fn codeOf(byte: int) -> int:
+    require 0 <= byte < 257
+    return firstOf(sizes()[byte]) + howMany(sizes()[byte], byte)
 
-# The first number of so many bits: shorter ones come first, then smaller bytes, and
-# each takes the next number.
 fn firstOf(size: int) -> int:
     decreases size
     return 0 if size <= 0 else 2 * (firstOf(size - 1) + howMany(size - 1, 257))
@@ -248,9 +220,6 @@ fn howMany(size: int, n: int) -> c: int:
     ensure 0 <= c and (n < 0 or c <= n)
     return 0 if n <= 0 else howMany(size, n - 1) + (1 if sizes()[n - 1] == size else 0)
 
-# Texts
-
-# How many bits each byte takes, and at the end those of a sign that no text has.
 fn sizes() -> List[int]:
     return [
         13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28,
@@ -278,7 +247,6 @@ fn bitsIn(s: bytes) -> List[int]:
 fn pack(text: bytes) -> s: bytes:
     ensure isPacked(s, text)
 
-# None if s is the code of no text. No two texts have the same code.
 fn unpack(s: bytes) -> text: Option[bytes]:
     return unpackFrom(bitsIn(s), 0, "")
 
@@ -295,7 +263,6 @@ fn unpackFrom(bits: List[int], at: int, done: bytes) -> Option[bytes]:
         return None
     return unpackFrom(bits, c.next, done + [c.sign])
 
-# Reads one bit after another. number is what the bits before gave, twice.
 fn signAt(bits: List[int], at: int, size: int, number: int) -> Option[Sign]:
     decreases 31 - size
     if size > 30 or at < 0 or at >= len(bits):
@@ -306,7 +273,6 @@ fn signAt(bits: List[int], at: int, size: int, number: int) -> Option[Sign]:
         return Some(Sign(nth(size, k, 0), at + 1))
     return signAt(bits, at + 1, size + 1, 2 * now)
 
-# The byte that has k others of its size before it, among those from i on.
 fn nth(size: int, k: int, i: int) -> int:
     decreases 257 - i
     if i < 0 or i >= 257:
@@ -327,8 +293,8 @@ fn textAt(s: bytes, at: int) -> t: Option[Text]:
     text = try unpack(raw)
     return Some(Text(text, n.next + n.value))
 
-pub fn room(h: Field) -> int:
-    return len(h.name) + len(h.value) + 32
+pub fn room(header: Field) -> int:
+    return len(header.name) + len(header.value) + 32
 
 pub fn roomOf(hs: List[Field]) -> int:
     return sum(room(h) for h in hs)

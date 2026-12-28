@@ -2,13 +2,10 @@ use std::internal::patterns
 use std::internal::ways
 use std::math::bits
 
-# What is left to do when a way ends: another to try, a mark to set back, or a
-# step with its choice that has failed once all above it has.
 type Frame = Try(pc: int, at: int, far: int)
     | Restore(mark: int, was: int)
     | After(pc: int, at: int, far: int)
 
-# What a way does after one step: it goes on from a state, fails or is done.
 type Next = Go(pc: int, at: int, far: int) | Dead | Arrived
 
 pub impl machine(steps: List[Step]) -> Machine:
@@ -36,8 +33,6 @@ pub impl machine(steps: List[Step]) -> Machine:
     start = leadOf(steps)
     return Machine(steps.clone(), numbers, forks, deepest, plain, begins, start)
 
-# Which characters below 128 each step takes. A step like the one before it is
-# not asked again.
 fn plainOf(steps: List[Step]) -> plain: List[int]:
     require 0 < len(steps) <= 0x100000
     ensure len(plain) == 2 * len(steps)
@@ -91,13 +86,11 @@ fn plainOf(steps: List[Step]) -> plain: List[int]:
                     assert (done[2 * pc + 1] >> r & 1 == 1) == takes(steps[pc], 64 + r)
     return plain
 
-# Whether the two words of a step say what it takes.
 fn holds(steps: List[Step], plain: List[int], pc: int) -> bool:
     require 0 <= pc < len(steps) and 2 * pc + 1 < len(plain)
     return all((plain[2 * pc] >> r & 1 == 1) == takes(steps[pc], r) for r in range(64))
         and all((plain[2 * pc + 1] >> r & 1 == 1) == takes(steps[pc], 64 + r) for r in range(64))
 
-# A word with a bit for each of 64 characters that a step takes.
 fn takenFrom(step: Step, first: int) -> w: int:
     require 0 <= first <= 64
     ensure all((w >> r & 1 == 1) == takes(step, first + r) for r in range(64))
@@ -123,7 +116,6 @@ lemma emptyWord(j: int):
     ensure 0 >> j & 1 == 0
     pass
 
-# Sets one bit of a word, the highest of which makes it negative.
 fn withBit(w: int, r: int) -> v: int:
     require 0 <= r < 64
     return w | (1 << r if r < 63 else -0x7fffffffffffffff - 1)
@@ -139,7 +131,6 @@ lemma oneBit(w: int, r: int, j: int):
     joinedBits(w, mask, j)
     powerBit(r, j)
 
-# The bit r of a number is whether it is odd without the r bits below.
 lemma lowest(w: int, r: int):
     require 0 <= r
     ensure w >> r & 1 == w // bits.two(r) % 2
@@ -176,7 +167,6 @@ lemma halves(a: int, j: int):
     assert a == 2 * d * q + (2 * (h % d) + a % 2)
     bits.divided(a, bits.two(j), q, 2 * (h % d) + a % 2)
 
-# A power of two has one bit, and its negative has all from there on.
 lemma powerBit(r: int, j: int):
     require 0 <= r and 0 <= j
     ensure (bits.two(r) // bits.two(j) % 2 == 1) == (j == r)
@@ -204,8 +194,6 @@ lemma plainBit(plain: List[int], pc: int, c: int):
     assert n // 64 == 2 * pc + c // 64
     assert n % 64 == c % 64
 
-# For each step four words with a bit for each byte that may come first, found
-# from the last step back, so each takes the same time.
 fn beginsOf(steps: List[Step], plain: List[int]) -> table: List[int]:
     require 0 < len(steps) <= 0x100000 and len(plain) == 2 * len(steps)
     require all(
@@ -387,7 +375,6 @@ lemma entry(steps: List[Step], table: List[int], k: int, w: int):
     ensure coversWord(steps, table[4 * k + w], k, w)
     pass
 
-# A way of a fork that is none has nothing.
 lemma pastCovers(steps: List[Step], to: int, w: int, pc: int):
     require 0 <= pc < len(steps) and (to <= pc or to >= len(steps))
     ensure all(to <= pc or not mayBegin(steps, to, 64 * w + r) for r in range(64))
@@ -425,7 +412,6 @@ lemma nextCovers(steps: List[Step], pc: int, v: int, w: int):
     assert all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64)):
         assert mayBegin(steps, pc, 64 * w + r) == mayBegin(steps, pc + 1, 64 * w + r)
 
-# Whether a word has a bit for every byte of its 64 that may come first.
 fn coversWord(steps: List[Step], v: int, pc: int, w: int) -> bool:
     return all(v >> r & 1 == 1 or not mayBegin(steps, pc, 64 * w + r) for r in range(64))
 
@@ -464,23 +450,28 @@ fn leadOf(steps: List[Step]) -> start: bytes:
 
 pub impl empty() -> Memo
 
-pub impl find(m: Machine, s: bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
-    if groups == 0 and noCheck(m.steps) and len(m.steps) * (m.deepest + 1) <= 1024:
+pub impl find(
+    machine: Machine, s: bytes, i: int, groups: int, mut memo: Memo
+) -> Option[ways.Point]:
+    if groups == 0
+            and noCheck(machine.steps)
+            and len(machine.steps) * (machine.deepest + 1) <= 1024:
         proof:
-            assert 0 <= m.deepest <= 1000
-            assert all(not (x is Check) for x in m.steps)
-        if not anyMatch(m, s, i):
+            assert 0 <= machine.deepest <= 1000
+            assert all(not (x is Check) for x in machine.steps)
+        if not anyMatch(machine, s, i):
             proof:
-                assert firstFrom(m.steps, s, i, 0) is None
+                assert firstFrom(machine.steps, s, i, 0) is None
             return None
     mut from = i
     mut marks: List[int] = []
     mut stack: List[Frame] = []
     while true:
-        invariant i <= from <= len(s) and isTrue(memo, m, s)
-        invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
+        invariant i <= from <= len(s) and isTrue(memo, machine, s)
+        invariant firstFrom(machine.steps, s, from, groups)
+            == firstFrom(machine.steps, s, i, groups)
         decreases len(s) - from
-        match startFrom(m.steps, m.start, s, from, groups):
+        match startFrom(machine.steps, machine.start, s, from, groups):
             case None:
                 return None
             case Some(at):
@@ -489,30 +480,30 @@ pub impl find(m: Machine, s: bytes, i: int, groups: int, mut memo: Memo) -> Opti
             start = from
         while from < len(s):
             invariant i <= start <= from <= len(s)
-            invariant firstFrom(m.steps, s, from, groups) == firstFrom(m.steps, s, i, groups)
+            invariant firstFrom(machine.steps, s, from, groups)
+                == firstFrom(machine.steps, s, i, groups)
             decreases len(s) - from
             b = s[from]
             k = b // 64
-            if k >= len(m.begins) or hasBit(m.begins[k], b % 64):
+            if k >= len(machine.begins) or hasBit(machine.begins[k], b % 64):
                 break
             mut size = 1
             if b >= 128:
                 size = s.charAt(from).size
             proof:
-                assert not isSet(m.begins, b)
-                assert not mayBegin(m.steps, 0, b)
-                cannotBegin(m.steps, 0, s, ways.Point(from, unmarked(groups)))
+                assert not isSet(machine.begins, b)
+                assert not mayBegin(machine.steps, 0, b)
+                cannotBegin(machine.steps, 0, s, ways.Point(from, unmarked(groups)))
                 assert size == s.charAt(from).size
             from += size
-        found = tryFrom(m, s, from, groups, mut memo, mut marks, mut stack)
-        assert found == firstEnd(runs(m.steps, 0, s, ways.Point(from, unmarked(groups)), 0))
+        found = tryFrom(machine, s, from, groups, mut memo, mut marks, mut stack)
+        assert found == firstEnd(runs(machine.steps, 0, s, ways.Point(from, unmarked(groups)), 0))
         if found is Some:
             return found
         if from == len(s):
             return None
         from += s.charAt(from).size
 
-# Whether no step looks at the place of a text.
 fn noCheck(steps: List[Step]) -> r: bool:
     ensure r == all(not (x is Check) for x in steps)
     mut k = 0
@@ -532,7 +523,6 @@ fn noCheck(steps: List[Step]) -> r: bool:
         assert steps[:len(steps)] == steps
     return true
 
-# Whether a text from a boundary on has a match, by the tables of places.
 fn anyMatch(m: Machine, s: bytes, i: int) -> r: bool:
     require 0 <= i <= len(s) <= 0x100000000 and 0 <= m.deepest <= 1000
     require len(m.steps) * (m.deepest + 1) <= 1024
@@ -776,7 +766,6 @@ fn anyMatch(m: Machine, s: bytes, i: int) -> r: bool:
         assert firstFrom(m.steps, s, i, 0) is None
     return false
 
-# The table of states that have a way from a place, from that of the place after it.
 fn liveStepInto(steps: List[Step], deepest: int, next: List[int], c: int, mut out: List[int]):
     require 0 < len(steps) <= 0x100000 and 0 <= deepest <= 1000
     require len(steps) * (deepest + 1) <= 1024
@@ -957,7 +946,6 @@ lemma liveSetSet(was: List[int], now: List[int], idx: int):
     oneBit(was[w], r, r)
     assert liveSet(now, idx)
 
-# Whether a bit of a table of states is set.
 fn liveSet(bits: List[int], idx: int) -> bool:
     if idx < 0:
         return false
@@ -1104,7 +1092,6 @@ lemma appendNonEmpty(a: List[ways.Point], b: List[ways.Point]):
     ensure (a + b != []) == (a != [] or b != [])
     pass
 
-# Whether the steps from a state on have a way, given what the next place has.
 fn liveAt(steps: List[Step], next: List[int], c: int, pc: int, far: int) -> bool:
     decreases far, len(steps) - pc
     if pc < 0 or pc >= len(steps) or far < 0:
@@ -1156,7 +1143,6 @@ lemma firstFromEnd(steps: List[Step], s: bytes, i: int):
             assert firstFrom(steps, s, i, 0) == firstFrom(steps, s, i + s.charAt(i).size, 0)
             firstFromEnd(steps, s, i + s.charAt(i).size)
 
-# No character goes past the end.
 lemma charFits(s: bytes, i: int):
     require 0 <= i < len(s)
     ensure i + s.charAt(i).size <= len(s)
@@ -1346,8 +1332,6 @@ lemma firstFromBounds(steps: List[Step], s: bytes, bounds: List[int], k: int):
             assert firstFrom(steps, s, bounds[k], 0) == firstFrom(steps, s, bounds[k + 1], 0)
             firstFromBounds(steps, s, bounds, k + 1)
 
-# The next place from i on where a way can begin, as far as the plain characters
-# that every way takes first tell. None if there is no way at all.
 fn startFrom(steps: List[Step], start: bytes, s: bytes, i: int, groups: int) -> r: Option[int]:
     require 0 <= i <= len(s) and 0 <= groups and start == lead(steps, 0)
     ensure r is None or i <= r.value <= len(s)
@@ -1391,7 +1375,6 @@ lemma noneLeft(steps: List[Step], s: bytes, i: int, groups: int):
         charFits(s, i)
         noneLeft(steps, s, i + s.charAt(i).size, groups)
 
-# Where the plain characters do not stand, there is no way.
 lemma lacks(steps: List[Step], pc: int, s: bytes, p: ways.Point, far: int):
     require 0 <= pc and 0 <= p.at <= len(s) and not s.hasAt(lead(steps, pc), p.at)
     ensure runs(steps, pc, s, p, far) == []
@@ -1437,19 +1420,16 @@ lemma lacks(steps: List[Step], pc: int, s: bytes, p: ways.Point, far: int):
                 assert s[p.at:p.at] == ""
                 assert false
 
-# A class of one character alone has no other.
 lemma only(v: int, c: int):
     require ways.isOneOf(v, [patterns.Class([patterns.Span(c, c)], false)], false)
     ensure v == c
     pass
 
-# A character below 128 is one byte.
 lemma low(s: bytes, i: int):
     require 0 <= i < len(s) and s.charAt(i).value < 128
     ensure s[i] == s.charAt(i).value and s.charAt(i).size == 1
     pass
 
-# What index gives is a place where part stands.
 lemma found(t: bytes, part: bytes):
     ensure t.find(part) is None or t.hasAt(part, t.find(part).value)
     if t.find(part) is Some:
@@ -1483,14 +1463,10 @@ lemma leadLow(steps: List[Step], pc: int):
             case _:
                 pass
 
-# No character goes past a byte below 128.
 lemma within(s: bytes, i: int, at: int):
     require 0 <= i < at < len(s) and s[at] < 128
     ensure i + s.charAt(i).size <= at
 
-# The memo.
-
-# Whether a word has a bit, the highest of which is the one of numbers below zero.
 fn hasBit(w: int, r: int) -> v: bool:
     require 0 <= r < 64 and -0x7fffffffffffffff - 1 <= w <= 0x7fffffffffffffff
     ensure v == (w >> r & 1 == 1)
@@ -1503,8 +1479,6 @@ fn hasBit(w: int, r: int) -> v: bool:
             bits.divided(w, bits.two(63), -1 if w < 0 else 0, w + bits.two(63) if w < 0 else w)
     return w & (1 << r) != 0 if r < 63 else w < 0
 
-# Where the first byte cannot begin what the steps from pc on take, and no loop
-# has taken anything, they have no way.
 lemma cannotBegin(steps: List[Step], pc: int, s: bytes, p: ways.Point):
     require 0 <= p.at < len(s) and 0 <= s[p.at] < 256 and not mayBegin(steps, pc, s[p.at])
     ensure runs(steps, pc, s, p, 0) == []
@@ -1567,11 +1541,9 @@ lemma cannotBegin(steps: List[Step], pc: int, s: bytes, p: ways.Point):
             case Done:
                 assert false
 
-# The marks of a way that has not come to any group.
 fn unmarked(groups: int) -> List[int]:
     return [-1 for k in range(2 * groups)]
 
-# The best way from i on: the others are tried in turn from a stack.
 fn tryFrom(
     m: Machine,
     s: bytes,
@@ -1663,7 +1635,6 @@ fn tryFrom(
                             return Some(ways.Point(at, marks.clone()))
     return None
 
-# Where the first n frames of a stack still lead, the top one first.
 fn meaning(
     steps: List[Step], s: bytes, stack: List[Frame], n: int, marks: List[int]
 ) -> List[ways.Point]:
@@ -1679,8 +1650,6 @@ fn meaning(
         case After(_, _, _):
             return meaning(steps, s, stack, n - 1, marks)
 
-# Every step that waits to be known to fail has a way only if one was seen above
-# it: hope counts those above the first n frames.
 fn honest(steps: List[Step], s: bytes, stack: List[Frame], n: int, hope: int) -> bool:
     decreases n
     if n <= 0 or n > len(stack):
@@ -1694,14 +1663,12 @@ fn honest(steps: List[Step], s: bytes, stack: List[Frame], n: int, hope: int) ->
             return (worth(steps, pc, s, at, far) == 0 or hope > 0)
                 and honest(steps, s, stack, n - 1, hope)
 
-# One if the steps from a state on have a way, so that ways can be counted.
 fn worth(steps: List[Step], pc: int, s: bytes, at: int, far: int) -> r: int:
     ensure 0 <= r <= 1 and (r > 0) == has(steps, pc, s, at, far)
     if has(steps, pc, s, at, far):
         return 1
     return 0
 
-# Whether a frame can stand on the stack of a machine.
 fn fits(m: Machine, s: bytes, f: Frame) -> bool:
     match f:
         case Try(_, at, far):
@@ -1737,7 +1704,6 @@ lemma pushed(m: Machine, s: bytes, stack: List[Frame], f: Frame, marks: List[int
     assert (stack + [f])[:len(stack)] == stack
     below(m.steps, s, stack + [f], stack, len(stack), marks, hope)
 
-# The first n frames of a stack are all that these three look at.
 lemma below(
     steps: List[Step], s: bytes, a: List[Frame], b: List[Frame], n: int, marks: List[int], hope: int
 ):
@@ -1760,7 +1726,6 @@ lemma below(
 fn restored(marks: List[int], mark: int, was: int) -> List[int]:
     return set(marks, mark, was) if 0 <= mark < len(marks) else marks
 
-# Whether the steps from a state on have a way, whatever the marks are.
 fn has(steps: List[Step], pc: int, s: bytes, at: int, far: int) -> bool:
     return runs(steps, pc, s, ways.Point(at, []), far) != []
 
@@ -1823,7 +1788,6 @@ fn remember(m: Machine, s: bytes, pc: int, at: int, far: int, mut memo: Memo):
                         digits(a, other, at, number, count)
                         assert m.forks[number] == pc
 
-# Where the bit of a state is, which has to be one of a step that chooses.
 fn place(m: Machine, s: bytes, pc: int, at: int, far: int) -> n: int:
     require 0 <= pc < len(m.steps) and chooses(m.steps[pc])
     require 0 <= at <= len(s) <= 0x100000000 and 0 <= far <= m.deepest
@@ -1862,7 +1826,6 @@ lemma oneSet(was: List[int], now: List[int], n: int, k: int):
             assert now[j] == (was[j] if j < len(was) else 0)
             emptyWord(k % 64)
 
-# Of two numbers written with the same base both digits are the same.
 lemma digits(a: int, x: int, b: int, y: int, d: int):
     require 0 <= x < d and 0 <= y < d and a * d + x == b * d + y
     ensure a == b and x == y
@@ -1873,7 +1836,6 @@ lemma digits(a: int, x: int, b: int, y: int, d: int):
         times(1, a - b, d)
         assert a * d == b * d + (a - b) * d
 
-# More than the number of turns that the steps from a state on can take.
 fn cost(steps: List[Step], pc: int, s: bytes, at: int, far: int) -> r: int:
     decreases len(s) - at, far, len(steps) - pc
     ensure r >= 1
@@ -1912,7 +1874,6 @@ fn cost(steps: List[Step], pc: int, s: bytes, at: int, far: int) -> r: int:
         case Done:
             return 1
 
-# Takes the step of a state.
 fn takeStep(
     m: Machine,
     s: bytes,
@@ -2084,7 +2045,6 @@ fn takeStep(
         case Done:
             return Arrived
 
-# Where the way at hand still leads.
 fn ahead(
     m: Machine, s: bytes, next: Next, pc: int, at: int, marks: List[int], far: int
 ) -> List[ways.Point]:
@@ -2096,7 +2056,6 @@ fn ahead(
         case Arrived:
             return runs(m.steps, pc, s, ways.Point(at, marks), far)
 
-# How many ways are seen from where the way at hand goes on.
 fn left(m: Machine, s: bytes, next: Next) -> r: int:
     ensure 0 <= r <= 1
     match next:
@@ -2204,15 +2163,12 @@ lemma chosen(
     pushed(m, s, stack, After(pc, at, far), marks, more)
     anyHope(m.steps, s, stack, len(stack), more, worth(m.steps, pc, s, at, far))
 
-# Only whether there is one matters.
 lemma anyHope(steps: List[Step], s: bytes, stack: List[Frame], n: int, a: int, b: int):
     require 0 <= a and 0 <= b and (a > 0) == (b > 0)
     ensure honest(steps, s, stack, n, a) == honest(steps, s, stack, n, b)
     decreases n
     pass
 
-# Goes the first of two ways, keeping the second for later, and notes that the
-# state that chose has failed once both have.
 fn choose(
     m: Machine,
     s: bytes,

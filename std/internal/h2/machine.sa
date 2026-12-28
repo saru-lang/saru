@@ -1,7 +1,6 @@
 use std::internal::hpack
 use std::net::header
 
-# Kinds of frames
 const dataKind = 0
 const headersKind = 1
 const priorityKind = 2
@@ -13,7 +12,6 @@ const goawayKind = 7
 const windowKind = 8
 const continuationKind = 9
 
-# Why a stream or the connection ends
 const noError = 0
 const protocolError = 1
 const internalError = 2
@@ -24,7 +22,7 @@ const refused = 7
 const compressionError = 9
 const tooCalm = 11
 
-const chunk = 16384  # no frame that is sent is longer
+const chunk = 16384
 
 pub impl Machine:
     limits: Limits
@@ -33,8 +31,8 @@ pub impl Machine:
     room: int
     largest: int
     asked: int
-    peer: int  # the room that the other side gives a new stream
-    last: int  # the highest stream that the other side has opened
+    peer: int
+    last: int
     coming: List[Coming]
     answering: List[Answering]
     turn: int
@@ -42,8 +40,8 @@ pub impl Machine:
     used: int
     reader: hpack.Reader
     writer: hpack.Writer
-    block: bytes  # the headers that are coming in parts
-    blockStream: int  # 0 if none are
+    block: bytes
+    blockStream: int
     blockEnds: bool
     blockParts: int
     greeted: bool
@@ -51,8 +49,8 @@ pub impl Machine:
     dead: bool
     left: bool
     peerGone: bool
-    said: int  # the stream that was named when leaving
-    endAfter: int  # a stream whose Ended event follows the Piece just told
+    said: int
+    endAfter: int
     ghost missing: int
 
     represents Machine(
@@ -307,7 +305,6 @@ pub impl Machine:
                         case None:
                             pass
                 at = at + 9 + size
-            # A frame that is too long is refused before all of it has come.
             if self.greeted and not self.dead and at <= len(data) - 3:
                 if data[at] * 65536 + data[at + 1] * 256 + data[at + 2] > chunk:
                     self.fail(sizeError, mut w)
@@ -510,7 +507,6 @@ pub impl Machine:
         proof:
             self.sent = old(self).sent + out[start:]
 
-    # Ends the connection.
     fn fail(mut self, code: int, mut w: bytes):
         require 0 <= code < 256
         ensure self.missing <= old(self).missing
@@ -522,7 +518,6 @@ pub impl Machine:
         ensure self.blockParts == old(self).blockParts and self.said == old(self).said
         ensure self.blockStream == 0 and self.endAfter == 0
         ensure len(self.coming) == 0 and len(self.answering) == 0
-        # What is named never grows.
         goaway(mut w, self.said if self.left else self.last, code)
         self.dead = true
         self.blockStream = 0
@@ -630,7 +625,6 @@ pub impl Machine:
         self.answering.swap(i, len(self.answering) - 1)
         _ = self.answering.pop()
 
-    # Forgets a stream that was reset, by either side.
     fn forget(mut self, stream: int, mut w: bytes) -> e: Option[Event]:
         ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
@@ -690,7 +684,6 @@ pub impl Machine:
                     return Some(GivenUp(stream))
         return None
 
-    # An error of one stream.
     fn abort(mut self, stream: int, code: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= stream < 0x80000000 and 0 <= code < 256
         ensure self.missing <= old(self).missing
@@ -812,7 +805,6 @@ pub impl Machine:
             self.fail(protocolError, mut w)
         return None
 
-    # Whether a stream has not been opened.
     fn isIdle(self, stream: int) -> bool:
         require 0 <= stream
         return stream == 0 or stream % 2 == 0 or stream > self.last
@@ -864,7 +856,6 @@ pub impl Machine:
             to = len(body) - body[0]
         if self.mode == 0:
             return self.takePiece(flags, stream, body, from, to, mut w)
-        # What has come is taken off at once, so there is room for as much again.
         if len(body) > 0:
             putNumber4(mut w, windowKind, 0, len(body))
         found = self.comingAt(stream)
@@ -990,7 +981,6 @@ pub impl Machine:
             return Some(Piece(stream, data))
         return None
 
-    # Answers a request that is not told of.
     fn refuse(mut self, stream: int, status: int, over: bool, mut w: bytes):
         require 0 <= stream < 0x80000000 and 100 <= status < 1000
         ensure self.missing <= old(self).missing
@@ -1034,7 +1024,6 @@ pub impl Machine:
         if not over:
             putNumber4(mut w, resetKind, stream, noError)
 
-    # Tells of the request at a place in coming, which is whole.
     fn complete(mut self, i: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= i < len(self.coming) and self.mode == 1
         ensure self.missing <= old(self).missing
@@ -1184,7 +1173,6 @@ pub impl Machine:
         if self.blockStream == 0 or stream != self.blockStream:
             self.fail(protocolError, mut w)
             return None
-        # Without these bounds the other side could go on for ever.
         if self.blockParts >= 2048 or len(self.block) > 2 * self.limits.head + 16384:
             self.fail(tooCalm, mut w)
             return None
@@ -1194,7 +1182,6 @@ pub impl Machine:
             return self.takeBlock(mut w)
         return None
 
-    # The headers of a stream are all there.
     fn takeBlock(mut self, mut w: bytes) -> e: Option[Event]:
         ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
@@ -1231,8 +1218,6 @@ pub impl Machine:
         if stream == 0:
             return None
         self.blockStream = 0
-        # They are read even where they are refused, so that both sides go on knowing
-        # the same. Those that are a little too long are read for that as well.
         mut most = self.limits.head + 0x40000
         if most >= hpack.largest:
             most = hpack.largest - 1
@@ -1243,7 +1228,6 @@ pub impl Machine:
             return None
         found = self.comingAt(stream)
         if found is Some:
-            # Trailers, which are dropped.
             if not self.blockEnds:
                 return self.abort(stream, protocolError, mut w)
             return self.complete(found.value, mut w)
@@ -1278,7 +1262,6 @@ pub impl Machine:
             if self.blockEnds:
                 return self.complete(len(self.coming) - 1, mut w)
             return None
-        # A request whose body comes in pieces is told at once, and its body as it comes.
         if self.blockEnds and length >= 0 and length != 0:
             putNumber4(mut w, resetKind, stream, protocolError)
             return None
@@ -1292,7 +1275,6 @@ pub impl Machine:
         self.answering.push(added)
         return Some(Begun(stream, request.value.headers.clone()))
 
-    # The body of a request in pieces is whole.
     fn endPiece(mut self, i: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= i < len(self.answering) and self.mode == 0
         ensure self.missing <= old(self).missing
@@ -1504,7 +1486,6 @@ pub impl Machine:
             return
         put(mut w, settingsKind, 1, 0, "")
 
-    # Whether a stream has more room than there can be.
     fn overflows(self) -> bool:
         for x in self.coming:
             if x.delta > 0x7fffffff - self.peer:
@@ -1514,7 +1495,6 @@ pub impl Machine:
                 return true
         return false
 
-    # Sends what waits, as far as there is room, one frame of each stream in turn.
     fn pump(mut self, mut out: bytes):
         ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
@@ -1689,8 +1669,6 @@ fn unreadBy(answers: List[Answering]) -> List[Amount]:
 fn totalUnread(answers: List[Answering]) -> int:
     return totalOf(unreadBy(answers))
 
-# Whether an event is one that can be told: of a stream that can be answered, and, if
-# it is a request, a sound one.
 fn told(e: Event, mode: int, most: int, asked: int) -> bool:
     if not 0 < streamOf(e) <= asked:
         return false
@@ -1753,7 +1731,6 @@ lemma toldIsAsked(e: Event, mode: int, most: int, asked: int):
         case Untouched(_):
             pass
 
-# A block of headers, in as many frames as it takes.
 fn headerFrames(
     mut out: bytes,
     stream: int,
@@ -1843,7 +1820,6 @@ lemma unreadJoins(a: List[Answering], b: List[Answering]):
         assert a + b == (a + front) + [last] and b == front + [last]
         unreadJoins(a, front)
 
-# A frame whose body is a number.
 fn putNumber4(mut w: bytes, kind: int, stream: int, number: int):
     require 0 <= kind < 256 and 0 <= stream < 0x80000000 and 0 <= number < 0x100000000
     ensure w[:len(old(w))] == old(w)
@@ -1903,7 +1879,6 @@ lemma unreadStays(answers: List[Answering], added: Answering):
     ensure totalUnread(answers + [added]) == totalUnread(answers)
     unreadJoins(answers, [added])
 
-# Whether headers take more room than so much.
 fn isLonger(hs: List[hpack.Field], most: int) -> bool:
     require 0 <= most < 0x1000000
     mut left = most
@@ -1921,13 +1896,8 @@ fn lengthSaid(request: Request) -> int:
     require request.length is None or 0 <= request.length.value < 10000000000
     return request.length.value if request.length is Some else -1
 
-# A request of which not all has come. delta is how much the room of its stream for
-# the answer differs from what the other side gives a new stream.
 type Coming(id: int, headers: List[header.Header], body: bytes, length: int, delta: int)
 
-# A request that was told of and is not answered in full. data from off on waits for
-# room. started tells that the headers of the answer are sent, ends that data is the
-# last of it, and gone that nobody waits for it.
 type Answering(
     id: int,
     delta: int,
