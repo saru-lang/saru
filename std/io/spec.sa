@@ -1,11 +1,5 @@
-# Data that comes and goes in pieces, so that a program need not hold all of it.
-
 use std::errors
 
-# What gives data, such as a file, a connection, or what unpacks another one.
-#
-# hasGiven says that the calls since was, which did these effects outside, have given just
-# these bytes, and isOver that the end has come during these effects or before them.
 pub interface Reader:
     ghost fn hasGiven(self, was: Self, did: List[effects.Effect], got: bytes) -> bool
 
@@ -29,8 +23,6 @@ pub interface Reader:
     law overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
         ensure self.isOver(b) implies self.isOver(a + b)
 
-    # Adds what comes next to into, at most so many bytes. The result is how much
-    # came, and 0 at the end.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
@@ -39,8 +31,6 @@ pub interface Reader:
         ensure result is Err or self.hasGiven(old(self), effects, into[len(old(into)):])
         ensure result is Err or 0 < result.value or self.isOver(effects)
 
-# What takes data. hasTaken says that the calls since was, which did these effects outside,
-# have taken just these bytes.
 pub interface Writer:
     ghost fn hasTaken(self, was: Self, did: List[effects.Effect], data: bytes) -> bool
 
@@ -59,13 +49,10 @@ pub interface Writer:
         ensure now.hasTaken(was, a, x) and self.hasTaken(now, b, y)
             implies self.hasTaken(was, a + b, x + y)
 
-    # Writes all of data.
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.hasTaken(old(self), effects, data)
 
-# What has data at places, such as a file. hasBytes says that these bytes are at start
-# and after it, and isEnd that nothing is there.
 pub interface ReaderAt:
     ghost fn hasBytes(self, start: int, got: bytes) -> bool
 
@@ -78,8 +65,6 @@ pub interface ReaderAt:
         ensure self.hasBytes(start, x) and self.hasBytes(start + len(x), y)
             implies self.hasBytes(start, x + y)
 
-    # Adds what is at start and after it to into, at most so many bytes. The
-    # result is how much that was, and 0 at the end.
     fn readAt(self, mut into: bytes, most: int, start: int) -> Result[int, errors.Problem]:
         require 0 < most and 0 <= start
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
@@ -88,12 +73,10 @@ pub interface ReaderAt:
         ensure result is Err or self.hasBytes(start, into[len(old(into)):])
         ensure result is Err or 0 < result.value or self.isEnd(start)
 
-    # How much there is.
     fn size(self) -> Result[int, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or 0 <= result.value
 
-# Reads what is from at to end, one after the other. Setting at goes elsewhere.
 type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
     invariant 0 <= self.at
 
@@ -114,7 +97,8 @@ type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
         require 0 <= to
         ensure self == old(self).with(at = to)
 
-# Saru cannot promise yet how much memory a value has. A Buffer uses that of what was read again.
+# What cannot be promised yet: how much memory a value has. A Buffer uses that of what was read
+# again.
 type Buffer(rest: bytes) implements Reader, Writer, ReaderAt:
     pub fn hasGiven(self, was: Buffer, did: List[effects.Effect], got: bytes) -> bool:
         return was.rest == got + self.rest and did == []
@@ -162,7 +146,6 @@ type Buffer(rest: bytes) implements Reader, Writer, ReaderAt:
     fn size(self) -> Result[int, errors.Problem]:
         ensure result == Ok(len(self.rest))
 
-# The next so many bytes of another reader, and then the end.
 type Limited[R: Reader](from: R, left: int) implements Reader:
     pub fn hasGiven(self, was: Limited[R], did: List[effects.Effect], got: bytes) -> bool:
         return self.left == was.left - len(got)
@@ -175,8 +158,6 @@ type Limited[R: Reader](from: R, left: int) implements Reader:
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure result is Ok or self.left == old(self).left
 
-# All of one reader and then all of another one. isSecond says that the first one is at
-# its end, since when so many effects and bytes have come from the second one.
 type Joined[A: Reader, B: Reader](
     first: A, second: B, isSecond: bool, ghost acted: int, ghost given: int
 ) implements Reader:
@@ -206,8 +187,6 @@ type Joined[A: Reader, B: Reader](
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.isSecond and self.second.isOver(did)
 
-# Gives what another reader does, and writes it as well. asked is what reading has done
-# outside so far, and told what writing has.
 type Tee[R: Reader, W: Writer](
     from: R, to: W, ghost asked: List[effects.Effect], ghost told: List[effects.Effect]
 ) implements Reader:
@@ -226,7 +205,6 @@ type Tee[R: Reader, W: Writer](
 fn isAfter(now: List[effects.Effect], was: List[effects.Effect]) -> bool:
     return len(was) <= len(now) and now[:len(was)] == was
 
-# Writes the same to two writers. toFirst and toSecond are what that has done outside.
 type Both[A: Writer, B: Writer](
     first: A, second: B, ghost toFirst: List[effects.Effect], ghost toSecond: List[effects.Effect]
 ) implements Writer:
@@ -239,13 +217,10 @@ type Both[A: Writer, B: Writer](
             and self.first.hasTaken(was.first, self.toFirst[len(was.toFirst):], data)
             and self.second.hasTaken(was.second, self.toSecond[len(was.toSecond):], data)
 
-# Takes everything and keeps nothing.
 pub type Nowhere() implements Writer:
     pub fn hasTaken(self, was: Nowhere, did: List[effects.Effect], data: bytes) -> bool:
         return did == []
 
-# How many bytes copy has moved, and which. asked and told are what reading and writing
-# them has done outside.
 pub type Copied(
     count: int,
     ghost data: bytes,
@@ -253,7 +228,6 @@ pub type Copied(
     ghost told: List[effects.Effect]
 )
 
-# Writes all that comes, up to the end.
 fn copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[Copied, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err
@@ -262,7 +236,7 @@ fn copy[R: Reader, W: Writer](mut from: R, mut to: W) -> Result[Copied, errors.P
             and from.isOver(result.value.asked)
             and to.hasTaken(old(to), result.value.told, result.value.data)
 
-# All that comes, up to the end. Fails with TooLong if that is more than most.
+# What cannot be promised yet: it fails with TooLong if more than most comes.
 fn readAll[R: Reader](mut from: R, most: int) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err

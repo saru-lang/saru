@@ -1,113 +1,72 @@
-# What a program does to files, and what a disk has of that when the power fails. A
-# promise speaks of the first with effects.steps(), and of the second with a disk
-# that exists only in proofs:
-#
-#     fn commit(log: fs.File, record: bytes, proof before: disk.Disk) -> bool:
-#         require disk.isWhole(before) and disk.isLog(before, "log", log.id)
-#         ensure not result or disk.isLog(disk.after(before, effects.steps()), "log", log.id)
-#
-# The effects are in order, so what holds after each first part of them holds whenever the
-# power fails.
-#
-# The model takes for granted that nobody else changes these files, that a path is
-# always written in the same way, and that no symbolic link leads to them. It expects
-# little of a disk: what was not synced may be there, or may not, or anything may be in
-# its place.
-#
-# What cannot be promised yet: that a call does not wait, which Ready asks for, and what the
-# user lets programs take away from the permissions that they ask for.
-
 use std::errors
 use std::fs::tree
 use std::path
 
-# How a file is opened.
-pub type How = Reading  # what there is, which may be a directory
-    | Anew(permissions: int)  # to write it, with nothing in it
-    | AtEnd  # to write behind all that is in it
+# What cannot be promised yet: nobody else changes these files, a path is always written in the same
+# way, and no symbolic link leads to them. The model takes that for granted. It expects little of a
+# disk: what was not synced may be there, or may not, or anything may be in its place. Of what it
+# cannot follow, such as a directory with another name, it says that all is lost.
+pub type How = Reading
+    | Anew(permissions: int)
+    | AtEnd
     | Fresh(permissions: int)
-    | Editing  # to read and write what there is
+    | Editing
     | Ready
     | Unfollowed
 
-# What a call did. A file has a number while it is open. If ended is true, nothing came
-# after the bytes.
+# What cannot be promised yet: a call does not wait, which Ready asks for, and what the user lets
+# programs take away from the permissions that they ask for.
 pub type Step = Opened(path: bytes, how: How, file: int)
     | OpenedIn(parent: int, child: bytes, within: int)
-    # Read what comes next, or what is at a place.
     | Got(by: int, came: bytes, ended: bool)
     | GotAt(at: int, start: int, there: bytes, over: bool)
-    # Wrote what comes next, or at a place.
     | Put(to: int, data: bytes)
     | PutAt(into: int, from: int, part: bytes)
-    # Said where the next read or write begins.
     | Sought(sought: int, place: int)
-    # Made the file as long as this.
     | Resized(sized: int, length: int)
     | Measured(measured: int, length: int)
-    # Has all that was written on the disk, or, if it is a directory, all names in it.
     | Synced(synced: int)
-    # Nothing newer comes to the disk before what this file has.
     | Ordered(ordered: int)
-    # Could not have it there. Nobody knows what the disk has of this file from now on.
     | Broke(broken: int)
     | Renamed(before: bytes, now: bytes)
     | Linked(first: bytes, second: bytes)
-    # Made a symbolic link.
     | Pointed(link: bytes, target: bytes)
     | Removed(gone: bytes)
     | RemovedIn(holder: int, lost: bytes)
     | MadeDirectory(made: bytes, permissions: int)
-    # Made another directory the one in which paths start.
     | Entered(entered: bytes)
-    # Asked what there is, of a link itself if follows is false. No two files have the
-    # same device and number.
     | Looked(asked: bytes, follows: bool, info: tree.Info, device: int, number: int)
     | Absent(absent: bytes)
     | Led(read: bytes, leadsTo: bytes)
     | Listed(directory: bytes, names: List[bytes])
-    # Changed who may use a file, when it was changed, or who has it locked. marked is the
-    # path, or "" for an open file.
     | Marked(marked: bytes)
     | Permitted(permitted: int, allowed: int)
-    # Did not do what was asked of it. what is the path, or "" for an open file and where
-    # there are two paths.
     | Refused(what: bytes, why: errors.Problem)
 
-# A disk. A path leads to a place in files. After a loss of power, the directories in made
-# may be missing, with all that is in them, because those above them were not synced.
 pub type Disk(
     files: List[Stored], names: List[Name], handles: List[Handle], made: List[bytes], isLost: bool
 )
 
-# A file: what one reads in it, and what the disk may have, from the stage least on.
 pub type Stored(data: bytes, stages: List[Stage], least: int, isBroken: bool)
 
-# A file as it was when it was synced or ordered, and what changed until the next time.
 pub type Stage(data: bytes, changed: List[Span])
 
 pub type Span(start: int, end: int)
 
-# What a path may lead to after a loss of power. The last one is what it leads to now.
 pub type Name(path: bytes, cases: List[Case])
 
-# The disk has this only if it has the file from this stage on.
 pub type Case(file: Option[int], stage: int)
 
-# An open file. isAppending says that all is written at its end.
 pub type Handle(number: int, path: bytes, file: Option[int], at: int, isAppending: bool)
 
 type Held(number: int, node: Option[int])
 
-# The disk after all of these steps.
 pub fn after(disk: Disk, steps: List[Step]) -> Disk:
     decreases len(steps)
     if len(steps) == 0:
         return disk
     return did(after(disk, steps[:len(steps) - 1]), steps[len(steps) - 1])
 
-# Of what it cannot follow, such as a directory with another name, the model says that
-# all is lost.
 pub fn did(disk: Disk, step: Step) -> Disk:
     match step:
         case Opened(name, how, file):
@@ -121,7 +80,6 @@ pub fn did(disk: Disk, step: Step) -> Disk:
             return put(disk, handleOf(disk.handles, to), data)
         case PutAt(into, from, part):
             h = handleOf(disk.handles, into)
-            # Linux adds this to the end of a file that is open for that, and macOS does not.
             return disk.with(isLost = true) if h.isAppending else wrote(disk, h, from, part)
         case Sought(file, place):
             return withHandle(disk, handleOf(disk.handles, file).with(at = place))
@@ -183,10 +141,11 @@ fn opened(disk: Disk, name: bytes, how: How, file: int) -> Disk:
         return withHandle(withFile(disk, there.value, touched(f, 0, len(f.data), "")), h)
     return withHandle(disk, h)
 
-fn withNew(disk: Disk, name: bytes, h: Handle) -> Disk:
+fn withNew(disk: Disk, name: bytes, handle: Handle) -> Disk:
     made = disk.with(files = disk.files + [Stored("", [Stage("", [])], 0, false)])
     return withHandle(
-        withCase(made, name, Case(Some(len(disk.files)), 0)), h.with(file = Some(len(disk.files)))
+        withCase(made, name, Case(Some(len(disk.files)), 0)),
+        handle.with(file = Some(len(disk.files)))
     )
 
 fn isLooking(how: How) -> bool:
@@ -210,32 +169,32 @@ fn handleOf(handles: List[Handle], number: int) -> Handle:
     last = handles[len(handles) - 1]
     return last if last.number == number else handleOf(handles[:len(handles) - 1], number)
 
-fn withHandle(disk: Disk, h: Handle) -> Disk:
-    return disk.with(handles = disk.handles + [h])
+fn withHandle(disk: Disk, handle: Handle) -> Disk:
+    return disk.with(handles = disk.handles + [handle])
 
-# Nothing at all also moves nothing.
-fn put(disk: Disk, h: Handle, data: bytes) -> Disk:
+fn put(disk: Disk, handle: Handle, data: bytes) -> Disk:
     if data == "":
         return disk
     return withHandle(
-        wrote(disk, h, placeOf(disk, h), data), h.with(at = placeOf(disk, h) + len(data))
+        wrote(disk, handle, placeOf(disk, handle), data),
+        handle.with(at = placeOf(disk, handle) + len(data))
     )
 
-# Where the next write goes.
-fn placeOf(disk: Disk, h: Handle) -> int:
-    return len(disk.files[h.file.value].data) if h.isAppending and h.file is Some else h.at
+fn placeOf(disk: Disk, handle: Handle) -> int:
+    return len(disk.files[handle.file.value].data)
+        if handle.isAppending and handle.file is Some
+        else handle.at
 
-fn wrote(disk: Disk, h: Handle, start: int, data: bytes) -> Disk:
+fn wrote(disk: Disk, handle: Handle, start: int, data: bytes) -> Disk:
     if data == "":
         return disk
-    if h.file is None:
-        return elsewhere(disk, h)
-    f = disk.files[h.file.value]
+    if handle.file is None:
+        return elsewhere(disk, handle)
+    f = disk.files[handle.file.value]
     return withFile(
-        disk, h.file.value, touched(f, start, start + len(data), over(f.data, start, data))
+        disk, handle.file.value, touched(f, start, start + len(data), over(f.data, start, data))
     )
 
-# data with more in it from a place on. A gap before that has zeros.
 fn over(data: bytes, start: int, more: bytes) -> bytes:
     return data[:start] + zeros(start - len(data)) + more + data[start + len(more):]
 
@@ -245,13 +204,13 @@ fn zeros(n: int) -> bytes:
         return ""
     return zeros(n - 1) + "\0"
 
-fn resized(disk: Disk, h: Handle, length: int) -> Disk:
-    if h.file is None:
+fn resized(disk: Disk, handle: Handle, length: int) -> Disk:
+    if handle.file is None:
         return disk.with(isLost = true)
-    f = disk.files[h.file.value]
+    f = disk.files[handle.file.value]
     longest = len(f.data) if len(f.data) > length else length
     return withFile(
-        disk, h.file.value, touched(f, length, longest, over(f.data[:length], length, ""))
+        disk, handle.file.value, touched(f, length, longest, over(f.data[:length], length, ""))
     )
 
 fn settledIn(names: List[Name], directory: bytes) -> List[Name]:
@@ -260,8 +219,8 @@ fn settledIn(names: List[Name], directory: bytes) -> List[Name]:
         for n in names
     ]
 
-fn withFile(disk: Disk, i: int, f: Stored) -> Disk:
-    return disk.with(files = set(disk.files, i, f))
+fn withFile(disk: Disk, i: int, stored: Stored) -> Disk:
+    return disk.with(files = set(disk.files, i, stored))
 
 fn staged(f: Stored, kept: bool) -> Stored:
     if f.isBroken:
@@ -270,16 +229,13 @@ fn staged(f: Stored, kept: bool) -> Stored:
         stages = f.stages + [Stage(f.data, [])], least = len(f.stages) if kept else f.least
     )
 
-# The disk after something was done to what is no file in it. The files 0 to 2 are the
-# standard streams, which are open from the start.
-fn elsewhere(disk: Disk, h: Handle) -> Disk:
-    return disk.with(isLost = disk.isLost or not 0 <= h.number <= 2)
+fn elsewhere(disk: Disk, handle: Handle) -> Disk:
+    return disk.with(isLost = disk.isLost or not 0 <= handle.number <= 2)
 
 fn fileOf(disk: Disk, name: bytes) -> Option[int]:
     cases = casesOf(disk.names, name)
     return cases[len(cases) - 1].file
 
-# The last one with this path counts.
 fn casesOf(names: List[Name], name: bytes) -> List[Case]:
     decreases len(names)
     if len(names) == 0:
@@ -287,51 +243,47 @@ fn casesOf(names: List[Name], name: bytes) -> List[Case]:
     last = names[len(names) - 1]
     return last.cases if last.path == name else casesOf(names[:len(names) - 1], name)
 
-fn withCase(disk: Disk, name: bytes, c: Case) -> Disk:
-    return disk.with(names = disk.names + [Name(name, casesOf(disk.names, name) + [c])])
+fn withCase(disk: Disk, name: bytes, added: Case) -> Disk:
+    return disk.with(names = disk.names + [Name(name, casesOf(disk.names, name) + [added])])
 
 fn caseOf(disk: Disk, file: int) -> Case:
     return Case(Some(file), len(disk.files[file].stages) - 1)
 
-# What a file has, or None if there is none.
 pub fn holds(disk: Disk, name: bytes) -> Option[bytes]:
     file = fileOf(disk, name)
     return None if file is None else Some(disk.files[file.value].data)
 
-# Whether a loss of power now may leave just this at a path, where None is no file.
 pub fn canLeave(disk: Disk, name: bytes, left: Option[bytes]) -> bool:
     return disk.isLost
         or left is None and not isReached(disk, name)
         or any(mayBe(disk, c, left) for c in casesOf(disk.names, name))
 
-fn mayBe(disk: Disk, c: Case, left: Option[bytes]) -> bool:
-    if c.file is None or left is None:
-        return c.file is None and left is None
-    return mayHave(disk.files[c.file.value], c.stage, left.value)
+fn mayBe(disk: Disk, last: Case, left: Option[bytes]) -> bool:
+    if last.file is None or left is None:
+        return last.file is None and left is None
+    return mayHave(disk.files[last.file.value], last.stage, left.value)
 
-fn mayHave(f: Stored, from: int, left: bytes) -> bool:
+fn mayHave(stored: Stored, from: int, left: bytes) -> bool:
     return any(
-        agrees(f.stages[i], left) for i in range(from if from > f.least else f.least, len(f.stages))
+        agrees(stored.stages[i], left)
+        for i in range(from if from > stored.least else stored.least, len(stored.stages))
     )
 
-# Whether left has all that did not change.
-fn agrees(s: Stage, left: bytes) -> bool:
-    if s.changed == []:
-        return left == s.data
+fn agrees(stage: Stage, left: bytes) -> bool:
+    if stage.changed == []:
+        return left == stage.data
     return all(
-        any(c.start <= i < c.end for c in s.changed) or i < len(left) and left[i] == s.data[i]
-        for i in range(len(s.data))
+        any(span.start <= i < span.end for span in stage.changed)
+            or i < len(left) and left[i] == stage.data[i]
+        for i in range(len(stage.data))
     )
 
-# Whether a loss of power leaves the directories above a path. For that, a directory that
-# was made needs a sync of the one above it.
 pub fn isReached(disk: Disk, name: bytes) -> bool:
     return not isBelow(disk.made, name)
 
 fn isBelow(directories: List[bytes], name: bytes) -> bool:
     return any(name[:len(d) + 1] == d + "/" for d in directories)
 
-# Whether each part of a disk leads to one that it has.
 pub fn isWhole(disk: Disk) -> bool:
     return all(isFile(disk, h.file) for h in disk.handles)
         and all(isCases(disk, n.cases) for n in disk.names)
@@ -346,7 +298,6 @@ fn isFile(disk: Disk, file: Option[int]) -> bool:
 fn isCases(disk: Disk, cases: List[Case]) -> bool:
     return len(cases) > 0 and all(isFile(disk, c.file) for c in cases)
 
-# Whether what was read is what the disk has, so that nobody else has changed it.
 pub fn canExplain(disk: Disk, steps: List[Step]) -> bool:
     decreases len(steps)
     if len(steps) == 0:
@@ -358,7 +309,6 @@ pub law afterBoth(disk: Disk, a: List[Step], b: List[Step]):
     ensure after(disk, a + b) == after(after(disk, a), b)
     ensure canExplain(disk, a + b) == (canExplain(disk, a) and canExplain(after(disk, a), b))
 
-# A file that was read to its end.
 pub law readsWhole(disk: Disk, name: bytes, file: int, data: bytes):
     require isWhole(disk) and holds(disk, name) is Some
     require canExplain(disk, [Opened(name, Reading, file), Got(file, data, true)])
@@ -384,7 +334,6 @@ fn fits(disk: Disk, step: Step) -> bool:
         case _:
             return true
 
-# One step more.
 pub law afterMore(disk: Disk, steps: List[Step], step: Step):
     ensure after(disk, steps + [step]) == did(after(disk, steps), step)
     ensure canExplain(disk, steps + [step])
@@ -393,27 +342,22 @@ pub law afterMore(disk: Disk, steps: List[Step], step: Step):
 fn isAt(data: bytes, start: int, came: bytes, ended: bool) -> bool:
     return data[start:start + len(came)] == came and (ended implies start + len(came) >= len(data))
 
-# Whether a path leads to a file of which the disk has all, also its name.
 pub fn isKept(disk: Disk, name: bytes) -> bool:
     cases = casesOf(disk.names, name)
     if disk.isLost or not isReached(disk, name) or len(cases) != 1 or cases[0].file is None:
         return false
     return isClean(disk.files[cases[0].file.value], cases[0].stage)
 
-# A loss of power takes nothing from it.
 pub law keptStays(disk: Disk, name: bytes, left: Option[bytes]):
     require isWhole(disk) and isKept(disk, name)
     ensure canLeave(disk, name, left) == (left == holds(disk, name)) and holds(disk, name) is Some
 
-# Whether a disk that has a file from some stage on has all of it.
-fn isClean(f: Stored, stage: int) -> bool:
-    last = len(f.stages) - 1
-    return not f.isBroken
-        and (stage == last or stage < last and f.least == last)
-        and f.stages[last] == Stage(f.data, [])
+fn isClean(stored: Stored, stage: int) -> bool:
+    last = len(stored.stages) - 1
+    return not stored.isBroken
+        and (stage == last or stage < last and stored.least == last)
+        and stored.stages[last] == Stage(stored.data, [])
 
-# Whether the last name of a path is on the disk once its directory is synced, because the
-# disk has all of what is in the file.
 pub fn isWritten(disk: Disk, name: bytes) -> bool:
     cases = casesOf(disk.names, name)
     last = cases[len(cases) - 1]
@@ -421,7 +365,6 @@ pub fn isWritten(disk: Disk, name: bytes) -> bool:
         and last.file is Some
         and isClean(disk.files[last.file.value], last.stage)
 
-# What a program does to have a new name on the disk: it opens the directory and syncs it.
 pub law directoryKeeps(disk: Disk, name: bytes, file: int):
     require isWhole(disk) and isWritten(disk, name) and isReached(disk, name)
     require holds(disk, path.directory(name)) is None
@@ -429,7 +372,6 @@ pub law directoryKeeps(disk: Disk, name: bytes, file: int):
         and holds(after(disk, [Opened(path.directory(name), Reading, file), Synced(file)]), name)
             == holds(disk, name)
 
-# Whether that file is also open to add to its end.
 pub fn isLog(disk: Disk, name: bytes, file: int) -> bool:
     h = handleOf(disk.handles, file)
     return isKept(disk, name) and h.isAppending and h.file == fileOf(disk, name)
@@ -439,7 +381,6 @@ pub law logOpens(disk: Disk, name: bytes, file: int):
     ensure isLog(after(disk, [Opened(name, AtEnd, file)]), name, file)
         and holds(after(disk, [Opened(name, AtEnd, file)]), name) == holds(disk, name)
 
-# A log that is cut off and synced has what is left of it.
 pub law logCut(disk: Disk, name: bytes, file: int, length: int):
     require isWhole(disk) and isLog(disk, name, file)
     require 0 <= length <= len(holds(disk, name).value)
@@ -448,28 +389,23 @@ pub law logCut(disk: Disk, name: bytes, file: int, length: int):
         and holds(after(disk, [Resized(file, length), Synced(file)]), name)
             == Some(holds(disk, name).value[:length])
 
-# If the power fails before that, it has at least so much.
 pub law cutKeeps(disk: Disk, name: bytes, file: int, length: int, left: Option[bytes]):
     require isWhole(disk) and isLog(disk, name, file)
     require 0 <= length <= len(holds(disk, name).value)
     require canLeave(after(disk, [Resized(file, length)]), name, left)
     ensure left is Some and left.value[:length] == holds(disk, name).value[:length]
 
-# Whether these steps added data to an open file and synced it, or failed at that.
 pub fn isCommit(file: int, data: bytes, done: bool, steps: List[Step]) -> bool:
     return steps == [Put(file, data), Synced(file)]
         if done
         else isStopped(file, data, steps) or steps == [Put(file, data), Broke(file)]
 
-# What was added and synced is there from then on.
 pub law logGrows(disk: Disk, name: bytes, file: int, data: bytes, steps: List[Step]):
     require isWhole(disk) and isLog(disk, name, file) and isCommit(file, data, true, steps)
     ensure isWhole(after(disk, steps))
         and isLog(after(disk, steps), name, file)
         and holds(after(disk, steps), name) == Some(holds(disk, name).value + data)
 
-# Whenever the power fails, and also if something else goes wrong, all that was there
-# earlier still is.
 pub law logKeeps(
     disk: Disk,
     name: bytes,
@@ -487,7 +423,6 @@ pub law logKeeps(
     require canLeave(after(disk, steps[:n]), name, left)
     ensure left is Some and left.value[:len(holds(disk, name).value)] == holds(disk, name).value
 
-# Whether these steps wrote the first part of data and then failed.
 pub fn isStopped(file: int, data: bytes, steps: List[Step]) -> bool:
     return len(steps) == 2
         and steps[0] is Put
@@ -505,8 +440,8 @@ pub law sparedStays(disk: Disk, name: bytes, steps: List[Step], left: Option[byt
     ensure canLeave(after(disk, steps), name, left) == canLeave(disk, name, left)
     ensure holds(after(disk, steps), name) == holds(disk, name)
 
-fn isNew(name: bytes, s: Step) -> bool:
-    return s is Opened and s.how is Fresh and s.path != name
+fn isNew(name: bytes, step: Step) -> bool:
+    return step is Opened and step.how is Fresh and step.path != name
 
 pub fn changes(steps: List[Step]) -> List[Step]:
     return [s for s in steps if not isQuiet(s)]
@@ -517,14 +452,13 @@ pub law changesJoined(a: List[Step], b: List[Step]):
 pub law changesIn(steps: List[Step]):
     ensure all(s in steps for s in changes(steps))
 
-# Whether a step changes nothing of what files have.
-pub fn isQuiet(s: Step) -> bool:
-    return s is Looked
-        or s is Absent
-        or s is Led
-        or s is Refused
-        or s is Permitted
-        or s == Marked("")
+pub fn isQuiet(step: Step) -> bool:
+    return step is Looked
+        or step is Absent
+        or step is Led
+        or step is Refused
+        or step is Permitted
+        or step == Marked("")
 
 pub law changesOne(s: Step):
     ensure changes([s]) == ([] if isQuiet(s) else [s])
@@ -533,9 +467,8 @@ pub law changesNone(steps: List[Step]):
     require all(isQuiet(s) for s in steps)
     ensure changes(steps) == []
 
-# Whether a step does something only to an open file or the path that it was made at.
-pub fn isBeside(fresh: bytes, file: int, s: Step) -> bool:
-    match s:
+pub fn isBeside(fresh: bytes, file: int, step: Step) -> bool:
+    match step:
         case Put(to, _):
             return to == file
         case Ordered(at):
@@ -545,7 +478,7 @@ pub fn isBeside(fresh: bytes, file: int, s: Step) -> bool:
         case Removed(gone):
             return gone == fresh
         case _:
-            return isQuiet(s)
+            return isQuiet(step)
 
 pub law besideNew(fresh: bytes, file: int, s: Step):
     require s is Put and s.to == file
@@ -579,7 +512,6 @@ pub law replacesBy(name: bytes, data: bytes, first: Step, steps: List[Step]):
         == [first, Put(first.file, data), Ordered(first.file), Renamed(first.path, name)]
     ensure isReplacement(name, data, steps)
 
-# Whenever the power fails, the file is the old one or the new one.
 pub law replacedWhole(
     disk: Disk, name: bytes, data: bytes, steps: List[Step], n: int, left: Option[bytes]
 ):
@@ -654,7 +586,6 @@ pub fn isGuarded(permissions: int, steps: List[Step]) -> bool:
             for i in range(len(steps))
         )
 
-# Whether these steps read all of a file, or failed for this reason.
 pub fn isReading(
     name: bytes, got: Result[bytes, errors.Problem], steps: List[Step], how: How = Reading
 ) -> bool:
@@ -670,14 +601,12 @@ pub law readsHeld(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], s
     ensure got is Err or holds(disk, name) is None or holds(disk, name) == Some(got.value)
     ensure got != Err(errors.NotFound) or len(steps) == 2 or name == "" or holds(disk, name) is None
 
-# Reading changes nothing on the disk.
 pub law readsKeep(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]):
     require isWhole(disk) and isReading(name, got, steps)
     ensure isWhole(after(disk, steps))
         and isKept(after(disk, steps), name) == isKept(disk, name)
         and holds(after(disk, steps), name) == holds(disk, name)
 
-# Whether these steps opened a file and wrote data to it, or failed at that.
 pub fn isWriting(name: bytes, how: How, data: bytes, done: bool, steps: List[Step]) -> bool:
     if len(steps) == 1:
         return not done and steps[0] is Refused and steps[0].what == name
@@ -690,8 +619,6 @@ pub fn isWriting(name: bytes, how: How, data: bytes, done: bool, steps: List[Ste
                 else isStopped(steps[0].file, data, steps[1:])
         )
 
-# Whether these steps found something at a path that is no file, such as a terminal, and
-# wrote data to it as it is.
 pub fn isFeeding(name: bytes, permissions: int, data: bytes, done: bool, steps: List[Step]) -> bool:
     return isNoFile(name, steps) and isWritingAfter(name, permissions, data, done, steps)
 
@@ -717,7 +644,6 @@ pub law feedsAfter(
     require isWriting(name, Anew(permissions), data, done, b)
     ensure isFeeding(name, permissions, data, done, a + b)
 
-# The same for data at a place.
 pub fn isStoppedAt(file: int, start: int, data: bytes, steps: List[Step]) -> bool:
     return len(steps) == 2
         and steps[0] is PutAt
@@ -777,8 +703,8 @@ pub fn isRemoving(name: bytes, steps: List[Step]) -> bool:
     n = len(steps) - 1
     return isRemoving(name, steps[:n]) and isRemovingOne(name, opens(steps[:n]), steps[n])
 
-pub fn isRemovingOne(name: bytes, directories: List[int], s: Step) -> bool:
-    match s:
+pub fn isRemovingOne(name: bytes, directories: List[int], step: Step) -> bool:
+    match step:
         case Opened(at, how, _):
             return isItself(name, at) and how is Unfollowed
         case OpenedIn(parent, child, _):
@@ -790,7 +716,7 @@ pub fn isRemovingOne(name: bytes, directories: List[int], s: Step) -> bool:
         case Listed(_, _):
             return true
         case _:
-            return isQuiet(s)
+            return isQuiet(step)
 
 pub fn opens(steps: List[Step]) -> List[int]:
     decreases len(steps)
