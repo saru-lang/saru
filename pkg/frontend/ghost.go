@@ -154,12 +154,6 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		e.Args[i] = c.ghost(e.Args[i], t)
 	}
-	both := func(t, result *core.Type) *core.Expr {
-		sub(0, t)
-		sub(1, t)
-		e.Type = result
-		return e
-	}
 	list := func(i int, want *core.Type) *core.Type {
 		sub(i, want)
 		if !e.Args[i].Type.IsSeq() {
@@ -283,14 +277,18 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(1, e.Args[0].Type)
 		e.Type = boolean
 	case core.And, core.Or:
-		return both(boolean, boolean)
+		sub(0, boolean)
+		c.knowing(factsOf(e.Args[0], e.Kind == core.And), func() { sub(1, boolean) })
+		e.Type = boolean
 	case core.Cond:
 		sub(0, boolean)
-		if want == nil {
-			want = c.beside(e.Args[1], e.Args[2])
-		}
-		sub(1, want)
-		sub(2, e.Args[1].Type)
+		c.knowing(factsOf(e.Args[0], true), func() {
+			if want == nil {
+				want = c.beside(e.Args[1], e.Args[2])
+			}
+			sub(1, want)
+		})
+		c.knowing(factsOf(e.Args[0], false), func() { sub(2, e.Args[1].Type) })
 		e.Type = e.Args[1].Type
 	case core.Index:
 		t := seq(0)

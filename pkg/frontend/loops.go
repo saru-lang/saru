@@ -318,7 +318,11 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 		if want != nil && want.IsSeq() {
 			elem = want.Elem
 		}
-		e.Args[last] = c.value(e.Args[last], elem)
+		var known []*fact
+		if bodies == 2 {
+			known = factsOf(e.Args[last-1], true)
+		}
+		c.knowing(known, func() { e.Args[last] = c.value(e.Args[last], elem) })
 		if elem == nil || !elem.IsInt() { // a number has room in a wider one as it is
 			elem = e.Args[last].Type
 		}
@@ -421,12 +425,14 @@ func (c *checker) eachMeans(e *core.Expr, id string, bodies int) (out []*core.Ex
 	name := node(core.Var, e.Pos)
 	name.Name = id
 	out = append(out, name)
+	var known []*fact
 	for i, a := range e.Args[len(e.Args)-bodies:] {
 		want := boolean
 		if e.Kind == core.Each && i == bodies-1 {
 			want = nil
 		}
-		out = append(out, c.ghost(duplicate(a), want))
+		c.knowing(known, func() { out = append(out, c.ghost(duplicate(a), want)) })
+		known = factsOf(out[len(out)-1], true)
 	}
 	return out
 }

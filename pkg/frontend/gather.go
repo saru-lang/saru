@@ -93,10 +93,12 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	c.within(e.Name, elem, func(id string) {
 		g.bound = id
-		body = c.ghost(body, item)
+		var known []*fact
 		if cond != nil {
 			cond = c.ghost(cond, boolean)
+			known = factsOf(cond, true)
 		}
+		c.knowing(known, func() { body = c.ghost(body, item) })
 	})
 	out := e.Type
 	if e.Kind == core.Total {

@@ -105,6 +105,8 @@ type checker struct {
 	// inner takes note that the code at hand sees private fields.
 	inner *bool
 	scope map[string]*binding
+	// facts has the cases that values are known to be.
+	facts []*fact
 	taken map[string]int
 	// sought has the defs that proofs or promises speak of, but for code that only
 	// says that it gives what its def does. The checks of the others wait in
@@ -169,7 +171,7 @@ func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, false, nil, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
-	c.hoisted, c.loops = nil, nil
+	c.hoisted, c.loops, c.facts = nil, nil, nil
 	for _, p := range ps {
 		if c.scope[p.Name] != nil {
 			core.Fail(pos, "duplicate", "%s is declared twice", p.Name)
@@ -186,7 +188,7 @@ func (c *checker) aside(run func()) {
 	c.scope, c.taken, c.called = was.scope, was.taken, was.called
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = was.before, was.judged, was.proof, was.fnc, was.result, was.returns, was.owner
 	c.live, c.declared, c.done, c.top = was.live, was.declared, was.done, was.top
-	c.hoisted, c.loops, c.inner, c.here, c.looks = was.hoisted, was.loops, was.inner, was.here, was.looks
+	c.hoisted, c.loops, c.facts, c.inner, c.here, c.looks = was.hoisted, was.loops, was.facts, was.inner, was.here, was.looks
 }
 
 func (c *checker) measure(es []*core.Expr) {
@@ -1014,7 +1016,8 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 	if c.mistakes != nil {
 		c.mistakes.blocks++
 	}
-	outer, before := c.scope, c.declared
+	outer, before, known := c.scope, c.declared, c.facts
+	defer func() { c.facts = stillKnown(known, c.facts) }()
 	c.scope = map[string]*binding{}
 	for k, v := range outer {
 		c.scope[k] = v
@@ -1123,9 +1126,12 @@ func (c *checker) snapshot() map[string]bool {
 // branches checks alternatives that start alike, and makes them end alike: a
 // variable moved in one of them is freed in the others.
 func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)) {
-	start := c.snapshot()
+	start, known := c.snapshot(), c.facts
+	left := known
+	defer func() { c.facts = left }()
 	ends := make([]map[string]bool, len(bodies))
 	for i := range bodies {
+		c.facts = known
 		c.live, c.done = map[string]bool{}, false
 		for n := range start {
 			c.live[n] = true
@@ -1133,6 +1139,7 @@ func (c *checker) branches(pos core.Pos, bodies []*[]*core.Stmt, run func(i int)
 		run(i)
 		if !c.done {
 			ends[i] = c.live
+			left = stillKnown(left, c.facts)
 		}
 	}
 	var all map[string]bool
@@ -1294,13 +1301,18 @@ func (c *checker) stmt(s *core.Stmt) {
 		s.Then = c.block(s.Then)
 	case core.If:
 		s.Expr = c.condition(s.Expr)
+		var after []*fact
 		c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
-			if i == 0 {
-				s.Then = c.block(s.Then)
-			} else {
-				s.Else = c.block(s.Else)
+			body := &s.Then
+			if i == 1 {
+				body = &s.Else
+			}
+			c.knowing(factsOf(s.Expr, i == 0), func() { *body = c.block(*body) })
+			if c.done { // what follows runs only after the other branch
+				after = factsOf(s.Expr, i == 1)
 			}
 		})
+		c.facts = slices.Concat(c.facts, after)
 	case core.While:
 		c.while(s)
 	case core.For:
@@ -1609,6 +1621,7 @@ func (c *checker) assign(s *core.Stmt) {
 			core.Fail(s.Pos, "reference", "a mut view cannot be replaced; assign its elements")
 		}
 		s.Expr = c.outermost(s.Expr, b.typ)
+		c.forget(b.id)
 		if c.prog.Owns(b.typ) {
 			s.DropOld = c.live[b.id] || b.mode == core.MutRef
 			if b.mode == core.Own {
@@ -1709,6 +1722,7 @@ func (c *checker) writable(e *core.Expr, b *binding) {
 func (c *checker) changes(e *core.Expr) {
 	root := core.Root(e)
 	c.writable(root, c.byID(root.Name))
+	c.forget(root.Name)
 	for at := e; at != root; at = at.Args[0] {
 		in := at.Args[0]
 		c.parted(at)
