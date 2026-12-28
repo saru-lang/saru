@@ -1,24 +1,19 @@
-# The ways in which the two sides of TLS 1.3 agree on a secret, after RFC 8446.
-# The first is X25519MLKEM768: it holds as long as one of X25519 and ML-KEM does,
-# so that a quantum computer does not open later what somebody keeps today.
-
 use std::crypto::ecdh
 use std::crypto::mlkem
 
-# What a client keeps for all groups: 32 bytes for X25519, 32 for P-256 and 64
-# for ML-KEM that nobody can foresee.
+# What cannot be promised yet: nobody can foresee these bytes. The first group holds as long as one
+# of X25519 and ML-KEM does, so that a quantum computer does not open later what somebody keeps
+# today.
 pub const kept = 128
-const sent = 1088  # bytes that ML-KEM sends
-const open = 1184  # bytes of its public key
+const sent = 1088
+const open = 1184
 
 pub type Group = Mixed | X25519 | P256
 
-# What a server sends to a client, and the secret that both know then.
 pub type Answer(public: bytes, shared: bytes)
 
-# The number that a group has in messages.
-fn number(g: Group) -> int:
-    match g:
+fn number(group: Group) -> int:
+    match group:
         case Mixed:
             return 0x11ec
         case X25519:
@@ -33,11 +28,9 @@ fn numbered(n: int) -> Option[Group]:
         return Some(X25519)
     return Some(P256) if n == 0x17 else None
 
-# The key that a client sends. None if it has to try another secret for P-256,
-# which chance asks for once in 2**32 times.
-fn publicKey(g: Group, secret: bytes) -> Option[bytes]:
+fn publicKey(group: Group, secret: bytes) -> Option[bytes]:
     require len(secret) == kept
-    match g:
+    match group:
         case Mixed:
             return Some(
                 mlkem.Kem768.privateKey(secret[64:]).publicKey()
@@ -48,15 +41,13 @@ fn publicKey(g: Group, secret: bytes) -> Option[bytes]:
         case P256:
             return ecdh.P256.publicKey(secret[32:64])
 
-# So one use of X25519 is enough for both.
 pub law mixedEnds(secret: bytes):
     require len(secret) == kept
     ensure publicKey(Mixed, secret).value[1184:] == publicKey(X25519, secret).value
 
-# The secret that a client finds in the answer. None if that is no answer.
-fn shared(g: Group, secret: bytes, answer: bytes) -> Option[bytes]:
+fn shared(group: Group, secret: bytes, answer: bytes) -> Option[bytes]:
     require len(secret) == kept
-    match g:
+    match group:
         case Mixed:
             first = try mlkem.Kem768.privateKey(secret[64:]).decapsulate(answer[:sent])
             second = try ecdh.X25519.sharedSecret(secret[:32], answer[sent:])
@@ -66,11 +57,9 @@ fn shared(g: Group, secret: bytes, answer: bytes) -> Option[bytes]:
         case P256:
             return ecdh.P256.sharedSecret(secret[32:64], answer)
 
-# secret is 64 bytes that nobody can foresee. None if what the client sent is no
-# key, or if the server has to try another secret.
-fn answer(g: Group, secret: bytes, theirs: bytes) -> Option[Answer]:
+fn answer(group: Group, secret: bytes, theirs: bytes) -> Option[Answer]:
     require len(secret) == 64
-    match g:
+    match group:
         case Mixed:
             first = try mlkem.Kem768.encapsulate(theirs[:open], secret[32:])
             second = try simple(ecdh.X25519, secret[:32], theirs[open:])
@@ -80,14 +69,13 @@ fn answer(g: Group, secret: bytes, theirs: bytes) -> Option[Answer]:
         case P256:
             return simple(ecdh.P256, secret[:32], theirs)
 
-# How long everything is. A client always has a key for the first two groups.
 pub law shape(g: Group, secret: bytes, own: bytes, theirs: bytes):
     require len(secret) == kept and len(own) == 64
     ensure publicKey(g, secret) is None or len(publicKey(g, secret).value) <= 1216
     ensure g is P256 or publicKey(g, secret) is Some
     ensure answer(g, own, theirs) is None or len(answer(g, own, theirs).value.public) <= 1120
 
-fn simple(k: ecdh.Kind, secret: bytes, theirs: bytes) -> Option[Answer]:
-    require len(secret) == k.size()
-    public = try k.publicKey(secret)
-    return Some(Answer(public, try k.sharedSecret(secret, theirs)))
+fn simple(kind: ecdh.Kind, secret: bytes, theirs: bytes) -> Option[Answer]:
+    require len(secret) == kind.size()
+    public = try kind.publicKey(secret)
+    return Some(Answer(public, try kind.sharedSecret(secret, theirs)))

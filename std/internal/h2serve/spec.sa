@@ -1,26 +1,17 @@
-# The server's side of HTTP/2 connections, for std::net::http and std::net::http::stream. One
-# coroutine owns a connection: it alone writes, and has the h2.Machine. Another coroutine
-# reads what comes and passes it on, and each request has a coroutine of its own, which
-# talks to the owner through a Line.
-
 use std::errors
 use std::internal::h2
 use std::net
 use std::net::header
 use std::time
 
-# Answers requests. It starts a coroutine for each and returns at once, because
-# the connection waits for it.
 pub interface Answerer:
-    # body is empty if bodies come in pieces.
     fn begin(self, headers: List[header.Header], body: bytes, line: Line):
         require h2.isReceived(headers)
 
-# One request, for the coroutine that answers it. When the client has given it up or the
-# connection is gone, the methods fail with Closed, also those that wait at that moment.
+# What cannot be promised yet: when the client has given the request up or the connection is gone,
+# the methods fail with Closed, also those that wait at that moment. answer and add return when the
+# client has taken the piece, unless it is the end.
 type Line(stream: int):
-    # Adds what comes next of the body, at most so many bytes, and gives how many. 0 is the
-    # end. The client may send as much again.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
@@ -28,29 +19,23 @@ type Line(stream: int):
         ensure result is Err or 0 <= result.value <= most
         ensure self == old(self) and effects.areNoFiles()
 
-    # Sends the headers and the body, or the first piece of it. If that is not the end, it
-    # returns when the client has taken the piece.
     fn answer(
         self, status: int, headers: List[header.Header], body: bytes, ends: bool
     ) -> Result[Void, errors.Problem]:
         require 100 <= status < 1000 and h2.areSendable(headers)
         ensure (result is Ok or result.why.isPossible()) and effects.areNoFiles()
 
-    # Sends another piece in the same way.
     fn add(self, piece: bytes, ends: bool) -> Result[Void, errors.Problem]:
         ensure (result is Ok or result.why.isPossible()) and effects.areNoFiles()
 
-    # Ends an answer that cannot be finished. The other requests of the connection go on.
     fn giveUp(self):
         ensure true
 
-    # The same request for another coroutine.
     fn share(self) -> Line:
         ensure result == self
 
-# What the coroutine of a request owes to the client. If the coroutine ends before
-# that is done, because it has no memory, the request is given up and the client hears
-# of it.
+# What cannot be promised yet: if the coroutine of a request ends before it is answered, because it
+# has no memory, the request is given up and the client hears of it.
 type Duty(stream: int, isDone: bool):
     fn of(line: Line) -> Duty:
         ensure result == Duty(line.stream, false)
@@ -58,11 +43,11 @@ type Duty(stream: int, isDone: bool):
     fn done(mut self):
         ensure self == Duty(old(self).stream, true)
 
-# Answers what comes until the connection is over: because the client has ended it, or has
-# broken the rules, or because no request was open for as long as idle. An answer, or a piece of one,
-# that the client has not taken after write is given up, but the time that something takes cannot
-# be promised yet. Nor can it that a listener which is stopped is noticed: then no more requests
-# are taken, and it is over when those that have come are answered. whole is as in h2.Machine.
+# What cannot be promised yet: it answers what comes until the connection is over: because the
+# client has ended it, or has broken the rules, or because no request was open for as long as idle.
+# An answer, or a piece of one, that the client has not taken after write is given up. When the
+# listener is stopped, no more requests are taken, and it is over when those that have come are
+# answered.
 fn run[A: Answerer](
     conn: net.TlsConnection,
     whole: bool,
