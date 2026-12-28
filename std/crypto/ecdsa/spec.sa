@@ -1,4 +1,6 @@
+use std::crypto::hmac
 use std::crypto::sha256
+use std::crypto::sha512
 use std::encoding::binary
 use std::internal::curves
 use std::internal::modular
@@ -8,6 +10,13 @@ pub type Kind = P256 | P384 | P521:
         require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
         return curves.isKey(curve(self), key)
             and isSigned(curve(self), key, digest, modular.number(r), modular.number(s))
+
+    fn newPrivateKey(self) -> PrivateKey:
+        ensure self.privateKey(result.secret) == Some(result)
+        ensure len(effects) > 0
+            and all(a is effects.RandomRead and len(a.data) == curve(self).width for a in effects)
+            and effects[len(effects) - 1] is effects.RandomRead
+            and result.secret == secretFrom(self, effects[len(effects) - 1].data)
 
     fn privateKey(self, secret: bytes) -> Option[PrivateKey]:
         c = curve(self)
@@ -32,21 +41,164 @@ fn curve(kind: Kind) -> curves.Curve:
         case P521:
             return curves.p521()
 
+fn secretFrom(kind: Kind, chance: bytes) -> bytes:
+    return [chance[0] % 2] + chance[1:] if kind is P521 and len(chance) > 0 else chance
+
 pub type PrivateKey(kind: Kind, secret: bytes, public: bytes):
     # What cannot be promised yet: what the code does, and how long that takes, does not depend on
-    # the secret or on k. Two signatures that were made with one number k give the secret away, so k
-    # comes from the secret, the digest and chance, which is 32 bytes that nobody can foresee, and
-    # differs even if chance fails.
-    fn sign(self, digest: bytes, chance: bytes) -> Option[Signature]:
+    # the secret or on the number that serves once, and a signature of P521 is that of signatureOf as
+    # well.
+    fn sign(self, digest: bytes) -> Option[Signature]:
         require self.kind.privateKey(self.secret) == Some(self)
-        require 1 <= len(digest) <= 64 and len(chance) == 32
+        require 1 <= len(digest) <= 64
+        ensure self.kind is not P521 implies result == signatureOf(self, digest)
         ensure result is None
             or len(result.value.r) == curve(self.kind).width
                 and len(result.value.s) == curve(self.kind).width
         ensure result is None
             or self.kind.verify(self.public, digest, result.value.r, result.value.s)
 
+fn signatureOf(key: PrivateKey, digest: bytes) -> Option[Signature]:
+    c = curve(key.kind)
+    return signatureFrom(
+        c,
+        modular.number(key.secret),
+        modular.number(digest[:c.width]),
+        modular.number(try numberFor(key.kind, key.secret, digest))
+    )
+
+fn signatureFrom(c: curves.Curve, secret: int, meant: int, once: int) -> Option[Signature]:
+    match curves.times(c, once, curves.At(c.x, c.y)):
+        case curves.Nowhere:
+            return None
+        case curves.At(x, _):
+            return signatureAt(c, secret, meant, once, x % c.n)
+
+fn signatureAt(c: curves.Curve, secret: int, meant: int, once: int, r: int) -> Option[Signature]:
+    s = modular.inverse(once, c.n) * ((meant % c.n + r * secret % c.n) % c.n) % c.n
+    return None
+        if r == 0 or s == 0
+        else Some(Signature(binary.toBig(r, c.width), binary.toBig(s, c.width)))
+
 pub type Signature(r: bytes, s: bytes)
+
+pub type Turn(key: bytes, state: bytes)
+
+fn numberFor(kind: Kind, secret: bytes, digest: bytes) -> Option[bytes]:
+    ensure result is None
+        or len(result.value) == curve(kind).width
+            and 0 < modular.number(result.value) < curve(kind).n
+    return numberFrom(kind, hashSize(digest), firstTurn(kind, secret, digest), 100)
+
+pub law givesTheExamplesOfRfc6979():
+    ensure numberFor(
+        P256,
+        "\xc9\xaf\xa9\xd8\x45\xba\x75\x16\x6b\x5c\x21\x57\x67\xb1\xd6\x93\x4e\x50\xc3\xdb\x36\xe8\x9b\x12\x7b\x8a\x62\x2b\x12\x0f\x67\x21",
+        sha256.sha256("sample")
+    )
+        == Some(
+            "\xa6\xe3\xc5\x7d\xd0\x1a\xbe\x90\x08\x65\x38\x39\x83\x55\xdd\x4c\x3b\x17\xaa\x87\x33\x82\xb0\xf2\x4d\x61\x29\x49\x3d\x8a\xad\x60"
+        )
+    ensure signatureFrom(
+        curves.p256(),
+        0xc9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721,
+        modular.number(sha256.sha256("sample")),
+        0xa6e3c57dd01abe90086538398355dd4c3b17aa873382b0f24d6129493d8aad60
+    )
+        == Some(
+            Signature(
+                "\xef\xd4\x8b\x2a\xac\xb6\xa8\xfd\x11\x40\xdd\x9c\xd4\x5e\x81\xd6\x9d\x2c\x87\x7b\x56\xaa\xf9\x91\xc3\x4d\x0e\xa8\x4e\xaf\x37\x16",
+                "\xf7\xcb\x1c\x94\x2d\x65\x7c\x41\xd4\x36\xc7\xa1\xb6\xe2\x9f\x65\xf3\xe9\x00\xdb\xb9\xaf\xf4\x06\x4d\xc4\xab\x2f\x84\x3a\xcd\xa8"
+            )
+        )
+    ensure numberFor(
+        P384,
+        "\x6b\x9d\x3d\xad\x2e\x1b\x8c\x1c\x05\xb1\x98\x75\xb6\x65\x9f\x4d\xe2\x3c\x3b\x66\x7b\xf2\x97\xba\x9a\xa4\x77\x40\x78\x71\x37\xd8\x96\xd5\x72\x4e\x4c\x70\xa8\x25\xf8\x72\xc9\xea\x60\xd2\xed\xf5",
+        sha512.sha384("sample")
+    )
+        == Some(
+            "\x94\xed\x91\x0d\x1a\x09\x9d\xad\x32\x54\xe9\x24\x2a\xe8\x5a\xbd\xe4\xba\x15\x16\x8e\xaf\x0c\xa8\x7a\x55\x5f\xd5\x6d\x10\xfb\xca\x29\x07\xe3\xe8\x3b\xa9\x53\x68\x62\x3b\x8c\x46\x86\x91\x5c\xf9"
+        )
+    ensure signatureFrom(
+        curves.p384(),
+        0x6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5,
+        modular.number(sha512.sha384("sample")),
+        0x94ed910d1a099dad3254e9242ae85abde4ba15168eaf0ca87a555fd56d10fbca2907e3e83ba95368623b8c4686915cf9
+    )
+        == Some(
+            Signature(
+                "\x94\xed\xbb\x92\xa5\xec\xb8\xaa\xd4\x73\x6e\x56\xc6\x91\x91\x6b\x3f\x88\x14\x06\x66\xce\x9f\xa7\x3d\x64\xc4\xea\x95\xad\x13\x3c\x81\xa6\x48\x15\x2e\x44\xac\xf9\x6e\x36\xdd\x1e\x80\xfa\xbe\x46",
+                "\x99\xef\x4a\xeb\x15\xf1\x78\xce\xa1\xfe\x40\xdb\x26\x03\x13\x8f\x13\x0e\x74\x0a\x19\x62\x45\x26\x20\x3b\x63\x51\xd0\xa3\xa9\x4f\xa3\x29\xc1\x45\x78\x6e\x67\x9e\x7b\x82\xc7\x1a\x38\x62\x8a\xc8"
+            )
+        )
+    ensure numberFor(
+        P521,
+        "\x00\xfa\xd0\x6d\xaa\x62\xba\x3b\x25\xd2\xfb\x40\x13\x3d\xa7\x57\x20\x5d\xe6\x7f\x5b\xb0\x01\x8f\xee\x8c\x86\xe1\xb6\x8c\x7e\x75\xca\xa8\x96\xeb\x32\xf1\xf4\x7c\x70\x85\x58\x36\xa6\xd1\x6f\xcc\x14\x66\xf6\xd8\xfb\xec\x67\xdb\x89\xec\x0c\x08\xb0\xe9\x96\xb8\x35\x38",
+        sha512.sha512("sample")
+    )
+        == Some(
+            "\x01\xda\xe2\xea\x07\x1f\x81\x10\xdc\x26\x88\x2d\x4d\x5e\xae\x06\x21\xa3\x25\x6f\xc8\x84\x7f\xb9\x02\x2e\x2b\x7d\x28\xe6\xf1\x01\x98\xb1\x57\x4f\xdd\x03\xa9\x05\x3c\x08\xa1\x85\x4a\x16\x8a\xa5\xa5\x74\x70\xec\x97\xdd\x5c\xe0\x90\x12\x4e\xf5\x2a\x2f\x7e\xcb\xff\xd3"
+        )
+
+fn hashSize(digest: bytes) -> int:
+    return len(digest) if len(digest) == 48 or len(digest) == 64 else 32
+
+fn firstTurn(kind: Kind, secret: bytes, digest: bytes) -> Turn:
+    size = hashSize(digest)
+    data = secret + reduced(kind, digest)
+    first = coded(size, [0 for i in range(size)], [1 for i in range(size)] + [0] + data)
+    state = coded(size, first, [1 for i in range(size)])
+    second = coded(size, first, state + [1] + data)
+    return Turn(second, coded(size, second, state))
+
+fn coded(size: int, key: bytes, data: bytes) -> bytes:
+    ensure len(result) == (size if size == 48 or size == 64 else 32)
+    if size == 48:
+        return hmac.hmac(sha512.new384(), key, data)
+    if size == 64:
+        return hmac.hmac(sha512.new(), key, data)
+    return hmac.hmac(sha256.new(), key, data)
+
+fn reduced(kind: Kind, digest: bytes) -> bytes:
+    c = curve(kind)
+    return binary.toBig(modular.number(digest[:c.width]) % c.n, c.width)
+
+fn numberFrom(kind: Kind, size: int, turn: Turn, tries: int) -> Option[bytes]:
+    decreases tries
+    require size == 32 or size == 48 or size == 64
+    ensure result is None
+        or len(result.value) == curve(kind).width
+            and 0 < modular.number(result.value) < curve(kind).n
+    if tries <= 0:
+        return None
+    blocks = (curve(kind).width + size - 1) // size
+    found = leftmost(kind, drawn(size, turn, blocks))
+    if 0 < modular.number(found) < curve(kind).n:
+        return Some(found)
+    state = stateAfter(size, turn, blocks)
+    key = coded(size, turn.key, state + [0])
+    return numberFrom(kind, size, Turn(key, coded(size, key, state)), tries - 1)
+
+fn drawn(size: int, turn: Turn, blocks: int) -> bytes:
+    decreases blocks
+    require size == 32 or size == 48 or size == 64
+    ensure blocks < 0 or len(result) == blocks * size
+    if blocks <= 0:
+        return ""
+    return drawn(size, turn, blocks - 1) + stateAfter(size, turn, blocks)
+
+fn leftmost(kind: Kind, bits: bytes) -> bytes:
+    require len(bits) >= curve(kind).width
+    ensure len(result) == curve(kind).width
+    if kind is P521:
+        return [(bits[i - 1] % 128 * 2 if i > 0 else 0) + bits[i] // 128 for i in range(66)]
+    return bits[:curve(kind).width]
+
+fn stateAfter(size: int, turn: Turn, blocks: int) -> bytes:
+    decreases blocks
+    if blocks <= 0:
+        return turn.state
+    return coded(size, turn.key, stateAfter(size, turn, blocks - 1))
 
 pub fn isSigned(c: curves.Curve, key: bytes, digest: bytes, r: int, s: int) -> bool:
     if not (0 < r < c.n and 0 < s < c.n):

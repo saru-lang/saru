@@ -1,5 +1,6 @@
 use std::crypto::hmac
 use std::crypto::sha256
+use std::crypto::sha512
 use std::encoding::binary
 use std::internal::curves
 use std::internal::modular
@@ -9,14 +10,14 @@ use std::internal::p521
 use std::math::bits
 
 impl PrivateKey:
-    pub impl sign(self, digest: bytes, chance: bytes) -> Option[Signature]:
+    pub impl sign(self, digest: bytes) -> Option[Signature]:
         match self.kind:
             case P256:
                 proof:
                     assert self.kind == P256
                     assert curve(self.kind) == curves.p256()
                     assert curve(self.kind).width == 32
-                r = sign256(self, digest, chance)
+                r = sign256(self, digest)
                 proof:
                     assert r is None
                         or (
@@ -30,7 +31,7 @@ impl PrivateKey:
                     assert self.kind == P384
                     assert curve(self.kind) == curves.p384()
                     assert curve(self.kind).width == 48
-                r = sign384(self, digest, chance)
+                r = sign384(self, digest)
                 proof:
                     assert r is None
                         or (
@@ -45,7 +46,7 @@ impl PrivateKey:
                     assert self.kind == P521
                     assert curve(self.kind) == curves.p521()
                     assert curve(self.kind).width == 66
-                r = sign521(self, digest, chance)
+                r = sign521(self, digest)
                 proof:
                     assert r is None
                         or (
@@ -55,9 +56,10 @@ impl PrivateKey:
                     assert r is None or self.kind.verify(self.public, digest, r.value.r, r.value.s)
                 return r
 
-fn sign256(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
-    require P256.privateKey(key.secret) == Some(key)
-    require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
+fn sign256(key: PrivateKey, digest: bytes) -> Option[Signature]:
+    require key.kind == P256 and P256.privateKey(key.secret) == Some(key)
+    require 1 <= len(digest) and len(digest) <= 64
+    ensure result == signatureOf(key, digest)
     ensure result is None or (len(result.value.r) == 32 and len(result.value.s) == 32)
     ensure result is None or P256.verify(key.public, digest, result.value.r, result.value.s)
     proof:
@@ -93,83 +95,16 @@ fn sign256(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
         assert z.value() == modular.number(part) % c.n
         assert len(eb) == 32
         assert modular.number(eb) == z.value()
-    mut V = repeat(1, 32)
-    mut K = repeat(0, 32)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep0: bytes = [0]
-    mut data0: bytes = []
-    data0.append(V)
-    data0.append(sep0)
-    data0.append(key.secret)
-    data0.append(eb)
-    data0.append(chance)
-    K = hmac.hmac(sha256.new(), K, data0)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep1: bytes = [1]
-    mut data1: bytes = []
-    data1.append(V)
-    data1.append(sep1)
-    data1.append(key.secret)
-    data1.append(eb)
-    data1.append(chance)
-    K = hmac.hmac(sha256.new(), K, data1)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    mut kBytes = repeat(0, 32)
-    mut found = false
-    mut round = 0
-    while round < 100 and not found:
-        invariant 0 <= round and round <= 100
-        invariant found
-            implies (
-                len(kBytes) == 32
-                    and all(0 <= b and b < 256 for b in kBytes)
-                    and 0 < modular.number(kBytes)
-                    and modular.number(kBytes) < c.n
-            )
-        decreases 100 - round
-        mut T: bytes = []
-        while len(T) < 32:
-            invariant 0 <= len(T) and len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-            decreases 64 - len(T)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and all(0 <= b and b < 256 for b in V)
-                beforeLen = len(T)
-                assert beforeLen % 32 == 0
-            T.append(V)
-            proof:
-                assert len(T) == beforeLen + 32
-                modular.sameRest(beforeLen + 32, beforeLen, 1, 32)
-                assert len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-        proof:
-            assert len(T) >= 32 and all(0 <= b and b < 256 for b in T)
-        cand = T[:32]
-        proof:
-            assert len(cand) == 32 and all(0 <= b and b < 256 for b in cand)
-        okc = p256.isSecret(cand)
-        if okc:
-            kBytes = cand.clone()
-            found = true
-            proof:
-                assert len(kBytes) == 32
-                assert all(0 <= b and b < 256 for b in kBytes)
-                assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
-        else:
-            mut bad: bytes = []
-            bad.append(V)
-            bad.append(sep0)
-            K = hmac.hmac(sha256.new(), K, bad)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and len(K) == 32
-        round = round + 1
-    if not found:
+    numbered = numberFor(P256, key.secret, digest)
+    if numbered is None:
+        assert signatureOf(key, digest) is None
         return None
+    kBytes = numbered.value.clone()
+    proof:
+        secret = modular.number(key.secret)
+        meant = modular.number(digest[:c.width])
+        once = modular.number(kBytes)
+        assert signatureOf(key, digest) == signatureFrom(c, secret, meant, once)
     proof:
         assert len(kBytes) == 32 and all(0 <= b and b < 256 for b in kBytes)
         assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
@@ -202,6 +137,10 @@ fn sign256(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
                 assert len(xb) == 32
                 assert modular.number(xb) == wp.x.value()
             r = p256.scalar(xb)
+            proof:
+                assert r.value() == wp.x.value() % c.n
+                assert signatureFrom(c, secret, meant, once)
+                    == signatureAt(c, secret, meant, once, r.value())
             rz = r.isZero()
             if rz:
                 return None
@@ -213,6 +152,17 @@ fn sign256(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
             sum = z.plus(rd)
             kinv = ks.inverse()
             s = kinv.times(sum)
+            proof:
+                assert meant == modular.number(part)
+                assert ks.value() == k and d.value() == secret
+                assert kinv.value() == modular.inverse(once, c.n)
+                assert rd.value() == r.value() * secret % c.n
+                assert z.modulus() == c.n and rd.modulus() == c.n
+                assert sum.value() == (meant % c.n + r.value() * secret % c.n) % c.n
+                made = modular.inverse(once, c.n)
+                    * ((meant % c.n + r.value() * secret % c.n) % c.n)
+                    % c.n
+                assert s.value() == made
             sz = s.isZero()
             if sz:
                 return None
@@ -251,24 +201,15 @@ fn sign256(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
                     c, key.public, digest, modular.number(key.secret), k, r.value(), s.value()
                 )
                 assert P256.verify(key.public, digest, rb, sb)
+            proof:
+                assert rb == binary.toBig(r.value(), 32) and sb == binary.toBig(s.value(), 32)
+                assert signatureAt(c, secret, meant, once, r.value()) == Some(Signature(rb, sb))
             return Some(Signature(rb, sb))
 
-fn repeat(value: int, n: int) -> bytes:
-    require 0 <= value and value < 256 and 0 <= n
-    ensure len(result) == n and all(b == value for b in result)
-    mut out: bytes = []
-    out.reserve(n)
-    while len(out) < n:
-        invariant 0 <= len(out) and len(out) <= n and all(b == value for b in out)
-        decreases n - len(out)
-        proof:
-            assert 0 <= value and value < 256
-        out.push(value)
-    return out
-
-fn sign384(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
-    require P384.privateKey(key.secret) == Some(key)
-    require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
+fn sign384(key: PrivateKey, digest: bytes) -> Option[Signature]:
+    require key.kind == P384 and P384.privateKey(key.secret) == Some(key)
+    require 1 <= len(digest) and len(digest) <= 64
+    ensure result == signatureOf(key, digest)
     ensure result is None or (len(result.value.r) == 48 and len(result.value.s) == 48)
     ensure result is None or P384.verify(key.public, digest, result.value.r, result.value.s)
     proof:
@@ -309,83 +250,16 @@ fn sign384(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
         assert z.value() == modular.number(part) % c.n
         assert len(eb) == 48
         assert modular.number(eb) == z.value()
-    mut V = repeat(1, 32)
-    mut K = repeat(0, 32)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep0: bytes = [0]
-    mut data0: bytes = []
-    data0.append(V)
-    data0.append(sep0)
-    data0.append(key.secret)
-    data0.append(eb)
-    data0.append(chance)
-    K = hmac.hmac(sha256.new(), K, data0)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep1: bytes = [1]
-    mut data1: bytes = []
-    data1.append(V)
-    data1.append(sep1)
-    data1.append(key.secret)
-    data1.append(eb)
-    data1.append(chance)
-    K = hmac.hmac(sha256.new(), K, data1)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    mut kBytes = repeat(0, 48)
-    mut found = false
-    mut round = 0
-    while round < 100 and not found:
-        invariant 0 <= round and round <= 100
-        invariant found
-            implies (
-                len(kBytes) == 48
-                    and all(0 <= b and b < 256 for b in kBytes)
-                    and 0 < modular.number(kBytes)
-                    and modular.number(kBytes) < c.n
-            )
-        decreases 100 - round
-        mut T: bytes = []
-        while len(T) < 48:
-            invariant 0 <= len(T) and len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-            decreases 80 - len(T)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and all(0 <= b and b < 256 for b in V)
-                beforeLen = len(T)
-                assert beforeLen % 32 == 0
-            T.append(V)
-            proof:
-                assert len(T) == beforeLen + 32
-                modular.sameRest(beforeLen + 32, beforeLen, 1, 32)
-                assert len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-        proof:
-            assert len(T) >= 32 and all(0 <= b and b < 256 for b in T)
-        cand = T[:48]
-        proof:
-            assert len(cand) == 48 and all(0 <= b and b < 256 for b in cand)
-        okc = p384.isSecret(cand)
-        if okc:
-            kBytes = cand.clone()
-            found = true
-            proof:
-                assert len(kBytes) == 48
-                assert all(0 <= b and b < 256 for b in kBytes)
-                assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
-        else:
-            mut bad: bytes = []
-            bad.append(V)
-            bad.append(sep0)
-            K = hmac.hmac(sha256.new(), K, bad)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and len(K) == 32
-        round = round + 1
-    if not found:
+    numbered = numberFor(P384, key.secret, digest)
+    if numbered is None:
+        assert signatureOf(key, digest) is None
         return None
+    kBytes = numbered.value.clone()
+    proof:
+        secret = modular.number(key.secret)
+        meant = modular.number(digest[:c.width])
+        once = modular.number(kBytes)
+        assert signatureOf(key, digest) == signatureFrom(c, secret, meant, once)
     proof:
         assert len(kBytes) == 48 and all(0 <= b and b < 256 for b in kBytes)
         assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
@@ -418,6 +292,10 @@ fn sign384(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
                 assert len(xb) == 48
                 assert modular.number(xb) == wp.x.value()
             r = p384.scalar(xb)
+            proof:
+                assert r.value() == wp.x.value() % c.n
+                assert signatureFrom(c, secret, meant, once)
+                    == signatureAt(c, secret, meant, once, r.value())
             rz = r.isZero()
             if rz:
                 return None
@@ -429,6 +307,17 @@ fn sign384(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
             sum = z.plus(rd)
             kinv = ks.inverse()
             s = kinv.times(sum)
+            proof:
+                assert meant == modular.number(part)
+                assert ks.value() == k and d.value() == secret
+                assert kinv.value() == modular.inverse(once, c.n)
+                assert rd.value() == r.value() * secret % c.n
+                assert z.modulus() == c.n and rd.modulus() == c.n
+                assert sum.value() == (meant % c.n + r.value() * secret % c.n) % c.n
+                made = modular.inverse(once, c.n)
+                    * ((meant % c.n + r.value() * secret % c.n) % c.n)
+                    % c.n
+                assert s.value() == made
             sz = s.isZero()
             if sz:
                 return None
@@ -467,10 +356,13 @@ fn sign384(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
                     c, key.public, digest, modular.number(key.secret), k, r.value(), s.value()
                 )
                 assert P384.verify(key.public, digest, rb, sb)
+            proof:
+                assert rb == binary.toBig(r.value(), 48) and sb == binary.toBig(s.value(), 48)
+                assert signatureAt(c, secret, meant, once, r.value()) == Some(Signature(rb, sb))
             return Some(Signature(rb, sb))
 
-fn sign521(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
-    require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
+fn sign521(key: PrivateKey, digest: bytes) -> Option[Signature]:
+    require 1 <= len(digest) and len(digest) <= 64
     ensure result is None or (len(result.value.r) == 66 and len(result.value.s) == 66)
     ensure result is None or P521.verify(key.public, digest, result.value.r, result.value.s)
     proof:
@@ -511,87 +403,10 @@ fn sign521(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
         assert z.value() == modular.number(part) % c.n
         assert len(eb) == 66
         assert modular.number(eb) == z.value()
-    mut V = repeat(1, 32)
-    mut K = repeat(0, 32)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep0: bytes = [0]
-    mut data0: bytes = []
-    data0.append(V)
-    data0.append(sep0)
-    data0.append(key.secret)
-    data0.append(eb)
-    data0.append(chance)
-    K = hmac.hmac(sha256.new(), K, data0)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    sep1: bytes = [1]
-    mut data1: bytes = []
-    data1.append(V)
-    data1.append(sep1)
-    data1.append(key.secret)
-    data1.append(eb)
-    data1.append(chance)
-    K = hmac.hmac(sha256.new(), K, data1)
-    V = hmac.hmac(sha256.new(), K, V)
-    proof:
-        assert len(V) == 32 and len(K) == 32
-    mut kBytes = repeat(0, 66)
-    mut found = false
-    mut round = 0
-    while round < 100 and not found:
-        invariant 0 <= round and round <= 100
-        invariant found
-            implies (
-                len(kBytes) == 66
-                    and all(0 <= b and b < 256 for b in kBytes)
-                    and 0 < modular.number(kBytes)
-                    and modular.number(kBytes) < c.n
-            )
-        decreases 100 - round
-        mut T: bytes = []
-        while len(T) < 66:
-            invariant 0 <= len(T) and len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-            decreases 80 - len(T)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and all(0 <= b and b < 256 for b in V)
-                beforeLen = len(T)
-                assert beforeLen % 32 == 0
-            T.append(V)
-            proof:
-                assert len(T) == beforeLen + 32
-                modular.sameRest(beforeLen + 32, beforeLen, 1, 32)
-                assert len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
-        proof:
-            assert len(T) >= 32 and all(0 <= b and b < 256 for b in T)
-        mut cand: bytes = []
-        for j in range(66):
-            invariant len(cand) == j
-            cand.push(T[j])
-        cand[0] = cand[0] & 1
-        proof:
-            assert len(cand) == 66 and all(0 <= b < 256 for b in cand)
-        okc = p521.isSecret(cand)
-        if okc:
-            kBytes = cand.clone()
-            found = true
-            proof:
-                assert len(kBytes) == 66
-                assert all(0 <= b and b < 256 for b in kBytes)
-                assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
-        else:
-            mut bad: bytes = []
-            bad.append(V)
-            bad.append(sep0)
-            K = hmac.hmac(sha256.new(), K, bad)
-            V = hmac.hmac(sha256.new(), K, V)
-            proof:
-                assert len(V) == 32 and len(K) == 32
-        round = round + 1
-    if not found:
+    numbered = numberFor(P521, key.secret, digest)
+    if numbered is None:
         return None
+    kBytes = numbered.value.clone()
     proof:
         assert len(kBytes) == 66 and all(0 <= b and b < 256 for b in kBytes)
         assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
@@ -643,3 +458,107 @@ fn sign521(key: PrivateKey, digest: bytes, chance: bytes) -> Option[Signature]:
                     assert P521.verify(key.public, digest, rb, sb)
                 return Some(Signature(rb, sb))
             return None
+
+impl numberFor(kind: Kind, secret: bytes, digest: bytes) -> Option[bytes]:
+    return numberFrom(kind, hashSize(digest), firstTurn(kind, secret, digest), 100)
+
+impl firstTurn(kind: Kind, secret: bytes, digest: bytes) -> Turn:
+    size = hashSize(digest)
+    ones = repeat(1, size)
+    zeros = repeat(0, size)
+    assert ones == [1 for i in range(size)] and zeros == [0 for i in range(size)]
+    mut data = secret.clone()
+    data.append(reduced(kind, digest))
+    mut before = ones.clone()
+    before.push(0)
+    before.append(data)
+    first = coded(size, zeros, before)
+    state = coded(size, first, ones)
+    mut again = state.clone()
+    again.push(1)
+    again.append(data)
+    second = coded(size, first, again)
+    after = coded(size, second, state)
+    return Turn(second, after)
+
+fn repeat(value: int, n: int) -> bytes:
+    require 0 <= value and value < 256 and 0 <= n
+    ensure len(result) == n and all(b == value for b in result)
+    mut out: bytes = []
+    out.reserve(n)
+    while len(out) < n:
+        invariant 0 <= len(out) and len(out) <= n and all(b == value for b in out)
+        decreases n - len(out)
+        proof:
+            assert 0 <= value and value < 256
+        out.push(value)
+    return out
+
+impl reduced(kind: Kind, digest: bytes) -> bytes:
+    match kind:
+        case P256:
+            return p256.scalar(pad(start(digest, 32), 32)).toBytes()
+        case P384:
+            return p384.scalar(pad(start(digest, 48), 48)).toBytes()
+        case P521:
+            return p521.scalar(pad(start(digest, 66), 66)).toBytes()
+
+fn start(s: bytes, most: int) -> view bytes:
+    require 0 <= most
+    ensure result == s[:most]
+    return s[:most] if len(s) > most else s
+
+impl numberFrom(kind: Kind, size: int, turn: Turn, tries: int) -> Option[bytes]:
+    decreases tries
+    if tries <= 0:
+        return None
+    blocks = (widthOf(kind) + size - 1) // size
+    mut state = turn.state.clone()
+    mut bits: bytes = []
+    for i in range(blocks):
+        invariant state == stateAfter(size, turn, i) and bits == drawn(size, turn, i)
+        state = coded(size, turn.key, state)
+        bits.append(state)
+    found = leftmost(kind, bits)
+    if isNumber(kind, found):
+        return Some(found)
+    mut next = state.clone()
+    next.push(0)
+    key = coded(size, turn.key, next)
+    after = coded(size, key, state)
+    return numberFrom(kind, size, Turn(key, after), tries - 1)
+
+fn widthOf(kind: Kind) -> int:
+    ensure result == curve(kind).width
+    match kind:
+        case P256: return 32
+        case P384: return 48
+        case P521: return 66
+
+fn isNumber(kind: Kind, s: bytes) -> bool:
+    require len(s) == curve(kind).width
+    ensure result == (0 < modular.number(s) < curve(kind).n)
+    match kind:
+        case P256: return p256.isSecret(s)
+        case P384: return p384.isSecret(s)
+        case P521: return p521.isSecret(s)
+
+impl leftmost(kind: Kind, bits: bytes) -> bytes:
+    if kind is not P521:
+        return bits[:widthOf(kind)].clone()
+    mut out: bytes = []
+    mut before = 0
+    for i in range(66):
+        invariant before == (bits[i - 1] % 128 * 2 if i > 0 else 0)
+        invariant out
+            == [(bits[k - 1] % 128 * 2 if k > 0 else 0) + bits[k] // 128 for k in range(i)]
+        out.push(before + bits[i] // 128)
+        before = bits[i] % 128 * 2
+    return out
+
+impl stateAfter(size: int, turn: Turn, blocks: int) -> bytes:
+    mut state = turn.state.clone()
+    for i in range(blocks):
+        invariant state == stateAfter(size, turn, i)
+        state = coded(size, turn.key, state)
+    return state

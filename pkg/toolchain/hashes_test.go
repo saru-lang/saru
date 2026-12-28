@@ -9,7 +9,6 @@ import (
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 	"crypto/pbkdf2"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -19,6 +18,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -365,21 +365,20 @@ func TestSignaturesAreThoseOfGo(t *testing.T) {
 const agreements = `use std::crypto::ecdh
 
 fn both(mut out: bytes, k: ecdh.Kind, one: bytes, other: bytes):
-    require len(one) == k.size() and len(other) == k.size()
     ensure true
-    a = k.publicKey(one)
-    b = k.publicKey(other)
+    a = k.privateKey(one.clone())
+    b = k.privateKey(other.clone())
     if a is Some and b is Some:
-        out.append(a.value)
-        x = k.sharedSecret(one, b.value)
-        y = k.sharedSecret(other, a.value)
+        out.append(a.value.public)
+        x = a.value.sharedSecret(b.value.public)
+        y = b.value.sharedSecret(a.value.public)
         if x is Some and y is Some:
             out.append(x.value)
             out.push(1 if x.value == y.value else 0)
-        mut wrong = b.value.clone()
+        mut wrong = b.value.public.clone()
         if len(wrong) > 40:
             wrong[40] = wrong[40] ^ 1
-        out.push(1 if k.sharedSecret(one, wrong) is None else 0)
+        out.push(1 if a.value.sharedSecret(wrong) is None else 0)
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -393,8 +392,12 @@ impl f(s: bytes) -> bytes:
     for i in range(32):
         invariant len(zeros) == i
         zeros.push(0)
-    out.push(1 if ecdh.X25519.sharedSecret(s[:32], zeros) is None else 0)
-    out.push(1 if ecdh.P256.publicKey(zeros) is None else 0)
+    key = ecdh.X25519.privateKey(s[:32].clone())
+    if key is Some:
+        shared = key.value.sharedSecret(zeros)
+        out.push(1 if shared is None else 0)
+    none = ecdh.P256.privateKey(zeros)
+    out.push(1 if none is None else 0)
     return out
 `
 
@@ -431,86 +434,90 @@ func TestAgreementsAreThoseOfGo(t *testing.T) {
 
 const enclosures = `use std::crypto::mlkem
 
-fn both(mut out: bytes, k: mlkem.Kind, seed: bytes, chance: bytes):
-    require len(seed) == 64 and len(chance) == 32
-    ensure true
-    key = k.privateKey(seed.clone())
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
+    if len(s) < 65:
+        return out
+    k: mlkem.Kind = mlkem.Kem768 if s[0] == 0 else mlkem.Kem1024
+    key = k.privateKey(s[1:65].clone())
     public = key.publicKey()
     out.append(public)
-    match k.encapsulate(public, chance):
-        case Some(s):
-            out.append(s.shared)
-            out.append(s.ciphertext)
-            mut sent = s.ciphertext.clone()
-            match key.decapsulate(sent):
-                case Some(x):
-                    out.append(x)
-                case None:
-                    pass
-            if len(sent) > 700:
-                sent[700] = sent[700] ^ 1
-            match key.decapsulate(sent):
-                case Some(x):
-                    out.append(x)
-                case None:
-                    pass
-            out.push(1 if key.decapsulate(sent[1:]) is None else 0)
-        case None:
-            pass
+    mut sent = s[65:].clone()
+    opened(mut out, key.decapsulate(sent))
+    if len(sent) > 700:
+        sent[700] = sent[700] ^ 1
+    opened(mut out, key.decapsulate(sent))
+    out.push(1 if key.decapsulate(sent[1:]) is None else 0)
     mut wrong = public.clone()
     if len(wrong) > 2:
         wrong[0] = 0xff
         wrong[1] = 0xff
-    out.push(1 if k.encapsulate(wrong, chance) is None else 0)
-    out.push(1 if k.encapsulate(public[1:], chance) is None else 0)
-
-impl f(s: bytes) -> bytes:
-    mut out: bytes = []
-    if len(s) != 300:
-        return out
-    for i in range(10):
-        both(mut out, mlkem.Kem768, s[i:i + 64], s[i + 90:i + 122])
-        both(mut out, mlkem.Kem1024, s[i:i + 64], s[i + 90:i + 122])
+    out.push(1 if k.encapsulate(wrong) is None else 0)
+    out.push(1 if k.encapsulate(public[1:]) is None else 0)
+    match k.encapsulate(public):
+        case Some(made):
+            out.append(made.shared)
+            out.append(made.ciphertext)
+        case None:
+            pass
     return out
+
+fn opened(mut out: bytes, shared: Option[bytes]):
+    ensure true
+    if shared is Some:
+        out.append(shared.value)
 `
 
+// Saru opens what Go closes, and Go opens what Saru closes. What was changed on the way gives
+// both the same bytes, which are not those that were meant.
 func TestEnclosuresAreThoseOfGo(t *testing.T) {
 	t.Parallel()
-	data := make([]byte, 300)
-	rand.New(rand.NewSource(5)).Read(data)
-	var want []byte
-	must := func(b []byte, err error) []byte {
+	exe := program(t, enclosures, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
+	file := filepath.Join(t.TempDir(), "in")
+	for i := range 20 {
+		seed := make([]byte, 64)
+		rand.New(rand.NewSource(int64(i))).Read(seed)
+		must := func(b []byte, err error) []byte {
+			t.Helper()
+			if err != nil {
+				t.Fatal(i, err)
+			}
+			return b
+		}
+		var public, shared, sent []byte
+		var open func([]byte) ([]byte, error)
+		if i%2 == 0 {
+			key, err := mlkem.NewDecapsulationKey768(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			public, open = key.EncapsulationKey().Bytes(), key.Decapsulate
+			shared, sent = key.EncapsulationKey().Encapsulate()
+		} else {
+			key, err := mlkem.NewDecapsulationKey1024(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			public, open = key.EncapsulationKey().Bytes(), key.Decapsulate
+			shared, sent = key.EncapsulationKey().Encapsulate()
+		}
+		if err := os.WriteFile(file, slices.Concat([]byte{byte(i % 2)}, seed, sent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		text, err := output(t, exe, file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return b
+		changed := bytes.Clone(sent)
+		changed[700] ^= 1
+		want := slices.Concat(public, shared, must(open(changed)), []byte{1, 1, 1})
+		out := []byte(text)
+		if len(out) < len(want)+32+len(sent) || !bytes.Equal(out[:len(want)], want) {
+			t.Fatalf("%d: %d bytes, and not those of Go", i, len(out))
+		}
+		made := out[len(want):]
+		if got := must(open(made[32 : 32+len(sent)])); !bytes.Equal(got, made[:32]) {
+			t.Errorf("%d: Go opens %x, and not %x", i, got, made[:32])
+		}
 	}
-	for i := range 10 {
-		seed, chance := data[i:i+64], data[i+90:i+122]
-		add := func(public, shared, sent []byte, open func([]byte) ([]byte, error)) {
-			want = append(append(append(want, public...), shared...), sent...)
-			want = append(want, must(open(sent))...)
-			sent[700] ^= 1
-			want = append(append(want, must(open(sent))...), 1, 1, 1)
-		}
-		small, err := mlkem.NewDecapsulationKey768(seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shared, sent, err := mlkemtest.Encapsulate768(small.EncapsulationKey(), chance)
-		if err != nil {
-			t.Fatal(err)
-		}
-		add(small.EncapsulationKey().Bytes(), shared, sent, small.Decapsulate)
-		large, err := mlkem.NewDecapsulationKey1024(seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shared, sent, err = mlkemtest.Encapsulate1024(large.EncapsulationKey(), chance)
-		if err != nil {
-			t.Fatal(err)
-		}
-		add(large.EncapsulationKey().Bytes(), shared, sent, large.Decapsulate)
-	}
-	alike(t, enclosures, data, want)
 }

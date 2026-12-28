@@ -1,11 +1,11 @@
 package toolchain
 
 import (
-	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"math/big"
 	"math/rand"
 	"net"
 	"os"
@@ -37,11 +37,10 @@ fn owner(kind: int, secret: bytes) -> Option[x509.PrivateKey]:
     return Some(x509.RsaPrivate(rsa.newKey(2048)))
 
 fn made(s: bytes) -> Option[bytes]:
-    require len(s) == 199
+    require len(s) == 135
     ensure true
     root = try owner(s[0], s[3:69])
     site = try owner(s[1], s[69:135])
-    number = s[135:151].clone()
     since = time.fromUnix(1700000000, time.second)
     until = time.fromUnix(4200000000 if s[2] % 2 == 1 else 2000000000, time.second)
     mut hosts: List[bytes] = []
@@ -59,16 +58,21 @@ fn made(s: bytes) -> Option[bytes]:
     siteKey = site.publicKey()
     if not rootKey.isValid() or not siteKey.isValid() or not by.canSign():
         return None
-    first = try top.issue(rootKey, by, number, s[151:183])
-    second = try own.issue(siteKey, by, s[183:199], s[151:183])
+    first = try top.issue(rootKey, by)
+    second = try own.issue(siteKey, by)
     mut out = pem.encode(first, "CERTIFICATE")
     out.append(pem.encode(second, "CERTIFICATE"))
     if site.isValid():
         out.append(site.encode())
     mut gone: List[x509.Revoked] = []
-    gone.push(x509.Revoked(x509.encodeInteger(s[183:199]), since + time.second))
+    made = try x509.decode(second)
+    number = made.number.clone()
+    written = x509.encodeInteger(number)
+    if len(number) < 1 or len(number) > 20 or written != number:
+        return None
+    gone.push(x509.Revoked(number, since + time.second))
     gone.push(x509.Revoked([5], since + 2 * time.second))
-    list = try x509.issueRevocationList(gone, by, since, until, 7, s[151:183])
+    list = try x509.issueRevocationList(gone, by, since, until, 7)
     out.append(pem.encode(list, "X509 CRL"))
     # What this module reads itself.
     read = try x509.decodeRevocationList(list)
@@ -79,7 +83,7 @@ fn made(s: bytes) -> Option[bytes]:
     return Some(out)
 
 impl f(s: bytes) -> bytes:
-    if len(s) != 199:
+    if len(s) != 135:
         return []
     match move made(s):
         case Some(out):
@@ -94,17 +98,11 @@ func TestCertificatesForGo(t *testing.T) {
 	t.Parallel()
 	exe := program(t, certificates, bytesToBytes, "f")
 	r := rand.New(rand.NewSource(14))
-	in := filepath.Join(t.TempDir(), "in")
+	in, numbers := filepath.Join(t.TempDir(), "in"), map[string]bool{}
 	for i := range 25 {
-		data := make([]byte, 199)
+		data := make([]byte, 135)
 		r.Read(data)
 		data[0], data[1], data[2] = byte(i%5), byte(i/5), byte(i%4)
-		switch i {
-		case 4:
-			clear(data[135:151])
-		case 5:
-			clear(data[135:146])
-		}
 		if err := os.WriteFile(in, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -145,8 +143,14 @@ func TestCertificatesForGo(t *testing.T) {
 		if gone := list.RevokedCertificateEntries; len(gone) != 2 || gone[0].SerialNumber.Cmp(site.SerialNumber) != 0 || gone[1].RevocationTime.Unix() != 1700000002 || list.Number.Int64() != 7 {
 			t.Error(i, gone, list.Number)
 		}
-		if want := bytes.TrimLeft(data[183:], "\x00"); !bytes.Equal(site.SerialNumber.Bytes(), want) || site.IsCA {
-			t.Error(site.SerialNumber, site.IsCA)
+		for _, number := range []*big.Int{root.SerialNumber, site.SerialNumber} {
+			if number.Sign() <= 0 || numbers[number.String()] {
+				t.Error("a serial number that is none, or came before:", number)
+			}
+			numbers[number.String()] = true
+		}
+		if site.IsCA {
+			t.Error("the certificate of a site is one of an authority")
 		}
 		if want := []int64{2000000000, 4200000000}[data[2]%2]; site.NotAfter.Unix() != want {
 			t.Error(site.NotAfter)

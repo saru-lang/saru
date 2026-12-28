@@ -24,6 +24,8 @@ The prover in `pkg/prover` need not be trusted, and neither do the proofs that a
 
 That the modules in `std/crypto` compute what the standards say is proved. That the time they take tells nothing about a secret is not, and nobody but the authors has examined them.
 
+The signatures of `ecdsa`, `rsa`, `ed25519` and `mldsa` draw no chance: the same key signs the same digest or data in the same way each time, as RFC 6979, RFC 8032 and FIPS 204 have it. So a weak source of chance cannot give a key away. Nothing guards against somebody who can disturb the processor while it signs, and who learns the key from a right and a wrong signature of the same data.
+
 ## Floats
 
 A proof knows the bits of a float and the order of floats, so what is promised in these terms is exact, as for `math.round` and `math.mod`. Of whole numbers that become floats, and of the whole part of a float, it knows what is exact too. Of arithmetic such as `x * y` it knows only that the code takes the same steps as the promise, not how close the result is to the exact number. `math.sin` and the like therefore promise nothing, and their error is measured.

@@ -1,66 +1,35 @@
-use std::encoding::binary
 use std::encoding::hex
-use std::internal::curves
-use std::internal::modular
-use std::math::bits
-
-const prime = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed
+use std::internal::ecdh as inside
 
 pub type Kind = X25519 | P256 | P384 | P521:
     fn size(self) -> int:
-        return 66 if self is P521 else 48 if self is P384 else 32
+        return inner(self).size()
 
-    # What cannot be promised yet: nobody can foresee chance, and what the code does with a secret,
-    # and how long that takes, says nothing of it.
-    fn newSecret(self, chance: bytes) -> s: bytes:
-        require len(chance) == self.size()
-        ensure len(s) == self.size()
-        return [chance[0] % 2] + chance[1:] if self is P521 else chance
+    # What cannot be promised yet: what the code does with a secret, and how long that takes, says
+    # nothing of it.
+    fn newPrivateKey(self) -> PrivateKey:
+        ensure result.kind == self
+        ensure len(effects) > 0
+            and all(a is effects.RandomRead and len(a.data) == self.size() for a in effects)
+            and effects[len(effects) - 1] is effects.RandomRead
+            and result.secret == inner(self).newSecret(effects[len(effects) - 1].data)
 
-    fn publicKey(self, secret: bytes) -> Option[bytes]:
-        require len(secret) == self.size()
-        match self:
-            case X25519:
-                return Some(crossed(secret, 9))
-            case P256:
-                return pointKey(curves.p256(), secret)
-            case P384:
-                return pointKey(curves.p384(), secret)
-            case P521:
-                return pointKey(curves.p521(), secret)
-
-    fn sharedSecret(self, secret: bytes, public: bytes) -> Option[bytes]:
-        require len(secret) == self.size()
-        match self:
-            case X25519:
-                if len(public) != 32:
-                    return None
-                s = crossed(secret, binary.readLittle(public, 0, 32) % bits.two(255) % prime)
-                return None if s == [0 for i in range(32)] else Some(s)
-            case P256:
-                return pointShared(curves.p256(), secret, public)
-            case P384:
-                return pointShared(curves.p384(), secret, public)
-            case P521:
-                return pointShared(curves.p521(), secret, public)
-
-pub law shape(k: Kind, secret: bytes, public: bytes):
-    require len(secret) == k.size()
-    ensure k.publicKey(secret) is None
-        or len(k.publicKey(secret).value) == (32 if k is X25519 else 1 + 2 * k.size())
-    ensure k.sharedSecret(secret, public) is None
-        or len(k.sharedSecret(secret, public).value) == k.size()
+    fn privateKey(self, secret: bytes) -> Option[PrivateKey]:
+        if len(secret) != self.size():
+            return None
+        return Some(PrivateKey(self, secret, try inner(self).publicKey(secret)))
 
 pub law givesTheExampleOfRfc7748():
     ensure hex.encode(
-        X25519.publicKey(
+        X25519.privateKey(
             "\x77\x07\x6d\x0a\x73\x18\xa5\x7d\x3c\x16\xc1\x72\x51\xb2\x66\x45\xdf\x4c\x2f\x87\xeb\xc0\x99\x2a\xb1\x77\xfb\xa5\x1d\xb9\x2c\x2a"
-        ).value
+        ).value.public
     )
         == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
     ensure hex.encode(
-        X25519.sharedSecret(
-            "\xa5\x46\xe3\x6b\xf0\x52\x7c\x9d\x3b\x16\x15\x4b\x82\x46\x5e\xdd\x62\x14\x4c\x0a\xc1\xfc\x5a\x18\x50\x6a\x22\x44\xba\x44\x9a\xc4",
+        X25519.privateKey(
+            "\xa5\x46\xe3\x6b\xf0\x52\x7c\x9d\x3b\x16\x15\x4b\x82\x46\x5e\xdd\x62\x14\x4c\x0a\xc1\xfc\x5a\x18\x50\x6a\x22\x44\xba\x44\x9a\xc4"
+        ).value.sharedSecret(
             "\xe6\xdb\x68\x67\x58\x30\x30\xdb\x35\x94\xc1\xa4\x24\xb1\x5f\x7c\x72\x66\x24\xec\x26\xb3\x35\x3b\x10\xa9\x03\xa6\xd0\xab\x1c\x4c"
         ).value
     )
@@ -68,79 +37,48 @@ pub law givesTheExampleOfRfc7748():
 
 pub law givesTheExamplesOfRfc5903():
     ensure hex.encode(
-        P256.publicKey(
+        P256.privateKey(
             "\xc8\x8f\x01\xf5\x10\xd9\xac\x3f\x70\xa2\x92\xda\xa2\x31\x6d\xe5\x44\xe9\xaa\xb8\xaf\xe8\x40\x49\xc6\x2a\x9c\x57\x86\x2d\x14\x33"
-        ).value
+        ).value.public
     )
         == "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"
     ensure hex.encode(
-        P384.publicKey(
+        P384.privateKey(
             "\x09\x9f\x3c\x70\x34\xd4\xa2\xc6\x99\x88\x4d\x73\xa3\x75\xa6\x7f\x76\x24\xef\x7c\x6b\x3c\x0f\x16\x06\x47\xb6\x74\x14\xdc\xe6\x55\xe3\x5b\x53\x80\x41\xe6\x49\xee\x3f\xae\xf8\x96\x78\x3a\xb1\x94"
-        ).value
+        ).value.public
     )
         == "04667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6de3ac808acb4bdb4c88732aee95f41aa9482ed1fc0eeb9cafc4984625ccfc23f65032149e0e144ada024181535a0f38eeb9fcff3c2c947dae69b4c634573a81c"
     ensure hex.encode(
-        P256.sharedSecret(
-            "\xc8\x8f\x01\xf5\x10\xd9\xac\x3f\x70\xa2\x92\xda\xa2\x31\x6d\xe5\x44\xe9\xaa\xb8\xaf\xe8\x40\x49\xc6\x2a\x9c\x57\x86\x2d\x14\x33",
+        P256.privateKey(
+            "\xc8\x8f\x01\xf5\x10\xd9\xac\x3f\x70\xa2\x92\xda\xa2\x31\x6d\xe5\x44\xe9\xaa\xb8\xaf\xe8\x40\x49\xc6\x2a\x9c\x57\x86\x2d\x14\x33"
+        ).value.sharedSecret(
             "\x04\xd1\x2d\xfb\x52\x89\xc8\xd4\xf8\x12\x08\xb7\x02\x70\x39\x8c\x34\x22\x96\x97\x0a\x0b\xcc\xb7\x4c\x73\x6f\xc7\x55\x44\x94\xbf\x63\x56\xfb\xf3\xca\x36\x6c\xc2\x3e\x81\x57\x85\x4c\x13\xc5\x8d\x6a\xac\x23\xf0\x46\xad\xa3\x0f\x83\x53\xe7\x4f\x33\x03\x98\x72\xab"
         ).value
     )
         == "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
 
-fn crossed(secret: bytes, apart: int) -> bytes:
-    require len(secret) == 32 and 0 <= apart < prime
-    return binary.toLittle(sharedNumber(secretNumber(secret), apart), 32)
+fn inner(kind: Kind) -> inside.Kind:
+    match kind:
+        case X25519:
+            return inside.X25519
+        case P256:
+            return inside.P256
+        case P384:
+            return inside.P384
+        case P521:
+            return inside.P521
 
-fn sharedNumber(m: int, x: int) -> int:
-    p = times(m, x).low
-    return p.x * modular.powerByHalves(p.z, prime - 2, prime) % prime
+pub type PrivateKey(kind: Kind, secret: bytes, public: bytes):
+    invariant len(self.secret) == self.kind.size()
+        and inner(self.kind).publicKey(self.secret) == Some(self.public)
 
-fn times(m: int, x: int) -> Pair:
-    decreases m
-    if m <= 0:
-        return Pair(Point(1, 0), Point(x, 1))
-    half = times(m // 2, x)
-    middle = sumOf(half.low, half.high, x)
-    if m % 2 == 1:
-        return Pair(middle, twice(half.high))
-    return Pair(twice(half.low), middle)
+    fn sharedSecret(self, public: bytes) -> Option[bytes]:
+        return inner(self.kind).sharedSecret(self.secret, public)
 
-fn sumOf(p: Point, q: Point, x: int) -> Point:
-    a = (p.x - p.z) * (q.x + q.z) % prime
-    b = (p.x + p.z) * (q.x - q.z) % prime
-    return Point((a + b) * (a + b) % prime, x * ((a - b) * (a - b)) % prime)
+pub law keyIsReadAgain(key: PrivateKey):
+    ensure key.kind.privateKey(key.secret) == Some(key)
 
-fn twice(p: Point) -> Point:
-    a = (p.x + p.z) * (p.x + p.z) % prime
-    b = (p.x - p.z) * (p.x - p.z) % prime
-    c = (a - b) % prime
-    return Point(a * b % prime, c * (a + 121665 * c) % prime)
-
-fn secretNumber(key: bytes) -> int:
-    return binary.readLittle(key, 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
-
-fn pointKey(curve: curves.Curve, secret: bytes) -> Option[bytes]:
-    if not isSecret(curve, secret):
-        return None
-    match curves.times(curve, modular.number(secret), curves.At(curve.x, curve.y)):
-        case curves.Nowhere:
-            return None
-        case curves.At(x, y):
-            return Some([4] + binary.toBig(x, curve.width) + binary.toBig(y, curve.width))
-
-fn isSecret(curve: curves.Curve, secret: bytes) -> bool:
-    return len(secret) == curve.width and 0 < modular.number(secret) < curve.n
-
-fn pointShared(c: curves.Curve, secret: bytes, public: bytes) -> Option[bytes]:
-    if not isSecret(c, secret) or not curves.isKey(c, public):
-        return None
-    theirs = curves.At(modular.number(public[1:1 + c.width]), modular.number(public[1 + c.width:]))
-    match curves.times(c, modular.number(secret), theirs):
-        case curves.Nowhere:
-            return None
-        case curves.At(u, _):
-            return Some(binary.toBig(u, c.width))
-
-type Point(x: int, z: int)
-
-type Pair(low: Point, high: Point)
+pub law shape(key: PrivateKey, public: bytes):
+    ensure len(key.public) == (32 if key.kind is X25519 else 1 + 2 * key.kind.size())
+    ensure key.sharedSecret(public) is None
+        or len(key.sharedSecret(public).value) == key.kind.size()

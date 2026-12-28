@@ -1,0 +1,284 @@
+use std::crypto::sha3
+
+const prime = 3329
+
+pub type Kind = Kem768 | Kem1024:
+    fn publicSize(self) -> int:
+        return 384 * count(self) + 32
+
+    fn ciphertextSize(self) -> int:
+        return 32 * (wide(self) * count(self) + narrow(self))
+
+    fn privateKey(self, seed: bytes) -> PrivateKey:
+        require len(seed) == 64
+        return PrivateKey(self, seed)
+
+    fn encapsulate(self, public: bytes, chance: bytes) -> Option[Encapsulated]:
+        require len(chance) == 32
+        if len(public) != self.publicSize()
+                or not all(number(public, 12, i) < prime for i in range(256 * count(self))):
+            return None
+        both = sha3.sum512(chance + sha3.sum256(public))
+        return Some(Encapsulated(both[:32], encrypted(self, public, chance, both[32:])))
+
+fn count(kind: Kind) -> int:
+    return 3 if kind is Kem768 else 4
+
+fn wide(kind: Kind) -> int:
+    return 10 if kind is Kem768 else 11
+
+fn narrow(kind: Kind) -> int:
+    return 4 if kind is Kem768 else 5
+
+fn number(s: bytes, d: int, i: int) -> int:
+    return sum(bit(s, d * i + b) * power2(b) for b in range(d))
+
+fn bit(s: bytes, n: int) -> int:
+    return s[n // 8] // power2(n % 8) % 2
+
+fn power2(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else 2 * power2(n - 1)
+
+fn encrypted(kind: Kind, public: bytes, message: bytes, chance: bytes) -> bytes:
+    require len(public) == kind.publicSize() and len(message) == 32
+    second = plus(
+        plus(back(withSecret(public, chance, count(kind))), small(chance, 2 * count(kind))),
+        restored(numbers(message, 1), 1)
+    )
+    return firstPart(public, kind, chance, 0)
+        + firstPart(public, kind, chance, 1)
+        + firstPart(public, kind, chance, 2)
+        + (firstPart(public, kind, chance, 3) if kind is Kem1024 else "")
+        + written(rounded(second, narrow(kind)), narrow(kind))
+
+fn plus(f: List[int], g: List[int]) -> h: List[int]:
+    require len(f) == 256 and len(g) == 256
+    ensure len(h) == 256
+    return [(f[j] + g[j]) % prime for j in range(256)]
+
+fn back(numbers: List[int]) -> List[int]:
+    require len(numbers) == 256
+    g = merged(merged(merged(merged(merged(merged(merged(numbers, 2), 4), 8), 16), 32), 64), 128)
+    return [x * 3303 % prime for x in g]
+
+fn merged(f: List[int], d: int) -> g: List[int]:
+    require len(f) == 256 and 1 <= d <= 128
+    ensure len(g) == 256
+    return [
+        (f[j] + f[j + d]) % prime
+            if j % (2 * d) < d
+            else root(256 // d - 1 - j // (2 * d)) * (f[j] - f[j - d]) % prime
+        for j in range(256)
+    ]
+
+fn root(n: int) -> int:
+    return power(mirrored(n))
+
+fn power(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else power(n - 1) * 17 % prime
+
+fn mirrored(n: int) -> int:
+    return n % 2 * 64
+        + n // 2 % 2 * 32
+        + n // 4 % 2 * 16
+        + n // 8 % 2 * 8
+        + n // 16 % 2 * 4
+        + n // 32 % 2 * 2
+        + n // 64 % 2
+
+fn withSecret(public: bytes, chance: bytes, n: int) -> f: List[int]:
+    decreases n
+    require n <= 4 and 384 * n <= len(public)
+    ensure len(f) == 256
+    if n <= 0:
+        return [0 for j in range(256)]
+    return plus(
+        withSecret(public, chance, n - 1),
+        product(polynomial(public, 12, n - 1), turned(small(chance, n - 1)))
+    )
+
+fn product(f: List[int], g: List[int]) -> h: List[int]:
+    require len(f) == 256 and len(g) == 256
+    ensure len(h) == 256
+    return [
+        (f[j] * g[j] + f[j + 1] * g[j + 1] % prime * power(2 * mirrored(j // 2) + 1)) % prime
+            if j % 2 == 0
+            else (f[j - 1] * g[j] + f[j] * g[j - 1]) % prime
+        for j in range(256)
+    ]
+
+fn polynomial(s: bytes, d: int, i: int) -> f: List[int]:
+    require 1 <= d <= 12 and 0 <= i and 32 * d * (i + 1) <= len(s)
+    ensure len(f) == 256
+    return numbers(s[32 * d * i:32 * d * (i + 1)], d)
+
+fn turned(numbers: List[int]) -> List[int]:
+    require len(numbers) == 256
+    return split(split(split(split(split(split(split(numbers, 128), 64), 32), 16), 8), 4), 2)
+
+fn split(f: List[int], d: int) -> g: List[int]:
+    require len(f) == 256 and 1 <= d <= 128
+    ensure len(g) == 256
+    return [
+        (f[j] + root(128 // d + j // (2 * d)) * f[j + d]) % prime
+            if j % (2 * d) < d
+            else (f[j - d] - root(128 // d + j // (2 * d)) * f[j]) % prime
+        for j in range(256)
+    ]
+
+fn small(seed: bytes, n: int) -> f: List[int]:
+    require 0 <= n < 256
+    ensure len(f) == 256
+    s = sha3.shake256(seed + [n], 128)
+    return [
+        (bit(s, 4 * i) + bit(s, 4 * i + 1) - bit(s, 4 * i + 2) - bit(s, 4 * i + 3)) % prime
+        for i in range(256)
+    ]
+
+fn restored(numbers: List[int], d: int) -> List[int]:
+    require 1 <= d
+    return [(x * prime + power2(d - 1)) // power2(d) for x in numbers]
+
+fn numbers(s: bytes, bits: int) -> f: List[int]:
+    require 1 <= bits <= 12 and len(s) == 32 * bits
+    ensure len(f) == 256
+    return [number(s, bits, i) % prime for i in range(256)]
+
+fn firstPart(public: bytes, kind: Kind, chance: bytes, i: int) -> bytes:
+    require 0 <= i < 4
+    return written(
+        rounded(
+            plus(
+                back(downColumn(public, kind, chance, i, count(kind))),
+                small(chance, count(kind) + i)
+            ),
+            wide(kind)
+        ),
+        wide(kind)
+    )
+
+fn downColumn(public: bytes, kind: Kind, chance: bytes, i: int, n: int) -> f: List[int]:
+    decreases n
+    require 0 <= i < 4 and n <= 4
+    ensure len(f) == 256
+    if n <= 0:
+        return [0 for j in range(256)]
+    return plus(
+        downColumn(public, kind, chance, i, n - 1),
+        product(even(public[384 * count(kind):], n - 1, i), turned(small(chance, n - 1)))
+    )
+
+fn even(seed: bytes, i: int, j: int) -> f: List[int]:
+    require 0 <= i < 4 and 0 <= j < 4
+    ensure len(f) == 256
+    got = drawn(sha3.shake128(seed + [j, i], 840), 560)
+    return [got[k] if k < len(got) else 0 for k in range(256)]
+
+fn drawn(s: bytes, n: int) -> List[int]:
+    decreases n
+    if n <= 0:
+        return []
+    before = drawn(s, n - 1)
+    x = number(s, 12, n - 1)
+    return before + [x] if x < prime and len(before) < 256 else before
+
+fn written(f: List[int], d: int) -> bytes:
+    require 1 <= d <= 12 and len(f) == 256
+    return [
+        sum(f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b) for b in range(8))
+        for k in range(32 * d)
+    ]
+
+fn rounded(numbers: List[int], bits: int) -> List[int]:
+    require 0 <= bits
+    return [(x * power2(bits) + prime // 2) // prime % power2(bits) for x in numbers]
+
+# What cannot be promised yet: both sides get the same secret, because with a chance of 1 in 2**164
+# they do not. Nobody can foresee the seed, and not chance in encapsulate either.
+type PrivateKey(kind: Kind, seed: bytes):
+    invariant len(self.seed) == 64
+
+    fn publicKey(self) -> bytes:
+        return publicOf(self.kind, self.seed[:32])
+
+    fn decapsulate(self, sent: bytes) -> Option[bytes]:
+        if len(sent) != self.kind.ciphertextSize():
+            return None
+        k = self.kind
+        public = publicOf(k, self.seed[:32])
+        m = opened(k, secretOf(k, self.seed[:32]), sent)
+        both = sha3.sum512(m + sha3.sum256(public))
+        if encrypted(k, public, m, both[32:]) == sent:
+            return Some(both[:32])
+        return Some(sha3.shake256(self.seed[32:] + sent, 32))
+
+pub law shape(k: Kind, seed: bytes, public: bytes, chance: bytes):
+    require len(seed) == 64 and len(chance) == 32
+    ensure len(PrivateKey(k, seed).publicKey()) == k.publicSize()
+    ensure k.encapsulate(public, chance) is None
+        or len(k.encapsulate(public, chance).value.ciphertext) == k.ciphertextSize()
+            and len(k.encapsulate(public, chance).value.shared) == 32
+
+fn publicOf(kind: Kind, seed: bytes) -> bytes:
+    return written(publicAt(kind, seed, 0), 12)
+        + written(publicAt(kind, seed, 1), 12)
+        + written(publicAt(kind, seed, 2), 12)
+        + (written(publicAt(kind, seed, 3), 12) if kind is Kem1024 else "")
+        + halves(kind, seed)[:32]
+
+fn publicAt(kind: Kind, seed: bytes, i: int) -> f: List[int]:
+    require 0 <= i < 4
+    return plus(
+        acrossRow(kind, seed, i, count(kind)),
+        turned(small(halves(kind, seed)[32:], count(kind) + i))
+    )
+
+fn acrossRow(kind: Kind, seed: bytes, i: int, n: int) -> f: List[int]:
+    decreases n
+    require 0 <= i < 4 and n <= 4
+    ensure len(f) == 256
+    if n <= 0:
+        return [0 for j in range(256)]
+    return plus(
+        acrossRow(kind, seed, i, n - 1),
+        product(even(halves(kind, seed)[:32], i, n - 1), secretAt(kind, seed, n - 1))
+    )
+
+fn secretAt(kind: Kind, seed: bytes, i: int) -> f: List[int]:
+    require 0 <= i < 4
+    return turned(small(halves(kind, seed)[32:], i))
+
+fn opened(kind: Kind, secret: bytes, sent: bytes) -> bytes:
+    require 384 * count(kind) <= len(secret) and len(sent) == kind.ciphertextSize()
+    second = restored(numbers(sent[32 * wide(kind) * count(kind):], narrow(kind)), narrow(kind))
+    hidden = back(withKey(kind, secret, sent, count(kind)))
+    return written(rounded([(second[j] - hidden[j]) % prime for j in range(256)], 1), 1)
+
+fn withKey(kind: Kind, secret: bytes, sent: bytes, n: int) -> f: List[int]:
+    decreases n
+    require n <= count(kind)
+        and 384 * count(kind) <= len(secret)
+        and len(sent) == kind.ciphertextSize()
+    ensure len(f) == 256
+    if n <= 0:
+        return [0 for j in range(256)]
+    return plus(
+        withKey(kind, secret, sent, n - 1),
+        product(
+            polynomial(secret, 12, n - 1),
+            turned(restored(polynomial(sent, wide(kind), n - 1), wide(kind)))
+        )
+    )
+
+fn secretOf(kind: Kind, seed: bytes) -> bytes:
+    return written(secretAt(kind, seed, 0), 12)
+        + written(secretAt(kind, seed, 1), 12)
+        + written(secretAt(kind, seed, 2), 12)
+        + (written(secretAt(kind, seed, 3), 12) if kind is Kem1024 else "")
+
+pub type Encapsulated(shared: bytes, ciphertext: bytes)
+
+fn halves(kind: Kind, seed: bytes) -> bytes:
+    return sha3.sum512(seed + [count(kind)])

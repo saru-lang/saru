@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/hpke"
-	"crypto/rand"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -84,16 +83,11 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     its = suite(part(s, 0))
     secret = part(s, 1)
-    chance = part(s, 6)
-    needs = its.kind.chanceSize()
-    if len(secret) != its.kind.keySize() or len(chance) < needs:
+    key = its.kind.privateKey(secret.clone())
+    if key is None:
         return out
-    match its.kind.publicKey(secret):
-        case Some(public):
-            add(mut out, public)
-        case None:
-            return out
-    match its.newReceiver(secret, part(s, 2), "info"):
+    add(mut out, key.value.public)
+    match its.newReceiver(key.value, part(s, 2), "info"):
         case Some(got):
             mut r = got
             reads(mut r, part(s, 3), mut out)
@@ -102,7 +96,7 @@ impl f(s: bytes) -> bytes:
             add(mut out, r.export("context", 40))
         case None:
             return out
-    match its.newSender(part(s, 5), "info", chance[:needs]):
+    match its.newSender(part(s, 5), "info"):
         case Some(begun):
             add(mut out, begun.start)
             mut w = begun.sender.clone()
@@ -139,8 +133,6 @@ func TestSealedForOwners(t *testing.T) {
 				must(err)
 				mine, err := owner.Bytes()
 				must(err)
-				chance := make([]byte, 100)
-				rand.Read(chance)
 				start, w, err := hpke.NewSender(owner.PublicKey(), kdf, aead, []byte("info"))
 				must(err)
 				one, err := w.Seal([]byte("open"), []byte("from Go"))
@@ -152,7 +144,7 @@ func TestSealedForOwners(t *testing.T) {
 				shared, err := w.Export("context", 40)
 				must(err)
 				var in []byte
-				for _, x := range [][]byte{{byte(k), byte(h), byte(c)}, mine, start, one, two, owner.PublicKey().Bytes(), chance} {
+				for _, x := range [][]byte{{byte(k), byte(h), byte(c)}, mine, start, one, two, owner.PublicKey().Bytes()} {
 					in = append(binary.BigEndian.AppendUint32(in, uint32(len(x))), x...)
 				}
 				file := filepath.Join(t.TempDir(), "in")
