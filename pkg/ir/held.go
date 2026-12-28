@@ -484,7 +484,7 @@ func (l *lowering) breaksIn(t *core.Type, seen map[string]bool) bool {
 // The functions that give something up.
 
 func (l *lowering) dropper(t *core.Type, h how) string {
-	return l.define(h.of("drop")+" "+t.String(), l.words(t), 0, l.graph.drops, func(in []*Value) hold { return hold{t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("drop")+" "+t.String(), l.words(t), 0, l.graph.ending(t), func(in []*Value) hold { return hold{t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
 		switch {
 		case t.Kind == core.Receiver:
 			l.leaves(t, in[0])
@@ -503,7 +503,7 @@ func (l *lowering) dropperOf(which string, t *core.Type, h how) string {
 	if which == rest {
 		return l.rest(h.of("drop"), rest, t, h, func(l *lowering, v []*Value) { l.dropAll(t, v, h) })
 	}
-	return l.define(h.of("drop all")+" "+t.String(), 2, 0, l.graph.drops, func(in []*Value) hold { return hold{what: all, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("drop all")+" "+t.String(), 2, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: all, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
 		l.each(in[0], in[1], t, func(at, i *Value) {
 			id := l.hold(hold{what: rest, t: t, vals: []*Value{in[0], in[1], i}, how: h})
 			l.dropped(t, l.at(at, t), h)
@@ -514,7 +514,7 @@ func (l *lowering) dropperOf(which string, t *core.Type, h how) string {
 }
 
 func (l *lowering) closer(t *core.Type, h how) string {
-	return l.define(h.of("give up in")+" "+t.String(), l.words(t), 0, l.graph.drops, func(in []*Value) hold { return hold{what: ends, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("give up in")+" "+t.String(), l.words(t), 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: ends, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
 		if l.isEnum(t) {
 			l.variants(t, in[0], func(k int) { l.giveUpInFields(t, k, in, h) })
 		} else {
@@ -529,7 +529,7 @@ func (l *lowering) isEnum(t *core.Type) bool {
 }
 
 func (l *lowering) drainer(t *core.Type) string {
-	return l.define("drain "+t.String(), 1, 0, l.graph.drops, func(in []*Value) hold { return hold{what: left, t: t, vals: in} }, func(l *lowering, in []*Value) []*Value {
+	return l.define("drain "+t.String(), 1, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: left, t: t, vals: in} }, func(l *lowering, in []*Value) []*Value {
 		l.remains(t, in[0])
 		return nil
 	})
@@ -539,7 +539,7 @@ func (l *lowering) closerOf(which string, t *core.Type, h how) string {
 	if which == rest {
 		return l.rest(h.of("give up in"), restEnds, t, h, func(l *lowering, v []*Value) { l.giveUpInAll(t, v, h) })
 	}
-	return l.define(h.of("give up in all")+" "+t.String(), 2, 0, l.graph.drops, func(in []*Value) hold { return hold{what: allEnds, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("give up in all")+" "+t.String(), 2, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: allEnds, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
 		l.each(in[0], in[1], t, func(at, i *Value) {
 			id := l.hold(hold{what: restEnds, t: t, vals: []*Value{in[0], in[1], i}, how: h})
 			l.giveUpIn(t, l.at(at, t), h)
@@ -552,7 +552,7 @@ func (l *lowering) closerOf(which string, t *core.Type, h how) string {
 // rest does something with the elements behind one of a sequence.
 func (l *lowering) rest(kind, what string, t *core.Type, h how, do func(l *lowering, v []*Value)) string {
 	owned := func(in []*Value) hold { return hold{what: what, t: t, vals: in, how: h} }
-	return l.define(kind+" the rest of "+t.String(), 3, 0, l.graph.drops, owned, func(l *lowering, in []*Value) []*Value {
+	return l.define(kind+" the rest of "+t.String(), 3, 0, l.graph.ending(t), owned, func(l *lowering, in []*Value) []*Value {
 		next := l.op(Add, in[2], l.num(1))
 		do(l, []*Value{l.element(in[0], next, t), l.op(Sub, in[1], next)})
 		return nil

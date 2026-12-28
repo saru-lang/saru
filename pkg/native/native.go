@@ -57,7 +57,7 @@ type Options struct {
 	Without     []string // the ir.Passes to leave out
 	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
 	Held        *Held    // for tests: gets what each call holds, besides the table in the program
-	Bare        bool     // for tests: use none of the instructions that ir knows for functions of the library
+	Trial       ir.Trial // for tests
 	Demanding   bool     // for tests: on x86-64, ask for a processor that does not exist
 }
 
@@ -94,7 +94,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	limits := traits.Limits
 	limits.Without = o.Without
 	copies := &ir.Copies{Counted: o.Copies}
-	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, o.Bare, copies, func(f *ir.Func) {
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, o.Trial, copies, func(f *ir.Func) {
 		turns <- true
 		wg.Go(func() {
 			ir.Optimize(f, limits)
@@ -321,7 +321,7 @@ func (c *Compiler) function(f *ir.Func) {
 
 // Listing shows the code of a program before it becomes instructions.
 func Listing(prog *core.Program, entry *core.Fn, limits ir.Limits) (string, error) {
-	funcs, err := ir.Compile(prog, entry, false, core.MacOS, false, &ir.Copies{}, func(f *ir.Func) { ir.Optimize(f, limits) })
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS, ir.Trial{}, &ir.Copies{}, func(f *ir.Func) { ir.Optimize(f, limits) })
 	out := ""
 	for _, f := range funcs {
 		out += f.String() + "\n"

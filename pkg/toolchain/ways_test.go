@@ -31,7 +31,7 @@ func ways(t *testing.T, code, spec, fn string) []way {
 }
 
 func bare(target string) native.Options {
-	return native.Options{CheckMemory: true, Target: target, Bare: true, Without: []string{"vectorize"}}
+	return native.Options{CheckMemory: true, Target: target, Trial: ir.Trial{Bare: true}, Without: []string{"vectorize"}}
 }
 
 // inEachWay runs a test with each of the ways to make its program.
@@ -54,7 +54,7 @@ func TestSkillsAreCompared(t *testing.T) {
 		for _, code := range []string{hashes, seals, modes, hpkes, bigCode, sums, unforeseen} {
 			prog := loaded(t, code, bytesToBytes)
 			for _, bare := range []bool{false, true} {
-				funcs, err := ir.Compile(prog, prog.Fn("f"), true, target, bare, &ir.Copies{}, func(*ir.Func) {})
+				funcs, err := ir.Compile(prog, prog.Fn("f"), true, target, ir.Trial{Bare: bare}, &ir.Copies{}, func(*ir.Func) {})
 				if err != nil {
 					t.Fatal(err)
 				}

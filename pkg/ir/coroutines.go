@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -273,14 +274,6 @@ func (l *lowering) scheduler(name string, area int64, args ...*Value) *Value {
 	return call
 }
 
-// touched says that a call may have changed what f writes.
-func (l *lowering) touched(call *Value, f *core.Fn, more ...*core.Type) {
-	l.wrote(f, call)
-	for _, t := range more {
-		l.altered(stores{t.String(): t}, call)
-	}
-}
-
 // coroutine starts a call as a coroutine and gives its record.
 func (l *lowering) coroutine(e *core.Expr) *Value {
 	call := e.Args[0]
@@ -301,7 +294,14 @@ func (l *lowering) coroutine(e *core.Expr) *Value {
 	l.lent("lend", f, func(i int) []*Value { return args[i] }, (*lowering).lend)
 	l.sites++
 	name := fmt.Sprintf("start %d %s", l.sites, f.Name)
-	l.later(name, func() { l.stub(name, f, e, size) })
+	changes := maps.Clone(l.graph.writes[f.Name])
+	for _, p := range f.Params {
+		if p.Mode == core.Ref && l.prog.Ends(p.Type) { // it gives back the ends that it borrows
+			maps.Copy(changes, l.graph.ending(p.Type))
+		}
+	}
+	changes = l.says(name, changes)
+	l.later(name, func() { l.stub(name, f, e, size, changes) })
 	code := l.emit(Code, 0)
 	code.Sym = name
 	l.store(8, code, record, 8*recordCode)
@@ -309,14 +309,14 @@ func (l *lowering) coroutine(e *core.Expr) *Value {
 	for k, v := range words {
 		l.store(8, v, record, int64(8*(recordArgs+k)))
 	}
-	l.touched(l.scheduler("start", 0, record), f)
+	l.altered(changes, l.scheduler("start", 0, record))
 	return record
 }
 
 // stub makes the function that carries out the coroutine of a spawn, given its
 // record of so many bytes. If the coroutine fails, it says so in the record,
 // unless nobody asks because the coroutine has no name.
-func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64) {
+func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64, changes stores) {
 	call := start.Args[0]
 	l, in := c.start(name, 1)
 	l.Coroutine = true
@@ -363,6 +363,7 @@ func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64) 
 			l.giveUpIn(p.Type, lent(i), how{lent: true})
 		}
 	}
+	l.keeps(name, changes)
 	l.cur.Out = nil
 }
 

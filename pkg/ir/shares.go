@@ -90,7 +90,7 @@ func (l *lowering) when(c *Value, run func()) {
 // freer frees a value of type t that nobody owns any more, given its address.
 func (l *lowering) freer(t *core.Type, h how) string {
 	owned := func(in []*Value) hold { return hold{what: orphan, t: t, vals: in, how: h} }
-	return l.define(h.of("free shared")+" "+t.String(), 1, 0, l.graph.drops, owned, func(l *lowering, in []*Value) []*Value {
+	return l.define(h.of("free shared")+" "+t.String(), 1, 0, l.graph.ending(t), owned, func(l *lowering, in []*Value) []*Value {
 		size := l.num(l.owners(t) + 8)
 		id := l.hold(hold{what: memory, t: aByte, vals: []*Value{in[0], size}})
 		l.dropped(t, l.at(in[0], t), h)
