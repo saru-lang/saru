@@ -28,7 +28,7 @@ fn talk(move given: net.Connection):
 - A connection is closed when its owner gives it up. The loop over a listener ends when another coroutine calls `listener.stop()`.
 - A coroutine without a name that runs out of memory ends alone, so one client cannot stop the server.
 - `net.connect` takes the same addresses, also with a name for the host, and `:8080` is this computer.
-- `net.connectTls(address, protocols)` opens a connection with TLS. `net.connectTlsWith` takes a `net.ClientTls`, where `trusted = None` stands for the certificates of the system. A `ticket` of an earlier connection to the host is as secret as a key.
+- `net.connectTls(address, protocols)` opens a connection with TLS 1.3, or with 1.2 where the server has nothing newer. `net.connectTlsWith` and `setTls` of an `http.Client` take a `net.ClientTls`, where `oldest = tls.Tls13` asks for 1.3 alone and `trusted = None` stands for the certificates of the system. A `ticket` of an earlier connection to the host is as secret as a key.
 
 ## Handlers
 

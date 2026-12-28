@@ -3,6 +3,12 @@ use std::encoding::binary
 use std::internal::groups
 use std::time
 
+impl Version:
+    pub impl suites(self) -> bytes
+
+proof offersOnlyWhatItKnows():
+    pass
+
 impl named(protocols: List[bytes], n: int) -> bytes:
     mut out: bytes = []
     for i in range(n):
@@ -33,7 +39,17 @@ impl shares(asked: Option[groups.Group], secret: bytes) -> Option[bytes]:
             out.append(share(groups.X25519, beyond(mixed, 1184)))
             return Some(out)
 
-impl offers(host: bytes, protocols: List[bytes], mine: bytes, cookie: bytes) -> bytes:
+impl olderOffers(oldest: Version) -> bytes:
+    mut out: bytes = []
+    if oldest is Tls12:
+        addExtension(mut out, 11, [1, 0])
+        addExtension(mut out, 23, "")
+        addExtension(mut out, 0xff01, [0])
+    return out
+
+impl offers(
+    host: bytes, protocols: List[bytes], oldest: Version, mine: bytes, cookie: bytes
+) -> bytes:
     mut name = binary.toBig64(len(host) + 3, 2)
     name.push(0)
     name.append(measured(host))
@@ -45,7 +61,11 @@ impl offers(host: bytes, protocols: List[bytes], mine: bytes, cookie: bytes) -> 
     addExtension(
         mut out, 13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03"
     )
-    addExtension(mut out, 43, [2, 3, 4])
+    mut versions: bytes = [2, 3, 4]
+    if oldest is Tls12:
+        versions = [4, 3, 4, 3, 3]
+    addExtension(mut out, 43, versions)
+    out.append(olderOffers(oldest))
     addExtension(mut out, 45, [1, 1])
     addExtension(mut out, 51, measured(mine))
     if len(cookie) > 0:
@@ -62,20 +82,26 @@ fn measured(s: bytes) -> bytes:
     out.append(s)
     return out
 
-impl hello(host: bytes, protocols: List[bytes], chance: bytes, mine: bytes, cookie: bytes) -> bytes:
-    offered = offers(host, protocols, mine, cookie)
-    return helloWith(chance, offered)
+impl hello(
+    host: bytes, protocols: List[bytes], oldest: Version, chance: bytes, mine: bytes, cookie: bytes
+) -> bytes:
+    offered = offers(host, protocols, oldest, mine, cookie)
+    return helloWith(oldest, chance, offered)
 
-impl helloWith(chance: bytes, offered: bytes) -> bytes:
+impl helloWith(oldest: Version, chance: bytes, offered: bytes) -> bytes:
     mut body: bytes = [3, 3]
     body.reserve(50 + len(offered))
     body.append(chance)
-    body.append([0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0])
+    body.push(0)
+    body.append(oldest.suites())
+    body.append([1, 0])
     body.append(measured(offered))
     assert body
         == [3, 3]
             + chance
-            + [0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0]
+            + [0]
+            + oldest.suites()
+            + [1, 0]
             + binary.toBig(len(offered), 2)
             + offered
     mut out: bytes = [1]
@@ -93,7 +119,7 @@ impl binder(suite: suites.Suite, secret: bytes, before: bytes) -> bytes:
     )
 
 impl helloAgain(
-    t: Ticket, protocols: List[bytes], chance: bytes, mine: bytes, now: time.Time
+    t: Ticket, protocols: List[bytes], oldest: Version, chance: bytes, mine: bytes, now: time.Time
 ) -> bytes:
     n = suites.width(t.suite)
     age = ((now - t.at) // time.millisecond + t.more) % 0x100000000
@@ -101,10 +127,10 @@ impl helloAgain(
     names.append(binary.toBig64(len(t.ticket), 2))
     names.append(t.ticket)
     names.append(binary.toBig64(age, 4))
-    mut offered = offers(t.host, protocols, mine, "")
+    mut offered = offers(t.host, protocols, oldest, mine, "")
     names.append(zeros(3 + n))
     offered.append(extension(41, names))
-    whole = helloWith(chance, offered)
+    whole = helloWith(oldest, chance, offered)
     before = whole[:len(whole) - 3 - n]
     mut out = before.clone()
     out.append(binary.toBig64(n + 1, 2))
@@ -112,72 +138,36 @@ impl helloAgain(
     out.append(binder(t.suite, t.secret, before))
     return out
 
-pub impl start(host: bytes, protocols: List[bytes], chance: bytes, secret: bytes) -> Received:
-    match shares(None, secret):
-        case Some(mine):
-            message = hello(host, protocols, chance, mine, "")
-            first = plain(greetingKind, 1, message)
-            return Received(
-                Session(
-                    Hello,
-                    host.clone(),
-                    protocols.clone(),
-                    "",
-                    message,
-                    secret.clone(),
-                    x509.Other,
-                    nobody(),
-                    nobody(),
-                    "",
-                    "",
-                    "",
-                    "",
-                    time.epoch,
-                    "",
-                    None,
-                    None
-                ),
-                first,
-                ""
-            )
-        case None:
-            return Received(
-                Session(
-                    Hello,
-                    "",
-                    [],
-                    "",
-                    "",
-                    "",
-                    x509.Other,
-                    nobody(),
-                    nobody(),
-                    "",
-                    "",
-                    "",
-                    "",
-                    time.epoch,
-                    "",
-                    None,
-                    None
-                ),
-                "",
-                ""
-            )
+pub impl start(
+    host: bytes, protocols: List[bytes], oldest: Version, chance: bytes, secret: bytes
+) -> Received:
+    mine = shares(None, secret)
+    proof:
+        groups.shape(groups.X25519, secret, secret[:64], "")
+        groups.shape(groups.Mixed, secret, secret[:64], "")
+    message = hello(host, protocols, oldest, chance, mine.value, "")
+    return Received(
+        first(host, protocols, oldest, message, secret, None), plain(greetingKind, 1, message), ""
+    )
 
 impl first(
-    host: bytes, protocols: List[bytes], message: bytes, secret: bytes, ticket: Option[Ticket]
+    host: bytes,
+    protocols: List[bytes],
+    oldest: Version,
+    message: bytes,
+    secret: bytes,
+    ticket: Option[Ticket]
 ) -> Session:
     return Session(
-        Hello,
+        Hello(oldest),
         host.clone(),
         protocols.clone(),
         "",
         message.clone(),
         secret.clone(),
         x509.Other,
-        nobody(),
-        nobody(),
+        nobody(Tls13),
+        nobody(Tls13),
         "",
         "",
         "",
@@ -189,13 +179,17 @@ impl first(
     )
 
 pub impl startWithTicket(
-    ticket: Ticket, protocols: List[bytes], chance: bytes, secret: bytes, now: time.Time
+    ticket: Ticket,
+    protocols: List[bytes],
+    oldest: Version,
+    chance: bytes,
+    secret: bytes,
+    now: time.Time
 ) -> Received:
-    mineOpt = shares(None, secret)
-    match mineOpt:
-        case Some(mine):
-            message = helloAgain(ticket, protocols, chance, mine, now)
-            state = first(ticket.host, protocols, message, secret, Some(ticket.clone()))
-            return Received(state, plain(greetingKind, 1, message), "")
-        case None:
-            return Received(first(ticket.host, protocols, "", secret, Some(ticket.clone())), "", "")
+    mine = shares(None, secret)
+    proof:
+        groups.shape(groups.X25519, secret, secret[:64], "")
+        groups.shape(groups.Mixed, secret, secret[:64], "")
+    message = helloAgain(ticket, protocols, oldest, chance, mine.value, now)
+    state = first(ticket.host, protocols, oldest, message, secret, Some(ticket.clone()))
+    return Received(state, plain(greetingKind, 1, message), "")

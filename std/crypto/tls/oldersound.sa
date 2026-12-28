@@ -1,0 +1,139 @@
+use std::crypto::x509
+use std::internal::groups
+use std::internal::suites
+use std::internal::tls12
+use std::time
+
+proof keysNeedTheirSignature(session: Session, exchange: bytes, pick: Pick):
+    pass
+
+proof noIdentityWithoutTheExtendedSecret(session: Session):
+    pass
+
+proof olderKeepsNoSecret(session: Session):
+    pass
+
+proof opensOnlyAfterBothFinished(
+    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
+):
+    match session.stage:
+        case Older(AwaitCertificate, pick):
+            assert olderShown(session, message, pick, trusted, now).stage is not Open
+        case Older(AwaitExchange, pick):
+            assert olderExchanged(session, message, pick).stage is not Open
+        case Older(AwaitDone(exchange), pick):
+            assert olderDone(session, message, exchange, pick).state.stage is not Open
+        case Older(AwaitFinish, pick):
+            assert session.stage.pick == pick
+        case _:
+            pass
+
+proof olderSideKeepsNoSecret(suite: suites.Suite, half: tls12.Half):
+    pass
+
+lemma agreedOlderSound(session: Session, message: bytes):
+    require isSound(session)
+        and len(message) < longest
+        and (session.stage is Hello or session.stage is Repeat)
+    ensure isSound(agreedOlder(session, message))
+    stoppedSound(session, Wrong)
+    stoppedSound(session, OtherVersion)
+    if agreedOlder(session, message).stage is not Broken:
+        pick = pickOf(message, session.seen[6:38]).value
+        protocol = protocolIn(message[44 + message[38]:], session.protocols).value
+        begunSound(session, pick, session.seen + message, protocol)
+
+lemma begunSound(session: Session, pick: Pick, seen: bytes, protocol: bytes):
+    require isSound(session) and (session.stage is Hello or session.stage is Repeat)
+    ensure isSound(
+        session.with(
+            stage = Older(AwaitCertificate, pick),
+            seen = seen,
+            protocol = protocol,
+            ticket = None,
+            ours = nobody(Tls12),
+            theirs = nobody(Tls12)
+        )
+    )
+    assert arePaired(nobody(Tls12), nobody(Tls12))
+    assert isAwaited(AwaitCertificate, pick, session.key) and hasNoBadTicket(None)
+
+lemma olderAnswerSound(
+    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
+):
+    require isSound(session) and session.stage is Older and 4 <= len(message) < longest
+    ensure isSound(olderAnswer(session, message, trusted, now).state)
+    match session.stage:
+        case Older(AwaitCertificate, pick):
+            stoppedSound(session, Wrong)
+            next = olderShown(session, message, pick, trusted, now)
+            if next.stage is not Broken:
+                awaitedSound(session, next)
+            assert isSound(next)
+        case Older(AwaitExchange, pick):
+            stoppedSound(session, Wrong)
+            stoppedSound(session, Forged)
+            next = olderExchanged(session, message, pick)
+            if next.stage is not Broken:
+                assert isChecked(message, pick, session.key)
+                awaitedSound(session, next)
+            assert isSound(next)
+        case Older(AwaitDone(exchange), pick):
+            olderDoneSound(session, message, exchange, pick)
+        case Older(AwaitFinish, pick):
+            stoppedSound(session, Forged)
+            assert hasForgotten(zeros(suites.width(session.ours.key.suite)), "", "", None)
+            assert isSound(olderFinished(session, message, pick))
+        case _:
+            pass
+
+lemma awaitedSound(before: Session, session: Session):
+    require isSound(before) and before.stage is Older and session.stage is Older
+    require isAwaited(session.stage.step, session.stage.pick, session.key)
+    require session.host == before.host
+        and session.protocols == before.protocols
+        and session.visited == before.visited
+        and session.ticket == before.ticket
+        and session.input == before.input
+        and session.message == before.message
+        and session.secret == before.secret
+        and session.ours == before.ours
+        and session.theirs == before.theirs
+    ensure isSound(session)
+    pass
+
+lemma olderDoneSound(session: Session, message: bytes, exchange: bytes, pick: Pick):
+    require isSound(session)
+        and session.stage == Older(AwaitDone(exchange), pick)
+        and 4 <= len(message) < longest
+    ensure isSound(olderDone(session, message, exchange, pick).state)
+    stoppedSound(session, Wrong)
+    next = session.with(seen = session.seen + message, asks = None)
+    awaitedSound(session, next.with(asks = kindsIn(message)))
+    awaitedSound(session, next)
+    if pick.isExtended and session.asks is Some:
+        shown = AwaitIdentity(exchange, session.asks.value)
+        awaitedSound(session, next.with(stage = Older(shown, pick)))
+    if message == [14, 0, 0, 0]:
+        olderReplySound(next, exchange, pick, "", "")
+        olderReplySound(next, exchange, pick, tls12.encodeCertificates([]), "")
+
+lemma olderReplySound(session: Session, exchange: bytes, pick: Pick, who: bytes, signed: bytes):
+    require isSound(session) and session.stage is Older and len(session.secret) == groups.kept
+    require isChecked(exchange, pick, session.key)
+    ensure isSound(olderReply(session, exchange, pick, who, signed).state)
+    stoppedSound(session, Wrong)
+    said = who + exchangeAnswer(exchange, session.secret)
+    master = olderSecret(exchange, pick, session.key, session.secret, session.seen + said)
+    if master is Some:
+        suite = pick.way.suite
+        tls12.keysFit(suite, master.value, pick.client, pick.server)
+        keys = tls12.keys(suite, master.value, pick.client, pick.server)
+        olderSideShape(suite, keys.client)
+        olderSideShape(suite, keys.server)
+        ours = used(olderSide(suite, keys.client))
+        theirs = olderSide(suite, keys.server)
+        assert arePaired(ours, theirs)
+        next = olderReply(session, exchange, pick, who, signed).state
+        assert next.ours == ours and next.theirs == theirs
+        assert next.stage == Older(AwaitSwitch, pick) and len(next.secret) == groups.kept

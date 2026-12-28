@@ -1,5 +1,6 @@
 use std::crypto::x509
 use std::encoding::binary
+use std::internal::tls12
 use std::time
 
 impl Session:
@@ -34,9 +35,7 @@ impl Session:
         before = self.clone()
         mut signature: bytes = ""
         if id is Some:
-            mut seen = self.seen.clone()
-            seen.append(encodeCertificates(id.value.chain))
-            msg = claim(clientWords, self.ours.key.which(), seen)
+            msg = self.identityClaim(id.value.chain)
             match id.value.key.sign(msg, chance):
                 case Some(sig):
                     signature = sig.clone()
@@ -81,9 +80,40 @@ impl Session:
         wrap(mut self.ours, alertKind, closeNotify[0], mut reply)
         self.ours.isClosed = true
 
+    pub impl version(self) -> Version
+
+    pub impl isAskedForIdentity(self) -> bool
+
+    pub impl identityClaim(self, chain: List[bytes]) -> bytes:
+        match self.stage:
+            case Older(AwaitIdentity(exchange, _), _):
+                mut out = self.seen.clone()
+                out.append(tls12.encodeCertificates(chain))
+                out.append(exchangeAnswer(exchange, self.secret))
+                return out
+            case _:
+                mut seen = self.seen.clone()
+                seen.append(encodeCertificates(chain))
+                return claim(clientWords, self.ours.key.which(), seen)
+
     pub impl isOver(self) -> bool
 
     pub impl identityMessage(self, id: Option[Identity], signature: bytes) -> Sent:
+        match self.stage:
+            case Older(AwaitIdentity(exchange, _), pick):
+                if signature == "":
+                    return olderReply(self, exchange, pick, tls12.encodeCertificates([]), "")
+                return olderReply(
+                    self,
+                    exchange,
+                    pick,
+                    tls12.encodeCertificates(id.value.chain),
+                    proofText(id.value.key, signature)
+                )
+            case _:
+                return self.newestIdentity(id, signature)
+
+    pub impl newestIdentity(self, id: Option[Identity], signature: bytes) -> Sent:
         s = self.ours.key.which()
         proof:
             assert s == self.ours.key.suite
@@ -296,23 +326,53 @@ fn takeRecord(
     require isSound(t) and 5 <= len(whole) < 65541
     ensure Received(t, reply, data)
         == record(Received(old(t), old(reply), old(data)), whole, trusted, now)
+    match t.stage.clone():
+        case Older(AwaitFinish, _):
+            takeSealed(mut t, mut reply, mut data, whole, trusted, now)
+            return
+        case Older(AwaitSwitch, pick):
+            if whole[0] == 20 and whole[5:] == [1] and len(t.message) == 0:
+                t.stage = Older(AwaitFinish, pick)
+                return
+            takeContent(mut t, mut reply, mut data, whole[0], whole[5:], trusted, now)
+            return
+        case Older(_, _):
+            takeContent(mut t, mut reply, mut data, whole[0], whole[5:], trusted, now)
+            return
+        case _:
+            pass
     if whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
         return
     if t.stage is Hello or t.stage is Repeat:
         takeContent(mut t, mut reply, mut data, whole[0], whole[5:], trusted, now)
         return
-    if whole[0] != dataKind or len(whole) > pieceLimit + 261:
-        t.stage = Broken(Wrong)
+    takeSealed(mut t, mut reply, mut data, whole, trusted, now)
+
+fn takeSealed(
+    mut session: Session,
+    mut reply: bytes,
+    mut data: bytes,
+    whole: bytes,
+    trusted: List[x509.Certificate],
+    now: time.Time
+):
+    require isSound(session) and 5 <= len(whole) < 65541
+    ensure Received(session, reply, data)
+        == sealedRecord(Received(old(session), old(reply), old(data)), whole, trusted, now)
+    if whole[0] != dataKind and session.theirs.version is Tls13 or len(whole) > pieceLimit + 261:
+        session.stage = Broken(Wrong)
         return
-    if t.theirs.count >= limit:
-        t.stage = Broken(Worn)
+    if session.theirs.count >= limit:
+        session.stage = Broken(Worn)
         return
-    match unwrapped(t.theirs, whole):
+    match unwrapped(session.theirs, whole):
         case None:
-            t.stage = Broken(Forged)
+            session.stage = Broken(Forged)
         case Some(found):
-            t.theirs.count += 1
-            takeContent(mut t, mut reply, mut data, found.kind, found.data, trusted, now)
+            proof:
+                countedIsSound(session)
+            session.theirs.count += 1
+            takeContent(mut session, mut reply, mut data, found.kind, found.data, trusted, now)
 
 fn takeContent(
     mut t: Session,
@@ -392,17 +452,39 @@ lemma answersStep(
 
 lemma introducedSound(t: Session, id: Option[Identity], signature: bytes):
     require isSound(t)
-        and t.stage is Show
+        and t.isAskedForIdentity()
         and len(signature) <= 1024
         and (id is None or id.value.isValid())
         and (signature == "" or id is Some)
     ensure isSound(t.identityMessage(id, signature).state)
+    match t.stage:
+        case Older(AwaitIdentity(exchange, _), pick):
+            if signature == "":
+                olderReplySound(t, exchange, pick, tls12.encodeCertificates([]), "")
+            else:
+                olderReplySound(
+                    t,
+                    exchange,
+                    pick,
+                    tls12.encodeCertificates(id.value.chain),
+                    proofText(id.value.key, signature)
+                )
+        case _:
+            newestSound(t, id, signature)
+
+lemma newestSound(t: Session, id: Option[Identity], signature: bytes):
+    require isSound(t)
+        and t.stage is Show
+        and len(signature) <= 1024
+        and (id is None or id.value.isValid())
+        and (signature == "" or id is Some)
+    ensure isSound(t.newestIdentity(id, signature).state)
     s = t.ours.key.suite
     who: view bytes = "\x0b\x00\x00\x04\x00\x00\x00\x00"
         if signature == ""
         else encodeCertificates(id.value.chain) + proofText(id.value.key, signature)
     whole = who + finish(s, t.ours.secret, t.seen + who)
-    state = t.identityMessage(id, signature).state
+    state = t.newestIdentity(id, signature).state
     if t.ours.count + (len(whole) + pieceLimit - 1) // pieceLimit > limit:
         assert state.stage is Broken
         assert isSound(state)
@@ -419,7 +501,14 @@ lemma invitedSound(t: Session, key: bytes, chance: bytes, now: time.Time):
         and t.stage is Open
         and not t.ours.isClosed
         and t.host == ""
+        and t.version() is Tls13
         and len(key) == 32
         and len(chance) == 24
     ensure isSound(t.ticketMessage(key, chance, now).state)
-    assert isSound(t.ticketMessage(key, chance, now).state)
+    stoppedSound(t, Worn)
+    if t.ours.count < limit:
+        sidesSound(t, used(t.ours), t.theirs)
+    after = t.ticketMessage(key, chance, now).state
+    assert after == t
+        or after == t.with(stage = Broken(Worn))
+        or after == t.with(ours = used(t.ours))
