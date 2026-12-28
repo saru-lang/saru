@@ -207,6 +207,23 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 			}
 		}
 	}
+	if past != nil {
+		past.unread = slices.Clone(past.left)
+		for _, f := range slices.Concat(first.fns, first.contracts) {
+			if f.Pos.Made == 0 {
+				past.functions = append(past.functions, function{f.Name, f.Pos})
+			}
+		}
+	}
+	if past != nil && past.without != nil {
+		c.without, c.mistakes = past.without, nil
+		for _, m := range order {
+			m.mistakes = nil
+		}
+		first.without = past.without
+		gone := func(f *fnDecl) bool { return c.without[f.Pos] == nothingOf }
+		first.fns, first.contracts = slices.DeleteFunc(first.fns, gone), slices.DeleteFunc(first.contracts, gone)
+	}
 	root.Declared = 0
 	for _, m := range order {
 		root.Declared += len(m.logic) + len(m.machine) + len(m.defs) + len(m.specs) + len(m.fns)
@@ -276,7 +293,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		c.work()
 	}
 	for _, d := range first.defs {
-		if !d.lazy || !c.wants(d.Pos) {
+		if c.without[d.Pos] > 0 || !d.lazy || !c.wants(d.Pos) {
 			continue
 		}
 		c.at = context{mod: first}
@@ -617,6 +634,12 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 
 func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	from := c.asking(t.Pos)
+	if c.without[t.Pos] > noCode {
+		if from == t.Pos { // whoever speaks of it is left out then
+			from = c.here
+		}
+		core.Fail(from, leftAside, "what %s gives is not known, as there is a mistake in it", t.Name)
+	}
 	if !strings.Contains(t.Name, stored) { // that would be a method of what is stored, and has its types
 		args = c.meantBy(t.params, args)
 	}

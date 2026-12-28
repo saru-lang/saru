@@ -243,7 +243,7 @@ func TestClientAgainstGo(t *testing.T) {
 		}
 		t.Cleanup(s.Close)
 		_, port, _ := net.SplitHostPort(s.Listener.Addr().String())
-		return "localhost:" + port
+		return "127.0.0.1:" + port
 	}
 	for _, scheme := range []string{"http://", "https://"} {
 		at := scheme + start(scheme == "https://")

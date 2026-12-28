@@ -57,6 +57,7 @@ type checker struct {
 	shadowed   bool                // what is found now is thrown away
 	mistakes   *mistakes           // those that were passed by, or nil if the first one ends it
 	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
+	without    map[core.Pos]int    // the functions of which something is left out, see Others
 	prog       *core.Program
 	mods       map[string]*module
 	types      map[string]*typeEntry
@@ -266,7 +267,8 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			sameClones(t.Pos, t.Name, t.params, t.defined.params)
 			c.agrees(f, t.defined)
 		}
-		if t.Extern {
+		if t.Extern || c.without[t.Pos] > 0 {
+			f.Extern = true
 			c.passable(f)
 			c.later(func() { c.contract(f, t) })
 			return

@@ -125,15 +125,15 @@ func TestFetch(t *testing.T) {
 	dir := "../../examples/fetch"
 	port := serveOnce(t, []byte("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"))
 	exe := tool(t, dir)
-	if out, code := runIn(t, t.TempDir(), exe, "", "http://localhost:"+port+"/"); out != "hello" || code != 0 {
+	if out, code := runIn(t, t.TempDir(), exe, "", "http://127.0.0.1:"+port+"/"); out != "hello" || code != 0 {
 		t.Errorf("ended with %d and printed %q", code, out)
 	}
 	gone := serveOnce(t, []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nhello"))
-	if out, code := runIn(t, t.TempDir(), exe, "", "http://localhost:"+gone+"/"); out != "the status is 404\n" || code != 1 {
+	if out, code := runIn(t, t.TempDir(), exe, "", "http://127.0.0.1:"+gone+"/"); out != "the status is 404\n" || code != 1 {
 		t.Errorf("ended with %d and printed %q", code, out)
 	}
 	cut := serveOnce(t, []byte("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello"))
-	if out, code := runIn(t, t.TempDir(), exe, "", "http://localhost:"+cut+"/"); out == "hello" || code != 1 {
+	if out, code := runIn(t, t.TempDir(), exe, "", "http://127.0.0.1:"+cut+"/"); out == "hello" || code != 1 {
 		t.Errorf("ended with %d and printed %q", code, out)
 	}
 }

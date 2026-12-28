@@ -1,0 +1,144 @@
+use std::crypto::aes
+use std::crypto::cipher::protocols
+use std::crypto::hkdf
+use std::crypto::sha256
+use std::encoding::binary
+use std::math::bits
+use std::random
+
+pub impl Sender:
+    key: bytes
+    ready: aes.Key
+    place: int
+    ghost count: int
+
+    represents Sender(self.key, self.count)
+    invariant len(self.key) == 32 and self.ready == aes.Key(self.key)
+    invariant 0 <= self.count and self.place == self.count % rounds
+
+    pub impl encrypt(mut self, data: bytes, open: bytes) -> bytes:
+        proof:
+            goesRound(self.count)
+            sameNumber(self.count, 0)
+        message = sealed(self.ready, self.place, data, open, false)
+        self.place = following(self.place)
+        proof:
+            self.count = self.count + 1
+        return message
+
+    pub impl finish(move self, data: bytes, open: bytes) -> bytes:
+        proof:
+            sameNumber(self.count, 1)
+        return sealed(self.ready, self.place, data, open, true)
+
+    fn made(move key: bytes) -> Sender:
+        require len(key) == 32
+        ensure result == Sender(key, 0)
+        ready = aes.newKey(key.clone())
+        return Sender(key, ready, 0, 0)
+
+lemma goesRound(count: int):
+    require 0 <= count
+    ensure count % rounds % rounds == count % rounds
+    ensure (count % rounds + 1) % rounds == (count + 1) % rounds
+    place = count % rounds
+    times = count // rounds
+    bits.divided(place, rounds, 0, place)
+    if place + 1 < rounds:
+        bits.divided(count + 1, rounds, times, place + 1)
+        bits.divided(place + 1, rounds, 0, place + 1)
+    else:
+        bits.divided(count + 1, rounds, times + 1, 0)
+        bits.divided(place + 1, rounds, 1, 0)
+
+lemma sameNumber(count: int, last: int):
+    require 0 <= count and 0 <= last <= 1
+    ensure numbered(count % rounds, last) == numbered(count, last)
+    goesRound(count)
+
+fn sealed(ready: aes.Key, place: int, data: bytes, open: bytes, isLast: bool) -> bytes:
+    require len(ready.raw) == 32 and 0 <= place < rounds
+    require len(data) <= largest and len(open) <= largest
+    ensure result == sentAs(ready.raw, place, data, open, isLast)
+    last = 1 if isLast else 0
+    mut message: bytes = [last]
+    message.append(protocols.encryptGcm(ready, numberedPlace(place, last), open, data))
+    return message
+
+fn numberedPlace(place: int, last: int) -> bytes:
+    require 0 <= place < rounds and 0 <= last <= 1
+    ensure result == numbered(place, last)
+    mut nonce: bytes = [0, 0, 0]
+    nonce.append(binary.toBig64(place, 8))
+    nonce.push(last)
+    proof:
+        bits.twoGrows(62, 64)
+        zerosInFront(place, 8)
+    return nonce
+
+lemma zerosInFront(x: int, n: int):
+    decreases n
+    require 0 <= n and 0 <= x < bits.two(8 * n)
+    ensure binary.toBig(x, 3 + n) == [0, 0, 0] + binary.toBig(x, n)
+    if n > 0:
+        bits.twoAdds(8, 8 * (n - 1))
+        zerosInFront(x // 256, n - 1)
+        assert binary.toBig(x, 3 + n) == binary.toBig(x // 256, 2 + n) + [x % 256]
+    else:
+        assert x == 0 and binary.toBig(0, 3) == [0, 0, 0]
+
+fn following(place: int) -> int:
+    require 0 <= place < rounds
+    ensure result == (place + 1) % rounds
+    return place + 1 if place < rounds - 1 else 0
+
+pub impl Receiver:
+    key: bytes
+    ready: aes.Key
+    place: int
+    isOver: bool
+    ghost count: int
+
+    represents Receiver(self.key, self.count, self.isOver)
+    invariant len(self.key) == 32 and self.ready == aes.Key(self.key)
+    invariant 0 <= self.count and self.place == self.count % rounds
+
+    pub impl decrypt(mut self, message: bytes, open: bytes) -> Option[Part]:
+        if self.isOver or len(message) < 17 or len(message) > largest + 17 or message[0] > 1:
+            return None
+        proof:
+            goesRound(self.count)
+            sameNumber(self.count, message[0])
+        nonce = numberedPlace(self.place, message[0])
+        match protocols.decryptGcm(self.ready, nonce, open, message[1:]):
+            case None:
+                return None
+            case Some(data):
+                isLast = message[0] == 1
+                self.place = following(self.place)
+                self.isOver = isLast
+                proof:
+                    self.count = self.count + 1
+                return Some(Part(data, isLast))
+
+    fn made(move key: bytes) -> Receiver:
+        require len(key) == 32
+        ensure result == Receiver(key, 0, false)
+        ready = aes.newKey(key.clone())
+        return Receiver(key, ready, 0, false, 0)
+
+proof arrivesInOrder(key: bytes, count: int, data: bytes, open: bytes, isLast: bool):
+    last = 1 if isLast else 0
+    nonce = numbered(count, last)
+    protocols.comesBack(aes.Key(key), nonce, open, data)
+    hidden = protocols.encryptGcm(aes.Key(key), nonce, open, data)
+    message = sentAs(key, count, data, open, isLast)
+    assert message == [last] + hidden
+    assert message[0] == last and message[1:] == hidden
+
+impl streamKey(secret: bytes, start: bytes) -> bytes:
+    whole = hkdf.extract(sha256.new(), start, secret)
+    return hkdf.expand(sha256.new(), whole, "std::crypto::cipher", 32)
+
+proof streamKeySize(secret: bytes, start: bytes):
+    hkdf.shape(sha256.new(), hkdf.extract(sha256.new(), start, secret), "std::crypto::cipher", 32)

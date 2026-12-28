@@ -356,9 +356,10 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	root.Lenient = true
 	prog, d := frontend.Part(root, std.Module, part)
 	r.declared = root.Declared
-	if d != nil {
-		// Nothing is proved of a package that was not loaded. There is no program, only
-		// what is wrong.
+	wrong := d != nil
+	if wrong {
+		// There is no program, only what is wrong. What has no part in that is proved all the
+		// same, so that one look at the package shows as much as there is to see.
 		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d, part)
 		r.Took.Loading = time.Since(start)
 		for _, d := range r.Diagnostics {
@@ -367,11 +368,17 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 				o.Found(d)
 			}
 		}
-		return r, nil
+		if o.again || o.Entry != "" || o.First {
+			return r, nil
+		}
+		if prog = frontend.Others(root, std.Module, r.Diagnostics, part); prog == nil {
+			return r, nil
+		}
+	} else {
+		r.program, r.loaded = prog, len(prog.Fns)
 	}
 	r.Took.Loading = time.Since(start)
-	r.program, r.loaded = prog, len(prog.Fns)
-	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
+	if fn != "" && !wrong && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
 	}
@@ -398,7 +405,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 	}
 	unused := make(chan left, 1)
-	if whole := fn == "" && !own && !o.again && o.Entry == "" && o.among == nil; whole {
+	if whole := fn == "" && !wrong && !own && !o.again && o.Entry == "" && o.among == nil; whole {
 		go func() { unused <- leftOf(root, prog) }()
 	} else {
 		unused <- left{}
@@ -408,7 +415,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again || root.Tests {
+			if f == nil || o.again || root.Tests || wrong {
 				return ""
 			}
 			bad, _ := interp.Counterexample(prog, f)
@@ -417,7 +424,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Weak: func(name string) (string, core.Pos) {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again || root.Tests {
+			if f == nil || o.again || root.Tests || wrong {
 				return "", core.Pos{}
 			}
 			return tooWeak(root, prog, f)
@@ -440,7 +447,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Trusted, r.Loops = report.Trusted, report.Loops
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
-	if fn == "" {
+	if fn == "" && !wrong {
 		for _, d := range open(root, prog) {
 			begin(root, d)
 			if !own || o.Entry != "" || !core.Foreign(d.Pos.File) {
