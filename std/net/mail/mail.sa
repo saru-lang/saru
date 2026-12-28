@@ -294,7 +294,7 @@ impl quoted(s: bytes, i: int) -> Option[Piece]:
         if s[at] < ' ' and s[at] != '\t' or s[at] == 127:
             assert quoted(s, k) is None
             return None
-        c = s[at]
+        byte = s[at]
         proof:
             prevK = k
             prevOut = out
@@ -303,16 +303,16 @@ impl quoted(s: bytes, i: int) -> Option[Piece]:
                 None
                     if quoted(s, at + 1) is None
                     else Some(
-                        Piece([c] + quoted(s, at + 1).value.text, quoted(s, at + 1).value.end)
+                        Piece([byte] + quoted(s, at + 1).value.text, quoted(s, at + 1).value.end)
                     )
             )
-        out.push(c)
+        out.push(byte)
         k = at + 1
         proof:
             if quoted(s, k) is Some:
                 assert quoted(s, prevK)
-                    == Some(Piece([c] + quoted(s, k).value.text, quoted(s, k).value.end))
-                assert prevOut + ([c] + quoted(s, k).value.text) == out + quoted(s, k).value.text
+                    == Some(Piece([byte] + quoted(s, k).value.text, quoted(s, k).value.end))
+                assert prevOut + ([byte] + quoted(s, k).value.text) == out + quoted(s, k).value.text
             else:
                 assert quoted(s, prevK) is None
 
@@ -380,75 +380,78 @@ impl wordAt(s: bytes, i: int) -> Option[Piece]:
 impl nameAt(s: bytes, i: int) -> Option[Piece]:
     if i < 0 or i > len(s):
         return None
-    mut k = i
+    mut place = i
     mut out: bytes = []
     mut trail = 0
     mut started = false
     while true:
-        invariant 0 <= k <= len(s)
+        invariant 0 <= place <= len(s)
         invariant 0 <= trail <= len(out)
         invariant started or (out == "" and trail == 0)
-        invariant (nameAt(s, k) is None and nameAt(s, i) is None)
+        invariant (nameAt(s, place) is None and nameAt(s, i) is None)
             or (
-                nameAt(s, k) is Some
+                nameAt(s, place) is Some
                     and (
-                        not started and nameAt(s, i) == Some(nameAt(s, k).value)
+                        not started and nameAt(s, i) == Some(nameAt(s, place).value)
                             or started
-                                and nameAt(s, k).value.text == ""
+                                and nameAt(s, place).value.text == ""
                                 and nameAt(s, i)
-                                    == Some(Piece(out[:len(out) - trail], nameAt(s, k).value.end))
+                                    == Some(
+                                        Piece(out[:len(out) - trail], nameAt(s, place).value.end)
+                                    )
                             or started
-                                and nameAt(s, k).value.text != ""
+                                and nameAt(s, place).value.text != ""
                                 and nameAt(s, i)
                                     == Some(
                                         Piece(
-                                            out + " " + nameAt(s, k).value.text,
-                                            nameAt(s, k).value.end
+                                            out + " " + nameAt(s, place).value.text,
+                                            nameAt(s, place).value.end
                                         )
                                     )
                     )
             )
-        decreases len(s) - k
-        word = wordAt(s, k)
+        decreases len(s) - place
+        word = wordAt(s, place)
         match word:
             case None:
-                assert nameAt(s, k) is None
+                assert nameAt(s, place) is None
                 return None
-            case Some(w):
-                if w.end == k:
-                    assert w.text == ""
-                    assert nameAt(s, k) == Some(w)
+            case Some(read):
+                if read.end == place:
+                    assert read.text == ""
+                    assert nameAt(s, place) == Some(read)
                     proof:
                         if started:
-                            assert nameAt(s, i) == Some(Piece(out[:len(out) - trail], w.end))
+                            assert nameAt(s, i) == Some(Piece(out[:len(out) - trail], read.end))
                         else:
                             assert out == "" and trail == 0
-                            assert nameAt(s, i) == Some(w)
-                    return Some(Piece(out[:len(out) - trail].clone(), k))
-                match skipped(s, w.end):
+                            assert nameAt(s, i) == Some(read)
+                    return Some(Piece(out[:len(out) - trail].clone(), place))
+                match skipped(s, read.end):
                     case None:
-                        assert nameAt(s, k) is None
+                        assert nameAt(s, place) is None
                         return None
                     case Some(restPos):
                         proof:
                             prevStarted = started
                             prevOut = out
                             prevTrail = trail
-                            prevK = k
+                            prevK = place
                         if started:
                             out.push(' ')
-                            if w.text == "":
+                            if read.text == "":
                                 trail += 1
                             else:
                                 trail = 0
-                            out.append(w.text)
+                            out.append(read.text)
                         else:
-                            out.append(w.text)
+                            out.append(read.text)
                             started = true
-                        k = restPos
+                        place = restPos
                         proof:
-                            assert out == ((prevOut + " " + w.text) if prevStarted else w.text)
-                            if prevStarted and w.text == "":
+                            assert out
+                                == ((prevOut + " " + read.text) if prevStarted else read.text)
+                            if prevStarted and read.text == "":
                                 assert trail == prevTrail + 1
                             else:
                                 assert trail == 0
@@ -459,44 +462,47 @@ impl nameAt(s: bytes, i: int) -> Option[Piece]:
                                 assert nameAt(s, prevK)
                                     == Some(
                                         Piece(
-                                            w.text + (" " if rest.text != "" else "") + rest.text,
+                                            read.text
+                                                + (" " if rest.text != "" else "")
+                                                + rest.text,
                                             rest.end
                                         )
                                     )
                                 if rest.text == "":
-                                    assert nameAt(s, prevK).value.text == w.text
+                                    assert nameAt(s, prevK).value.text == read.text
                                     if prevStarted:
-                                        if w.text == "":
+                                        if read.text == "":
                                             assert out[:len(out) - trail]
                                                 == prevOut[:len(prevOut) - prevTrail]
                                         else:
-                                            assert out[:len(out) - trail] == prevOut + " " + w.text
+                                            assert out[:len(out) - trail]
+                                                == prevOut + " " + read.text
                                     else:
-                                        assert out[:len(out) - trail] == w.text
+                                        assert out[:len(out) - trail] == read.text
                                 else:
                                     assert out + " " + rest.text
                                         == (
-                                            (prevOut + " " + w.text + " " + rest.text)
+                                            (prevOut + " " + read.text + " " + rest.text)
                                                 if prevStarted
-                                                else w.text + " " + rest.text
+                                                else read.text + " " + rest.text
                                         )
 
 impl nameOf(s: bytes, i: int, piece: Piece) -> bytes:
     part = s[i:piece.end]
     mut has = false
-    for k, x in part:
-        invariant has == ('"' in part[:k])
-        if x == '"':
+    for place, byte in part:
+        invariant has == ('"' in part[:place])
+        if byte == '"':
             has = true
-        assert has == ('"' in part[:k + 1])
+        assert has == ('"' in part[:place + 1])
     assert has == ('"' in part)
     proof:
         if has:
-            assert any(part[k] == '"' for k in range(len(part)))
-            assert not all(s[k] != '"' for k in range(i, piece.end))
+            assert any(part[place] == '"' for place in range(len(part)))
+            assert not all(s[place] != '"' for place in range(i, piece.end))
         else:
-            assert all(s[k] != '"' for k in range(i, piece.end)):
-                assert part[k - i] == s[k]
+            assert all(s[place] != '"' for place in range(i, piece.end)):
+                assert part[place - i] == s[place]
     if has:
         return piece.text.clone()
     return mime.decodeWords(piece.text)
@@ -520,8 +526,8 @@ impl addressAt(s: bytes, i: int) -> Option[Found]:
 
 pub impl parseAddress(s: bytes) -> Option[Address]:
     start = try skipped(s, 0)
-    f = try addressAt(s, start)
-    return Some(f.address.clone()) if f.end == len(s) else None
+    found = try addressAt(s, start)
+    return Some(found.address.clone()) if found.end == len(s) else None
 
 pub impl parseAddresses(s: bytes) -> Option[List[Address]]:
     mut i = 0
@@ -559,22 +565,22 @@ pub impl parseAddresses(s: bytes) -> Option[List[Address]]:
                         assert addressesAt(s, i, grouped) is None
                         return None
                 else:
-                    f = addressAt(s, start)
-                    if f is Some:
-                        end = f.value.end
+                    found = addressAt(s, start)
+                    if found is Some:
+                        end = found.value.end
                         if end < len(s) and s[end] != ',' and s[end] != ';':
                             assert addressesAt(s, i, grouped) is None
                             return None
                         assert addressesAt(s, i, grouped)
                             == (
-                                Some([f.value.address] + addressesAt(s, end, grouped).value)
+                                Some([found.value.address] + addressesAt(s, end, grouped).value)
                                     if addressesAt(s, end, grouped) is Some
                                     else None
                             )
                         proof:
                             prevAcc = acc
-                        addr = f.value.address.clone()
-                        assert addr == f.value.address
+                        addr = found.value.address.clone()
+                        assert addr == found.value.address
                         acc.push(addr)
                         proof:
                             assert acc == prevAcc + [addr]
@@ -605,12 +611,12 @@ proof readsTheseAddresses():
 impl escaped(s: bytes) -> bytes:
     mut out: bytes = []
     out.reserve(len(s))
-    for i, x in s:
+    for i, byte in s:
         invariant out == escaped(s[:i])
-        c = x
-        if c == '"' or c == '\\':
+        code = byte
+        if code == '"' or code == '\\':
             out.push('\\')
-        out.push(c)
+        out.push(code)
     return out
 
 impl bareText(at: bytes) -> bytes:
@@ -697,10 +703,10 @@ lemma quotedIsText(name: bytes):
     string.joinedIsText("\"" + escaped(name), "\" ")
 
 pub impl isEmail(at: bytes) -> bool:
-    p = bareAt(at, 0)
-    if p is None:
+    bare = bareAt(at, 0)
+    if bare is None:
         return false
-    if p.value.end != len(at) or p.value.text != at:
+    if bare.value.end != len(at) or bare.value.text != at:
         return false
     mut i = 0
     while i < len(at):
@@ -779,9 +785,9 @@ pub impl parseDate(s: bytes) -> Option[time.Moment]:
     hour = int.fromDigits(clock[0])
     minute = int.fromDigits(clock[1])
     zone = try zoneOf(words[start + 4])
-    m = time.Moment(date, hour, minute, second, 0, zone * time.minute)
-    if m.isValid():
-        return Some(m)
+    moment = time.Moment(date, hour, minute, second, 0, zone * time.minute)
+    if moment.isValid():
+        return Some(moment)
     return None
 
 proof readsThisDate():

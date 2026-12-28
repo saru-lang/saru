@@ -14,29 +14,29 @@ fn put(mut out: bytes, kind: int, id: int, data: bytes):
     require 0 <= kind < 256 and 0 <= id < 65536 and len(data) < 65536
     ensure out == old(out) + Record(kind, id, data).encode()
     n = len(data)
-    p = (8 - n % 8) % 8
-    assert p == padding(n)
+    filler = (8 - n % 8) % 8
+    assert filler == padding(n)
     out.push(1)
     out.push(kind)
     out.push(id // 256)
     out.push(id % 256)
     out.push(n // 256)
     out.push(n % 256)
-    out.push(p)
+    out.push(filler)
     out.push(0)
-    assert out == old(out) + [1, kind, id // 256, id % 256, n // 256, n % 256, p, 0]
+    assert out == old(out) + [1, kind, id // 256, id % 256, n // 256, n % 256, filler, 0]
     out.append(data)
     proof:
         head = out
-    for i in range(p):
+    for i in range(filler):
         invariant out == head + [0 for j in range(i)]
         out.push(0)
     assert out
         == old(out)
             + (
-                [1, kind, id // 256, id % 256, n // 256, n % 256, p, 0]
+                [1, kind, id // 256, id % 256, n // 256, n % 256, filler, 0]
                     + data
-                    + [0 for i in range(p)]
+                    + [0 for i in range(filler)]
             )
 
 impl PendingRequest:
@@ -44,13 +44,13 @@ impl PendingRequest:
         mut out: List[bytes] = []
         match decodePairs(self.variables, 0):
             case Some(ps):
-                for i, x in ps:
-                    invariant out == [p.name + "=" + p.value for p in ps[:i]]
-                    p: view Pair = x
-                    mut v: bytes = p.name.clone()
-                    v.push('=')
-                    v.append(p.value)
-                    out.push(v)
+                for i, given in ps:
+                    invariant out == [pair.name + "=" + pair.value for pair in ps[:i]]
+                    pair: view Pair = given
+                    mut variable: bytes = pair.name.clone()
+                    variable.push('=')
+                    variable.append(pair.value)
+                    out.push(variable)
                 assert ps[:len(ps)] == ps
             case None:
                 pass
@@ -80,12 +80,12 @@ pub impl encodePairs(ps: List[Pair], n: int) -> bytes:
     mut out: bytes = []
     for i in range(n):
         invariant out == encodePairs(ps, i)
-        p: view Pair = ps[i]
-        putLength(mut out, len(p.name))
-        putLength(mut out, len(p.value))
-        out.append(p.name)
-        out.append(p.value)
-        assert out == encodePairs(ps, i) + pairWritten(p)
+        pair: view Pair = ps[i]
+        putLength(mut out, len(pair.name))
+        putLength(mut out, len(pair.value))
+        out.append(pair.name)
+        out.append(pair.value)
+        assert out == encodePairs(ps, i) + pairWritten(pair)
     return out
 
 fn putLength(mut out: bytes, n: int):
@@ -116,14 +116,14 @@ pub impl decodePairs(s: bytes, at: int) -> Option[List[Pair]]:
         middle = value.next + name.n
         if middle + value.n > len(s):
             return None
-        p = Pair(s[value.next:middle].clone(), s[middle:middle + value.n].clone())
+        pair = Pair(s[value.next:middle].clone(), s[middle:middle + value.n].clone())
         proof:
             match decodePairs(s, middle + value.n):
                 case Some(rest):
-                    assert out + ([p] + rest) == out + [p] + rest
+                    assert out + ([pair] + rest) == out + [pair] + rest
                 case None:
                     pass
-        out.push(p)
+        out.push(pair)
         i = middle + value.n
     assert out + [] == out
     return Some(out)
@@ -137,8 +137,8 @@ fn after(ps: List[Pair], rest: Option[List[Pair]]) -> Option[List[Pair]]:
 
 pub impl step(cs: List[PendingRequest], r: Record) -> Step:
     mut next: List[PendingRequest] = cs.clone()
-    a = stepIn(mut next, r)
-    return Step(next, a.said.clone(), a.whole.clone())
+    reply = stepIn(mut next, r)
+    return Step(next, reply.said.clone(), reply.whole.clone())
 
 fn stepIn(mut cs: List[PendingRequest], r: Record) -> Reply:
     require r.isValid()
@@ -186,8 +186,8 @@ fn stepIn(mut cs: List[PendingRequest], r: Record) -> Reply:
                 return Reply("", None)
             if r.kind == input and cs[i].hasVariables:
                 if len(r.data) == 0:
-                    c = remove(mut cs, i)
-                    return Reply("", Some(c))
+                    removed = remove(mut cs, i)
+                    return Reply("", Some(removed))
                 proof:
                     keepsNumbers(cs, i, cs[i].with(body = cs[i].body + r.data))
                 cs[i].body.append(r.data)

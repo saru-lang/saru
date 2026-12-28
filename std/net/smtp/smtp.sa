@@ -58,13 +58,13 @@ pub impl Client:
         mut self, from: string, to: List[string], message: bytes
     ) -> Result[Void, Problem]:
         mut wide = isWide(from)
-        for i, x in to:
+        for i, address in to:
             invariant self == old(self)
                 and isKept(self.secret, self.link)
                 and wide == isUnicodeNeeded(from, to[:i])
             proof:
                 assert to[:i + 1] == to[:i] + [to[i]]
-            if isWide(x):
+            if isWide(address):
                 wide = true
         proof:
             assert to[:len(to)] == to
@@ -144,7 +144,7 @@ pub impl Client:
         proof:
             whole = mailOf(from, to, message)
         _ = try self.ask(sender(from, wide), 2)
-        for i, x in to:
+        for i, address in to:
             invariant self == old(self)
                 and self.name == old(self).name
                 and effects.connectCount() == 0
@@ -153,7 +153,7 @@ pub impl Client:
             invariant effects.sent() == whole[:i + 1]
             proof:
                 before = effects
-            named = self.ask(receiver(x), 2)
+            named = self.ask(receiver(address), 2)
             proof:
                 asksMore(before, effects[len(before):])
                 assert whole[i + 1] == receiver(to[i])
@@ -284,13 +284,13 @@ pub impl Client:
         link = self.link.replace(Shut)
         match move link:
             case Plain(conn):
-                mut c = conn
-                c.setTimeout(self.limit)
-                self.link = Plain(c)
+                mut plain = conn
+                plain.setTimeout(self.limit)
+                self.link = Plain(plain)
             case Safe(safe):
-                mut s = safe
-                s.setTimeout(self.limit)
-                self.link = Safe(s)
+                mut secured = safe
+                secured.setTimeout(self.limit)
+                self.link = Safe(secured)
             case Shut:
                 pass
 
@@ -301,18 +301,18 @@ pub impl Client:
         link = self.link.replace(Shut)
         match move link:
             case Plain(conn):
-                c = conn
-                done = c.write(data)
+                plain = conn
+                done = plain.write(data)
                 proof:
-                    effects.aboutSending(c.to, data, done is Err)
-                self.link = Plain(c)
+                    effects.aboutSending(plain.to, data, done is Err)
+                self.link = Plain(plain)
                 return done
             case Safe(safe):
-                mut s = safe
-                done = s.write(data)
+                mut secured = safe
+                done = secured.write(data)
                 proof:
-                    effects.aboutSending(s.to, data, done is Err)
-                self.link = Safe(s)
+                    effects.aboutSending(secured.to, data, done is Err)
+                self.link = Safe(secured)
                 return done
             case Shut:
                 return Err(errors.Closed)
@@ -323,22 +323,22 @@ pub impl Client:
         link = self.link.replace(Shut)
         match move link:
             case Plain(conn):
-                c = conn
+                plain = conn
                 proof:
                     had = self.rest
-                came = c.read(mut self.rest, piece)
+                came = plain.read(mut self.rest, piece)
                 proof:
-                    effects.aboutReceiving(c.to, self.rest[len(had):], came is Err)
-                self.link = Plain(c)
+                    effects.aboutReceiving(plain.to, self.rest[len(had):], came is Err)
+                self.link = Plain(plain)
                 return came
             case Safe(safe):
-                mut s = safe
+                mut secured = safe
                 proof:
                     had = self.rest
-                came = s.read(mut self.rest, piece)
+                came = secured.read(mut self.rest, piece)
                 proof:
-                    effects.aboutReceiving(s.to, self.rest[len(had):], came is Err)
-                self.link = Safe(s)
+                    effects.aboutReceiving(secured.to, self.rest[len(had):], came is Err)
+                self.link = Safe(secured)
                 return came
             case Shut:
                 return Err(errors.Closed)
@@ -351,8 +351,8 @@ pub impl Client:
             case Plain(_):
                 pass
             case Safe(safe):
-                mut s = safe
-                s.closeNotify()
+                mut secured = safe
+                secured.closeNotify()
             case Shut:
                 pass
 
@@ -403,9 +403,9 @@ impl hello(name: bytes) -> bytes:
     return out
 
 impl isWide(at: bytes) -> bool:
-    for i, x in at:
+    for i, byte in at:
         invariant all(at[k] < 128 for k in range(i))
-        if x >= 128:
+        if byte >= 128:
             return true
     return false
 
@@ -479,9 +479,9 @@ impl withoutEnd(line: bytes) -> bytes:
 pub impl encodeMessage(message: bytes) -> bytes:
     lines = message.linesWithEnds()
     mut bare: List[bytes] = []
-    for i, x in lines:
+    for i, text in lines:
         invariant bare == [withoutEnd(line) for line in lines[:i]]
-        bare.push(withoutEnd(x))
+        bare.push(withoutEnd(text))
         assert [withoutEnd(line) for line in lines[:i + 1]] == bare
     assert lines[:len(lines)] == lines
     return encodeText(bare)
@@ -490,9 +490,9 @@ proof noLineEndsAMessage():
     pass
 
 impl offered(can: List[bytes], word: bytes, kind: bytes) -> bool:
-    for i, x in can:
+    for i, line in can:
         invariant all(not says(can[k], word, kind) for k in range(i))
-        if says(x, word, kind):
+        if says(line, word, kind):
             return true
     return false
 
@@ -517,14 +517,14 @@ pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Cl
             proof:
                 dialed = effects
                 effects.connectCountOfOne(effects[0])
-            mut c = Client.over(conn, host, name, limit)
-            begun = c.begin()
+            mut client = Client.over(conn, host, name, limit)
+            begun = client.begin()
             proof:
                 asksMore(dialed, effects[len(dialed):])
                 asked = effects
             if begun is Ok:
-                return Ok(c)
-            giveUp(c)
+                return Ok(client)
+            giveUp(client)
             proof:
                 asksMore(asked, effects[len(asked):])
             return Err(begun.why.clone())
@@ -551,15 +551,15 @@ pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result
             proof:
                 dialed = effects
                 effects.connectCountOfOne(effects[0])
-            mut c = Client.over(conn, host, name, limit)
-            begun = c.beginSafe()
+            mut client = Client.over(conn, host, name, limit)
+            begun = client.beginSafe()
             proof:
                 asksMore(dialed, effects[len(dialed):])
                 hasGreeted(host, dialed, effects[len(dialed):])
                 asked = effects
             if begun is Ok:
-                return Ok(c)
-            giveUp(c)
+                return Ok(client)
+            giveUp(client)
             proof:
                 asksMore(asked, effects[len(asked):])
             return Err(begun.why.clone())
