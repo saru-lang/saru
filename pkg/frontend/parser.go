@@ -446,7 +446,7 @@ func (p *parser) typ() *core.Type {
 	case t.kind != 'n':
 	case t.text == "fn":
 		p.at--
-		return p.signature().kept()
+		return p.keeping(p.signature())
 	case t.text == "bool":
 		return kind(core.Bool)
 	case t.text == "f64":
@@ -614,7 +614,7 @@ func (p *parser) params(of string, types *[]typeParam) []core.Param {
 					core.Fail(at.pos, "syntax", "a method of an interface has one code for all functions that it is given, so it keeps them: write move before the parameter")
 				}
 				if types == nil || q.Mode != unsettled {
-					q.Type = s.kept()
+					q.Type = p.keeping(s)
 				} else {
 					q.Type = named(hidden(q.Name))
 					*types = append((*types)[:len(*types):len(*types)], typeParam{name: q.Type.Name, sig: s})
@@ -641,6 +641,14 @@ func (p *parser) params(of string, types *[]typeParam) []core.Param {
 		out = append(out, q)
 	})
 	return out
+}
+
+// keeping gives the type of the functions with a signature that are values.
+func (p *parser) keeping(s *signature) *core.Type {
+	if slices.Contains(s.moves, true) {
+		core.Fail(p.toks[p.at-1].pos, "syntax", "a function that is kept only looks at what it is given; fn(move …) is the type of a parameter alone that is lent a function, without move or mut ahead of it")
+	}
+	return s.kept()
 }
 
 func (p *parser) variant(name string) core.Variant {
@@ -1516,7 +1524,7 @@ func (p *parser) function() *fnDecl {
 	if len(f.Body) == 0 {
 		f.Body = []*core.Stmt{}
 	}
-	if !proof && !slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled }) {
+	if !proof && !slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled && (q.Mode != core.Own || acts(q.Type)) }) {
 		f.pure = pure(f.Body)
 	}
 	if f.opaque && f.pure == nil {
@@ -1548,6 +1556,12 @@ func renamed(e *core.Expr, from, to string) *core.Expr {
 		}
 	}
 	return e
+}
+
+// acts says that a value of the written type t waits or sends, so that what a function does with it is
+// more than what it gives.
+func acts(t *core.Type) bool {
+	return t != nil && (slices.Contains([]string{"Coroutine", "Sender", "Receiver", "Latest"}, t.Name) || acts(t.Elem) || slices.ContainsFunc(t.Args, acts))
 }
 
 // pure gives the value of statements that do nothing but compute it, or nil.
@@ -1582,7 +1596,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return node(core.Cond, s.Pos, s.Expr, a, b)
 		}
 	case core.Match:
-		if s.Move && !strings.HasPrefix(s.Expr.Name, ".try") {
+		if s.Move && promising(s.Pos) && !strings.HasPrefix(s.Expr.Name, ".try") {
 			return nil
 		}
 		e := node(core.Case, s.Pos, s.Expr)

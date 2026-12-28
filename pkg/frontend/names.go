@@ -22,8 +22,9 @@ type typeEntry struct {
 	nameless bool
 	takes    int
 	means    *typeEntry
-	kept     bool // whether it owns what it reads
-	unlike   int  // what the checker found of it: 1 no, or not yet, and 2 yes
+	kept     bool   // whether it owns what it reads
+	moves    []bool // as in its signature
+	unlike   int    // what the checker found of it: 1 no, or not yet, and 2 yes
 }
 
 // made says which declaration and arguments an instance of a type came from.

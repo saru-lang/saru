@@ -238,6 +238,7 @@ impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:
 
 - What is given is a nameless function, `fn(x) = EXPRESSION`, which can read every variable in reach, the name of a `fn`, or a parameter that is a function itself. A call costs what it would in a loop written by hand.
 - The expression is proved for every argument, with nothing known of the values that it reads from around it. `fn(x) = x + 1` may not fit in an `int`, so it is refused in code that runs.
+- In an `impl`, `wanted: fn(move T) -> bool` gets to own what it is given, so it can take that apart instead of copying it. `wanted(x)` moves `x` then. A function that only looks fits too, while one that owns its parameter does not fit a `fn(T)`. `spec.sa` says `fn(T) -> bool` for both.
 - To a proof two nameless functions are the same if they differ only in the names of their parameters. An `impl` therefore passes on the function that its promise names.
 
 ## Functions that are kept

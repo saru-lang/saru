@@ -32,7 +32,7 @@ func (s *signature) kept() *core.Type {
 // signatureOf is the other way around.
 func signatureOf(args []*core.Type) *signature {
 	last := len(args) - 1
-	return &signature{args[:last:last], args[last]}
+	return &signature{takes: args[:last:last], gives: args[last]}
 }
 
 // serves says that a function with one signature does where another one is

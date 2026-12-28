@@ -17,14 +17,29 @@ import (
 type signature struct {
 	takes []*core.Type
 	gives *core.Type
+	// moves says which values the function gets to own, or is nil if it only looks at all.
+	moves []bool
 }
+
+func (s *signature) owns(i int) bool { return s != nil && i < len(s.moves) && s.moves[i] }
 
 func (s *signature) String() string {
 	names := make([]string, len(s.takes))
 	for i, t := range s.takes {
 		names[i] = t.String()
+		if s.owns(i) {
+			names[i] = "move " + names[i]
+		}
 	}
 	return "fn(" + strings.Join(names, ", ") + ") -> " + s.gives.String()
+}
+
+// mode is how the function is given a value.
+func (s *signature) mode(i int) core.Mode {
+	if s.owns(i) {
+		return core.Own
+	}
+	return unsettled
 }
 
 // apply is the name of that one method.
@@ -46,7 +61,16 @@ func named(name string) *core.Type { return &core.Type{Kind: core.Named, Name: n
 func (p *parser) signature() *signature {
 	p.expect("fn")
 	s := &signature{}
-	p.list("(", ")", func() { s.takes = append(s.takes, p.typ()) })
+	p.list("(", ")", func() {
+		if at := p.peek(); p.accept("move") {
+			if p.spec {
+				core.Fail(at.pos, "syntax", "move is about memory, so it belongs in the impl")
+			}
+			s.moves = append(s.moves, make([]bool, len(s.takes)+1-len(s.moves))...)
+			s.moves[len(s.takes)] = true
+		}
+		s.takes = append(s.takes, p.typ())
+	})
 	p.expect("->")
 	s.gives = p.gives()
 	return s
@@ -119,6 +143,9 @@ func (c *checker) means(s *signature, at context, machine bool) *signature {
 		out.takes = append(out.takes, of(t))
 	}
 	out.gives = of(s.gives)
+	if machine {
+		out.moves = s.moves
+	}
 	return out
 }
 
@@ -137,7 +164,7 @@ func (c *checker) function(t *core.Type) *signature {
 	if m.of == nil || !m.of.nameless {
 		return nil
 	}
-	return &signature{m.args[:m.of.takes], m.args[m.of.takes]}
+	return &signature{m.args[:m.of.takes], m.args[m.of.takes], m.of.moves}
 }
 
 // anyFunction stands in for a function that is a parameter, where the code of
@@ -158,7 +185,7 @@ func calledBy(name string, s *signature, mod *module) *interfaceDecl {
 	f := &fnDecl{decl: of.decl, Fn: &core.Fn{Name: apply, Result: named(giving), Params: []core.Param{{Name: "self", Type: named(selfType), Mode: unsettled}}}}
 	for i, t := range s.takes {
 		of.with[taking(i)] = t
-		f.Params = append(f.Params, core.Param{Name: taking(i), Type: named(taking(i)), Mode: unsettled})
+		f.Params = append(f.Params, core.Param{Name: taking(i), Type: named(taking(i)), Mode: s.mode(i)})
 	}
 	of.defs = []*defDecl{f.def()}
 	f.Ensures = []*core.Expr{f.equals()}
@@ -199,18 +226,21 @@ func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.
 		if q.sig == nil {
 			continue
 		}
-		i := slices.IndexFunc(ps, func(p core.Param) bool { return p.Type.Name == q.name })
-		if i >= len(args) {
+		given := slices.IndexFunc(ps, func(p core.Param) bool { return p.Type.Name == q.name })
+		if given >= len(args) {
 			return // the number of arguments is wrong
 		}
-		x := args[i]
+		x := args[given]
 		if s := c.function(solved[q.name]); s != nil {
+			if machine {
+				c.onlyLends(x, q.sig, s.takes, s.owns)
+			}
 			c.alike(at, q.sig, s, solved)
 			continue
 		}
 		c.eta(x, len(q.sig.takes))
 		if x.Kind != core.Lambda {
-			core.Fail(x.Pos, "type", "%s is a function: give a parameter that is one, the name of a fn, or a nameless one, as in fn(x) = x + 1", ps[i].Name)
+			core.Fail(x.Pos, "type", "%s is a function: give a parameter that is one, the name of a fn, or a nameless one, as in fn(x) = x + 1", ps[given].Name)
 		}
 		for _, t := range q.sig.takes {
 			if n := missing(t); n != "" {
@@ -227,10 +257,24 @@ func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.
 		if missing(gives) != "" {
 			gives = nothing
 		}
-		s := c.means(&signature{q.sig.takes, gives}, in, machine)
+		s := c.means(&signature{q.sig.takes, gives, q.sig.moves}, in, machine)
+		if name, ok := strings.CutPrefix(x.Name, hidden("")); ok && machine {
+			if f := c.fns[c.absolute(name)]; f != nil {
+				c.onlyLends(&core.Expr{Pos: x.Pos, Name: name}, q.sig, s.takes, func(i int) bool { return i < len(f.Params) && f.Params[i].Mode == core.Own })
+			}
+		}
 		t := c.nameless(x, s, machine, false)
 		solved[q.name] = t
 		c.unify(at, q.sig.gives, c.function(t).gives, solved)
+	}
+}
+
+// onlyLends refuses a function that owns what it is given where it would only be lent that.
+func (c *checker) onlyLends(e *core.Expr, as *signature, takes []*core.Type, owns func(int) bool) {
+	for i, t := range takes {
+		if owns(i) && !as.owns(i) && c.prog.Owns(t) {
+			core.Fail(e.Pos, "moved", "%s takes the %s that it is given to own it, and here it is only lent one; the parameter would have to be a fn(move …), or clone it in fn(x) = %s(x.clone())", e.Name, t, e.Name)
+		}
 	}
 }
 
@@ -332,7 +376,7 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 	c.shadow(func() {
 		// It is checked where it stands, with what can be seen from there.
 		c.inner = &inner
-		c.bindAll(e, s.takes, machine)
+		c.bindAll(e, s, machine)
 		if gives = s.gives; c.function(gives) == nil && !(isBytes(gives) && c.wording(arm.Result, machine)) {
 			// Else the body may be one more function, or a text that is what is wanted.
 			gives = c.kind(arm.Result, machine)
@@ -382,7 +426,7 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 	if inner {
 		d.owner = c.owner
 	}
-	key := fmt.Sprint(r.key.String(), " of ", d.owner)
+	key := fmt.Sprint(d.takes, " ", r.key.String(), " of ", d.owner)
 	if r.module {
 		key += " in " + c.at.mod.path
 	}
@@ -409,9 +453,16 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 		if kept {
 			key += " kept"
 		}
+		if slices.Contains(s.moves, true) {
+			key += fmt.Sprint(" moves ", s.moves)
+		}
 		means := of
 		if of = c.lambdas[key]; of == nil {
+			for i := range d.binds {
+				d.binds[i].Mode = s.mode(i)
+			}
 			of = c.runsOf(d, means, code)
+			of.moves = s.moves
 			of.kept = kept
 			c.lambdas[key] = of
 		}
@@ -433,16 +484,20 @@ func (c *checker) lentHere(v *core.Expr, t *core.Type) bool {
 }
 
 // bindAll declares the parameters of a nameless function.
-func (c *checker) bindAll(e *core.Expr, takes []*core.Type, machine bool) {
-	ps := make([]core.Param, len(takes))
-	for i, t := range takes {
-		ps[i] = core.Param{Name: e.Arms[0].Binds[i], Type: t, Mode: unsettled}
+func (c *checker) bindAll(e *core.Expr, s *signature, machine bool) {
+	ps := make([]core.Param, len(s.takes))
+	for i, t := range s.takes {
+		ps[i] = core.Param{Name: e.Arms[0].Binds[i], Type: t, Mode: s.mode(i)}
 	}
-	for _, p := range c.settle(e.Pos, ps) {
-		if p.Mode == core.Own && c.prog.Owns(p.Type) {
+	for i, p := range c.settle(e.Pos, ps) {
+		if p.Mode == core.Own && c.prog.Owns(p.Type) && !s.owns(i) {
 			p.Mode = core.Ref
 		}
-		c.scope[p.Name] = &binding{id: c.unique(p.Name), typ: p.Type, mode: p.Mode, owned: p.Private, ghost: !machine}
+		b := &binding{id: c.unique(p.Name), typ: p.Type, mode: p.Mode, owned: p.Private, ghost: !machine}
+		c.scope[p.Name] = b
+		if s.owns(i) && c.prog.Owns(p.Type) {
+			c.live[b.id] = true
+		}
 	}
 }
 
@@ -799,7 +854,7 @@ func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
 	}
 	r := &reading{c: c, binds: e.Arms[0].Binds, kept: kept}
 	c.shadow(func() {
-		c.bindAll(e, c.function(want).takes, c.made[want.Name].of.machine != nil)
+		c.bindAll(e, c.function(want), c.made[want.Name].of.machine != nil)
 		r.meaning(e.Arms[0].Result, nil)
 		r.code(e.Arms[0].Result, nil)
 	})
