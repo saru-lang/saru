@@ -1,0 +1,52 @@
+# Fast code
+
+`spec.sa` is written to be read: it says what the answer is in the plainest way. The code owes it the answer and nothing of the way. So choose the algorithm and the data structures as if there were only a description in words, and let the proof show that both give the same.
+
+## From a promise to an algorithm
+
+```python spec.sa
+fn isUnique(names: List[string]) -> bool:
+    return all(not names[i] in names[:i] for i in range(len(names)))
+```
+
+This runs as it stands, and compares each name with all before it. With a set, 20,000 names take 11 ms in place of 416 ms. Ten times as many names take 0.2 s, while the promise as it stands makes a hundred times as many comparisons:
+
+```python unique.sa
+impl isUnique(names: List[string]) -> bool:
+    mut seen: Set[string] = Set.new()
+    for i, name in names:
+        invariant all(not names[k] in names[:k] for k in range(i))
+        invariant all(name in seen for name in names[:i])
+        invariant all(name in names[:i] for name in seen)
+        if name in seen:
+            return false
+        _ = seen.add(name.clone())
+    return true
+```
+
+The first invariant is the promise for the part that is done. The others say what the faster structure stands for: `seen` has the names before `i`, and no more. Most fast code is proved with these two kinds.
+
+A copy of the promise is proved at once, which says nothing about its speed. Before you leave a function without an `impl`, or write one that follows the promise line by line, look for these forms:
+
+| In the promise | In the code |
+| --- | --- |
+| `x in xs`, `count` or `index` for each element of a list | A `Set` or a `Map` that is filled once |
+| `all` or `any` over pairs of elements | Sort once and compare neighbours, or a `Map` |
+| A function that calls itself with `xs[1:]` or `n - 1`, or twice | A loop with variables for what is known so far, or a list of the results that come again |
+| `a + b` for lists or texts, again and again | One list that grows with `push` and `append` |
+| `filter`, `map` and `sum` behind each other | One loop, which can also stop early |
+| The smallest or the next of many, while they change | `std::collections::heap` or `std::collections::sorted` |
+| Values that are taken from the front, or changed in the middle | A type that is stored in another way (`saru doc guide types`) |
+
+A promise that takes few steps for any input needs no other code: `n % 2 == 0` is as fast as it gets.
+
+## Copies
+
+- A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` is for a value that two owners need.
+- A part of a list, a text or a record is a view, `xs[a:b]` or `view T`, and copies nothing. An `impl` can give one back where the promise says `T`.
+- `for x in move xs` takes the elements out of a list that nobody needs any more.
+- `reserve(n)` ahead of a loop that pushes `n` elements saves the copies that growing takes.
+
+## Measure
+
+`saru perf DIR ARGUMENTS` runs the program and shows the lines that take the time, those of `spec.sa` too. Use an input as large as it will be, since most of these mistakes cannot be seen with ten elements. If a line of `spec.sa` stands high in the list, the function has no `impl` of its own and needs one.
