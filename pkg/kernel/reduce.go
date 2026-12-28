@@ -2,8 +2,8 @@ package kernel
 
 import "math/big"
 
-// Reduce drops the branches that conditions on numbers alone rule out. The
-// result means the same as t.
+// Reduce drops the branches that conditions on numbers alone rule out, and gives the parts of
+// what is put together instead of asking for them. The result means the same as t.
 func Reduce(t *Term) *Term {
 	r := reducer{map[*Term]*Term{}, map[*Term]verdict{}}
 	return r.reduce(t)
@@ -39,6 +39,11 @@ func (r *reducer) once(t *Term) *Term {
 			return r.reduce(t.Args[2])
 		}
 	}
+	if t.Op == OpField {
+		if part := partOf(r.reduce(t.Args[0]), t); part != nil {
+			return part
+		}
+	}
 	if t.Sort == Bool {
 		if yes, known := r.truth(t); known {
 			if yes {
@@ -68,6 +73,15 @@ func (r *reducer) once(t *Term) *Term {
 		return And(args...)
 	}
 	return &Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
+}
+
+// partOf gives the part of a value that is put together which the field t asks for, or nil if the
+// value has none of this place and sort. The term may be of a proof that nobody has looked at yet.
+func partOf(of, t *Term) *Term {
+	if of.Op != OpCon || of.Variant != t.Variant || t.Index < 0 || t.Index >= len(of.Args) || of.Args[t.Index].Sort != t.Sort {
+		return nil
+	}
+	return of.Args[t.Index]
 }
 
 // Constant gives the value of a term made of numbers alone, or nil.

@@ -22,6 +22,11 @@ func plainReduce(t *Term) *Term {
 			return plainReduce(t.Args[2])
 		}
 	}
+	if t.Op == OpField {
+		if part := partOf(plainReduce(t.Args[0]), t); part != nil {
+			return part
+		}
+	}
 	if t.Sort == Bool {
 		if yes, known := plainTruth(t); known {
 			if yes {
@@ -165,7 +170,7 @@ func some(r *rand.Rand, n int) (ints, truths []*Term) {
 	number := func() *Term { return ints[r.IntN(len(ints))] }
 	truth := func() *Term { return truths[r.IntN(len(truths))] }
 	for range n {
-		switch r.IntN(13) {
+		switch r.IntN(14) {
 		case 0:
 			ints = append(ints, Add(number(), number(), number()))
 		case 1:
@@ -191,6 +196,9 @@ func some(r *rand.Rand, n int) (ints, truths []*Term) {
 		case 12:
 			bound := []*Term{Var("#1", Int), Var("x", Int)}[r.IntN(2)]
 			truths = append(truths, Forall(bound, truth()))
+		case 13:
+			made := Con("R", r.IntN(2), number(), number())
+			ints = append(ints, Field(Ite(truth(), made, made), r.IntN(2), r.IntN(2), Int))
 		}
 	}
 	return ints, truths
@@ -284,5 +292,56 @@ func TestDeepTermsAreWalkedOnce(t *testing.T) {
 				t.Error("it goes on and on")
 			}
 		})
+	}
+}
+
+// A part of what is put together is what it was put together from. One that it does not have, such as
+// the value of an Err that is an Ok, is any value of its type, and so stays.
+func TestPartsOfWhatIsPutTogether(t *testing.T) {
+	x, y, p := Var("x", Int), Var("y", Int), Var("p", Bool)
+	pair := Con("Pair", 0, x, p)
+	other := Con("Pair", 1, y)
+	for name, c := range map[string]struct{ of, is *Term }{
+		"a number":       {Field(pair, 0, 0, Int), x},
+		"a truth":        {Field(pair, 0, 1, Bool), p},
+		"within others":  {Add(Field(pair, 0, 0, Int), y), Add(x, y)},
+		"twice":          {Field(Field(Con("Two", 0, y, pair), 0, 1, "Pair"), 0, 0, Int), x},
+		"of the chosen":  {Field(Ite(Le(Num(1), Num(2)), pair, other), 0, 0, Int), x},
+		"another case":   {Field(other, 0, 0, Int), Field(other, 0, 0, Int)},
+		"of either":      {Field(Ite(p, pair, other), 0, 0, Int), Field(Ite(p, pair, other), 0, 0, Int)},
+		"no such part":   {Field(pair, 0, 2, Int), Field(pair, 0, 2, Int)},
+		"below zero":     {Field(pair, 0, -1, Int), Field(pair, 0, -1, Int)},
+		"another sort":   {Field(pair, 0, 0, Bool), Field(pair, 0, 0, Bool)},
+		"what has names": {Field(Var("v", "Pair"), 0, 0, Int), Field(Var("v", "Pair"), 0, 0, Int)},
+	} {
+		if got := Reduce(c.of); got.Key() != c.is.Key() {
+			t.Errorf("%s: %s is reduced to %s and not to %s", name, c.of, got, c.is)
+		}
+	}
+}
+
+// A proof can ask for a part that a value does not have. That shows nothing, and does no harm.
+func TestProofsThatAskForPartsThatAreNotThere(t *testing.T) {
+	x, n := Var("x", Int), Var("n", "Pair")
+	pair := Con("Pair", 0, x)
+	for name, c := range map[string]struct {
+		field *Term
+		holds bool
+	}{
+		"the part":     {Field(n, 0, 0, Int), true},
+		"no such part": {Field(n, 0, 1, Int), false},
+		"below zero":   {Field(n, 0, -1, Int), false},
+		"another sort": {Field(n, 0, 0, Bool), false},
+	} {
+		env := &Env{
+			Defs: map[string]*Def{"part": {Name: "part", Params: []*Term{n}, Sort: c.field.Sort, Body: c.field}},
+			Data: map[Sort]*Data{"Pair": {Name: "Pair", Variants: []Variant{{Name: "Pair", Fields: []Sort{Int}}}}},
+		}
+		call := App("part", c.field.Sort, pair)
+		goal := Eq(App("part", Int, pair), x)
+		proof := &Step{Rule: Unfold, Terms: []*Term{call}, Out: 1, Next: []*Step{{Rule: Contradiction, Hyps: []int{0, 1}}}}
+		if err := Check(env, Sequent{Goal: goal}, proof); (err == nil) != c.holds {
+			t.Errorf("%s: the proof is checked with %v", name, err)
+		}
 	}
 }
