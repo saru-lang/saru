@@ -22,6 +22,13 @@ func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
 	out.Fns = slices.Clone(prog.Fns)
 	out.Index()
 	for i, f := range prog.Fns {
+		runs := false
+		if statements(f.Body, func(s *core.Stmt) { runs = runs || s.Runs != nil }, func(*core.Expr) {}); runs && !f.Proof {
+			g := *f
+			g.Body = running(f.Body)
+			out.Replace(i, &g)
+			f = &g
+		}
 		if tests := false; !f.Proof {
 			statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) { tests = tests || e.Settled() })
 			if tests {
@@ -32,6 +39,29 @@ func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
 		}
 	}
 	return &out
+}
+
+// running copies statements with what the program does in the place of some.
+func running(b []*core.Stmt) []*core.Stmt {
+	if b == nil {
+		return nil
+	}
+	out := make([]*core.Stmt, 0, len(b))
+	for _, s := range b {
+		if s.Runs != nil {
+			out = append(out, running(s.Runs)...)
+			continue
+		}
+		c := *s
+		c.Then, c.Else, c.Arms = running(s.Then), running(s.Else), nil
+		for _, a := range s.Arms {
+			arm := *a
+			arm.Body = running(a.Body)
+			c.Arms = append(c.Arms, &arm)
+		}
+		out = append(out, &c)
+	}
+	return out
 }
 
 // decide copies the statements that can run.

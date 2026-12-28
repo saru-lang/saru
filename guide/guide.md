@@ -191,7 +191,7 @@ impl commonDivisor(a: int, b: int) -> int:
 
 - `name = value` names a value for good, and `mut name = value` makes a variable for `=`, `+=` and the like. A name ends with its block. One that nothing reads is an error, so write `_` for it.
 - After a loop only its `invariant` lines and the negated condition are known. They say what is true of the part that is done, `xs[:i]`. Of two lists, `xs[:i] == ys[:i]` says that they are equal so far. A `while` has `decreases`, and so has a function that calls itself.
-- `for x in xs`, `for i, x in xs`, `for i in range(a, b)`, `for i, key, value in map`. What a loop goes through cannot change in it. There are `break`, `continue`, `elif` and `pass`.
+- `for x in xs`, `for i, x in xs`, `for i in range(a, b)`, `for i, key, value in map`. What a loop goes through cannot change in it, and only the loop changes `i`. There are `break`, `continue`, `elif` and `pass`.
 - `sum(…)` and `+` for lists belong to promises. Code adds in a loop and joins with `xs.append(ys)`. `all`, `any`, `in` and `[f(x) for x in xs if p(x)]` run as they are written.
 - `//` rounds down, `%` is never negative, and what divides has to be above 0. `/` is for floats. There is no `null`, no exception and no inheritance.
 - `const patience = 30` may be a list, a text or a record too. `fn wait(host: string, port: int = 5432)` has a value for what a call leaves out, and a call can name arguments: `wait("a", port = 80)`.
@@ -296,6 +296,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 - `mut` changes the caller's value. The promise says it too, `old(queue)` is what it was, and the call is `rename(mut names, 0, "ann")`.
 - `move` makes the function the owner, and the caller cannot use the value afterwards. Like `view` and `from`, it is about memory, so only an `impl` has it.
 - What is only lent cannot be moved: `x.clone()` copies it, and `name: view T = x.field` gives a part of it a name. `xs.pop()` and `place.replace(x)` take a value out of a list or a variable.
+- `for x in move xs` and `[f(x) for x in move xs if p(x)]` take the elements out of a list of one's own, so each can be moved on. `xs` is gone afterwards, and invariants still speak of it as it was.
 - A field moves out of a record of one's own, as in `Tree(parsed.items)`. After that the other fields can still be used, and the record as a whole cannot. In code `r.with(count = 3)` moves the other fields too, so write `r.clone().with(count = 3)` where `r` is lent.
 - `xs[a:b]` and `view T` point into a value and copy nothing. It cannot change while a view of it is in use. Which parameters a result looks into follows from the body, and `saru doc` says it where it is less than the signature allows.
 

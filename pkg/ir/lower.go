@@ -1586,13 +1586,28 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		l.set(p, []*Value{v[0], l.num(0), v[2]})
 		l.dropAll(t, v, how{})
 		return nil
-	case "pop":
+	case core.Turned:
+		l.surely("turn", t, func(l *lowering, in []*Value) { l.turn(t, in[0], in[1]) }, v[0], v[1])
+		return nil
+	case "pop", core.Taken:
 		v[1] = l.op(Sub, v[1], l.num(1))
 		l.set(p, v)
 		return l.get(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))})
 	}
 	l.set(p, v)
 	return nil
+}
+
+// turn puts n elements in the opposite order.
+func (l *lowering) turn(t *core.Type, ptr, n *Value) {
+	l.each(ptr, l.op(Shr, n, l.num(1)), t, func(at, i *Value) {
+		x := place{t: t, base: at, elem: t, at: upTo(l.words(t))}
+		y := x
+		y.base = l.element(ptr, l.op(Sub, l.op(Sub, n, l.num(1)), i), t)
+		a, b := l.get(x), l.get(y)
+		l.set(x, b)
+		l.set(y, a)
+	})
 }
 
 // room makes sure that a sequence can hold n elements.

@@ -1114,7 +1114,7 @@ func assigned(b []*core.Stmt, out map[string]bool) {
 		if s.Ghost {
 			continue
 		}
-		if s.Expr != nil {
+		if s.Expr != nil && s.Expr.Name != core.Taken {
 			for _, a := range s.Expr.Args {
 				if a.Kind == core.Borrow && a.Mut {
 					out[core.Root(a.Args[0]).Name] = true

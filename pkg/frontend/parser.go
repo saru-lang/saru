@@ -1949,10 +1949,12 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 			core.Fail(names[3].pos, "syntax", "for gives three names at most: the place, the key and the value in a Map")
 		}
 		p.expect("in")
+		s.Move = p.accept("move")
 		return p.over(s, of, names...)
 	}
 	p.expect("in")
-	if !p.accept("range") {
+	s.Move = p.accept("move")
+	if s.Move || !p.accept("range") {
 		return p.over(s, of, i)
 	}
 	known := i
@@ -1971,7 +1973,7 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 		e.Name = name
 		return e
 	}
-	end := "." + i.text
+	end := ".until" + i.text // no other hidden name begins so, whatever the program calls i
 	from, to := ".from"+i.text, v(end)
 	s.Kind = core.While
 	s.Expr = node(core.Lt, i.pos, v(i.text), to)
@@ -1992,6 +1994,6 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 	let := func(name string, mut bool, e *core.Expr) *core.Stmt {
 		return &core.Stmt{Kind: core.Let, Pos: i.pos, Name: name, Mut: mut, Type: kind(core.I64), Expr: e}
 	}
-	body := []*core.Stmt{let(from, false, args[0]), let(i.text, true, v(from)), let(end, false, args[1]), s}
+	body := []*core.Stmt{let(from, false, args[0]), indexed(let(i.text, true, v(from))), let(end, false, args[1]), s}
 	return []*core.Stmt{{Kind: core.Block, Pos: s.Pos, Then: p.tried(body)}}
 }
