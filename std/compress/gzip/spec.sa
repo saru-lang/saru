@@ -5,8 +5,7 @@ use std::hash::crc32
 use std::io
 use std::time
 
-# What cannot be promised yet: modified is time.epoch if it is not known.
-pub type Header(name: bytes, comment: bytes, modified: time.Time)
+pub type Header(name: bytes, comment: bytes, modified: Option[time.Time])
 
 pub type Member(header: Header, data: bytes, next: int)
 
@@ -99,9 +98,7 @@ fn opened(s: bytes, at: int) -> Result[Opened, Problem]:
         return Err(Truncated)
     name = try textIf(has & 8 != 0, s, more)
     comment = try textIf(has & 16 != 0, s, name.next)
-    header = Header(
-        name.text, comment.text, time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)
-    )
+    header = Header(name.text, comment.text, timeOf(binary.readLittle(s, at + 4, 4)))
     if has & 2 == 0:
         return Ok(Opened(header, comment.next))
     if comment.next + 2 > len(s):
@@ -109,6 +106,9 @@ fn opened(s: bytes, at: int) -> Result[Opened, Problem]:
     if crc32.sum(s[at:comment.next]) % 65536 != binary.readLittle(s, comment.next, 2):
         return Err(Damaged)
     return Ok(Opened(header, comment.next + 2))
+
+fn timeOf(seconds: int) -> Option[time.Time]:
+    return None if seconds == 0 else Some(time.fromUnix(seconds, time.second))
 
 fn textIf(there: bool, s: bytes, at: int) -> Result[Text, Problem]:
     return textAt(s, at) if there else Ok(Text("", at))
@@ -146,8 +146,11 @@ fn compressWith(data: bytes, effort: flate.Effort) -> s: bytes:
 
 fn compressNamed(header: Header, data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
-        and 0 <= header.modified.seconds < 0x100000000
-        and header.modified.nanos == 0
+        and (
+            header.modified is None
+                or 0 < header.modified.value.seconds < 0x100000000
+                    and header.modified.value.nanos == 0
+        )
     require len(header.name) < 65536 and len(header.comment) < 65536
     require not 0 in header.name and not 0 in header.comment
     ensure len(s) >= 0x1000000000000

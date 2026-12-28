@@ -2,8 +2,8 @@ impl Header:
     pub impl isValid(self) -> bool:
         if len(self.name) == 0
                 or not isText(self.name)
-                or not isText(self.userName)
-                or not isText(self.groupName):
+                or not isNamed(self.userName)
+                or not isNamed(self.groupName):
             return false
         if self.permissions < 0 or self.permissions >= 4096 or self.modified.nanos % 1000000 != 0:
             return false
@@ -21,6 +21,37 @@ impl Header:
                 return true
 
     pub impl encode(self, length: int) -> bytes:
+        proof:
+            nameIsKept(self.userName)
+            nameIsKept(self.groupName)
+        return self.encodeNamed(length, textIn(self.userName), textIn(self.groupName))
+
+    pub impl encodeMember(self, data: bytes) -> bytes:
+        mut out = self.encode(len(data))
+        proof:
+            first = out
+        out.append(data)
+        proof:
+            assert out == first + data
+        zeros(mut out, rounded(len(data)) - len(data))
+        proof:
+            rest = out[len(first) + len(data):]
+            assert out == first + data + rest
+            parted(first, data, rest)
+            assert len(out) - padded(len(data)) == len(first)
+            assert out[len(first):len(first) + len(data)] == data
+            dataAt(out, data, len(first))
+            from_ = dataStart(out, len(data))
+            assert from_ == len(first)
+            sameStart(out, data, from_, len(first))
+        return out
+
+    fn encodeNamed(self, length: int, owner: bytes, team: bytes) -> s: bytes:
+        require self.isValid() and 0 <= length < largest and (self.kind is File or length == 0)
+        require nameIn(owner) == self.userName and nameIn(team) == self.groupName
+        require isText(owner) and isText(team)
+        ensure decodeHeader(s, 0) == Ok(Some(Member(self, length, len(s), len(s) + padded(length))))
+        ensure len(s) % 512 == 0 and len(s) < 0x10000000
         mut to: bytes = []
         mut flag = '0'
         match self.kind:
@@ -38,10 +69,50 @@ impl Header:
                 flag = '3'
         proof:
             assert flag == flagOf(self.kind) and to == targetOf(self.kind)
-            assert to == "" or isText(to)
+            assert isText(to)
             assert all(to[k] != 0 for k in range(len(to)))
         seconds = millis(self) // 1000 if millis(self) >= 0 else 0
         cut = nameCut(self.name)
+        said = self.remarks(length, to, cut, owner, team)
+        proof:
+            rs = records(said).value
+        mut before = self.name[0:0]
+        mut short = self.name[0:len(self.name)]
+        if cut > 0:
+            before = self.name[0:cut]
+            short = self.name[cut + 1:len(self.name)]
+        proof:
+            assert all(self.name[k] != 0 for k in range(len(self.name)))
+            assert before == beforeOf(self.name, cut)
+            assert short == shortOf(self.name, cut)
+            assert all(before[k] != 0 for k in range(len(before)))
+            assert all(short[k] != 0 for k in range(len(short)))
+            assert all(owner[k] != 0 for k in range(len(owner)))
+            assert all(team[k] != 0 for k in range(len(team)))
+        one = headerBlock(
+            short,
+            before,
+            to,
+            flag,
+            self.permissions,
+            self.user,
+            self.group,
+            length,
+            seconds,
+            owner,
+            team
+        )
+        proof:
+            headerReads(one, rs, self, owner, team, length, cut)
+        out = assembled(said, one, self, length, rs)
+        return out
+
+    fn remarks(self, length: int, to: bytes, cut: int, owner: bytes, team: bytes) -> said: bytes:
+        require self.isValid() and 0 <= length < largest and to == targetOf(self.kind)
+        require isText(to) and isText(owner) and isText(team)
+        ensure len(said) < 0x1000000 and records(said) is Ok and plain(records(said).value)
+        ensure tells(records(said).value, self, owner, team, length, cut)
+        seconds = millis(self) // 1000 if millis(self) >= 0 else 0
         mut said: bytes = []
         proof:
             assert records(said) == Ok([])
@@ -54,14 +125,14 @@ impl Header:
         sayIf(mut said, longTo, "linkpath", to, rs1)
         proof:
             rs2 = maybe(rs1, longTo, "linkpath", to)
-        longOwner = len(self.userName) > 32
-        sayIf(mut said, longOwner, "uname", self.userName, rs2)
+        longOwner = len(owner) > 32
+        sayIf(mut said, longOwner, "uname", owner, rs2)
         proof:
-            rs3 = maybe(rs2, longOwner, "uname", self.userName)
-        longTeam = len(self.groupName) > 32
-        sayIf(mut said, longTeam, "gname", self.groupName, rs3)
+            rs3 = maybe(rs2, longOwner, "uname", owner)
+        longTeam = len(team) > 32
+        sayIf(mut said, longTeam, "gname", team, rs3)
         proof:
-            rs4 = maybe(rs3, longTeam, "gname", self.groupName)
+            rs4 = maybe(rs3, longTeam, "gname", team)
         largeUser = self.user >= 2097152
         sayNumberIf(mut said, largeUser, "uid", self.user, rs4)
         proof:
@@ -89,9 +160,9 @@ impl Header:
                 longTo,
                 to,
                 longOwner,
-                self.userName,
+                owner,
                 longTeam,
-                self.groupName,
+                team,
                 largeUser,
                 self.user.decimal(),
                 largeGroup,
@@ -110,9 +181,9 @@ impl Header:
                     longTo,
                     to,
                     longOwner,
-                    self.userName,
+                    owner,
                     longTeam,
-                    self.groupName,
+                    team,
                     largeUser,
                     self.user.decimal(),
                     largeGroup,
@@ -129,10 +200,9 @@ impl Header:
                         or millis(self) // 1000 >= 8589934592
                 )
             assert valueOf(rs, "path") == kept(longName, self.name)
-            assert valueOf(rs, "linkpath")
-                == kept(len(targetOf(self.kind)) > 100, targetOf(self.kind))
-            assert valueOf(rs, "uname") == kept(len(self.userName) > 32, self.userName)
-            assert valueOf(rs, "gname") == kept(len(self.groupName) > 32, self.groupName)
+            assert valueOf(rs, "linkpath") == kept(len(to) > 100, to)
+            assert valueOf(rs, "uname") == kept(len(owner) > 32, owner)
+            assert valueOf(rs, "gname") == kept(len(team) > 32, team)
             assert valueOf(rs, "uid") == kept(self.user >= 2097152, self.user.decimal())
             assert valueOf(rs, "gid") == kept(self.group >= 2097152, self.group.decimal())
             assert valueOf(rs, "size")
@@ -144,57 +214,34 @@ impl Header:
                         or millis(self) // 1000 >= 8589934592,
                     timeSpec(millis(self))
                 )
+        return said
 
-        mut before = self.name[0:0]
-        mut short = self.name[0:len(self.name)]
-        if cut > 0:
-            before = self.name[0:cut]
-            short = self.name[cut + 1:len(self.name)]
-        proof:
-            assert all(self.name[k] != 0 for k in range(len(self.name)))
-            assert before == beforeOf(self.name, cut)
-            assert short == shortOf(self.name, cut)
-            assert all(before[k] != 0 for k in range(len(before)))
-            assert all(short[k] != 0 for k in range(len(short)))
-            assert all(self.userName[k] != 0 for k in range(len(self.userName)))
-            assert all(self.groupName[k] != 0 for k in range(len(self.groupName)))
-        one = headerBlock(
-            short,
-            before,
-            to,
-            flag,
-            self.permissions,
-            self.user,
-            self.group,
-            length,
-            seconds,
-            self.userName,
-            self.groupName
-        )
-        proof:
-            headerReads(one, rs, self, length, cut)
-        out = assembled(said, one, self, length, rs)
-        return out
+lemma nameIsKept(name: Option[bytes]):
+    require isNamed(name)
+    ensure nameIn(textIn(name)) == name and isText(textIn(name))
+    pass
 
-    pub impl encodeMember(self, data: bytes) -> bytes:
-        mut out = self.encode(len(data))
-        proof:
-            first = out
-        out.append(data)
-        proof:
-            assert out == first + data
-        zeros(mut out, rounded(len(data)) - len(data))
-        proof:
-            rest = out[len(first) + len(data):]
-            assert out == first + data + rest
-            parted(first, data, rest)
-            assert len(out) - padded(len(data)) == len(first)
-            assert out[len(first):len(first) + len(data)] == data
-            dataAt(out, data, len(first))
-            from_ = dataStart(out, len(data))
-            assert from_ == len(first)
-            sameStart(out, data, from_, len(first))
-        return out
+fn zeros(mut out: bytes, n: int):
+    require 0 <= n <= 1024
+    ensure len(out) == len(old(out)) + n and out[:len(old(out))] == old(out)
+    ensure all(out[k] == 0 for k in range(len(old(out)), len(out)))
+    for i in range(n):
+        invariant len(out) == len(old(out)) + i and out[:len(old(out))] == old(out)
+        invariant all(out[k] == 0 for k in range(len(old(out)), len(out)))
+        out.push(0)
+
+lemma parted(a: bytes, b: bytes, c: bytes):
+    ensure (a + b + c)[:len(a)] == a
+    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+
+lemma dataAt(w: bytes, data: bytes, n: int):
+    require 0 <= n and n + len(data) <= len(w) and n == len(w) - padded(len(data))
+    require w[n:n + len(data)] == data
+    ensure w[len(w) - padded(len(data)):len(w) - padded(len(data)) + len(data)] == data
+
+lemma sameStart(w: bytes, data: bytes, a: int, b: int):
+    require a == b and w[b:b + len(data)] == data
+    ensure w[a:a + len(data)] == data
 
 fn nameCut(name: bytes) -> at: int:
     ensure at == 0 or 0 < at <= 155 and at + 1 < len(name) <= at + 101 and name[at] == '/'
@@ -211,104 +258,6 @@ fn nameCut(name: bytes) -> at: int:
             return i
         i += 1
     return 0
-
-fn sayIf(mut out: bytes, needed: bool, key: bytes, value: bytes, ghost rs: List[Record]):
-    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
-    ensure len(out) <= len(old(out)) + len(value) + 40
-    ensure records(out) == Ok(maybe(rs, needed, key, value))
-    if needed:
-        sayRecord(mut out, key, value, rs)
-
-fn sayRecord(mut out: bytes, key: bytes, value: bytes, ghost rs: List[Record]):
-    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
-    ensure len(out) <= len(old(out)) + len(value) + 40
-    ensure records(out) == Ok(rs + [Record(key, value)])
-    base = len(key) + len(value) + 3
-    mut n = base + width(base)
-    n = base + width(n)
-    proof:
-        lengthSettles(base)
-        assert ten(10) == 10000000000
-        digitsShort(n, 10)
-        assert n.decimal() == n.digits()
-        assert n == len(line(n, key, value))
-        first = out
-    int.appendTo(mut out, n)
-    out.push(' ')
-    out.append(key)
-    out.push('=')
-    out.append(value)
-    out.push('\n')
-    proof:
-        assert out == first + line(n, key, value)
-        recordAdded(first, rs, n, key, value)
-
-fn width(n: int) -> w: int:
-    require 0 <= n < 100000000
-    ensure 1 <= w <= 9 and w == len(n.digits())
-    mut rest = n
-    mut w_ = 1
-    proof:
-        assert ten(8) == 100000000
-        digitsShort(n, 8)
-    while rest >= 10 and w_ < 9:
-        invariant 1 <= w_ <= 9 and rest >= 0
-        invariant len(rest.digits()) + w_ - 1 == len(n.digits())
-        invariant len(n.digits()) <= 8
-        decreases 9 - w_
-        rest = rest // 10
-        w_ += 1
-    return w_
-
-lemma digitsShort(n: int, k: int):
-    require 0 <= n < ten(k) and k >= 1
-    ensure len(n.digits()) <= k and len(n.decimal()) <= k
-    decreases k
-    pass
-
-fn sayNumberIf(mut out: bytes, needed: bool, key: bytes, n: int, ghost rs: List[Record]):
-    require isKey(key) and len(out) < 0x1000000 and records(out) == Ok(rs)
-    require needed implies 0 <= n < 1000000000000000
-    ensure len(out) <= len(old(out)) + 70
-    ensure records(out) == Ok(maybe(rs, needed, key, n.decimal()))
-    if needed:
-        mut text: bytes = []
-        int.appendTo(mut text, n)
-        proof:
-            numberText(n)
-            assert text == n.decimal()
-        sayRecord(mut out, key, text, rs)
-
-fn sayTimeIf(mut out: bytes, needed: bool, changed: int, ghost rs: List[Record]):
-    require -1000000000000000 < changed < 1000000000000000
-        and len(out) < 0x1000000
-        and records(out) == Ok(rs)
-    ensure len(out) <= len(old(out)) + 70
-    ensure records(out) == Ok(maybe(rs, needed, "mtime", timeSpec(changed)))
-    if needed:
-        time = timeText(changed)
-        sayRecord(mut out, "mtime", time, rs)
-
-fn timeText(changed: int) -> out: bytes:
-    require -1000000000000000 < changed < 1000000000000000
-    ensure len(out) <= 30 and out == timeSpec(changed)
-    mut text: bytes = []
-    mut all_ = changed
-    if changed < 0:
-        text.push('-')
-        all_ = -changed
-    int.appendTo(mut text, all_ // 1000)
-    proof:
-        digitsShort(all_ // 1000, 15)
-    part = all_ % 1000
-    if part != 0:
-        text.push('.')
-        text.push('0' + part // 100)
-        text.push('0' + part // 10 % 10)
-        text.push('0' + part % 10)
-    proof:
-        assert text == timeSpec(changed)
-    return text
 
 fn headerBlock(
     name: bytes,
@@ -615,27 +564,115 @@ lemma manyBlocks(q: int):
     decreases q
     pass
 
-fn zeros(mut out: bytes, n: int):
-    require 0 <= n <= 1024
-    ensure len(out) == len(old(out)) + n and out[:len(old(out))] == old(out)
-    ensure all(out[k] == 0 for k in range(len(old(out)), len(out)))
-    for i in range(n):
-        invariant len(out) == len(old(out)) + i and out[:len(old(out))] == old(out)
-        invariant all(out[k] == 0 for k in range(len(old(out)), len(out)))
-        out.push(0)
+fn sayIf(mut out: bytes, needed: bool, key: bytes, value: bytes, ghost rs: List[Record]):
+    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + len(value) + 40
+    ensure records(out) == Ok(maybe(rs, needed, key, value))
+    if needed:
+        sayRecord(mut out, key, value, rs)
 
-lemma parted(a: bytes, b: bytes, c: bytes):
-    ensure (a + b + c)[:len(a)] == a
-    ensure (a + b + c)[len(a):len(a) + len(b)] == b
+fn sayRecord(mut out: bytes, key: bytes, value: bytes, ghost rs: List[Record]):
+    require isKey(key) and len(value) < 1000000 and len(out) < 0x1000000 and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + len(value) + 40
+    ensure records(out) == Ok(rs + [Record(key, value)])
+    base = len(key) + len(value) + 3
+    mut n = base + width(base)
+    n = base + width(n)
+    proof:
+        lengthSettles(base)
+        assert ten(10) == 10000000000
+        digitsShort(n, 10)
+        assert n.decimal() == n.digits()
+        assert n == len(line(n, key, value))
+        first = out
+    int.appendTo(mut out, n)
+    out.push(' ')
+    out.append(key)
+    out.push('=')
+    out.append(value)
+    out.push('\n')
+    proof:
+        assert out == first + line(n, key, value)
+        recordAdded(first, rs, n, key, value)
 
-lemma dataAt(w: bytes, data: bytes, n: int):
-    require 0 <= n and n + len(data) <= len(w) and n == len(w) - padded(len(data))
-    require w[n:n + len(data)] == data
-    ensure w[len(w) - padded(len(data)):len(w) - padded(len(data)) + len(data)] == data
+fn width(n: int) -> w: int:
+    require 0 <= n < 100000000
+    ensure 1 <= w <= 9 and w == len(n.digits())
+    mut rest = n
+    mut w_ = 1
+    proof:
+        assert ten(8) == 100000000
+        digitsShort(n, 8)
+    while rest >= 10 and w_ < 9:
+        invariant 1 <= w_ <= 9 and rest >= 0
+        invariant len(rest.digits()) + w_ - 1 == len(n.digits())
+        invariant len(n.digits()) <= 8
+        decreases 9 - w_
+        rest = rest // 10
+        w_ += 1
+    return w_
 
-lemma sameStart(w: bytes, data: bytes, a: int, b: int):
-    require a == b and w[b:b + len(data)] == data
-    ensure w[a:a + len(data)] == data
+lemma digitsShort(n: int, k: int):
+    require 0 <= n < ten(k) and k >= 1
+    ensure len(n.digits()) <= k and len(n.decimal()) <= k
+    decreases k
+    pass
+
+fn sayNumberIf(mut out: bytes, needed: bool, key: bytes, n: int, ghost rs: List[Record]):
+    require isKey(key) and len(out) < 0x1000000 and records(out) == Ok(rs)
+    require needed implies 0 <= n < 1000000000000000
+    ensure len(out) <= len(old(out)) + 70
+    ensure records(out) == Ok(maybe(rs, needed, key, n.decimal()))
+    if needed:
+        mut text: bytes = []
+        int.appendTo(mut text, n)
+        proof:
+            numberText(n)
+            assert text == n.decimal()
+        sayRecord(mut out, key, text, rs)
+
+fn sayTimeIf(mut out: bytes, needed: bool, changed: int, ghost rs: List[Record]):
+    require -1000000000000000 < changed < 1000000000000000
+        and len(out) < 0x1000000
+        and records(out) == Ok(rs)
+    ensure len(out) <= len(old(out)) + 70
+    ensure records(out) == Ok(maybe(rs, needed, "mtime", timeSpec(changed)))
+    if needed:
+        time = timeText(changed)
+        sayRecord(mut out, "mtime", time, rs)
+
+fn timeText(changed: int) -> out: bytes:
+    require -1000000000000000 < changed < 1000000000000000
+    ensure len(out) <= 30 and out == timeSpec(changed)
+    mut text: bytes = []
+    mut all_ = changed
+    if changed < 0:
+        text.push('-')
+        all_ = -changed
+    int.appendTo(mut text, all_ // 1000)
+    proof:
+        digitsShort(all_ // 1000, 15)
+    part = all_ % 1000
+    if part != 0:
+        text.push('.')
+        text.push('0' + part // 100)
+        text.push('0' + part // 10 % 10)
+        text.push('0' + part % 10)
+    proof:
+        assert text == timeSpec(changed)
+    return text
+
+impl textIn(name: Option[bytes]) -> view bytes from name:
+    match name:
+        case Some(text):
+            return text
+        case None:
+            return ""
+
+impl nameIn(text: bytes) -> Option[bytes]:
+    if len(text) == 0:
+        return None
+    return Some(text.clone())
 
 impl isText(s: bytes) -> bool:
     if len(s) >= 1000000:

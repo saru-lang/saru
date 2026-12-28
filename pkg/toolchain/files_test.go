@@ -54,7 +54,10 @@ fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
     ]))
 
 fn rest(request: http.Request) -> http.Response:
-    return http.Response(200, http.Plain, [], request.part("path"))
+    path = request.part("path")
+    if path is None:
+        return http.Response(500, http.Plain, [], "")
+    return http.Response(200, http.Plain, [], path.value.clone())
 
 fn served(address: bytes, move site: routes.Table, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):

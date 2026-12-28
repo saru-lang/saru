@@ -390,16 +390,17 @@ lemma plainIsText(s: bytes):
 
 fn dateTag(info: tree.Info) -> bytes:
     ensure header.isText(result)
+    modified = info.modified.value if info.modified is Some else time.epoch
     mut tag: bytes = "\""
-    int.appendTo(mut tag, info.modified.seconds)
+    int.appendTo(mut tag, modified.seconds)
     tag.push('.')
-    int.appendTo(mut tag, info.modified.nanos)
+    int.appendTo(mut tag, modified.nanos)
     tag.push('-')
     int.appendTo(mut tag, info.size)
     tag.push('"')
     proof:
-        numberIsText(info.modified.seconds)
-        numberIsText(info.modified.nanos)
+        numberIsText(modified.seconds)
+        numberIsText(modified.nanos)
         numberIsText(info.size)
     return tag
 
@@ -473,7 +474,7 @@ fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
             )
 
 lemma headersAreFree(a: About, fresh: time.Duration):
-    require header.isText(a.tag) and a.changed.isValid()
+    require header.isText(a.tag)
     ensure all(http.isAllowedHeader(h) for h in headersFor(a, fresh))
     numberIsText(fresh // time.second)
     isFreeWith("ETag", a.tag)
@@ -482,16 +483,16 @@ lemma headersAreFree(a: About, fresh: time.Duration):
     isFreeWith("Cache-Control", caching(fresh))
     assert http.isAllowedHeader(header.Header("Accept-Ranges", "bytes"))
     assert http.isAllowedHeader(header.Header("X-Content-Type-Options", "nosniff"))
-    if isDate(a.changed):
-        dateIsText(a.changed)
-        isFreeWith("Last-Modified", dateText(a.changed))
+    if isDated(a):
+        dateIsText(a.changed.value)
+        isFreeWith("Last-Modified", dateText(a.changed.value))
     hs = headersFor(a, fresh)
     assert hs[0] == header.Header("ETag", a.tag)
         and hs[1] == header.Header("Accept-Ranges", "bytes")
     assert hs[2] == header.Header("Cache-Control", caching(fresh))
     assert hs[3] == header.Header("X-Content-Type-Options", "nosniff")
     assert len(hs) == 4
-        or len(hs) == 5 and hs[4] == header.Header("Last-Modified", dateText(a.changed))
+        or len(hs) == 5 and hs[4] == header.Header("Last-Modified", dateText(a.changed.value))
     assert all(http.isAllowedHeader(hs[k]) for k in range(len(hs))):
         assert k == 0 or k == 1 or k == 2 or k == 3 or k == 4
         x = hs[k]
@@ -504,7 +505,7 @@ lemma headersAreFree(a: About, fresh: time.Duration):
         elif k == 3:
             assert x == header.Header("X-Content-Type-Options", "nosniff")
         else:
-            assert x == header.Header("Last-Modified", dateText(a.changed))
+            assert x == header.Header("Last-Modified", dateText(a.changed.value))
         assert http.isAllowedHeader(x)
 
 lemma dateIsText(changed: time.Time):
@@ -587,7 +588,7 @@ pub impl Tree:
         self,
         request: http.Request,
         way: bytes,
-        changed: time.Time,
+        changed: Option[time.Time],
         data: bytes,
         mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
@@ -683,8 +684,8 @@ impl isKnown(request: http.Request, about: About) -> bool:
     if tags is Some:
         return isAmong(about.tag, tags.value)
     since = request.header("if-modified-since")
-    if since is Some:
-        return isNotAfter(about.changed, since.value)
+    if since is Some and about.changed is Some:
+        return isNotAfter(about.changed.value, since.value)
     return false
 
 impl isAmong(tag: bytes, list: bytes) -> bool:
@@ -713,9 +714,9 @@ impl isStill(condition: Option[bytes], about: About) -> bool:
         case Some(text):
             if text == about.tag:
                 return true
-            if not isDate(about.changed):
+            if not isDated(about):
                 return false
-            date = dateText(about.changed)
+            date = dateText(about.changed.value)
             return text == date
 
 impl partIn(s: bytes, length: int) -> Choice:
@@ -766,8 +767,8 @@ impl headersFor(about: About, fresh: time.Duration) -> List[header.Header]:
     out.push(header.Header("Accept-Ranges", "bytes"))
     out.push(header.Header("Cache-Control", caching(fresh)))
     out.push(header.Header("X-Content-Type-Options", "nosniff"))
-    if isDate(about.changed):
-        out.push(header.Header("Last-Modified", dateText(about.changed)))
+    if isDated(about):
+        out.push(header.Header("Last-Modified", dateText(about.changed.value)))
     return out
 
 impl caching(fresh: time.Duration) -> bytes:

@@ -49,7 +49,7 @@ fn tell(mut out: bytes, site: fs.Directory) -> Result[Void, errors.Problem]:
                     out.push(' ')
                     out.append(about.permissions.decimal())
                     out.push(' ')
-                    out.append(about.modified.toUnix(time.microsecond).decimal())
+                    out.append(about.modified.value.toUnix(time.microsecond).decimal())
                     out.push(' ')
                     out.append(try site.read(path))
                 out.push('\n')

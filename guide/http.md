@@ -77,10 +77,13 @@ use std::net::http::stream
 
 type Greeting(polite: bool) implements http.Handler:
     fn isRight(self, request: http.Request, response: http.Response) -> bool:
-        return response.status == 200
+        return response.status in [200, 404]
 
     fn serve(self, request: http.Request, client: net.Address) -> http.Response:
-        name = html.escapeBytes(request.part("name"))
+        part = request.part("name")
+        if part is None:
+            return http.Response(404, http.Plain, [], "")
+        name = html.escapeBytes(part.value)
         return http.Response(200, http.Html, [], f"<p>{"Dear" if self.polite else "Hi"} {name}")
 
 type Logged(to: stream.Handler) implements stream.Handler:
@@ -108,7 +111,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     return stream.serveAt("127.0.0.1:8080", Logged(routes.ForgeryGuard([], site)))
 ```
 
-- `request.part("name")` is the text for `{name}`, without percent signs, and can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, and is safe as a path below a directory.
+- `request.part("name")` is the text for `{name}`, or `None` where the route has no such part. It comes without percent signs, and can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, and is safe as a path below a directory.
 - The order of routes means nothing. Two routes for the same requests fail as the `require` of `newTable`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, `routes.below("/api", api)`, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, handler)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`.
 - `routes.Page(f)` responds with what a function gives, which cannot wait or ask anybody. A handler that does is a type with what it asks in a field.

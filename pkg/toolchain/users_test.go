@@ -20,7 +20,7 @@ fn say(mut out: bytes, found: Result[user.User, errors.Problem]):
             out.push(':')
             int.appendTo(mut out, u.group)
             out.push(':')
-            out.append(u.fullName)
+            out.append(u.fullName.value if u.fullName is Some else "")
             out.push(':')
             out.append(u.home)
         case Err(why):

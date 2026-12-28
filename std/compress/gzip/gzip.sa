@@ -26,7 +26,7 @@ pub impl decompressMember(s: bytes, at: int, most: int) -> Result[Member, Proble
                     or binary.readLittle32(s, end + 4) != len(data) % 0x100000000:
                 return Err(Damaged)
             mut h = head
-            header = h.header.replace(Header("", "", time.epoch))
+            header = h.header.replace(Header("", "", None))
             return Ok(Member(header, data, end + 8))
 
 lemma openedBounds(s: bytes, at: int):
@@ -72,7 +72,7 @@ lemma openedBounds(s: bytes, at: int):
                                     Header(
                                         name.text,
                                         comment.text,
-                                        time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)
+                                        timeOf(binary.readLittle(s, at + 4, 4))
                                     ),
                                     comment.next
                                 )
@@ -91,7 +91,7 @@ lemma openedBounds(s: bytes, at: int):
                                     Header(
                                         name.text,
                                         comment.text,
-                                        time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)
+                                        timeOf(binary.readLittle(s, at + 4, 4))
                                     ),
                                     comment.next + 2
                                 )
@@ -147,7 +147,7 @@ impl opened(s: bytes, at: int) -> Result[Opened, Problem]:
     ntext = n.text.replace([])
     ctext = c.text.replace([])
     cnext = c.next
-    header = Header(ntext, ctext, time.fromUnix(binary.readLittle32(s, at + 4), time.second))
+    header = Header(ntext, ctext, timeOf(binary.readLittle32(s, at + 4)))
     if has & 2 == 0:
         return Ok(Opened(header, cnext))
     if cnext + 2 > len(s):
@@ -352,9 +352,9 @@ pub impl compressWith(data: bytes, effort: flate.Effort) -> bytes:
         assert out[4] == 0 and out[5] == 0 and out[6] == 0 and out[7] == 0
         littleZeros(out, 4, 4)
         assert binary.readLittle(out, 4, 4) == 0
-        assert opened(out, 0) == Ok(Opened(Header("", "", time.epoch), 10))
+        assert opened(out, 0) == Ok(Opened(Header("", "", None), 10))
         assert opened(out, 0) is Ok
-        assert opened(out, 0).value.header == Header("", "", time.epoch)
+        assert opened(out, 0).value.header == Header("", "", None)
         assert opened(out, 0).value.next == 10
         assert flate.decompress(out[10:], n) == Ok(flate.Decompressed(data, len(comp)))
         end = 10 + len(comp)
@@ -401,8 +401,8 @@ pub impl compressWith(data: bytes, effort: flate.Effort) -> bytes:
         assert len(data) == n
         assert end + 8 == len(out)
         assert end + 8 <= len(out) and not (end + 8 > len(out))
-        memberWritten(out, data, Header("", "", time.epoch), 10, len(comp), n)
-        assert decompressMember(out, 0, n) == Ok(Member(Header("", "", time.epoch), data, len(out)))
+        memberWritten(out, data, Header("", "", None), 10, len(comp), n)
+        assert decompressMember(out, 0, n) == Ok(Member(Header("", "", None), data, len(out)))
         assert decompressMember(out, 0, n).value.next >= len(out)
         membersSingle(out, n)
         assert members(out, 0, "", n) == Ok(data)
@@ -483,6 +483,7 @@ lemma membersSingle(s: bytes, most: int):
 
 pub impl compressNamed(header: Header, data: bytes) -> bytes:
     n = len(data)
+    seconds = header.modified.value.seconds if header.modified is Some else 0
     comp = flate.compress(data)
     crc = crc32.sum(data)
     mut out: bytes = []
@@ -490,7 +491,7 @@ pub impl compressNamed(header: Header, data: bytes) -> bytes:
     out.push(0x8b)
     out.push(8)
     out.push(24)
-    out.append(binary.toLittle64(header.modified.seconds, 4))
+    out.append(binary.toLittle64(seconds, 4))
     out.push(0)
     out.push(0xff)
     out.append(header.name)
@@ -503,7 +504,7 @@ pub impl compressNamed(header: Header, data: bytes) -> bytes:
     if len(out) >= 0x1000000000000:
         return out
     proof:
-        modB = binary.toLittle(header.modified.seconds, 4)
+        modB = binary.toLittle(seconds, 4)
         crcB = binary.toLittle(crc, 4)
         lenB = binary.toLittle(n % 0x100000000, 4)
         tail = crcB + lenB
@@ -533,8 +534,8 @@ pub impl compressNamed(header: Header, data: bytes) -> bytes:
         assert 0 <= crc and crc < 0x100000000
         binary.comesBack(crc, 4)
         binary.comesBack(n % 0x100000000, 4)
-        binary.comesBack(header.modified.seconds, 4)
-        assert binary.readLittle(modB, 0, 4) == header.modified.seconds
+        binary.comesBack(seconds, 4)
+        assert binary.readLittle(modB, 0, 4) == seconds
         assert binary.readLittle(crcB, 0, 4) == crc
         assert binary.readLittle(lenB, 0, 4) == n % 0x100000000
         assert flate.decompress(comp, n) == Ok(flate.Decompressed(data, len(comp)))
@@ -547,7 +548,8 @@ pub impl compressNamed(header: Header, data: bytes) -> bytes:
             inMiddle(prefix, modB, restAll, 2)
             inMiddle(prefix, modB, restAll, 3)
         littleSame4(out, 4, modB)
-        assert binary.readLittle(out, 4, 4) == header.modified.seconds
+        assert binary.readLittle(out, 4, 4) == seconds
+        datedIn(header, seconds)
         assert all(out[10 + k] == header.name[k] for k in range(len(header.name))):
             inMiddle(beforeName, header.name, restName, k)
         assert all(out[10 + k] != 0 for k in range(len(header.name))):
@@ -644,6 +646,21 @@ lemma inMiddle(a: bytes, b: bytes, rest: bytes, k: int):
     concatAt(a, b, k)
     assert (a + b + rest)[len(a) + k] == (a + b)[len(a) + k]
 
+lemma datedIn(h: Header, n: int):
+    require h.modified is None and n == 0
+        or h.modified is Some
+            and 0 < h.modified.value.seconds < 0x100000000
+            and h.modified.value.nanos == 0
+            and n == h.modified.value.seconds
+    ensure isDated(h, n)
+    pass
+
+fn isDated(header: Header, seconds: int) -> bool:
+    if header.modified is None:
+        return seconds == 0
+    at = header.modified.value
+    return at.isValid() and at.nanos == 0 and at.seconds == seconds and seconds != 0
+
 lemma middle(before: bytes, s: bytes, after: bytes, n: int):
     require n == len(before)
     ensure (before + s + after)[n:n + len(s)] == s
@@ -674,9 +691,7 @@ lemma commentAt(
 
 lemma opensAs(s: bytes, h: Header, end: int):
     require 20 <= len(s) and s[0] == 0x1f and s[1] == 0x8b and s[2] == 8 and s[3] == 24
-    require h.modified.isValid()
-        and h.modified.nanos == 0
-        and binary.readLittle(s, 4, 4) == h.modified.seconds
+    require isDated(h, binary.readLittle(s, 4, 4))
     require textAt(s, 10) == Ok(Text(h.name, 10 + len(h.name) + 1))
         and textAt(s, 10 + len(h.name) + 1) == Ok(Text(h.comment, end))
     ensure opened(s, 0) == Ok(Opened(h, end))
@@ -684,9 +699,10 @@ lemma opensAs(s: bytes, h: Header, end: int):
     sameHeader(h, binary.readLittle(s, 4, 4))
 
 lemma sameHeader(h: Header, n: int):
-    require h.modified.isValid() and h.modified.nanos == 0 and n == h.modified.seconds
-    ensure Header(h.name, h.comment, time.fromUnix(n, time.second)) == h
-    time.unixKeeps(h.modified, time.second)
+    require isDated(h, n)
+    ensure Header(h.name, h.comment, timeOf(n)) == h
+    if h.modified is Some:
+        time.unixKeeps(h.modified.value, time.second)
     assert Header(h.name, h.comment, h.modified) == h
 
 lemma sliceAfter(a: bytes, b: bytes):
