@@ -88,13 +88,9 @@ func (r *ranging) listed(head heads, rest func(*state)) []question {
 	})...)
 }
 
-// Credulous takes every question about a loop for true, for a test of what is done with claims
-// that do not hold.
-var Credulous bool
-
 // showsAt says whether a claim about the head of a loop has a proof that is not long.
 func (g *gen) showsAt(hyps []*kernel.Term, goal *kernel.Term) bool {
-	if Credulous || g.holds(hyps, goal) {
+	if g.loops.credulous || g.holds(hyps, goal) {
 		return true
 	}
 	sq := kernel.Sequent{Hyps: hyps, Goal: goal}
@@ -159,7 +155,7 @@ func hasLoop(b []*core.Stmt) bool {
 // there are any, what it gives has the others and is to be stated again.
 func (j *job) without(l *loops, from *way) *loops {
 	bad := map[[2]int]bool{}
-	if Credulous {
+	if j.opt.Credulous {
 		return l
 	}
 	for k, o := range l.found {

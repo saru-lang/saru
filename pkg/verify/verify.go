@@ -79,6 +79,9 @@ type Options struct {
 	Apart bool
 	// StdProved says that the claims of the standard library were proved before.
 	StdProved bool
+	// Credulous takes every question about the head of a loop for true, for a test of what is
+	// done with claims that do not hold.
+	Credulous bool
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
 	// about functions with claims that stay open.
 	Wrong func(fn string) string

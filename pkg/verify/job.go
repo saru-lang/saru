@@ -755,13 +755,13 @@ func (j *job) with(what widening) error {
 	if what == byFollowing {
 		h = j.helpers.at(from)
 	}
-	same, l := from.again(noted, claims, what == byFollowing || noted != nil && noted.Following, h)
+	same, l := from.again(noted, claims, what == byFollowing || noted != nil && noted.Following, j.opt.Credulous, h)
 	if noted == nil {
 		j.loops = l
 	}
 	for tries := 0; what == byFollowing && tries < 3; tries++ {
 		if l = j.without(l, from); l.given {
-			same, l = from.again(&note{Ranges: l.list, Following: true}, claims, true, h)
+			same, l = from.again(&note{Ranges: l.list, Following: true}, claims, true, j.opt.Credulous, h)
 			l.given = false
 			j.loops = l
 			continue

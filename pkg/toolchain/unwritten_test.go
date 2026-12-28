@@ -280,7 +280,7 @@ var wrongly = map[string][2]string{
 	"most": {"x > best", "x < best"}, "reversed": {"n - 1 - i", "i"}, "split": {"many += 1", "few += 0"},
 }
 
-func refusesWrongLoops(t *testing.T) {
+func refusesWrongLoops(t *testing.T, with Options) {
 	t.Helper()
 	for name, change := range wrongly {
 		p := unwritten[name]
@@ -288,7 +288,7 @@ func refusesWrongLoops(t *testing.T) {
 		if code == p.code {
 			t.Fatal(name, "is not changed")
 		}
-		if r := check(t, map[string]string{"spec.sa": p.spec, "a.sa": code}); r.OK {
+		if r, err := CheckWith(write(t, map[string]string{"spec.sa": p.spec, "a.sa": code}), with); err != nil || r.OK {
 			t.Errorf("%s is proved:\n%s", name, code)
 		}
 	}
@@ -298,11 +298,11 @@ func refusesWrongLoops(t *testing.T) {
 // the kernel has to be shown each of it ahead of the loop and after a round.
 func TestWrongGuessesAboutLoopsAreRefused(t *testing.T) {
 	t.Setenv("SARU_CACHE", t.TempDir())
-	verify.Credulous = true
-	defer func() { verify.Credulous = false }()
-	refusesWrongLoops(t)
+	with := Options{credulous: true}
+	refusesWrongLoops(t, with)
 	// One wrong guess takes the others along, which shows that they get as far as the kernel.
-	if p := unwritten["sumOf"]; check(t, map[string]string{"spec.sa": p.spec, "a.sa": p.code}).OK {
+	p := unwritten["sumOf"]
+	if r, err := CheckWith(write(t, map[string]string{"spec.sa": p.spec, "a.sa": p.code}), with); err != nil || r.OK {
 		t.Error("no wrong guess was tried")
 	}
 }
@@ -310,7 +310,7 @@ func TestWrongGuessesAboutLoopsAreRefused(t *testing.T) {
 // A loop that does something else is refused, and the message tells what is known of it.
 func TestWrongLoopsWithoutInvariants(t *testing.T) {
 	t.Parallel()
-	refusesWrongLoops(t)
+	refusesWrongLoops(t, Options{})
 	const spec = `fn squares(n: int) -> int:
     require 0 <= n < 1000
     ensure 6 * result == n * (n + 1) * (2 * n + 1)

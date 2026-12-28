@@ -173,6 +173,8 @@ type Options struct {
 	// allowed is how many steps some functions may take, for tests. Else only the library
 	// has such functions.
 	allowed map[string]int
+	// credulous lets the search take all guesses about loops for true, for a test.
+	credulous bool
 }
 
 // begin says how what a promise asks for begins, if that is what is missing.
@@ -402,7 +404,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		unused <- left{}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun,
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun, Credulous: o.credulous,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)

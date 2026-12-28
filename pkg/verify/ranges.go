@@ -51,6 +51,8 @@ type loops struct {
 	patient int
 	// help has the lemmas that these may rest on though no step calls them.
 	help *help
+	// credulous is Options.Credulous.
+	credulous bool
 	// list has the ranges of each loop, in the order of the claims. If given is
 	// set, it came from an earlier check and is not looked for.
 	list  [][]guess
@@ -110,7 +112,7 @@ type growth struct {
 // again states the claims of the function once more, in the same order, and
 // with them those about the ranges that it found, or about those that an earlier
 // check noted.
-func (w *way) again(noted *note, of []*claim, following bool, h *help) (same []*Obligation, l *loops) {
+func (w *way) again(noted *note, of []*claim, following, credulous bool, h *help) (same []*Obligation, l *loops) {
 	g := w.g.apart(w.env)
 	g.ways, g.asks = w.ways, true
 	g.most = math.MaxInt // its facts were counted when it was stated first
@@ -121,7 +123,7 @@ func (w *way) again(noted *note, of []*claim, following bool, h *help) (same []*
 	if following {
 		limit = followingLimit
 	}
-	g.loops = &loops{following: following, patient: patientLimit, help: h, effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
+	g.loops = &loops{following: following, credulous: credulous, patient: patientLimit, help: h, effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
 	if noted != nil {
 		g.loops.list, g.loops.given = noted.Ranges, true
 	} else if !following {
