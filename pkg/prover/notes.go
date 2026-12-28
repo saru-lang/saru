@@ -12,6 +12,9 @@ type notes struct {
 	// joins says that a search is for lists that are put together in different ways, and quit
 	// that it found none. Then it would do only what others do.
 	joins, quit bool
+	// again says that a search shows that values which are put together again are what they were,
+	// and sawAgain that there are such values.
+	again, sawAgain bool
 	// plainly is how many of the facts in near are about nothing but the variables of the goal.
 	plainly int
 	// unfolded counts how often the meaning of each def was taken.

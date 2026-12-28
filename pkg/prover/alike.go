@@ -309,6 +309,114 @@ func (s *search) byTag() (added bool, end *result) {
 	return false, nil
 }
 
+// madeAgain finds calls that are said to differ, though the one is only given a value where the
+// other is given what is put together from all the fields of that value again, as after a match
+// that took it apart. It shows that these two are one, of which nothing else tells. Most claims
+// are proved without that, and sooner, so a search only notes it unless it is there for this.
+func (s *search) madeAgain() (added bool, end *result) {
+	if s.bare || s.lone || s.sawAgain && !s.again {
+		return false, nil
+	}
+	if !s.again { // a look that finds nothing leaves the others what they may spend
+		looks, work := s.looks, s.arith.work
+		defer func() { s.looks, s.arith.work = looks, work }()
+	}
+	calls := func(t *kernel.Term) (out []*kernel.Term) {
+		for t.Op == kernel.OpIte {
+			switch {
+			case s.refuted(t.Args[0]):
+				t = t.Args[2]
+			case s.refuted(s.not(t.Args[0])):
+				t = t.Args[1]
+			default:
+				return nil
+			}
+		}
+		for _, m := range s.eq.group(s.eq.rootOf(t)) {
+			if m.Op == kernel.OpApp && len(m.Args) > 0 {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	for _, id := range s.differ[:len(s.differ):len(s.differ)] {
+		sides := s.scope[id].Args[0].Args
+		for _, x := range calls(sides[0]) {
+			for _, y := range calls(sides[1]) {
+				if x.Name != y.Name || s.eq.find(x) == s.eq.find(y) || !s.onlyMadeAgain(x, y) {
+					continue
+				}
+				if s.sawAgain = true; !s.again {
+					return false, nil
+				}
+				if !s.once(fmt.Sprintf("again:%d:%d", x.Key(), y.Key())) {
+					continue
+				}
+				for i, a := range x.Args {
+					b := y.Args[i]
+					if s.eq.find(a) == s.eq.find(b) {
+						continue
+					}
+					if ok, end := s.showEqual(a, b, s.gens[id]); end != nil {
+						return true, end
+					} else if ok {
+						added = true
+					}
+				}
+				if added {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *search) onlyMadeAgain(a, b *kernel.Term) bool {
+	for i, x := range a.Args {
+		if s.eq.find(x) == s.eq.find(b.Args[i]) {
+			continue
+		}
+		if !s.isWholeOf(x, b.Args[i]) && !s.isWholeOf(b.Args[i], x) {
+			return false
+		}
+	}
+	return true
+}
+
+// isWholeOf says that t is put together from all the fields of x.
+func (s *search) isWholeOf(t, x *kernel.Term) bool {
+	return slices.ContainsFunc(s.eq.group(s.eq.rootOf(t)), func(m *kernel.Term) bool {
+		if m.Op != kernel.OpCon || len(m.Args) == 0 {
+			return false
+		}
+		of := s.takenFrom(m)
+		return of != nil && s.eq.find(of) == s.eq.find(x)
+	})
+}
+
+// takenFrom gives the value that has each argument of the constructor t in the field of the
+// same place, and is known to be of that variant, or nil.
+func (s *search) takenFrom(t *kernel.Term) *kernel.Term {
+	for _, m := range s.eq.group(s.eq.rootOf(t.Args[0])) {
+		if m.Op != kernel.OpField || m.Variant != t.Variant || m.Index != 0 || m.Args[0].Sort != t.Sort {
+			continue
+		}
+		x := m.Args[0]
+		if tag := kernel.Constant(s.known(kernel.Tag(x))); tag == nil || !tag.IsInt64() || tag.Int64() != int64(t.Variant) {
+			continue
+		}
+		same := true
+		for i, a := range t.Args {
+			same = same && s.eq.find(kernel.Field(x, t.Variant, i, a.Sort)) == s.eq.find(a)
+		}
+		if same {
+			return x
+		}
+	}
+	return nil
+}
+
 // showEqual shows it of two values by their elements or fields.
 func (s *search) showEqual(a, b *kernel.Term, gen int) (bool, *result) {
 	return s.show(kernel.Eq(a, b), gen, func(first int, not *kernel.Term) *result {
