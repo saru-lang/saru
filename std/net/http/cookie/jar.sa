@@ -40,9 +40,9 @@ fn isBare(s: bytes) -> bool:
 
 fn hasEquals(s: bytes) -> bool:
     ensure result == ('=' in s)
-    for i, c in s:
+    for i, byte in s:
         invariant not ('=' in s[:i])
-        if c == '=':
+        if byte == '=':
             return true
     return false
 
@@ -58,12 +58,12 @@ pub impl Suffixes:
     pub impl parse(file: bytes) -> Suffixes:
         lines = file.split("\n")
         mut rules: List[bytes] = []
-        for i, x in lines:
+        for i, text in lines:
             invariant rules
                 == [trimmed(line).toLowerAscii() for line in lines[:i] if isRule(trimmed(line))]
-            t = trimmed(x)
-            if isRule(t):
-                rules.push(t.toLowerAscii())
+            stripped = trimmed(text)
+            if isRule(stripped):
+                rules.push(stripped.toLowerAscii())
         proof:
             assert rules
                 == [trimmed(line).toLowerAscii() for line in lines if isRule(trimmed(line))]
@@ -78,17 +78,17 @@ pub impl Suffixes:
             invariant len(buckets) == bucketCount
             invariant all(all(r in rules for r in buckets[k]) for k in range(bucketCount))
             invariant all(r in buckets[fnv.sum32(r) % bucketCount] for r in rules[:i])
-            h = fnv.sum32(rule) % bucketCount
+            place = fnv.sum32(rule) % bucketCount
             assert rules[i] in rules
             proof:
                 beforeBuckets = buckets
-            buckets[h].push(rule.clone())
+            buckets[place].push(rule.clone())
             proof:
-                assert buckets[h][len(buckets[h]) - 1] == rules[i]
-                assert rules[i] in buckets[h]
+                assert buckets[place][len(buckets[place]) - 1] == rules[i]
+                assert rules[i] in buckets[place]
                 assert all(all(r in rules for r in buckets[k]) for k in range(bucketCount)):
                     assert all(r in rules for r in buckets[k]):
-                        if k == h:
+                        if k == place:
                             if r == rules[i]:
                                 pass
                             else:
@@ -97,15 +97,15 @@ pub impl Suffixes:
                             pass
                 assert all(r in buckets[fnv.sum32(r) % bucketCount] for r in rules[:i + 1]):
                     if r == rules[i]:
-                        assert fnv.sum32(r) % bucketCount == h
-                        assert r in buckets[h]
+                        assert fnv.sum32(r) % bucketCount == place
+                        assert r in buckets[place]
                     else:
                         assert r in rules[:i]
                         assert r in beforeBuckets[fnv.sum32(r) % bucketCount]
-                        if fnv.sum32(r) % bucketCount == h:
-                            assert r in beforeBuckets[h]
-                            inAppended(beforeBuckets[h], r, rules[i])
-                            assert r in buckets[h]
+                        if fnv.sum32(r) % bucketCount == place:
+                            assert r in beforeBuckets[place]
+                            inAppended(beforeBuckets[place], r, rules[i])
+                            assert r in buckets[place]
                         else:
                             assert buckets[fnv.sum32(r) % bucketCount]
                                 == beforeBuckets[fnv.sum32(r) % bucketCount]
@@ -119,8 +119,8 @@ pub impl Suffixes:
 
     fn contains(self, x: bytes) -> bool:
         ensure result == (x in self.rules)
-        h = fnv.sum32(x) % bucketCount
-        b: view List[bytes] = self.buckets[h]
+        place = fnv.sum32(x) % bucketCount
+        b: view List[bytes] = self.buckets[place]
         for i, y in b:
             invariant all(b[k] != x for k in range(i))
             if y == x:
@@ -135,13 +135,13 @@ pub impl Suffixes:
                 assert x in b
         return false
 
-fn emptyBuckets() -> r: List[List[bytes]]:
-    ensure len(r) == bucketCount and all(len(r[k]) == 0 for k in range(bucketCount))
-    mut r: List[List[bytes]] = []
+fn emptyBuckets() -> buckets: List[List[bytes]]:
+    ensure len(buckets) == bucketCount and all(len(buckets[k]) == 0 for k in range(bucketCount))
+    mut buckets: List[List[bytes]] = []
     for i in range(bucketCount):
-        invariant len(r) == i and all(len(r[k]) == 0 for k in range(i))
-        r.push([])
-    return r
+        invariant len(buckets) == i and all(len(buckets[k]) == 0 for k in range(i))
+        buckets.push([])
+    return buckets
 
 lemma inAppended(xs: List[bytes], x: bytes, y: bytes):
     require x in xs
@@ -261,9 +261,9 @@ impl trimmed(s: bytes) -> bytes:
     return s.trim(" \t").clone()
 
 impl pair(s: bytes) -> Pair:
-    c = s.cut("=")
-    if c is Some:
-        return Pair(trimmed(c.value.before), trimmed(c.value.after))
+    halves = s.cut("=")
+    if halves is Some:
+        return Pair(trimmed(halves.value.before), trimmed(halves.value.after))
     return Pair(trimmed(s), "")
 
 impl attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
@@ -318,9 +318,9 @@ impl yearOf(n: int) -> int:
 
 impl hasColon(word: bytes) -> bool:
     ensure result == (':' in word)
-    for i, x in word:
+    for i, byte in word:
         invariant not (':' in word[:i])
-        if x == ':':
+        if byte == ':':
             return true
     return false
 
@@ -330,20 +330,21 @@ impl dateOf(s: bytes) -> Option[time.Time]:
     mut months: List[int] = []
     mut clocks: List[List[view bytes]] = []
     for i, word in words:
-        invariant numbers == [int.fromDigits(w) for w in words[:i] if int.areDigits(w)]
-        invariant months == [monthOf(w, 1).value for w in words[:i] if monthOf(w, 1) is Some]
-        invariant clocks == [w.split(":") for w in words[:i] if hasColon(w)]
-        w = word
-        if int.areDigits(w):
-            numbers.push(int.fromDigits(w))
-        m = monthOf(w, 1)
-        if m is Some:
-            months.push(m.value)
-        if hasColon(w):
-            clocks.push(w.split(":"))
-    assert clocks == [w.split(":") for w in words if hasColon(w)]
-    assert numbers == [int.fromDigits(w) for w in words if int.areDigits(w)]
-    assert months == [monthOf(w, 1).value for w in words if monthOf(w, 1) is Some]
+        invariant numbers == [int.fromDigits(part) for part in words[:i] if int.areDigits(part)]
+        invariant months
+            == [monthOf(part, 1).value for part in words[:i] if monthOf(part, 1) is Some]
+        invariant clocks == [part.split(":") for part in words[:i] if hasColon(part)]
+        part = word
+        if int.areDigits(part):
+            numbers.push(int.fromDigits(part))
+        month = monthOf(part, 1)
+        if month is Some:
+            months.push(month.value)
+        if hasColon(part):
+            clocks.push(part.split(":"))
+    assert clocks == [part.split(":") for part in words if hasColon(part)]
+    assert numbers == [int.fromDigits(part) for part in words if int.areDigits(part)]
+    assert months == [monthOf(part, 1).value for part in words if monthOf(part, 1) is Some]
     if len(numbers) < 2 or len(months) == 0 or len(clocks) == 0:
         return None
     clock = clocks[0].clone()
@@ -353,7 +354,7 @@ impl dateOf(s: bytes) -> Option[time.Time]:
         invariant all(int.areDigits(clock[k]) for k in range(i))
         if not int.areDigits(clock[i]):
             return None
-    m = time.Moment(
+    month = time.Moment(
         time.Date(yearOf(numbers[1]), months[0], numbers[0]),
         int.fromDigits(clock[0]),
         int.fromDigits(clock[1]),
@@ -361,7 +362,7 @@ impl dateOf(s: bytes) -> Option[time.Time]:
         0,
         time.zero
     )
-    return Some(m.toTime()) if m.isValid() else None
+    return Some(month.toTime()) if month.isValid() else None
 
 impl end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
     seconds = attribute(parts, "max-age")
@@ -376,18 +377,18 @@ impl end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
     return dateOf(try attribute(parts, "expires"))
 
 impl isPlain(s: bytes) -> bool:
-    for i, x in s:
+    for i, byte in s:
         invariant all(' ' <= c != 127 and c != ';' for c in s[:i])
-        if not (' ' <= x != 127 and x != ';'):
+        if not (' ' <= byte != 127 and byte != ';'):
             return false
     return true
 
 pub impl decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     raw = line.split(";")
     mut parts: List[Pair] = []
-    for i, x in raw:
+    for i, text in raw:
         invariant parts == [pair(part) for part in raw[:i]]
-        parts.push(pair(x))
+        parts.push(pair(text))
     assert parts == [pair(part) for part in line.split(";")]
     assert len(parts) > 0
     first = parts[0].clone()
@@ -828,13 +829,13 @@ impl permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option
 
 pub impl get(header: bytes, name: bytes) -> Option[bytes]:
     parts = header.split(";")
-    for i, x in parts:
+    for i, text in parts:
         invariant len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
-        p = pair(x)
-        if p.name == name:
+        found = pair(text)
+        if found.name == name:
             proof:
                 chosenFirst(parts, name, i)
-            return Some(p.value.clone())
+            return Some(found.value.clone())
     return None
 
 lemma chosenFirst(parts: List[bytes], name: bytes, i: int):

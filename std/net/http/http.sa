@@ -275,27 +275,27 @@ impl hasOption(list: view bytes, name: bytes) -> bool:
     return any(option.trim(" \t").isSameIgnoringAsciiCase(name) for option in options)
 
 impl taken(at: bodies.Stage, s: bytes) -> Taken:
-    mut b = bodies.body(at)
+    mut reader = bodies.body(at)
     mut into: bytes = []
-    n = b.feed(s, mut into)
+    n = reader.feed(s, mut into)
     proof:
-        assert b.stage == bodies.after(at, s)
+        assert reader.stage == bodies.after(at, s)
         assert into == bodies.given(at, s)
         assert n == bodies.used(at, s)
-    if b == bodies.body(bodies.Wrong):
+    if reader == bodies.body(bodies.Wrong):
         proof:
-            bodyStage(b, bodies.Wrong)
+            bodyStage(reader, bodies.Wrong)
         return Wrong
-    if b == bodies.body(bodies.Over):
+    if reader == bodies.body(bodies.Over):
         proof:
-            bodyStage(b, bodies.Over)
+            bodyStage(reader, bodies.Over)
         return All(into, n)
     proof:
-        bodyEq(b)
+        bodyEq(reader)
         if bodies.after(at, s) is bodies.Wrong:
-            assert b == bodies.body(bodies.Wrong)
+            assert reader == bodies.body(bodies.Wrong)
         if bodies.after(at, s) is bodies.Over:
-            assert b == bodies.body(bodies.Over)
+            assert reader == bodies.body(bodies.Over)
     return Short
 
 lemma bodyStage(b: bodies.Body, at: bodies.Stage):
@@ -522,20 +522,20 @@ fn readHeaders(rest: bytes, more: bool, mut seen: Seen) -> bool:
     assert done == linesIn(rest, more)
     return true
 
-fn says(h: Seen, lines: List[bytes]) -> bool:
+fn says(seen: Seen, lines: List[bytes]) -> bool:
     given = values(lines, "content-length")
     codings = values(lines, "transfer-encoding")
-    return 0 <= h.length
-        and (h.lengths > 0 or h.length == 0)
-        and h.lengths == len(given)
-        and h.numbers == all(int.areDigits(v) for v in given)
-        and (len(given) == 0 or not h.numbers or h.length == int.fromDigits(given[0]))
-        and h.te == len(codings)
-        and (len(codings) == 0 or h.chunked == codings[0].isSameIgnoringAsciiCase("chunked"))
-        and h.close == any(hasOption(v, "close") for v in values(lines, "connection"))
-        and h.waits == any(expectsContinue(line) for line in lines)
-        and h.hosts == len(values(lines, "host"))
-        and h.named == all(isHostValue(v) for v in values(lines, "host"))
+    return 0 <= seen.length
+        and (seen.lengths > 0 or seen.length == 0)
+        and seen.lengths == len(given)
+        and seen.numbers == all(int.areDigits(v) for v in given)
+        and (len(given) == 0 or not seen.numbers or seen.length == int.fromDigits(given[0]))
+        and seen.te == len(codings)
+        and (len(codings) == 0 or seen.chunked == codings[0].isSameIgnoringAsciiCase("chunked"))
+        and seen.close == any(hasOption(v, "close") for v in values(lines, "connection"))
+        and seen.waits == any(expectsContinue(line) for line in lines)
+        and seen.hosts == len(values(lines, "host"))
+        and seen.named == all(isHostValue(v) for v in values(lines, "host"))
 
 fn isHostValue(host: bytes) -> bool:
     return host == "" or httptext.isAuthority(host)
@@ -985,7 +985,7 @@ pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
         case Opened(opened, next, body, keep, _, _):
             proof:
                 openingBounds(s, at)
-            mut r = opened
+            mut request = opened
             rest = s[next:]
             match body:
                 case Over:
@@ -993,7 +993,7 @@ pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
                         sizedTaken(0, rest)
                         assert body == bodies.sized(0) and taken(body, s[next:]) == All("", 0)
                         assert opened.body == "" and opened.with(body = "") == opened
-                    return Got(r, next, keep)
+                    return Got(request, next, keep)
                 case Rest(left):
                     if left > bodyLimit:
                         return Bad(413)
@@ -1007,15 +1007,15 @@ pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
                     data.append(rest[:left])
                     assert data == rest[:left]
                     assert taken(body, s[next:]) == All(data, left)
-                    r.body = data
-                    return Got(r, next + left, keep)
+                    request.body = data
+                    return Got(request, next + left, keep)
                 case _:
                     match move taken(body, rest):
                         case All(data, last):
                             if last > bodyLimit:
                                 return Bad(413)
-                            r.body = data
-                            return Got(r, next + last, keep)
+                            request.body = data
+                            return Got(request, next + last, keep)
                         case Short:
                             if len(rest) >= bodyLimit:
                                 return Bad(413)
@@ -1083,13 +1083,13 @@ impl expectsContinue(line: bytes) -> bool:
     return value(line, "expect").isSameIgnoringAsciiCase("100-continue")
 
 pub impl isWaiting(s: bytes, at: time.Time) -> bool:
-    o = decodeRequestStart(s, at)
-    match o:
+    start = decodeRequestStart(s, at)
+    match start:
         case Opened(_, next, _, _, _, waits):
             if not waits or len(s) != next:
                 return false
-            m = decodeRequest(s, at)
-            return m is More
+            message = decodeRequest(s, at)
+            return message is More
         case _:
             return false
 

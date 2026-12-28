@@ -60,8 +60,8 @@ fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, S
     left = left - whole if whole < left else 0
     _ = held.replace([])
 
-    l = try net.listen(address) else why: Err(Lost(why))
-    listener = l.id
+    opened = try net.listen(address) else why: Err(Lost(why))
+    listener = opened.id
     queue = try errors.toResult(syscall.queue()) else why: Err(Lost(why))
     try errors.toVoid(syscall.watch(queue, listener, 0)) else why: Err(Lost(why))
     mut allOf: List[Connection] = []
@@ -164,17 +164,17 @@ fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replaye
             n = record.value
             at = stamp(firstSeven(rest[7:]))
             match decodeRequest(rest[21:n], at):
-                case Got(r, _, _):
+                case Got(request, _, _):
                     proof:
                         before = app
-                    _ = app.act(r)
+                    _ = app.act(request)
                     proof:
-                        app.goesOn(before, saved, logged(log[:used]), r)
+                        app.goesOn(before, saved, logged(log[:used]), request)
                         oneRecord(rest, n)
                         logsJoin(log[:used], rest[:n])
                     assert log[:used] + rest[:n] == log[:used + n]
-                    assert logged(rest[:n]) == [r]
-                    assert logged(log[:used + n]) == logged(log[:used]) + [r]
+                    assert logged(rest[:n]) == [request]
+                    assert logged(log[:used + n]) == logged(log[:used]) + [request]
                     used += n
                 case More:
                     more = false
@@ -558,23 +558,23 @@ fn turn[S: Server](
             why = Response(status, Plain, [], statusText(status).bytes.clone())
             appendResponse(mut out, why, false, false)
             return Turn(0, false)
-        case Got(r, length, keep):
+        case Got(request, length, keep):
             proof:
                 messageBounds(s, at)
-            if r.method == "GET" or r.method == "HEAD":
-                shown = app.look(r)
-                assert r.isReadOnly() and shown == responseOf(app, r)
-                appendResponse(mut out, shown, keep, r.method == "HEAD")
+            if request.method == "GET" or request.method == "HEAD":
+                shown = app.look(request)
+                assert request.isReadOnly() and shown == responseOf(app, request)
+                appendResponse(mut out, shown, keep, request.method == "HEAD")
                 return Turn(length, keep)
             proof:
                 messageAlone(s, at)
                 before = app
                 oldLog = disk + log
-            told = app.act(r)
-            assert not r.isReadOnly() and told == responseOf(before, r)
+            told = app.act(request)
+            assert not request.isReadOnly() and told == responseOf(before, request)
             proof:
                 wholeRecordIsKept(oldLog, s[:length], at)
-                app.goesOn(before, saved, logged(oldLog), r)
+                app.goesOn(before, saved, logged(oldLog), request)
             appendRecord(mut log, s[:length], at)
             assert disk + log == oldLog + record(s[:length], at)
             appendResponse(mut out, told, keep, false)
