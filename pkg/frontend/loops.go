@@ -163,7 +163,7 @@ func (c *checker) overList(s *core.Stmt, t *core.Type) {
 	*s = core.Stmt{Kind: core.Block, Pos: s.Pos}
 	c.places(&loop, i, end)
 	word := kind(core.I64)
-	out = append(out, over, let(i, true, word, number(pos, 0)), let(end, false, word, node(core.Len, pos, v(list))), &loop)
+	out = append(out, over, indexed(let(i, true, word, number(pos, 0))), let(end, false, word, node(core.Len, pos, v(list))), &loop)
 	s.Then = out
 	c.stmt(s)
 }
@@ -197,9 +197,15 @@ func (c *checker) takesAll(s *core.Stmt) {
 	c.places(&loop, i, end)
 	s.Then = []*core.Stmt{
 		let(list, true, nil, from), {Kind: core.Do, Pos: pos, Expr: of(core.Turned)},
-		let(i, true, word, number(pos, 0)), let(end, false, word, node(core.Len, pos, variableAt(pos, list))), &loop,
+		indexed(let(i, true, word, number(pos, 0))), let(end, false, word, node(core.Len, pos, variableAt(pos, list))), &loop,
 	}
 	c.stmt(s)
+}
+
+// indexed says of a Let that a for loop goes on with what it declares.
+func indexed(s *core.Stmt) *core.Stmt {
+	s.Index = true
+	return s
 }
 
 // places makes s, a loop over what has places, a while in which the variable i goes

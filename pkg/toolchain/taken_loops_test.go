@@ -94,6 +94,45 @@ fn others(n: int) -> bytes:
     small = [min(x, 5) for x in move [n, 1, 2] if x > 1]
     out.append(f" {sum} {last} {len(sizes)} {len(grown[1])} {len(small)} {len([x for x in move [[1], [2]]])}")
     return out
+fn inStep(move values: List[V], bad: int) -> Result[bytes, string]:
+    mut out: bytes = []
+    for i, value in move values:
+        if i % 5 == 1:
+            continue
+        match move value:
+            case Null:
+                if i > 5:
+                    continue
+                out.append(f"{i}-")
+            case Text(text):
+                if i % 5 == 2:
+                    out.append(f"{i}={text},")
+                    continue
+                if i == bad:
+                    out.append(f"{try sizeOf(Text("bad"))}")
+                size = try sizeOf(Text(text.clone()))
+                out.append(f"{i}:{text}/{size},")
+            case Many(items):
+                for k, item in move items:
+                    if k == 0:
+                        continue
+                    n = try sizeOf(item)
+                    out.append(f"{i}.{k}.{n},")
+    return Ok(out)
+fn numbered() -> List[V]:
+    mut out: List[V] = []
+    for i in range(10):
+        if i == 4 or i == 9:
+            out.push(Null)
+        elif i == 5:
+            out.push(Many([Text("no"), Text("x"), Null]))
+        else:
+            out.push(Text(f"{i}"))
+    return out
+fn stepped(bad: int) -> bytes:
+    match inStep(numbered(), bad):
+        case Ok(out): return out
+        case Err(why): return why
 impl run(n: int) -> bytes:
     mut out: bytes = []
     out.append(f"{len(upTo(made(n), 0))}{len(upTo(made(n), 2))}{len(upTo(made(n), 9))}")
@@ -103,9 +142,10 @@ impl run(n: int) -> bytes:
         case Err(why): out.append(f" {why}")
     out.append(f" {ofPair(Pair(made(5), 100))} {waited(n)}")
     out.append(others(n))
+    out.append(f" {stepped(10)} {stepped(8)}")
     return out
 `
-	runsAlike(t, "fn run(n: int) -> bytes:\n    ensure true\n", code, "024 20 ccc 106 12 40 33! 3 2 2 2")
+	runsAlike(t, "fn run(n: int) -> bytes:\n    ensure true\n", code, "024 20 ccc 106 12 40 33! 3 2 2 2 0:0/1,2=2,3:3/1,4-5.1.1,5.2.1,7=7,8:8/1, bad")
 }
 
 const takenSpec = `type V = Null | Text(text: string)
@@ -130,6 +170,13 @@ fn textOf(value: V) -> string:
     match value:
         case Text(text): return text
         case Null: return ""
+
+fn sized(values: List[V]) -> Result[List[string], int]:
+    ensure result is Ok implies result.value == [textOf(value) for value in values if not value is Null]
+    ensure result is Ok implies all(textOf(value).countBytes() < 9 for value in values)
+
+fn short(text: string) -> Result[string, int]:
+    ensure result is Ok implies result.value == text and text.countBytes() < 9
 
 fn numbers(values: List[int]) -> int:
     ensure result == len([value for value in values if value > 3])
@@ -168,6 +215,21 @@ impl textOf(move value: V) -> string:
         case Text(text): return text
         case Null: return ""
 
+impl sized(move values: List[V]) -> Result[List[string], int]:
+    mut out: List[string] = []
+    for i, value in move values:
+        invariant out == [textOf(before) for before in values[:i] if not before is Null]
+        invariant all(textOf(before).countBytes() < 9 for before in values[:i])
+        match move value:
+            case Null:
+                continue
+            case Text(text):
+                out.push(try short(text))
+    return Ok(out)
+
+impl short(move text: string) -> Result[string, int]:
+    return Ok(text) if text.countBytes() < 9 else Err(text.countBytes())
+
 impl numbers(move values: List[int]) -> int:
     mut n = 0
     for i, value in move values:
@@ -189,6 +251,7 @@ func TestLoopsThatTake(t *testing.T) {
 		"none though one is": {"            return Some(value)", "            return None"},
 		"a list without if":  {"[textOf(value) for value in move values if not value is Null]", "[textOf(value) for value in move values]"},
 		"twice in a list":    {"[[value] for value in move values]", "[[value.clone(), value] for value in move values]"},
+		"a text is skipped":  {"out.push(try short(text))", "\n                if i == 2:\n                    continue\n                out.push(try short(text))"},
 		"another limit":      {"        if value > 3:\n", "        if value > 2:\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,6 +304,14 @@ func TestLoopsThatCannotTake(t *testing.T) {
 		{"syntax: move is about memory", in("move xs: List[V]", "    proof:\n        ys = [x for x in move xs]\n")},
 		{"nested-call: a value that is made here is only lent", in("move xs: List[V], b: bool", "    if b and seen([x for x in move xs], []) > 2:\n        n = 1\n")},
 		{"syntax", in("n2: int", "    for e in move range(n2):\n        n = 1\n")},
+		{"immutable: i says where the for loop is", in("move xs: List[V]", "    for i, x in move xs:\n        i += 1\n        n = min(eat(x), i)\n")},
+		{"immutable: i says where the for loop is", "fn bump(mut i: int):\n    require 0 <= i < 9\n    ensure i == old(i) + 1\n    i += 1\n" + in("move xs: List[V]", "    for i, x in move xs:\n        n = eat(x)\n        if i == 0:\n            bump(mut i)\n")},
+		{"immutable: i says where the for loop is", "fn bump(mut i: int):\n    require 0 <= i < 9\n    ensure i == old(i) + 1\n    i += 1\n" + in("xs: List[V]", "    for i, x in xs:\n        if i == 0 and x is Null:\n            bump(mut i)\n")},
+		{"immutable: i says where the for loop is", "fn bump(mut i: int):\n    require 0 <= i < 9\n    ensure i == old(i) + 1\n    i += 1\n" + in("text: string", "    for i, x in text:\n        if i == 0 and x == 'a':\n            bump(mut i)\n")},
+		{"immutable: i says where the for loop is", "fn bump(mut i: int):\n    require 0 <= i < 9\n    ensure i == old(i) + 1\n    i += 1\n" + in("n2: int", "    for i in range(n2):\n        if i == 0:\n            bump(mut i)\n")},
+		{"immutable: i says where the for loop is", in("m: Map[int, int]", "    for i, k, v in m:\n        i += 1\n        n = min(min(i, k), v)\n")},
+		{"immutable: i has a value already", in("move xs: List[V]", "    for i, x in move xs:\n        n = eat(x)\n        i = 0\n")},
+		{"duplicate: i is already in scope", in("move xs: List[V]", "    for i, x in move xs:\n        n = eat(x)\n        for i in range(2):\n            n = i\n")},
 		{"immutable: x is not declared mut", in("move xs: List[List[V]]", "    for x in move xs:\n        x.push(Null)\n")},
 	})
 }

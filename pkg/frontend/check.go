@@ -32,6 +32,7 @@ type binding struct {
 	param  bool
 	bound  bool
 	frozen bool
+	index  bool // of a for loop, which nothing else moves on
 	// owned says that a slice parameter was declared as a sequence.
 	owned bool
 	// later is the statement that names a value which a match after it gives.
@@ -1245,7 +1246,7 @@ func (c *checker) stmt(s *core.Stmt) {
 				core.Fail(s.Pos, "type", "this call gives no value%s", c.noValue(s.Expr))
 			}
 			severally(s.Expr, s.Parts)
-			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut})
+			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut, index: s.Index})
 		}
 		s.Name = c.scope[s.Name].id
 	case core.Assign:
@@ -1600,7 +1601,9 @@ func (c *checker) assign(s *core.Stmt) {
 			c.first(s, b)
 			return
 		}
-		c.writable(s.Place, b)
+		if !s.Counts {
+			c.writable(s.Place, b)
+		}
 		s.Place.Name, s.Place.Type = b.id, b.typ
 		if b.typ.Kind == core.Slice && b.mode == core.MutRef {
 			core.Fail(s.Pos, "reference", "a mut view cannot be replaced; assign its elements")
@@ -1693,6 +1696,9 @@ func (c *checker) writable(e *core.Expr, b *binding) {
 	}
 	if !b.mut {
 		core.Fail(e.Pos, "immutable", "%s is not declared mut", e.Name)
+	}
+	if b.index {
+		core.Fail(e.Pos, "immutable", "%s says where the for loop is, so only the loop changes it; continue leaves an element out, and a while loop can go in other steps", e.Name)
 	}
 	if b.frozen {
 		core.Fail(e.Pos, "borrowed", "%s cannot change while a match looks inside it", e.Name)

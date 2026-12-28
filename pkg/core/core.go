@@ -601,13 +601,17 @@ type Stmt struct {
 	// a round or ahead of a Continue. No program text has it, so where a round
 	// never comes there, it is left out.
 	Counts bool
-	Pos    Pos
-	Name   string
-	Type   *Type
-	Place  *Expr
-	Expr   *Expr
-	Then   []*Stmt
-	Else   []*Stmt
+	// Index says that a Let is the place in what a for loop goes over. Only the loop
+	// moves it on: what takes the elements out of a list takes the next one each
+	// time, and that is the one at this place.
+	Index bool
+	Pos   Pos
+	Name  string
+	Type  *Type
+	Place *Expr
+	Expr  *Expr
+	Then  []*Stmt
+	Else  []*Stmt
 	// Runs is what a program does in the place of a Let, if that is not to work out Expr,
 	// which only says what it gives.
 	Runs       []*Stmt

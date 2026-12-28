@@ -1994,6 +1994,6 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 	let := func(name string, mut bool, e *core.Expr) *core.Stmt {
 		return &core.Stmt{Kind: core.Let, Pos: i.pos, Name: name, Mut: mut, Type: kind(core.I64), Expr: e}
 	}
-	body := []*core.Stmt{let(from, false, args[0]), let(i.text, true, v(from)), let(end, false, args[1]), s}
+	body := []*core.Stmt{let(from, false, args[0]), indexed(let(i.text, true, v(from))), let(end, false, args[1]), s}
 	return []*core.Stmt{{Kind: core.Block, Pos: s.Pos, Then: p.tried(body)}}
 }

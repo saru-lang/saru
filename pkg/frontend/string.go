@@ -331,7 +331,7 @@ func (c *checker) overString(s *core.Stmt) {
 	list := let(over, false, nil, from)
 	list.Shows = true
 	word := kind(core.I64)
-	first := let(nth, true, word, number(pos, 0))
+	first := indexed(let(nth, true, word, number(pos, 0)))
 	if first.Ghost = ghost; ghost {
 		first.Type = nil
 	}
