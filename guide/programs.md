@@ -18,7 +18,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     return Ok
 ```
 
-- `log.print` writes a line with the time and a level to the standard error. `log.Logger.new(form = log.Json, least = log.Warn)` leaves out the levels below one and writes for other programs, `log.Logger.open(path)` writes to a file, and `logger.withFields(fields)` gives one more for the same file.
+- `log.print` writes a line with the time and a level to the standard error. `log.Logger.new(form = log.Json, least = log.Warn)` leaves out the levels below one and writes for other programs, `log.Logger.open(path)` writes to a file, and `logger.withFields(fields)` gives one more for the same file. `std::log::syslog` sends lines to a server, usually at port 514, and over datagrams a line can get lost without a word.
 - `fs.write` replaces a whole file at once, so that a reader sees the old or the new content. `fs.open` gives a file to read and write in parts, and `std::io::buffered` its lines.
 - Several programs that share code are directories next to each other, whose `saru.toml` names the library, as in `stock = "../stock"`. A program can also lie in a directory of the library, whose `saru.toml` then says `stock = ".."`.
 
@@ -105,7 +105,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 
 ## What a call did outside
 
-In an `ensure`, `effects` is the list of all that the call did over the network and with files, in order. `saru doc effects` lists what it knows:
+In an `ensure`, `effects` is the list of what the call did over the network and with files, in order. It does not tell of other programs, the clock, chance, the environment, the log, or what is closed when a value is given up, so `effects == []` does not say that a call does nothing. `saru doc effects` lists what it knows:
 
 ```python spec.sa
 use std::net
@@ -130,8 +130,8 @@ impl ask(place: bytes, data: bytes) -> bool:
             return connection.write(data) is Ok
 ```
 
-- The list has everything, so what a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
-- A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.Began`, and what it does is not in the list. Programs, the clock and the log are not in it either.
+- What a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
+- A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.Began`, and what it does is not in the list.
 - A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`.
 - For data that survives a loss of power, `effects.steps()` is what was done with files, and `std::fs::disk` says what a disk has after them, as a `ghost` parameter: `ensure result is Err or isOpen(log, disk.after(before, effects.steps()))`. A new file is sure to be there once its directory is synced too. After a `sync` that failed, a second one proves nothing.
 
