@@ -715,6 +715,154 @@ lemma decodeGoodRest(s: bytes, alphabet: Alphabet):
         )
     pass
 
+proof takesOnlyWhatEncodeWrites(s: bytes, alphabet: Alphabet):
+    padded = '=' in s
+    if padded and len(s) % 4 != 0:
+        assert value('=', alphabet) is None
+        assert s[:len(s)] == s
+        assert decode(s, alphabet) is None
+    data = decode(s, alphabet).value
+    bare = s[:bareLength(s)]
+    n = len(bare) // 4
+    rest = bare[4 * n:]
+    saysWhole(s, alphabet, bare, n, rest)
+    foursChunks(bare, alphabet, n)
+    front = fours(bare, alphabet, n)
+    if rest == "":
+        assert data == front
+        assert bare == bare[:4 * n]
+        bits.divided(len(data), 3, n, 0)
+        bits.divided(len(bare), 4, n, 0)
+        padsFollow(s, padded)
+        assert bare == s
+        assert encoded(data, alphabet, padded) == s
+    else:
+        tail = bytesOf(rest, alphabet)
+        restComesBack(rest, alphabet, padded)
+        bits.divided(len(data), 3, n, len(tail))
+        assert data == front + tail
+        allFit(front, tail)
+        assert data[3 * n:] == tail
+        threesOfFront(front, tail, alphabet, n)
+        assert encoded(data, alphabet, padded) == bare[:4 * n] + four(tail, alphabet, padded)
+        padsFollow(s, padded)
+        bits.divided(len(bare), 4, n, len(rest))
+        assert bare == bare[:4 * n] + rest
+        assert encoded(data, alphabet, padded) == s
+
+lemma saysWhole(s: bytes, by: Alphabet, bare: bytes, n: int, rest: bytes):
+    require bare == s[:bareLength(s)] and n == len(bare) // 4 and rest == bare[4 * n:]
+    require all(value(c, by) is Some for c in bare)
+    ensure decode(s, by)
+        == (
+            None
+                if len(rest) == 1 or rest != "" and not endsWell(rest, by)
+                else Some(fours(bare, by, n) + (bytesOf(rest, by) if rest != "" else ""))
+        )
+    if rest == "":
+        assert fours(bare, by, n) + "" == fours(bare, by, n)
+
+lemma foursChunks(s: bytes, alphabet: Alphabet, n: int):
+    require 0 <= n and 4 * n <= len(s) and all(value(c, alphabet) is Some for c in s)
+    ensure len(fours(s, alphabet, n)) == 3 * n
+    ensure threes(fours(s, alphabet, n), alphabet, n) == s[:4 * n]
+    ensure all(0 <= b < 256 for b in fours(s, alphabet, n))
+    decreases n
+    if n > 0:
+        foursChunks(s, alphabet, n - 1)
+        front = fours(s, alphabet, n - 1)
+        chunk = s[4 * n - 4:4 * n]
+        last = bytesOf(chunk, alphabet)
+        fourOfBytes(chunk, alphabet)
+        assert fours(s, alphabet, n) == front + last
+        allFit(front, last)
+        threesOfFront(front, last, alphabet, n - 1)
+        assert (front + last)[3 * n - 3:3 * n] == last
+
+lemma fourOfBytes(s: bytes, alphabet: Alphabet):
+    require len(s) == 4 and all(value(c, alphabet) is Some for c in s)
+    ensure len(bytesOf(s, alphabet)) == 3
+    ensure four(bytesOf(s, alphabet), alphabet, true) == s
+    ensure all(0 <= b < 256 for b in bytesOf(s, alphabet))
+    w = value(s[0], alphabet).value
+    x = value(s[1], alphabet).value
+    y = value(s[2], alphabet).value
+    z = value(s[3], alphabet).value
+    valueLetter(s[0], alphabet)
+    valueLetter(s[1], alphabet)
+    valueLetter(s[2], alphabet)
+    valueLetter(s[3], alphabet)
+    assert bytesOf(s, alphabet) == [w * 4 + x // 16, x % 16 * 16 + y // 4, y % 4 * 64 + z]
+    split(w, x // 16, 4)
+    split(x % 16, y // 4, 16)
+    split(y % 4, z, 64)
+    assert s == [s[0], s[1], s[2], s[3]]
+
+lemma valueLetter(c: int, alphabet: Alphabet):
+    require value(c, alphabet) is Some
+    ensure 0 <= value(c, alphabet).value < 64
+    ensure letter(value(c, alphabet).value, alphabet) == c
+    pass
+
+lemma split(a: int, b: int, by: int):
+    require by > 0 and 0 <= b < by
+    ensure (a * by + b) // by == a and (a * by + b) % by == b
+    pass
+
+lemma padsFollow(s: bytes, padded: bool):
+    require len(s) % 4 == 0 if padded else not '=' in s
+    ensure s
+        == s[:bareLength(s)]
+            + (
+                "=="
+                    if padded and bareLength(s) % 4 == 2
+                    else "="
+                    if padded and bareLength(s) % 4 == 3
+                    else ""
+            )
+    m = len(s)
+    if m > 0:
+        assert s[m - 1] in s
+        if s[m - 1] == '=':
+            assert m >= 4
+            if s[m - 2] == '=':
+                bits.divided(m - 2, 4, m // 4 - 1, 2)
+                assert bareLength(s) == m - 2
+                assert s[m - 2:] == [s[m - 2], s[m - 1]]
+            else:
+                bits.divided(m - 1, 4, m // 4 - 1, 3)
+                assert bareLength(s) == m - 1
+                assert s[m - 1:] == [s[m - 1]]
+        else:
+            assert bareLength(s) == m
+
+lemma restComesBack(s: bytes, alphabet: Alphabet, padded: bool):
+    require (len(s) == 2 or len(s) == 3) and all(value(c, alphabet) is Some for c in s)
+    require endsWell(s, alphabet)
+    ensure len(bytesOf(s, alphabet)) == len(s) - 1
+    ensure all(0 <= b < 256 for b in bytesOf(s, alphabet))
+    ensure four(bytesOf(s, alphabet), alphabet, padded)
+        == s + ("==" if padded and len(s) == 2 else "=" if padded else "")
+    w = value(s[0], alphabet).value
+    x = value(s[1], alphabet).value
+    valueLetter(s[0], alphabet)
+    valueLetter(s[1], alphabet)
+    split(w, x // 16, 4)
+    if len(s) == 2:
+        assert bytesOf(s, alphabet) == [w * 4 + x // 16]
+        assert s == [s[0], s[1]]
+    else:
+        y = value(s[2], alphabet).value
+        valueLetter(s[2], alphabet)
+        split(x % 16, y // 4, 16)
+        assert bytesOf(s, alphabet) == [w * 4 + x // 16, x % 16 * 16 + y // 4]
+        assert s == [s[0], s[1], s[2]]
+
+lemma allFit(a: bytes, b: bytes):
+    require all(0 <= c < 256 for c in a) and all(0 <= c < 256 for c in b)
+    ensure all(0 <= c < 256 for c in a + b)
+    pass
+
 proof decodesInPieces(a: bytes, b: bytes, by: Alphabet):
     decodesWhole(a, by)
     if decode(b, by) is Some:
@@ -785,18 +933,6 @@ lemma foursOfFront(a: bytes, b: bytes, by: Alphabet, n: int):
     ensure fours(a + b, by, n) == fours(a, by, n)
     decreases n
     pass
-
-lemma saysWhole(s: bytes, by: Alphabet, bare: bytes, n: int, rest: bytes):
-    require bare == s[:bareLength(s)] and n == len(bare) // 4 and rest == bare[4 * n:]
-    require all(value(c, by) is Some for c in bare)
-    ensure decode(s, by)
-        == (
-            None
-                if len(rest) == 1 or rest != "" and not endsWell(rest, by)
-                else Some(fours(bare, by, n) + (bytesOf(rest, by) if rest != "" else ""))
-        )
-    if rest == "":
-        assert fours(bare, by, n) + "" == fours(bare, by, n)
 
 fn decodeTable(alphabet: Alphabet) -> view List[int]:
     match alphabet:
