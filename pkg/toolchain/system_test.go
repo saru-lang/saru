@@ -89,6 +89,7 @@ fn files() -> int:
     same(mut c, nothing, 0)
     same(mut c, syscall.put(again, "!"), 0)
     same(mut c, syscall.length(again), 12)
+    holds(mut c, not syscall.isTerminal(again) and syscall.window(again) == syscall.Window(0, 0))
     same(mut c, syscall.close(again), 0)
     fresh = syscall.open("d/new\0")
     same(mut c, syscall.mode(fresh), 33152)

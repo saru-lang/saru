@@ -47,6 +47,6 @@ impl average(xs: List[f64]) -> f64:
 
 - An `f64` has a point in its literals, as `1.5` and `2.5e-3`. `/` divides floats only, and `//` and `%` integers only. `f64(n)` makes a float of an integer, and `f64.trunc(x)` an integer of a float. The others are `f64.sqrt`, `f64.abs`, `f64.floor`, `f64.ceil`, `f64.fma`, `f64.isNan`, `f64.bits` and `f64.ofBits`, and `std::math` has the rest.
 - A proof knows that an operation such as `+` gives one result, and nothing about which one. Code therefore has to take the steps of its promise in the same order: `a + b` and `b + a` are not known to be equal. A `sum` of floats adds from the left, starting at `0.0`.
-- What `f64(n)` and `f64.trunc(x)` give is known by laws that a proof calls: `f64.orderIsKept(a, b)` for `a <= b`, `f64.smallAreApart(a, b)` for `a < b` and `f64.intComesBack(n)` for numbers from -2^53 to 2^53, and `f64.wholeIsRounded(n)` and `f64.wholePartIsLeft(x)` for the exact value.
+- What `f64(n)` and `f64.trunc(x)` give is known by laws that a proof calls: `f64.orderIsKept(a, b)` for `a <= b`, `f64.smallAreApart(a, b)` for `a < b` and `f64.intComesBack(n)` for numbers from -2^53 to 2^53, `f64.truncIsWithin(x, 1.0, 12.0)` for the integer of a float between two others, and `f64.wholeIsRounded(n)` and `f64.wholePartIsLeft(x)` for the exact value.
 - `==` compares bits, so a NaN equals itself, and `0.0` and `-0.0` differ. `<` and `<=` are false for a NaN.
 - What a float is worth can be promised exactly in integers: `math.steps(x)` is its size as a whole number of steps of `math.smallest`.

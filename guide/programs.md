@@ -19,6 +19,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 ```
 
 - `log.print` writes a line with the time and a level to the standard error. `log.Logger.new(form = log.Json, least = log.Warn)` leaves out the levels below one and writes for other programs, `log.Logger.open(path)` writes to a file, and `logger.withFields(fields)` gives one more for the same file. `std::log::syslog` sends lines to a server, usually at port 514, and over datagrams a line can get lost without a word.
+- `os.isTerminal(os.stdout())` says whether somebody sees the output at once, so that a program can use colors there and none in a pipe. `os.terminalSize(os.stdout())` gives the `columns` and `lines`, or `None`.
 - `fs.write` replaces a whole file at once, so that a reader sees the old or the new content. `fs.open` gives a file to read and write in parts, and `std::io::buffered` its lines.
 - Several programs that share code are directories next to each other, whose `saru.toml` names the library, as in `stock = "../stock"`. A program can also lie in a directory of the library, whose `saru.toml` then says `stock = ".."`.
 
