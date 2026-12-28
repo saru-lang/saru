@@ -45,7 +45,7 @@ pub impl Queue:
 ```
 
 - `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. A type that holds such values, as `Option[Queue]`, needs no `impl` for that, and may contain itself, as `type Value = Null | Object(members: Map[string, Value])` does. If a type has one field and stands for what is in it, also in a `Shared`, proofs take the two for one, so it costs nothing to prove.
-- `invariant` is true of every value outside its methods. It is proved wherever a value is made, may be used wherever code has one, and lets only methods change a field. A `lemma`, a `law` and its `proof` know it of their parameters and of the elements of a list, as `slots: List[Slot]`. In turn, whoever calls one for a value that a proof puts together, as `Slot(n, n + 1)`, has to show it. What they need of a field, of the value in an `Option` or of the bytes of a `string`, they say in `require`. A lemma that is true of any value takes the fields it speaks of, and not the whole.
+- `invariant` is true of every value outside its methods. It is proved wherever a value is made, may be used wherever code has one, and lets only methods change a field. A `lemma`, a `law` and its `proof` know it of their parameters and of the elements of a list, as `slots: List[Slot]`, but not where an interface asks for the law (see below). In turn, whoever calls one for a value that a proof puts together, as `Slot(n, n + 1)`, has to show it. What they need of a field, of the value in an `Option` or of the bytes of a `string`, they say in `require`. A lemma that is true of any value takes the fields it speaks of, and not the whole.
 - `==` and `hash` in code go by what `represents` names, so two maps with the same entries are equal. Where it computes something, as in `represents Sum(self.a + self.b)`, `==` compares all fields, so two that stand for the same may differ. Code for any type, such as `xs.index(x)` or a `Map` with such a key, is refused for these. Compare what their methods give, or use the `Map` of `std::collections::sorted`, which finds a key by its order.
 - Without `represents` the `impl` has the fields of its type, which it may store in other sizes, as `count: u32`. Other modules read those that have `pub`.
 - `Queue.new()` calls a method without `self`, and `T.start()` one of a type parameter. A method that `spec.sa` does not have is an `fn` of the `impl`, for its module only.
@@ -129,6 +129,7 @@ impl cheapest[T: Priced](things: List[T]) -> int:
     return least
 ```
 
+- The proof of a law that an interface asks for does not know the `invariant` of `self`, since generic code uses the law for any value. So what the law says has to follow without it, as `price` does here with `max(self.pages, 0)`.
 - `spec.sa` need not repeat what the interface promises. A method stands there only to promise more, or to have `self` where the interface has `mut self`.
 - An interface can also have functions with `ensure`, which only code calls, and a `ghost fn` without a body, which only promises and proofs use. The type gives it a meaning with an `fn` in `spec.sa`. One that says only `true` tells its callers nothing.
 - Generic code is proved once, for every type that keeps the laws. A type may have parameters too: `type Entry[K, V](key: K, value: V)`. There is no inheritance.

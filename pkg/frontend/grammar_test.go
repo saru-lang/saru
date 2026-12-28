@@ -16,7 +16,7 @@ func TestGrammarListsReservedWords(t *testing.T) {
 	_, rest, _ := strings.Cut(page, "These words are never names:\n\n```\n")
 	list, _, _ := strings.Cut(rest, "```")
 	var words []string
-	for _, w := range strings.Fields(strings.NewReplacer("as code", "", "as proof", "", "as neither", "").Replace(list)) {
+	for _, w := range strings.Fields(strings.NewReplacer("code:", "", "proofs:", "", "neither:", "").Replace(list)) {
 		words = append(words, w)
 	}
 	slices.Sort(words)

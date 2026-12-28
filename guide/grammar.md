@@ -19,16 +19,16 @@ COMMENT = "#" up to the end of the line
 The names of types and constructors begin with a capital letter, and all others do not. These words are never names:
 
 ```
-as code   fn type interface implements use pub const impl
+code:     fn type interface implements use pub const impl
           if elif else match case for in while break continue return pass
           mut move view and or not is try spawn true false self Self
           len int bool f64 u8 u16 u32 u64 List bytes string char range
-as proof  law proof lemma ghost opaque represents
+proofs:   law proof lemma ghost opaque represents
           require ensure invariant decreases assert implies all any old
-as neither  i8 i16 i32 f32 float Bytes
+neither:  i8 i16 i32 f32 float Bytes
 ```
 
-The first four in the last line are for types that a later version has, and the other two are not names either, since `f64` and `bytes` are meant.
+The first four behind `neither` are for types that a later version has, and the other two are refused because `f64` and `bytes` are meant.
 
 These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash` and `embed` ahead of a bracket.
 
