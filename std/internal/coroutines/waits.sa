@@ -1,38 +1,21 @@
 use std::internal::machine
 use std::internal::syscall
 
-# Coroutines that wait for the system or for a time. Each has a record that
-# begins like that of a coroutine, for the system is what carries it out: the
-# state goes from begun to done, and whoever finds the end goes on with the
-# coroutine that waits.
-#
-# Only one worker at a time asks the queue of the system and looks at the times.
-# So it alone ends a wait, and once. The lock of the times is held while a wait
-# begins, so that it does not end before both the queue and the times know it.
-#
-# The queue tells only one wait of a file. What it cannot watch, and all that a
-# coroutine with a thread of its own waits for, holds the thread up instead.
-
-const fileAt = 6  # or -1 for a wait that is only for a time
-const whatAt = 7  # 0 for input and 1 for room to write
-const timeAt = 8  # when it ends in any case, or 0
-const cameAt = 9  # 1 if what it waits for has come
+const fileAt = 6
+const whatAt = 7
+const timeAt = 8
+const cameAt = 9
 const childOf = 10
 const besideOf = 11
 const beforeOf = 12
 const waitSize = 104
 
-# After the lock of the times, the wait that ends first. The others are below
-# it, in what is called a pairing heap: none ends before the one above it.
 const soonestAt = 1
 
-const atOnce = 64  # how much one call of the queue tells
-const files = 1048576  # how many of them the queue watches, each with a word for its wait
-const longest = 1000000000000  # nanoseconds for one call of the system
+const atOnce = 64
+const files = 1048576
+const longest = 1000000000000
 
-# Lets other coroutines run until a file is ready, or for so many nanoseconds if
-# that is not negative. The result is 1 if the file is ready, and 0 if the time
-# is over.
 fn pause(file: int, what: int, time: int) -> int:
     worker = machine.self()
     if machine.get(worker, aloneAt) != 0:
@@ -73,7 +56,6 @@ fn pause(file: int, what: int, time: int) -> int:
     machine.free(wait, waitSize)
     return came
 
-# Does what pause does, but holds up the thread.
 fn stay(file: int, what: int, time: int) -> int:
     until = machine.clock() + (time if 0 <= time < machine.limit else machine.limit)
     while true:
@@ -84,7 +66,6 @@ fn stay(file: int, what: int, time: int) -> int:
             return 1
     return 0
 
-# The queue of the system, which is made for the first coroutine that waits.
 fn queueOf(shared: int) -> int:
     made = machine.get(shared, queueAt)
     if made != 0:
@@ -97,14 +78,12 @@ fn queueOf(shared: int) -> int:
     machine.release(shared, queueAt, queue)
     return queue
 
-# Whether the queue can watch a file and does not do so for another coroutine.
 fn isFree(shared: int, file: int) -> bool:
     return file < files and machine.get(machine.get(shared, filesAt), file) == 0
 
 fn addTime(timers: int, wait: int):
     machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), wait))
 
-# Joins two heaps, either of which may be 0.
 fn meld(a: int, b: int) -> int:
     if a == 0:
         return b
@@ -121,7 +100,6 @@ fn meld(a: int, b: int) -> int:
     machine.put(top, childOf, under)
     return top
 
-# How many nanoseconds there are until the first wait ends, or -1.
 fn remaining(shared: int) -> int:
     timers = machine.get(shared, timesAt)
     hold(timers)
@@ -129,16 +107,13 @@ fn remaining(shared: int) -> int:
     until = machine.get(soonest, timeAt) if soonest != 0 else 0
     if channels and soonest == 0 and machine.observe(shared, watchedAt) == 0:
         release(timers)
-        return 0  # who waited here has gone on already
+        return 0
     release(timers)
     if soonest == 0:
         return -1
     left = until - machine.clock()
     return left if left > 0 else 0
 
-# Asks the queue and the clock which waits are over, for up to so many
-# nanoseconds. The result is a coroutine for this worker to go on with, or 0.
-# The others come to its queue.
 fn poll(shared: int, worker: int, time: int) -> int:
     timers = machine.get(shared, timesAt)
     queue = machine.get(shared, queueAt)
@@ -203,7 +178,6 @@ fn dropTime(timers: int, wait: int):
         machine.put(beside, beforeOf, before)
     machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), below))
 
-# Joins a heap and all that are beside it.
 fn meldAll(first: int) -> int:
     mut rest = first
     mut pairs = 0
@@ -229,7 +203,6 @@ fn meldAll(first: int) -> int:
         out = meld(out, pair)
     return out
 
-# Ends a wait. The coroutine that has left for it comes ahead of those in ready.
 fn finish(shared: int, wait: int, came: int, ready: int) -> int:
     machine.put(wait, cameAt, came)
     file = machine.get(wait, fileAt)
@@ -238,6 +211,6 @@ fn finish(shared: int, wait: int, came: int, ready: int) -> int:
     _ = machine.add(shared, watchedAt, -1)
     waiter = machine.swap(wait, stateAt, done)
     if waiter == begun:
-        return ready  # it has not left yet, and will not
+        return ready
     machine.put(waiter, nextAt, ready)
     return waiter

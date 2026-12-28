@@ -272,7 +272,7 @@ fn isReply(
     chance: bytes,
     secret: bytes,
     now: time.Time,
-    m: Meeting
+    whole: Meeting
 ) -> bool:
     require by.isValid()
         and first is Whole
@@ -281,12 +281,12 @@ fn isReply(
         and len(secret) == 64
     match reading(first.message):
         case Unfit(alert):
-            return m == turnedAway(alert)
+            return whole == turnedAway(alert)
         case Without(suite, group, session):
             if before is Some:
-                return m == turnedAway(changedMind)
+                return whole == turnedAway(changedMind)
             message = onceMore(suite, group, session)
-            return m
+            return whole
                 == Again(
                     plain(greetingKind, 3, message),
                     Retry(suite, group, hashOnly(suite, first.message) + message),
@@ -294,17 +294,17 @@ fn isReply(
                 )
         case Offered(o):
             if before is Some and (before.value.suite != o.suite or before.value.group != o.group):
-                return m == turnedAway(changedMind)
+                return whole == turnedAway(changedMind)
             said = before.value.said if before is Some else ""
             common = commonOf(o, secret, pastOf(by, o, said, first.message, now))
             if common is None:
-                return m == turnedAway(changedMind)
+                return whole == turnedAway(changedMind)
             match dealOf(by, o):
                 case Refusal(alert):
-                    return m == turnedAway(alert)
+                    return whole == turnedAway(alert)
                 case Agreed(choice):
-                    return m == turnedAway(inside)
-                        or m is Met
+                    return whole == turnedAway(inside)
+                        or whole is Met
                             and isWelcome(
                                 choice,
                                 by.clients,
@@ -312,24 +312,32 @@ fn isReply(
                                 common.value,
                                 s[first.end:],
                                 chance,
-                                m.first
+                                whole.first
                             )
 
 fn isWelcome(
-    by: Choice, clients: Clients, m: bytes, c: Common, rest: bytes, chance: bytes, r: Received
+    by: Choice,
+    clients: Clients,
+    m: bytes,
+    common: Common,
+    rest: bytes,
+    chance: bytes,
+    got: Received
 ) -> bool:
     require by.id.isValid()
         and len(by.protocol) <= 255
         and len(chance) == 32
-        and len(c.public) <= 1120
-        and len(c.offer.session) <= 32
-    if c.past is Some:
-        return r == welcome(by, clients, m, c, rest, chance, "")
-    before = m + answerOf(c, chance) + shown(by, clients is not Anyone)
-    signature = r.state.seen[len(before) + 8:len(r.state.seen) - 4 - suites.width(c.offer.suite)]
+        and len(common.public) <= 1120
+        and len(common.offer.session) <= 32
+    if common.past is Some:
+        return got == welcome(by, clients, m, common, rest, chance, "")
+    before = m + answerOf(common, chance) + shown(by, clients is not Anyone)
+    signature = got.state.seen[
+        len(before) + 8:len(got.state.seen) - 4 - suites.width(common.offer.suite)
+    ]
     return len(signature) <= 1024
-        and r == welcome(by, clients, m, c, rest, chance, signature)
-        and by.id.key.publicKey().verify(claim(serverWords, c.offer.suite, before), signature)
+        and got == welcome(by, clients, m, common, rest, chance, signature)
+        and by.id.key.publicKey().verify(claim(serverWords, common.offer.suite, before), signature)
 
 pub type Past(
     suite: suites.Suite, secret: bytes, at: time.Time, until: time.Time, host: bytes, peer: bytes
@@ -701,19 +709,19 @@ fn untilOf(certificate: bytes) -> time.Time:
     return c.value.until if c is Some else time.epoch
 
 fn guest(
-    r: Received, m: bytes, must: bool, trusted: List[x509.Certificate], now: time.Time
+    got: Received, m: bytes, must: bool, trusted: List[x509.Certificate], now: time.Time
 ) -> Received:
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.readBig(m, 5, 3) != len(m) - 8:
-        return broken(r, Wrong)
-    t = r.state
+        return broken(got, Wrong)
+    t = got.state
     if len(m) == 8:
-        return broken(r, NoCertificate)
+        return broken(got, NoCertificate)
             if must
-            else r.with(state = t.with(stage = Confirm, seen = t.seen + m))
+            else got.with(state = t.with(stage = Confirm, seen = t.seen + m))
     match x509.verifyClient(certificates(m, 8), trusted, now):
         case Ok(key):
             own = certificates(m, 8)[0]
-            return r.with(
+            return got.with(
                 state = t.with(
                     stage = GuestProof,
                     seen = t.seen + m,
@@ -723,7 +731,7 @@ fn guest(
                 )
             )
         case Err(why):
-            return broken(r, Untrusted(why))
+            return broken(got, Untrusted(why))
 
 fn claim(words: bytes, suite: suites.Suite, seen: bytes) -> bytes:
     return [' ' for i in range(64)] + words + [0] + suites.hashed(suite, seen)
@@ -798,17 +806,17 @@ pub law noDataTooEarly(t: Session, more: bytes, trusted: List[x509.Certificate],
     ensure after.data == "" or after.state.key != x509.Other
 
 fn records(
-    r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time
+    got: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time
 ) -> Received:
     decreases len(s) - at
-    if r.state.isOver() or at < 0:
-        return r
+    if got.state.isOver() or at < 0:
+        return got
     if at + 5 > len(s):
-        return r.with(state = r.state.with(input = s[at:]))
+        return got.with(state = got.state.with(input = s[at:]))
     end = at + 5 + binary.readBig(s, at + 3, 2)
     if end > len(s) or end < at + 5:
-        return r.with(state = r.state.with(input = s[at:]))
-    return records(record(r, s[at:end], trusted, now), s, end, trusted, now)
+        return got.with(state = got.state.with(input = s[at:]))
+    return records(record(got, s[at:end], trusted, now), s, end, trusted, now)
 
 fn record(got: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
     t = got.state
@@ -849,52 +857,52 @@ fn content(
         else broken(r, Wrong)
 
 fn answers(
-    r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time
+    got: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time
 ) -> Received:
     decreases len(s) - at
-    if r.state.stage is Broken or at < 0:
-        return r
+    if got.state.stage is Broken or at < 0:
+        return got
     if at + 4 > len(s):
-        return r.with(state = r.state.with(message = s[at:]))
+        return got.with(state = got.state.with(message = s[at:]))
     end = at + 4 + binary.readBig(s, at + 1, 3)
     if end >= at + longest or end < at + 4:
-        return broken(r, Wrong)
+        return broken(got, Wrong)
     if end > len(s):
-        return r.with(state = r.state.with(message = s[at:]))
-    return answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
+        return got.with(state = got.state.with(message = s[at:]))
+    return answers(answer(got, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
 
 fn answer(
-    r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time
+    got: Received, message: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time
 ) -> Received:
-    match r.state.stage:
+    match got.state.stage:
         case Hello:
-            return answered(r, m) if isLast else broken(r, unfitness(m))
+            return answered(got, message) if isLast else broken(got, unfitness(message))
         case Repeat(_, _):
-            return answered(r, m) if isLast else broken(r, unfitness(m))
+            return answered(got, message) if isLast else broken(got, unfitness(message))
         case Extensions:
-            return extended(r, m)
+            return extended(got, message)
         case Certificates:
-            return requested(r, m)
-                if m[0] == 13 and r.state.asks is None
-                else judged(r, m, trusted, now)
+            return requested(got, message)
+                if message[0] == 13 and got.state.asks is None
+                else judged(got, message, trusted, now)
         case Guest(must):
-            return guest(r, m, must, trusted, now)
+            return guest(got, message, must, trusted, now)
         case Proof:
-            return proved(r, m)
+            return proved(got, message)
         case GuestProof:
-            return proved(r, m)
+            return proved(got, message)
         case Finish:
-            return finished(r, m) if isLast else broken(r, Wrong)
+            return finished(got, message) if isLast else broken(got, Wrong)
         case Confirm:
-            return confirmed(r, m) if isLast else broken(r, Wrong)
+            return confirmed(got, message) if isLast else broken(got, Wrong)
         case Open:
-            if m[0] == 4:
-                return invitation(r, m, now)
-            return updated(r, m) if m[0] == 24 and isLast else broken(r, Wrong)
+            if message[0] == 4:
+                return invitation(got, message, now)
+            return updated(got, message) if message[0] == 24 and isLast else broken(got, Wrong)
         case Show(_):
-            return broken(r, Wrong)
+            return broken(got, Wrong)
         case _:
-            return r
+            return got
 
 fn answered(got: Received, message: bytes) -> Received:
     require len(got.state.secret) == groups.kept
@@ -1431,27 +1439,35 @@ fn answerOf(common: Common, chance: bytes) -> bytes:
     )
 
 fn welcome(
-    by: Choice, clients: Clients, m: bytes, c: Common, rest: bytes, chance: bytes, signature: bytes
+    by: Choice,
+    clients: Clients,
+    m: bytes,
+    common: Common,
+    rest: bytes,
+    chance: bytes,
+    signature: bytes
 ) -> Received:
     require by.id.isValid()
         and len(by.protocol) <= 255
         and len(chance) == 32
-        and len(c.public) <= 1120
-        and len(c.offer.session) <= 32
+        and len(common.public) <= 1120
+        and len(common.offer.session) <= 32
     require len(signature) <= 1024
-    s = c.offer.suite
-    first = answerOf(c, chance)
+    s = common.offer.suite
+    first = answerOf(common, chance)
     before = nextSecret(
-        s, firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret), c.shared
+        s,
+        firstSecret(s) if common.past is None else knownSecret(s, common.past.value.secret),
+        common.shared
     )
     ours = side(s, secretFor(s, before, "s hs traffic", m + first))
     who = protocolText(by.protocol)
-        if c.past is Some
+        if common.past is Some
         else shown(by, clients is not Anyone) + proofText(by.id.key, signature)
     whole = who + finish(s, ours.secret, m + first + who)
     seen = m + first + whole
     after = nextSecret(s, before, zeros(suites.width(s)))
-    stage = Confirm if c.past is Some or clients is Anyone else Guest(clients is Named)
+    stage = Confirm if common.past is Some or clients is Anyone else Guest(clients is Named)
     state = Session(
         stage,
         "",
@@ -1465,9 +1481,9 @@ fn welcome(
         rest,
         "",
         after,
-        c.past.value.peer if c.past is Some else "",
-        c.past.value.until if c.past is Some else time.epoch,
-        c.offer.host,
+        common.past.value.peer if common.past is Some else "",
+        common.past.value.until if common.past is Some else time.epoch,
+        common.offer.host,
         None,
         None
     )

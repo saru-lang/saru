@@ -101,7 +101,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 - Sums need no proof that they fit: what would lie beyond the last `Time` is the last one. So `(t + d) - t == d` has a condition, which the law `time.thereAndBack` states.
 - As a limit, `time.zero` has already passed, and `time.longest` never does.
 - A `time.Moment` is what clocks and calendars show at a place: `t.toMoment(2 * time.hour)`, and `m.toTime()` back. `time.Date` has an order and a text such as `2026-12-23`.
-- The layouts of `m.format(layout)` and `time.parse(text, layout)` are those of C and Python, as `%Y-%m-%d`, and `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
+- The layouts of `m.format(layout)` and `time.parse(text, layout)` are those of C and Python, as `%Y-%m-%d`, and `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. `2006-01-02` and `YYYY-MM-DD` are written `%Y-%m-%d`, a percent sign is `%%`, and the law `time.piecesOfALayout` shows every piece. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
 
 ## What a call did outside
 
