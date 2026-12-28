@@ -57,18 +57,18 @@ impl label(name: bytes, context: bytes, length: int) -> bytes:
     out.append(context)
     return out
 
-impl derived(s: suites.Suite, secret: bytes, name: bytes, context: bytes, length: int) -> bytes:
+impl derived(suite: suites.Suite, secret: bytes, name: bytes, context: bytes, length: int) -> bytes:
     if length < 0 or length > 8160:
         return ""
-    return suites.expanded(s, secret, label(name, context, length), length)
+    return suites.expanded(suite, secret, label(name, context, length), length)
 
-impl side(s: suites.Suite, secret: bytes) -> Side:
-    key = derived(s, secret, "key", "", suites.keyWidth(s))
+impl side(suite: suites.Suite, secret: bytes) -> Side:
+    key = derived(suite, secret, "key", "", suites.keyWidth(suite))
     proof:
-        derivedShape(s, secret, "key", "", suites.keyWidth(s))
-    return Side(secret.clone(), suites.key(s, key), derived(s, secret, "iv", "", 12), 0, false)
-
-# What is known of lengths
+        derivedShape(suite, secret, "key", "", suites.keyWidth(suite))
+    return Side(
+        secret.clone(), suites.key(suite, key), derived(suite, secret, "iv", "", 12), 0, false
+    )
 
 lemma derivedShape(s: suites.Suite, secret: bytes, name: bytes, context: bytes, length: int):
     require 0 <= length <= 8160 and len(name) <= 249 and len(context) <= 255
@@ -76,27 +76,31 @@ lemma derivedShape(s: suites.Suite, secret: bytes, name: bytes, context: bytes, 
     ensure all(0 <= b < 256 for b in derived(s, secret, name, context, length))
     suites.shape(s, secret, label(name, context, length), length)
 
-impl secretFor(s: suites.Suite, secret: bytes, name: bytes, seen: bytes) -> bytes:
+impl secretFor(suite: suites.Suite, secret: bytes, name: bytes, seen: bytes) -> bytes:
     proof:
-        suites.shape(s, "", seen, 0)
-    return derived(s, secret, name, suites.hashed(s, seen), suites.width(s))
+        suites.shape(suite, "", seen, 0)
+    return derived(suite, secret, name, suites.hashed(suite, seen), suites.width(suite))
 
-impl nextSecret(s: suites.Suite, secret: bytes, mixedIn: bytes) -> bytes:
-    return suites.extracted(s, secretFor(s, secret, "derived", ""), mixedIn)
+impl nextSecret(suite: suites.Suite, secret: bytes, mixedIn: bytes) -> bytes:
+    return suites.extracted(suite, secretFor(suite, secret, "derived", ""), mixedIn)
 
-impl firstSecret(s: suites.Suite) -> bytes:
-    return suites.extracted(s, "", zeros(suites.width(s)))
+impl firstSecret(suite: suites.Suite) -> bytes:
+    return suites.extracted(suite, "", zeros(suites.width(suite)))
 
-impl knownSecret(s: suites.Suite, secret: bytes) -> bytes:
-    return suites.extracted(s, "", secret)
+impl knownSecret(suite: suites.Suite, secret: bytes) -> bytes:
+    return suites.extracted(suite, "", secret)
 
-impl ticketSecret(s: suites.Suite, master: bytes, seen: bytes) -> bytes:
-    return secretFor(s, master, "res master", seen)
+impl ticketSecret(suite: suites.Suite, master: bytes, seen: bytes) -> bytes:
+    return secretFor(suite, master, "res master", seen)
 
-impl finish(s: suites.Suite, secret: bytes, seen: bytes) -> bytes:
-    mut out: bytes = [20, 0, 0, suites.width(s)]
+impl finish(suite: suites.Suite, secret: bytes, seen: bytes) -> bytes:
+    mut out: bytes = [20, 0, 0, suites.width(suite)]
     out.append(
-        suites.code(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen))
+        suites.code(
+            suite,
+            derived(suite, secret, "finished", "", suites.width(suite)),
+            suites.hashed(suite, seen)
+        )
     )
     return out
 
@@ -118,9 +122,9 @@ pub impl areNames(protocols: List[bytes]) -> bool:
 impl nobody() -> Side:
     return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
 
-impl renewed(s: Side) -> Side:
-    by = s.key.which()
-    return side(by, derived(by, s.secret, "traffic upd", "", suites.width(by)))
+impl renewed(before: Side) -> Side:
+    by = before.key.which()
+    return side(by, derived(by, before.secret, "traffic upd", "", suites.width(by)))
 
 pub impl newConfig(identities: List[Identity], protocols: List[bytes]) -> Config:
     return Config(identities.clone(), protocols.clone(), Anyone, [])
@@ -153,7 +157,6 @@ lemma sideShape(s: suites.Suite, secret: bytes):
     derivedShape(s, secret, "key", "", suites.keyWidth(s))
     derivedShape(s, secret, "iv", "", 12)
 
-# The keys that nobody knows yet.
 fn nothingYet() -> Side:
     ensure result == nobody()
     return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)

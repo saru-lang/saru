@@ -53,8 +53,8 @@ fn allIn(s: bytes) -> bool:
     assert s[:len(s)] == s
     return ok
 
-impl isWhole(t: time.Time) -> bool:
-    return 0 <= t.seconds and t.nanos == 0 and t.isValid()
+impl isWhole(moment: time.Time) -> bool:
+    return 0 <= moment.seconds and moment.nanos == 0 and moment.isValid()
 
 impl pastText(p: Past) -> bytes:
     mut out = binary.toBig64(suites.number(p.suite), 2)
@@ -186,7 +186,6 @@ lemma middle(a: bytes, b: bytes, c: bytes):
     ensure (a + b + c)[len(a):len(a) + len(b)] == b
     pass
 
-# What pastFrom makes of a text whose parts are known.
 lemma fromParts(s: bytes, p: Past):
     require p.isValid()
         and len(s) >= 20
@@ -266,11 +265,11 @@ lemma bigPeel(s: bytes, at: int, n: int):
         assert binary.readBig(s, at + 1, n - 1)
             == 256 * binary.readBig(s, at + 1, n - 2) + s[at + n - 1]
 
-impl sealedPast(p: Past, key: bytes, chance: bytes) -> bytes:
-    if len(pastText(p)) >= 0x100000000 - 16:
+impl sealedPast(past: Past, key: bytes, chance: bytes) -> bytes:
+    if len(pastText(past)) >= 0x100000000 - 16:
         return chance.clone()
     mut out = chance.clone()
-    out.append(suites.key(suites.Aes256, key.clone()).seal(chance, "", pastText(p)))
+    out.append(suites.key(suites.Aes256, key.clone()).seal(chance, "", pastText(past)))
     return out
 
 impl openedPast(keys: List[bytes], ticket: bytes, n: int) -> Option[Past]:
@@ -287,11 +286,14 @@ impl openedPast(keys: List[bytes], ticket: bytes, n: int) -> Option[Past]:
         case Some(data):
             return pastFrom(data)
 
-impl pastOf(by: Config, o: Offer, said: bytes, m: bytes, now: time.Time) -> Option[Past]:
-    visit = o.visit.clone()
+impl pastOf(by: Config, offer: Offer, said: bytes, m: bytes, now: time.Time) -> Option[Past]:
+    visit = offer.visit.clone()
     v = try visit
     p = try openedPast(by.keys, v.ticket, len(by.keys))
-    if p.suite != o.suite or p.host != o.host or not p.at <= now < p.until or v.tail > len(m):
+    if p.suite != offer.suite
+            or p.host != offer.host
+            or not p.at <= now < p.until
+            or v.tail > len(m):
         return None
     if by.clients is Named and p.peer == "" or by.clients is Anyone and p.peer != "":
         return None
@@ -301,9 +303,7 @@ impl pastOf(by: Config, o: Offer, said: bytes, m: bytes, now: time.Time) -> Opti
         return None
     return Some(p)
 
-# What a server answers.
-
-impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: bool) -> bytes:
+impl choice(suite: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: bool) -> bytes:
     mut more: bytes = []
     addExtension(mut more, 43, [3, 4])
     addExtension(mut more, 51, mine)
@@ -318,7 +318,7 @@ impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: 
     body.append(chance)
     body.push(len(session))
     body.append(session)
-    body.append(binary.toBig64(suites.number(s), 2))
+    body.append(binary.toBig64(suites.number(suite), 2))
     body.push(0)
     measuredMore = measured(more)
     body.append(measuredMore)
@@ -329,7 +329,7 @@ impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: 
             + chance
             + [len(session)]
             + session
-            + binary.toBig(suites.number(s), 2)
+            + binary.toBig(suites.number(suite), 2)
             + [0]
             + binary.toBig(len(more), 2)
             + more
@@ -338,8 +338,8 @@ impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: 
     out.append(body)
     return out
 
-impl onceMore(s: suites.Suite, group: groups.Group, session: bytes) -> bytes:
-    return choice(s, session, retry, binary.toBig64(groups.number(group), 2), false)
+impl onceMore(suite: suites.Suite, group: groups.Group, session: bytes) -> bytes:
+    return choice(suite, session, retry, binary.toBig64(groups.number(group), 2), false)
 
 impl listed(chain: List[bytes], n: int) -> bytes:
     mut out: bytes = []
@@ -378,26 +378,30 @@ impl proofText(key: x509.PrivateKey, signature: bytes) -> bytes:
     out.append(measured(signature))
     return out
 
-impl shown(c: Choice, asks: bool) -> bytes:
-    mut out = protocolText(c.protocol).clone()
+impl shown(choice: Choice, asks: bool) -> bytes:
+    mut out = protocolText(choice.protocol).clone()
     if asks:
         out.append(request)
-    out.append(encodeCertificates(c.id.chain))
+    out.append(encodeCertificates(choice.id.chain))
     return out
 
-impl commonOf(o: Offer, secret: bytes, past: Option[Past]) -> Option[Common]:
-    mut made = groups.answer(o.group, secret, o.public)
+impl commonOf(offer: Offer, secret: bytes, past: Option[Past]) -> Option[Common]:
+    mut made = groups.answer(offer.group, secret, offer.public)
     match move made:
         case None:
             return None
         case Some(mine):
             match move mine:
                 case Answer(public, shared):
-                    return Some(Common(o.clone(), public, shared, past.clone()))
+                    return Some(Common(offer.clone(), public, shared, past.clone()))
 
-impl answerOf(c: Common, chance: bytes) -> bytes:
+impl answerOf(common: Common, chance: bytes) -> bytes:
     return choice(
-        c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public), c.past is Some
+        common.offer.suite,
+        common.offer.session,
+        chance,
+        share(common.offer.group, common.public),
+        common.past is Some
     )
 
 impl welcome(

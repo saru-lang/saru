@@ -1,10 +1,7 @@
-# RSA signatures and encryption, after RFC 8017.
-
 use std::crypto::sha256
 use std::encoding::binary
 use std::internal::modular
 
-# n is a product of two primes, and e the public exponent.
 pub type PublicKey(n: bytes, e: bytes):
     fn isValid(self) -> bool:
         return 128 <= len(self.n) <= 1024
@@ -12,7 +9,6 @@ pub type PublicKey(n: bytes, e: bytes):
             and self.n[0] >= 128
             and self.n[len(self.n) - 1] % 2 == 1
 
-    # The older form, which certificates use.
     fn verify(self, digest: bytes, signature: bytes) -> bool:
         require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
         if not isSound(self, signature):
@@ -21,9 +17,6 @@ pub type PublicKey(n: bytes, e: bytes):
         filling = len(self.n) - 3 - len(end)
         return opened(self, signature) == [0, 1] + [255 for i in range(filling)] + [0] + end
 
-    # The newer form, which TLS uses, with SHA-256 and a salt of 32 bytes. The
-    # opened signature is a hidden block, a digest and 0xbc. The block is zeros, a
-    # 1 and the salt. As n begins with a one bit, the first bit is not used.
     fn verifyPss(self, digest: bytes, signature: bytes) -> bool:
         require len(digest) == 32
         if not isSound(self, signature):
@@ -40,11 +33,7 @@ pub type PublicKey(n: bytes, e: bytes):
             and block[sizeOf - 33] == 1
             and code == sha256.sha256([0, 0, 0, 0, 0, 0, 0, 0] + digest + salt)
 
-    # Hides a message for the owner of the key (OAEP with SHA-256). It has room for
-    # len(k.n) - 66 bytes, and the result is None if there are more. So it hides a key,
-    # and that key hides the rest, as std::crypto::hpke does it all at once. Both sides
-    # have the label, which says what the message is for and may be "". seed is 32 bytes
-    # that nobody can foresee.
+    # What cannot be promised yet: nobody can foresee seed.
     fn encrypt(self, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
         require len(seed) == 32
         if not self.isValid() or len(message) > len(self.n) - 66:
@@ -52,7 +41,6 @@ pub type PublicKey(n: bytes, e: bytes):
         whole = block(len(self.n), message, label, seed)
         return Some(opened(self, whole)) if isSound(self, whole) else None
 
-# What comes before a digest of SHA-256, SHA-384 or SHA-512 and says which it is.
 fn kind(sizeOf: int) -> bytes:
     if sizeOf == 32:
         return [
@@ -72,17 +60,16 @@ fn kind(sizeOf: int) -> bytes:
         0x00, 0x04, 0x40
     ]
 
-# What was signed, as far as the key can tell: signature ** e % n.
-fn opened(k: PublicKey, signature: bytes) -> bytes:
+fn opened(key: PublicKey, signature: bytes) -> bytes:
     return binary.toBig(
-        modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n)), len(k.n)
+        modular.power(modular.number(signature), modular.number(key.e), modular.number(key.n)),
+        len(key.n)
     )
 
 fn mixed(a: bytes, b: bytes) -> m: bytes:
     ensure len(m) == len(a)
     return [a[i] ^ b[i] for i in range(len(a))]
 
-# Bytes that hide others: the digests of seed with 0, 1, 2 and so on after it.
 fn mask(seed: bytes, n: int) -> m: bytes:
     decreases n
     ensure n < 0 or len(m) == 32 * n
@@ -96,33 +83,27 @@ fn block(size: int, message: bytes, label: bytes, seed: bytes) -> bytes:
     masked = mixed(data, mask(seed, (size - 2) // 32))
     return [0] + mixed(seed, mask(masked, 1)) + masked
 
-# What the owner of a key knows: the two primes p and q, d % (p - 1) and
-# d % (q - 1), where d undoes e, and the inverse of q modulo p.
+# What cannot be promised yet: what the code does, and how long that takes, does not depend on the
+# primes. One signature that is wrong in one of them gives both away, so none leaves that has not
+# been checked. Nobody can foresee salt.
 pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes, inverse: bytes):
-    # A signature as verifyPss takes it. salt is 32 bytes that nobody can foresee.
-    # The result is None if the numbers of the key do not belong together: one
-    # signature that is wrong in one of the primes gives both away, so none leaves
-    # that has not been checked. What the code does, and how long that takes, must
-    # not depend on the primes.
     fn signPss(self, digest: bytes, salt: bytes) -> Option[bytes]:
         require len(digest) == 32 and len(salt) == 32
         ensure result is None or self.public.verifyPss(digest, result.value)
 
-    # A signature as verify takes it, with the same care.
     fn sign(self, digest: bytes) -> Option[bytes]:
         require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
         ensure result is None or self.public.verify(digest, result.value)
 
-    # Finds the message again, or gives None if it was hidden for another key, with
-    # another label, or changed on the way. Nothing says which of these it is.
+    # What cannot be promised yet: nothing says why there is no message: it was hidden for another
+    # key, with another label, or changed on the way.
     fn decrypt(self, hidden: bytes, label: bytes) -> Option[Plain]:
         ensure result is None
             or len(result.value.seed) == 32
                 and self.public.encrypt(result.value.message, label, result.value.seed)
                     == Some(hidden)
 
-    # Whether the numbers of a key belong together. That p and q are primes is another
-    # question.
+    # What cannot be promised yet: p and q are primes.
     fn isValid(self) -> bool:
         p = modular.number(self.p)
         q = modular.number(self.q)
@@ -136,7 +117,6 @@ pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes,
             and e * modular.number(self.dq) % (q - 1) == 1
             and q * modular.number(self.inverse) % p == 1
 
-    # The number d that undoes e, as files with keys have it.
     fn privateExponent(self) -> bytes:
         require self.isValid()
         e = modular.number(self.public.e)
@@ -154,17 +134,15 @@ pub law undoes(k: PrivateKey):
             % ((modular.number(k.p) - 1) * (modular.number(k.q) - 1))
         == 1
 
-# A message that was hidden, and the seed that hid it.
 pub type Plain(message: bytes, seed: bytes)
 
-# A signature is a number below n in as many bytes.
-pub fn isSound(k: PublicKey, signature: bytes) -> bool:
-    return k.isValid()
-        and len(signature) == len(k.n)
-        and modular.number(signature) < modular.number(k.n)
+pub fn isSound(key: PublicKey, signature: bytes) -> bool:
+    return key.isValid()
+        and len(signature) == len(key.n)
+        and modular.number(signature) < modular.number(key.n)
 
-# A new key, of 2048, 3072 or 4096 bits. Its primes are chosen by chance, and a
-# number that is none passes for one less than once in 2 to the power of 80.
+# What cannot be promised yet: its primes are chosen by chance, and a number that is none passes for
+# one less than once in 2 to the power of 80.
 fn newKey(bits: int) -> PrivateKey:
     require bits == 2048 or bits == 3072 or bits == 4096
     ensure result.isValid() and 8 * len(result.public.n) == bits

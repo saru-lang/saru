@@ -91,8 +91,8 @@ impl State:
             out.push(self.nonce[i] ^ mine[i])
         return out
 
-impl partOf(k: Kind) -> Mix:
-    match k:
+impl partOf(kind: Kind) -> Mix:
+    match kind:
         case MlKemP256:
             return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256".clone())
         case MlKemP384:
@@ -100,20 +100,20 @@ impl partOf(k: Kind) -> Mix:
         case _:
             return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\".clone())
 
-impl bothOf(k: Kind, secret: bytes) -> Both:
-    many = sha3.shake256(secret, 64 + partOf(k).curve.size())
+impl bothOf(kind: Kind, secret: bytes) -> Both:
+    many = sha3.shake256(secret, 64 + partOf(kind).curve.size())
     return Both(many[:64].clone(), many[64:].clone())
 
-impl expanded(h: Hash, its: bytes, key: bytes, label: bytes, info: bytes, length: int) -> bytes:
+impl expanded(hash: Hash, its: bytes, key: bytes, label: bytes, info: bytes, length: int) -> bytes:
     ensure len(result) == length and all(0 <= b < 256 for b in result)
     proof:
-        expandedShape(h, its, key, label, info, length)
+        expandedShape(hash, its, key, label, info, length)
     mut data = binary.toBig64(length, 2)
     data.append("HPKE-v1")
     data.append(its)
     data.append(label)
     data.append(info)
-    match h:
+    match hash:
         case Sha256:
             return hkdf.expand(sha256.new(), key, data, length)
         case Sha384:
@@ -134,15 +134,15 @@ lemma expandedShape(h: Hash, its: bytes, key: bytes, label: bytes, info: bytes, 
         case Sha512:
             hkdf.shape(sha512.new(), key, data, length)
 
-impl name(s: Suite) -> bytes:
+impl name(suite: Suite) -> bytes:
     mut out: bytes = "HPKE".clone()
-    out.append(binary.toBig64(kindNumber(s.kind), 2))
-    out.append(binary.toBig64(hashNumber(s.hash), 2))
-    out.append(binary.toBig64(cipherNumber(s.cipher), 2))
+    out.append(binary.toBig64(kindNumber(suite.kind), 2))
+    out.append(binary.toBig64(hashNumber(suite.hash), 2))
+    out.append(binary.toBig64(cipherNumber(suite.cipher), 2))
     return out
 
-impl kindNumber(k: Kind) -> int:
-    match k:
+impl kindNumber(keys: Kind) -> int:
+    match keys:
         case Curve(kind):
             return curveNumber(kind)
         case MlKem(kind):
@@ -154,8 +154,8 @@ impl kindNumber(k: Kind) -> int:
         case MlKemP384:
             return 0x51
 
-impl curveNumber(k: ecdh.Kind) -> int:
-    match k:
+impl curveNumber(kind: ecdh.Kind) -> int:
+    match kind:
         case ecdh.P256:
             return 0x10
         case ecdh.P384:
@@ -165,8 +165,8 @@ impl curveNumber(k: ecdh.Kind) -> int:
         case ecdh.X25519:
             return 0x20
 
-impl agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
-    match k:
+impl agreed(keys: Kind, public: bytes, chance: bytes) -> Option[Common]:
+    match keys:
         case Curve(kind):
             secret = kind.newSecret(chance)
             start = try kind.publicKey(secret)
@@ -177,7 +177,7 @@ impl agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
             sent = try kind.encapsulate(public, chance)
             return Some(Common(sent.ciphertext.clone(), sent.shared.clone()))
         case _:
-            its = partOf(k)
+            its = partOf(keys)
             at = its.kem.publicSize()
             if len(public) < at:
                 return None
@@ -208,12 +208,12 @@ impl stateOf(suite: Suite, shared: bytes, info: bytes) -> State:
     nonce = expanded(h, its, secret, "base_nonce", context, 12)
     return State(suite, key, nonce, expanded(h, its, secret, "exp", context, h.size()))
 
-impl extracted(h: Hash, its: bytes, salt: bytes, label: bytes, secret: bytes) -> bytes:
+impl extracted(hash: Hash, its: bytes, salt: bytes, label: bytes, secret: bytes) -> bytes:
     mut data: bytes = "HPKE-v1".clone()
     data.append(its)
     data.append(label)
     data.append(secret)
-    match h:
+    match hash:
         case Sha256:
             return hkdf.extract(sha256.new(), salt, data)
         case Sha384:
@@ -221,22 +221,22 @@ impl extracted(h: Hash, its: bytes, salt: bytes, label: bytes, secret: bytes) ->
         case Sha512:
             return hkdf.extract(sha512.new(), salt, data)
 
-impl sharedSecret(k: ecdh.Kind, agreed: bytes, start: bytes, public: bytes) -> bytes:
+impl sharedSecret(kind: ecdh.Kind, agreed: bytes, start: bytes, public: bytes) -> bytes:
     mut h = Sha256
-    if k is ecdh.P384:
+    if kind is ecdh.P384:
         h = Sha384
-    if k is ecdh.P521:
+    if kind is ecdh.P521:
         h = Sha512
     mut its: bytes = "KEM".clone()
-    its.append(binary.toBig64(curveNumber(k), 2))
+    its.append(binary.toBig64(curveNumber(kind), 2))
     mut both = start.clone()
     both.append(public)
     return expanded(
         h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", both, h.size()
     )
 
-impl found(k: Kind, secret: bytes, start: bytes) -> Option[bytes]:
-    match k:
+impl found(keys: Kind, secret: bytes, start: bytes) -> Option[bytes]:
+    match keys:
         case Curve(kind):
             public = try kind.publicKey(secret)
             agreed = try kind.sharedSecret(secret, start)
@@ -244,8 +244,8 @@ impl found(k: Kind, secret: bytes, start: bytes) -> Option[bytes]:
         case MlKem(kind):
             return kind.privateKey(secret).decapsulate(start)
         case _:
-            its = partOf(k)
-            both = bothOf(k, secret)
+            its = partOf(keys)
+            both = bothOf(keys, secret)
             at = its.kem.ciphertextSize()
             if len(start) < at:
                 return None
