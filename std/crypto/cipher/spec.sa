@@ -1,7 +1,11 @@
 use std::crypto::aes
 use std::crypto::cipher::protocols
+use std::crypto::hkdf
+use std::crypto::sha256
+use std::encoding::binary
 
 pub const largest = 0xffffff00
+const rounds = 0x4000000000000000
 
 # What cannot be promised yet: nobody without the key reads a message or makes one that decrypts.
 # This is XAES-256-GCM of c2sp.org/XAES-256-GCM, and Go reads it with filippo.io/xaes256gcm. Two of
@@ -27,6 +31,16 @@ type Key(secret: bytes):
         return protocols.decryptGcm(
             aes.Key(derived(self.secret, nonce)), nonce[12:], open, message[24:]
         )
+
+    fn newSender(self) -> Opening:
+        ensure len(effects) == 1
+            and effects[0] is effects.RandomRead
+            and len(effects[0].data) == 32
+            and result.start == effects[0].data
+            and result.sender == Sender(streamKey(self.secret, result.start), 0)
+
+    fn newReceiver(self, start: bytes) -> Option[Receiver]:
+        return Some(Receiver(streamKey(self.secret, start), 0, false)) if len(start) == 32 else None
 
 fn encryptedWith(secret: bytes, nonce: bytes, data: bytes, open: bytes) -> bytes:
     require len(secret) == 32 and len(nonce) == 24
@@ -61,6 +75,69 @@ fn derived(secret: bytes, nonce: bytes) -> bytes:
     mask = doubled(aes.block(secret, [0 for i in range(16)]))
     return aes.block(secret, mixed([0, 1, 0x58, 0] + nonce[:12], mask))
         + aes.block(secret, mixed([0, 2, 0x58, 0] + nonce[:12], mask))
+
+pub type Opening(start: bytes, sender: Sender)
+
+# What cannot be promised yet: nobody sends 2**62 messages, after which the numbers come again.
+type Sender(key: bytes, ghost count: int):
+    invariant len(self.key) == 32 and 0 <= self.count
+
+    fn encrypt(mut self, data: bytes, open: bytes = "") -> bytes:
+        require len(data) <= largest and len(open) <= largest
+        ensure result == sentAs(self.key, old(self).count, data, open, false)
+        ensure self == old(self).with(count = old(self).count + 1)
+
+    fn finish(self, data: bytes, open: bytes = "") -> bytes:
+        require len(data) <= largest and len(open) <= largest
+        return sentAs(self.key, self.count, data, open, true)
+
+fn sentAs(key: bytes, count: int, data: bytes, open: bytes, isLast: bool) -> bytes:
+    require len(key) == 32 and 0 <= count and len(data) <= largest and len(open) <= largest
+    last = 1 if isLast else 0
+    return [last] + protocols.encryptGcm(aes.Key(key), numbered(count, last), open, data)
+
+fn numbered(count: int, last: int) -> bytes:
+    require 0 <= count and 0 <= last <= 1
+    ensure len(result) == 12
+    return binary.toBig(count % rounds, 11) + [last]
+
+pub type Part(data: bytes, isLast: bool)
+
+type Receiver(key: bytes, ghost count: int, isOver: bool):
+    invariant len(self.key) == 32 and 0 <= self.count
+
+    fn decrypt(mut self, message: bytes, open: bytes = "") -> Option[Part]:
+        require len(open) <= largest
+        ensure result
+            == (None if old(self).isOver else readAs(self.key, old(self).count, message, open))
+        ensure self
+            == (
+                old(self)
+                    if result is None
+                    else old(self).with(count = old(self).count + 1, isOver = result.value.isLast)
+            )
+
+fn readAs(key: bytes, count: int, message: bytes, open: bytes) -> Option[Part]:
+    require len(key) == 32 and 0 <= count and len(open) <= largest
+    if not 17 <= len(message) <= largest + 17 or not 0 <= message[0] <= 1:
+        return None
+    nonce = numbered(count, message[0])
+    data = try protocols.decryptGcm(aes.Key(key), nonce, open, message[1:])
+    return Some(Part(data, message[0] == 1))
+
+pub law arrivesInOrder(key: bytes, count: int, data: bytes, open: bytes, isLast: bool):
+    require len(key) == 32 and 0 <= count and len(data) <= largest and len(open) <= largest
+    ensure readAs(key, count, sentAs(key, count, data, open, isLast), open)
+        == Some(Part(data, isLast))
+
+fn streamKey(secret: bytes, start: bytes) -> bytes:
+    require len(secret) == 32 and len(start) == 32
+    whole = hkdf.extract(sha256.new(), start, secret)
+    return hkdf.expand(sha256.new(), whole, "std::crypto::cipher", 32)
+
+pub law streamKeySize(secret: bytes, start: bytes) for streamKey:
+    require len(secret) == 32 and len(start) == 32
+    ensure len(streamKey(secret, start)) == 32
 
 fn newKey() -> Key:
     ensure len(effects) == 1

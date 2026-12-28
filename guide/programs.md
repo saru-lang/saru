@@ -143,6 +143,7 @@ pub impl readNote(key: cipher.Key, note: bytes) -> Option[bytes]:
 
 - `key = cipher.newKey()` is new each time. Keep `key.toBytes()` where only the program can read it, not beside what it encrypts, and `cipher.key(kept)` gives the key again.
 - `key.encrypt(data)` gives a message that `key.decrypt(message)` reads. It is `None` if anything was changed, or another key was used. A second argument is not hidden, but has to be the same for both, such as the name of whom the note belongs to.
+- For a large file or a row of messages, `opening = key.newSender()` gives `opening.start`, which goes first, and `opening.sender`. Its `encrypt(data)` makes one message after another, and `finish(data)` the last one. The other side has `key.newReceiver(start)`, and its `decrypt(message)` gives a `cipher.Part`, or `None` if a message was changed, left out or moved. Only the part with `isLast` shows that nothing is missing at the end.
 - To send something to whoever has a public key, use `std::crypto::hpke`. The modules `cipher::protocols` and `cipher::legacy` are for formats that others have set.
 
 ## What a call did outside
