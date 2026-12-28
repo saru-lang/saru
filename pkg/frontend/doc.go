@@ -194,7 +194,7 @@ func (d *exports) shown(p *part, owner string) []string {
 		out = append(out, p.head...)
 		had := len(out)
 		for _, q := range p.inside {
-			if q.kind == "fn" && !d.module.open[name+"."+q.name] && !p.operates(q.name) {
+			if q.kind == "fn" && !d.module.open[name+"."+q.name] && !p.operates(q.name) && !Compiled(d.module.path) {
 				continue
 			}
 			if q.apart {
@@ -206,6 +206,8 @@ func (d *exports) shown(p *part, owner string) []string {
 			out[had-1] = strings.TrimSuffix(out[had-1], ":")
 		}
 		return append(out, d.fields(name)...)
+	case Compiled(d.module.path) && owner != "":
+		return slices.Concat(out, strings.Split(AsCode(p.name, strings.Join(p.head, "\n")), "\n"), p.all[len(p.head):])
 	case p.kind != "fn" || !d.runs[name] || signs[p.name] != "":
 		return append(out, p.all...)
 	}

@@ -118,7 +118,11 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	}
 	c.prog.Index()
 	first := &module{pkg: root, mistakes: c.mistakes}
-	first.read(root.Module(""))
+	if compiledAt(root.Path) == "" {
+		first.read(root.Module(""))
+	} else {
+		first.names() // it is read with the language
+	}
 	if root.Tests {
 		first.tried(first.testing)
 	} else if root.Program() {
@@ -188,7 +192,9 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 					names[name]++
 					m.prefix = fmt.Sprintf("%s'%d", name, names[name])
 				}
-				if pkg == nil {
+				if Compiled(path) {
+					m.names()
+				} else if pkg == nil {
 					m.readKept(found)
 				} else {
 					m.read(found)

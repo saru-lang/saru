@@ -286,7 +286,7 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if e == nil && operatorNames[t.Name] && capital(t.Name) {
 		core.Fail(pos, "type", "%s says what an operator does for values of one type, so it cannot be the type of a value; write a type parameter, as in [T: %s]", t.Name, t.Name)
 	}
-	if e == nil && t.Name == "Coroutine" {
+	if e == nil && t.Name == coroutineType {
 		return c.coroutine(pos, t, machine)
 	}
 	if e == nil && (t.Name == senderType || t.Name == receiverType) {

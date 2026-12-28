@@ -8,31 +8,16 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// These types belong to the language: Option, Result, Void for a Result that
-// tells no more than that all went well, and Shared. With the first ones comes the
-// word try, which gives the value of one of them or hands its failure to the
-// caller.
+// Option, Result and Void, for a Result that tells no more than that all went well, belong
+// to the language. With them comes the word try, which gives the value of one of them or
+// hands its failure to the caller.
 const (
-	outcomes = `type Option[T] = Some(value: T) | None
-type Result[T, E] = Ok(value: T) | Err(why: E)
-type Void = Void
-type Shared[T](value: T)
-`
 	optionType = "Option"
 	resultType = "Result"
 )
 
 // owned are the names that mean the same in every module.
 var owned = map[string]bool{optionType: true, resultType: true, core.Void: true, "Some": true, "None": true, "Ok": true, "Err": true, sharedType: true, atomicType: true, channelType: true}
-
-// language is the module that declares them.
-func language() *module {
-	m := &module{path: "std/language", prefix: "language", language: true}
-	m.read(map[string]string{"std/language/" + specFile: outcomes})
-	m.several()
-	m.join()
-	return m
-}
 
 // fresh reads a name that the program text declares.
 func (p *parser) fresh() token {
@@ -41,7 +26,7 @@ func (p *parser) fresh() token {
 	if t.text == "self" || t.text == selfType {
 		core.Fail(t.pos, "syntax", "%s is the value or the type that a method belongs to, so nothing else can have this name", t.text)
 	}
-	if owned[t.text] && !p.src.language || !p.src.mayDeclare(t.text) {
+	if owned[t.text] && !p.src.ofCompiler() || !p.src.mayDeclare(t.text) {
 		core.Fail(t.pos, "reserved", "%s belongs to the language and means the same everywhere, so nothing else can have this name", t.text)
 	}
 	return t
@@ -49,7 +34,7 @@ func (p *parser) fresh() token {
 
 // valued refuses the only value of Void, which nobody needs to write.
 func (p *parser) valued(t token) {
-	if t.text == core.Void && !p.src.language {
+	if t.text == core.Void && !p.src.ofCompiler() {
 		core.Fail(t.pos, "syntax", "Void is a type and no value: a Result[Void, E] that went well is Ok alone")
 	}
 }
@@ -324,25 +309,4 @@ func (c *checker) settleElse(kind string, arms []*core.Arm) {
 // undecided says that the type of an expression may have to come from around it.
 func undecided(e *core.Expr) bool {
 	return (e.Kind == core.Var || e.Kind == core.Call) && owned[e.Name] && len(e.Targs) == 0
-}
-
-// usage says of the types of the language what their declarations leave out.
-var usage = map[string]string{
-	optionType: `# x is Some and x is None ask which case it is, and match x tells them apart. x.value is the
-# value where x is Some. try x gives it, or returns None from the function at hand.
-`,
-	resultType: `# x is Ok and x is Err ask which case it is, and match x tells them apart. x.value is what
-# came out where x is Ok, and x.why the reason where x is Err. try x gives the value, or returns
-# the Err from the function at hand, and try x else why: Err(NAME(why)) says another reason.
-`,
-}
-
-// OfLanguage gives the declaration of a type that every module knows, or nil.
-func OfLanguage(word string) *Export {
-	for line := range strings.Lines(outcomes) {
-		if name, _, _ := strings.Cut(strings.TrimPrefix(line, "type "), "["); name == word {
-			return &Export{Name: word, Kind: "type", Text: usage[word] + strings.TrimSpace(line)}
-		}
-	}
-	return nil
 }

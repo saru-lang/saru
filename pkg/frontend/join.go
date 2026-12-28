@@ -404,6 +404,9 @@ func (m *module) joinFns() {
 	}
 	for _, f := range m.contracts {
 		m.tried(func() {
+			if Compiled(m.path) {
+				return
+			}
 			if done[f.Name] == nil && done[strings.Replace(f.Name, ".", stored+".", 1)] == nil {
 				core.Fail(f.Pos, unimplemented, "nothing implements %s", f.Name)
 			}
@@ -882,7 +885,7 @@ func (c *checker) definable(mods []*module) {
 			return false
 		case core.Call:
 			// An impl with fields of its own is made by code only.
-			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() || !means(m, e.Name) {
+			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() || !means(m, e.Name) || e.Name == atomicType {
 				return false
 			}
 		case core.Method:

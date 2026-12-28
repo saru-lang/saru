@@ -48,9 +48,6 @@ func Doc(dir, module string) (*Documented, error) {
 
 // docOfType has what a type of the language can do, or nil if there is no such type.
 func docOfType(word string) *Documented {
-	if e := frontend.OfLanguage(word); e != nil {
-		return &Documented{Exports: []frontend.Export{*e}, Diagnostics: []*core.Diagnostic{}}
-	}
 	var r *Documented
 	for _, path := range frontend.Homes(word) {
 		if std.Module(path) == nil {

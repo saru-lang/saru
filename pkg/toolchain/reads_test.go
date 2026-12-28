@@ -110,8 +110,8 @@ func TestLemmasInCodeAreSentToAProof(t *testing.T) {
 
 func TestDocHasTheTypesOfTheLanguage(t *testing.T) {
 	t.Parallel()
-	for word, want := range map[string]string{"Option": "type Option[T] = Some(value: T) | None", "Result": "type Result[T, E] = Ok(value: T) | Err(why: E)"} {
-		if r, err := Doc(word, ""); err != nil || len(r.Exports) != 1 || !strings.HasSuffix(r.Exports[0].Text, want) {
+	for word, want := range map[string]string{"Option": "type Option[T] = Some(value: T) | None", "Result": "type Result[T, E] = Ok(value: T) | Err(why: E)", "Sender": "pub type Channel[T]()"} {
+		if r, err := Doc(word, ""); err != nil || len(r.Exports) == 0 || !strings.Contains(r.Exports[0].Text, want) {
 			t.Errorf("%s: %v, %v", word, r, err)
 		}
 	}

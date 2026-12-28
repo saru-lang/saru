@@ -67,7 +67,7 @@ fn retried(tries: int, inbox: Receiver[int]) -> Result[int, errors.Problem]:
     mut pause = 100 * time.millisecond
     until = time.monotonic() + time.minute
     for _ in range(tries):
-        match inbox.receive(pause):
+        match inbox.receiveWithin(pause):
             case Ok(x):
                 return Ok(x)
             case Err(_):

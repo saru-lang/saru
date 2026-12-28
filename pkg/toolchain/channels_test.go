@@ -61,7 +61,7 @@ fn f(inbox: Receiver[Job]) -> int:
 		"a promise after a time": `
 fn f(inbox: Receiver[Job], limit: time.Duration) -> int:
     ensure 0 <= result <= 100
-    match inbox.receive(limit):
+    match inbox.receiveWithin(limit):
         case Ok(job):
             return job.share
         case Err(why):
@@ -131,9 +131,9 @@ func TestWrongChannelsAreRejected(t *testing.T) {
 		{"no room", `fn f(n: int):
     _, _ = Channel[int].new(n) #!`, "unproved", "the room for messages is not negative"},
 		{"a number as a limit", `fn f(inbox: Receiver[int], n: int):
-    _ = inbox.receive(n) #!`, "type", "a Duration of std::time such as 5 * time.second, found int"},
+    _ = inbox.receiveWithin(n) #!`, "type", "a Duration of std::time such as 5 * time.second, found int"},
 		{"a moment as a limit to send", `fn f(out: Sender[int]):
-    _ = out.send(1, time.now()) #!`, "type", "a Duration of std::time such as 5 * time.second, found time.Time"},
+    _ = out.sendWithin(1, time.now()) #!`, "type", "a Duration of std::time such as 5 * time.second, found time.Time"},
 		{"a view as a message", `fn f(out: Sender[view List[int]]): #!
     pass`, "channel", "looks into memory"},
 		{"a view in a message", `type Look(xs: view List[int])
@@ -298,8 +298,8 @@ fn hear(inbox: Receiver[Never]) -> int:
 		opened + "_ = inbox.receive()\nassert 1 == 2",
 		opened + "r = inbox.receive()\nassert r is Some",
 		opened + "r = inbox.receive()\nassert r is None",
-		opened + "_ = inbox.receive(time.second)\nassert 1 == 2",
-		opened + "r = inbox.receive(time.second)\nassert r is Ok",
+		opened + "_ = inbox.receiveWithin(time.second)\nassert 1 == 2",
+		opened + "r = inbox.receiveWithin(time.second)\nassert r is Ok",
 		opened + "_ = spawn hear(inbox)\nassert 1 == 2",
 		opened + "_ = hear(inbox)\nassert 1 == 2",
 		opened + "for _ in inbox:\n    pass\nassert 1 == 2",
@@ -406,7 +406,7 @@ impl silence(kind: int) -> int:
     if kind == 3:
         _ = spawn sit(inbox)
         _ = spawn sit(inbox)
-        _ = inbox.receive(20 * time.millisecond)
+        _ = inbox.receiveWithin(20 * time.millisecond)
         return get(inbox)
     if kind == 4:
         _ = spawn late(out, 30)
@@ -415,7 +415,7 @@ impl silence(kind: int) -> int:
         _ = spawn busy(out)
         return get(inbox)
     if kind == 6:
-        return 7 if inbox.receive(30 * time.millisecond) is Err else 0
+        return 7 if inbox.receiveWithin(30 * time.millisecond) is Err else 0
     if kind == 7:
         _ = spawn get(inbox)
         return 7 if out.send(1) is Ok else 0
@@ -453,7 +453,7 @@ use std::time
 type Letter(back: Sender[List[int]], text: bytes)
 
 fn told(inbox: Receiver[List[int]]) -> int:
-    match inbox.receive(time.millisecond):
+    match inbox.receiveWithin(time.millisecond):
         case Ok(xs):
             return len(xs)
         case Err(_):
@@ -464,8 +464,8 @@ impl lonely(n: int) -> int:
     mut sum = 0
     for i in range(n):
         reply, back = Channel[List[int]].new(1)
-        _ = reply.send([i, i, i], time.zero)
-        _ = out.send(Letter(reply, "never read".clone()), time.zero)
+        _ = reply.sendWithin([i, i, i], time.zero)
+        _ = out.sendWithin(Letter(reply, "never read".clone()), time.zero)
         got = told(back)
         none = told(back)
         if 0 <= sum <= 1000000 and 0 <= got <= 3 and none == 0:

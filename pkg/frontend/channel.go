@@ -9,13 +9,15 @@ import (
 // too. The one for sending is closed when all that had it gave it up.
 
 const (
-	channelType  = "Channel"
-	senderType   = "Sender"
-	receiverType = "Receiver"
-	sends        = "send"
-	receives     = "receive"
-	closes       = "close"
-	twins        = "clone"
+	channelType    = "Channel"
+	senderType     = "Sender"
+	receiverType   = "Receiver"
+	sends          = "send"
+	sendsWithin    = "sendWithin"
+	receives       = "receive"
+	receivesWithin = "receiveWithin"
+	closes         = "close"
+	twins          = "clone"
 
 	// errorsUse stands for the module that says why a message did not go out.
 	errorsUse  = "&errors"
@@ -29,7 +31,7 @@ const (
 )
 
 // talks are the methods that the ends of a channel have.
-var talks = map[string]bool{sends: true, receives: true, closes: true, twins: true}
+var talks = map[string]bool{sends: true, sendsWithin: true, receives: true, receivesWithin: true, closes: true, twins: true}
 
 // end gives the type that Sender[T] or Receiver[T] means.
 func (c *checker) end(pos core.Pos, t *core.Type, machine bool) *core.Type {
@@ -106,22 +108,27 @@ func (c *checker) talk(e *core.Expr) {
 		c.alive(r)
 		return
 	}
-	args := 1
+	plainly, within, args := receives, receivesWithin, 1
 	if t.Kind == core.Sender {
-		args = 2
+		plainly, within, args = sends, sendsWithin, 2
 	}
+	timed := e.Name == within
 	switch {
-	case e.Name != map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind]:
-		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, clone and close%s", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind], former[e.Name])
-	case len(e.Args) != args && len(e.Args) != args+1:
-		core.Fail(e.Pos, "type", "%s takes %s", e.Name, map[core.TypeKind]string{core.Sender: "a message, and how long to wait at most, as in 5 * time.second", core.Receiver: "how long to wait at most, as in 5 * time.second"}[t.Kind])
+	case !timed && e.Name != plainly:
+		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, %s, clone and close%s", t, e.Name, plainly, within, former[e.Name])
+	case !timed && len(e.Args) == args+1:
+		core.Fail(e.Pos, "type", "%s waits as long as it takes; to wait for a time at most, write %s(%s5 * time.second)", plainly, within, map[bool]string{true: "x, "}[args == 2])
+	case timed && len(e.Args) != args+1:
+		core.Fail(e.Pos, "type", "%s takes %show long to wait at most, as in 5 * time.second", within, map[bool]string{true: "a message and "}[args == 2])
+	}
+	if e.Name = plainly; !timed {
+		arity(e, args)
 	}
 	c.fnc.Talks = true
 	e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Type: t, Args: []*core.Expr{r}}
 	if t.Kind == core.Sender {
 		e.Args[1] = c.value(e.Args[1], t.Elem)
 	}
-	timed := len(e.Args) > args
 	if timed {
 		e.Args[args] = c.nanos(e.Args[args])
 	}

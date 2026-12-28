@@ -112,7 +112,7 @@ The number in `Channel[T].new(n)` is how many messages may lie in it. With 0, a 
 | `out.send(x)` | `Ok`, or `Err(Closed)` when nobody can receive any more |
 | `inbox.receive()` | `Some(x)`, or `None` when the channel is empty and nobody can send any more |
 | `for x in inbox:` | receives until that `None` |
-| `out.send(x, d)`, `inbox.receive(d)` | a `Result` that waits for the `time.Duration` `d` at most, and is `Err(TimedOut)` after that. With `time.zero` it does not wait |
+| `out.sendWithin(x, d)`, `inbox.receiveWithin(d)` | a `Result` that waits for the `time.Duration` `d` at most, and is `Err(TimedOut)` after that. With `time.zero` it does not wait |
 | `out.clone()`, `inbox.clone()` | the same end for another owner |
 | `out.close()`, `inbox.close()` | gives up an end that a variable owns |
 
@@ -125,7 +125,7 @@ The number in `Channel[T].new(n)` is how many messages may lie in it. With 0, a 
 ### The usual programs
 
 - **Waiting for several others at once** is one channel whose type is a choice, such as `type Event = Line(text: bytes) | Stop`.
-- **Something at regular times** is a `receive` with a limit: `Err(TimedOut)` is the tick.
+- **Something at regular times** is a `receiveWithin`: `Err(TimedOut)` is the tick.
 - **All stop when one fails** once the receiver leaves: each `send` of the others then says `Closed`.
 - **State that many use** belongs to one coroutine, and each question brings the end for its answer. It shuts down when nobody can ask any more:
 
@@ -144,7 +144,7 @@ The number in `Channel[T].new(n)` is how many messages may lie in it. With 0, a 
   fn previous(asks: Sender[Ask], id: int) -> Result[int, errors.Problem]:
       reply, back = Channel[int].new(1)
       try asks.send(Ask(id, reply))
-      return back.receive(time.second)
+      return back.receiveWithin(time.second)
   ```
 
 ## Values with many owners

@@ -280,7 +280,7 @@ impl go(n: int) -> int:
     assert named.clone() == named
     out, inbox = Channel[int].new(1)
     other = again(out)
-    _ = other.send(1, time.zero)
+    _ = other.sendWithin(1, time.zero)
     _ = inbox
     last = lasts(cs)
     return last[1] if v[0] == n else 0

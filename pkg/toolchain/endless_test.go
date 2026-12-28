@@ -51,12 +51,12 @@ func TestLoopsThatWait(t *testing.T) {
 		{"for a type that is not known", "", ""},
 		{"for a channel", `fn f(inbox: Receiver[int]) -> int:
     while true:
-        x = inbox.receive(10 * time.millisecond)
+        x = inbox.receiveWithin(10 * time.millisecond)
         if x is Ok:
             return x.value
 `, ""},
 		{"through a call", `fn once(inbox: Receiver[int]) -> bool:
-    x = inbox.receive(10 * time.millisecond)
+    x = inbox.receiveWithin(10 * time.millisecond)
     return x is Ok
 fn f(inbox: Receiver[int]):
     while true:
@@ -92,7 +92,7 @@ fn f(inbox: Receiver[int]):
     mut i = 0
     while true:
         invariant i < 2
-        _ = inbox.receive(10 * time.millisecond)
+        _ = inbox.receiveWithin(10 * time.millisecond)
         i = 5
 `, "invariant"},
 	} {

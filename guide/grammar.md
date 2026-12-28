@@ -30,7 +30,7 @@ as neither  i8 i16 i32 f32 float Bytes
 
 The first four in the last line are for types that a later version has, and the other two are not names either, since `f64` and `bytes` are meant.
 
-These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
+These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash` and `embed` ahead of a bracket.
 
 A line ends a declaration, a member or a statement. It goes on within brackets, and where the next line stands further to the right and cannot begin anything of its own, as one that begins with an operator. A `BLOCK(x)` is a colon and then lines of `x`, each indented by four spaces more than the line with the colon. Tabs indent nothing.
 
@@ -70,7 +70,7 @@ type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "
 gives      = type | "(" gives { "," gives } ")"
 ```
 
-`Map` and `Set` are types too, and no other name can be one of these.
+`Map`, `Set`, `Option`, `Result`, `Void`, `Shared`, `Atomic` and `Channel` are types too, and no other name can be one of these. `Sender`, `Receiver` and `Coroutine` mean those of the language unless a module declares its own.
 
 Behind an arrow, the types that `Option` and `Result` have in brackets are `gives` too.
 
