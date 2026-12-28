@@ -117,3 +117,33 @@ fn wrong(n: int) -> int:
 		})
 	}
 }
+
+// A function that may take more than the limits is searched with both. A proof that the kernel
+// refuses in the second search is as much a fault as one in the first. This is not parallel,
+// since it changes a variable of verify.
+func TestAProofThatTheKernelRefusesInASecondSearch(t *testing.T) {
+	const code = `fn triple(n: int) -> int:
+    require 0 <= n < 1000
+    ensure result == n + n + n
+    return 3 * n
+`
+	for _, search := range []int{1, 2} {
+		t.Setenv("SARU_CACHE", t.TempDir())
+		dir := write(t, map[string]string{"a.sa": code})
+		found := map[string]int{}
+		verify.Spoil = func(claim string, proof *kernel.Step) *kernel.Step {
+			if found[claim]++; found[claim] == search && strings.Contains(claim, "3 * n") {
+				return &kernel.Step{Rule: proof.Rule}
+			}
+			return proof
+		}
+		r, err := CheckWith(dir, Options{Allowed: map[string]int{"triple": 20 * verify.FunctionLimit}})
+		verify.Spoil = nil
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.OK || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != verify.Fault || len(r.Over) > 0 {
+			t.Errorf("spoiled in search %d, it says %v, over %v", search, r.Diagnostics, r.Over)
+		}
+	}
+}
