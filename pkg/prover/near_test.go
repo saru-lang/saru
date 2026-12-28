@@ -2,6 +2,7 @@ package prover
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	. "github.com/saru-lang/saru/pkg/kernel"
@@ -145,5 +146,18 @@ func TestTruthsAsArguments(t *testing.T) {
 				t.Error(err)
 			}
 		}
+	}
+}
+
+// What a variable of the goal was made with is told, however near other facts are.
+func TestWhatTheGoalWasMadeWithComesAlong(t *testing.T) {
+	m, old, other, x := Var("m", ListOf(Int)), Var("old", ListOf(Int)), Var("other", ListOf(Int)), Var("x", Int)
+	made := func(of, by *Term) *Term { return Eq(of, App("put", ListOf(Int), by, x)) }
+	facts := []*Term{made(m, old), Le(Len(m), x), made(other, old), Eq(m, old), Eq(Len(m), x)}
+	if got := withOrigins(facts, []int{4, 1}); !slices.Equal(got, []int{4, 1, 0}) {
+		t.Errorf("got %v", got)
+	}
+	if got := withOrigins(facts, []int{4, 0}); !slices.Equal(got, []int{4, 0}) {
+		t.Errorf("twice: %v", got)
 	}
 }

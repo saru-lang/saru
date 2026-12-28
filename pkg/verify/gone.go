@@ -88,7 +88,7 @@ func (g *gen) parted(st *state, t *core.Type, v *kernel.Term, within []string) {
 		parts := func(st *state) {
 			for k, f := range m.Fields {
 				if !f.Ghost && f.Mode != core.Ref {
-					g.gone(st, f.Type, g.part(v, t, i, k, f.Type), within)
+					g.gone(st, f.Type, g.partGone(v, t, i, k, f), within)
 				}
 			}
 		}
@@ -118,6 +118,21 @@ func (g *gen) asPromised(st *state, f *core.Fn, t *core.Type, v *kernel.Term, wi
 	for _, c := range g.ensures(f, env{f.Params[0].Name: v}, env{f.Params[0].Name: v, core.EffectsName: did}, nil, true) {
 		st.assume(c.f)
 	}
+}
+
+// partGone gives a field of v, which ends with it. Of a veiled value only what it stands for is
+// known. So a field that shows a part of that is this part, and of a list this has as many
+// elements, which is all that is asked of one. Any other field may be whatever its type allows.
+func (g *gen) partGone(v *kernel.Term, t *core.Type, variant, index int, f core.Param) *kernel.Term {
+	if !g.veiled(t) {
+		return g.part(v, t, variant, index, f.Type)
+	}
+	for _, p := range g.showsOf(v, t) {
+		if p.field == index && (f.Type.IsSeq() || p.v.Sort == g.sortOf(f.Type)) {
+			return p.v
+		}
+	}
+	return g.fresh(f.Name, g.sortOf(f.Type))
 }
 
 // perhaps adds what is done only when something holds. What was done before stands ahead of

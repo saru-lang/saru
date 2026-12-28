@@ -11,7 +11,7 @@ import (
 // knows what it does, no promise about effects is proved.
 func TestEffectsOfValuesGivenUp(t *testing.T) {
 	t.Parallel()
-	const uses = "use std::crypto::tls\nuse std::errors\nuse std::fs\nuse std::fs::disk\nuse std::net\nuse std::net::http\n\n"
+	const uses = "use std::crypto::tls\nuse std::errors\nuse std::fs\nuse std::fs::disk\nuse std::log\nuse std::net\nuse std::net::http\n\n"
 	const closed = "effects.FileAccessed(disk.Closed(%s))"
 	of := func(ids ...string) string {
 		var out []string
@@ -60,6 +60,19 @@ func TestEffectsOfValuesGivenUp(t *testing.T) {
 		"two that hold each other":  {strings.ReplaceAll(rooms, "%s", "net.Connection") + "fn f(move room: Room):\n    ensure effects.connectCount() == 0\n    pass\n", true},
 		"one of them does more":     {strings.ReplaceAll(rooms, "%s", "fs.File") + "fn f() -> int:\n    return 1\n", false},
 		"an empty list":             {"fn f(move files: List[fs.File]) -> int:\n    require files == []\n    ensure effects == []\n    return 1\n", true},
+		"a Map":                     {"fn f(move files: Map[int, fs.File]) -> int:\n    ensure effects.connectCount() == 0\n    return len(files)\n", false},
+		"a Map that is empty":       {"fn f(move files: Map[int, fs.File]):\n    require len(files) == 0\n    ensure effects == []\n    pass\n", true},
+		"a Map of connections":      {"fn f(move lines: Map[string, net.Connection]):\n    ensure effects.connectCount() == 0\n    pass\n", false},
+		"one that is empty":         {"fn f(move lines: Map[string, net.Connection]):\n    require len(lines) == 0\n    ensure effects == []\n    pass\n", true},
+		"a connection beside a Map": {"type Held(line: net.Connection, names: Map[int, bytes])\n\nfn f(move held: Held):\n    ensure effects == [effects.ConnectionClosed(held.line.to.address)]\n    pass\n", true},
+		"and one before a Map":      {"type Held(line: net.Connection, more: Map[int, net.Connection])\n\nfn f(move held: Held):\n    ensure effects == [effects.ConnectionClosed(held.line.to.address)]\n    pass\n", false},
+		"a Map in a value":          {"type Held(n: int, files: Map[int, fs.File])\n\nfn f(move held: Held):\n    ensure effects == []\n    pass\n", false},
+		"a Map beside a file":       {"type Held(file: fs.File, names: Map[int, bytes])\n\nfn f(move held: Held):\n    require held.file.id > 2\n    ensure " + of("held.file.id") + "\n    pass\n", true},
+		"a Map after a file":        {"type Held(file: fs.File, files: Map[int, fs.File])\n\nfn f(move held: Held):\n    require held.file.id > 2\n    ensure len(effects) > 0 and effects[0] == " + strings.ReplaceAll(closed, "%s", "held.file.id") + "\n    pass\n", true},
+		"what a Map gives back":     {"fn f(mut files: Map[int, fs.File]) -> int:\n    ensure effects == []\n    was = files.remove(1)\n    return 1 if was else 0\n", false},
+		"a Map without files":       {"fn f(move names: Map[int, bytes]):\n    ensure effects == []\n    pass\n", true},
+		"a Map of Maps":             {"fn f(move files: Map[int, Map[int, fs.File]]):\n    ensure effects.connectCount() == 0\n    pass\n", false},
+		"a logger":                  {"fn f(move logger: log.Logger):\n    ensure effects == []\n    pass\n", false},
 		"a value of any type":       {"fn f[T](move held: T):\n    ensure effects.connectCount() == 0\n    pass\n", false},
 		"a caller of such code":     {"fn g[T](move held: T) -> int:\n    return 1\n\nfn f(move file: fs.File) -> int:\n    ensure effects == []\n    return g(file)\n", false},
 		"where it holds no file":    {"fn g[T](move held: T) -> int:\n    return 1\n\nfn f(names: List[bytes]) -> int:\n    ensure effects == []\n    return g(names.clone())\n", true},
