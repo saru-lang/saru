@@ -75,8 +75,11 @@ fn passes():
     test.check(fs.write("mine", "") is Ok)
 
 fn hasItsOwnDirectory():
-    _ = test.run([])
+    runs()
     test.check(fs.read("mine") is Err)
+
+fn runs():
+    test.equal(test.run([]).status, 0)
 
 fn differs():
     copied = test.run(["copy"], "one\ntwo\nthree\nfour\n")
@@ -106,6 +109,8 @@ fn runsOutOfStack():
     test.equal(test.run(["deep"]).status, 0)
 
 fn serves():
+    beside = spawn waitsBeside()
+    beside.wait()
     mut one = test.serve(["listen", test.address])
     other = test.serve(["listen", f"127.0.0.1:{test.port}"])
     test.check(one.address != other.address)
@@ -125,6 +130,9 @@ fn waitsForEver():
     server = test.serve(["listen", test.address])
     test.check(fs.write("../../address", server.address) is Ok)
     _ = time.sleep(time.hour)
+
+fn waitsBeside():
+    _ = test.run([])
 
 fn greeting(address: bytes) -> bytes:
     mut text: bytes = ""
@@ -236,17 +244,19 @@ func TestWhatIsNoTest(t *testing.T) {
 		file, text  string
 		want, place string
 	}{
-		"a module of the package": {program, "a.sa", "use sums\nuse std::test\n\nfn adds():\n    test.equal(sums.two(), 2)\n", "so it uses std:: alone; what sums does is promised in its spec.sa", "tests/a.sa:1"},
-		"nothing started":         {program, "a.sa", "use std::test\n\nfn adds():\n    test.equal(1 + 1, 2)\n", "adds starts no program with test.run or test.serve; what a function gives is a law, so write it in spec.sa", "tests/a.sa:3"},
-		"another program alone":   {program, "a.sa", "use std::os::process\nuse std::test\n\nfn adds():\n    test.check(process.command(\"true\").run() is Ok)\n", "adds starts no program", "tests/a.sa:4"},
-		"no test":                 {program, "a.sa", "use std::test\n\nfn adds(n: int):\n    test.equal(test.run([]).status, n)\n", "there is no test in tests/", "tests/"},
-		"a spec":                  {program, "spec.sa", "fn two() -> int:\n    return 2\n", "nobody uses what stands in tests/, so it has no spec.sa", "tests/spec.sa:1"},
-		"an example of a program": {program, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"examples/one\")\n", "the tests of a program start that program", "tests/a.sa:4"},
-		"a program that is given": {program, "a.sa", "use std::test\n\nfn adds():\n    start(\"x\")\n\nfn start(name: bytes):\n    _ = test.run([], program = name)\n", "program is written out here or is a const", "tests/a.sa:7"},
-		"the library itself":      {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([])\n", "the package is a library, so the test starts one of its examples", "tests/a.sa:4"},
-		"no example":              {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"tests/one\")\n", "start what is in its examples/, and tests/one is not there", "tests/a.sa:4"},
-		"no program":              {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"examples/one\")\n", "examples/one has no main.sa", "tests/a.sa:4"},
-		"an index":                {program, "a.sa", "use std::test\n\nfn adds():\n    done = test.run([])\n    lines = done.output.split(\"\\n\")\n    test.equal(lines[1], \"\")\n", "cannot prove", "tests/a.sa:6"},
+		"a module of the package":   {program, "a.sa", "use sums\nuse std::test\n\nfn adds():\n    test.equal(sums.two(), 2)\n", "so it uses std:: alone; what sums does is promised in its spec.sa", "tests/a.sa:1"},
+		"nothing started":           {program, "a.sa", "use std::test\n\nfn adds():\n    test.equal(1 + 1, 2)\n", "adds starts no program with test.run or test.serve; what a function gives is a law, so write it in spec.sa", "tests/a.sa:3"},
+		"another program alone":     {program, "a.sa", "use std::os::process\nuse std::test\n\nfn adds():\n    test.check(process.command(\"true\").run() is Ok)\n", "adds starts no program", "tests/a.sa:4"},
+		"a helper of an unused one": {program, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([])\n\nfn other():\n    _ = test.run([])\n\nfn one(n: int):\n    if n > 0:\n        other()\n", "no test uses other, and it is none itself", "tests/a.sa:6"},
+		"a helper without a test":   {program, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([])\n\nfn unused(n: int):\n    test.equal(n, 1)\n", "no test uses unused", "tests/a.sa:6"},
+		"no test":                   {program, "a.sa", "use std::test\n\nfn adds(n: int):\n    test.equal(test.run([]).status, n)\n", "there is no test in tests/", "tests/"},
+		"a spec":                    {program, "spec.sa", "fn two() -> int:\n    return 2\n", "nobody uses what stands in tests/, so it has no spec.sa", "tests/spec.sa:1"},
+		"an example of a program":   {program, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"examples/one\")\n", "the tests of a program start that program", "tests/a.sa:4"},
+		"a program that is given":   {program, "a.sa", "use std::test\n\nfn adds():\n    start(\"x\")\n\nfn start(name: bytes):\n    _ = test.run([], program = name)\n", "program is written out here or is a const", "tests/a.sa:7"},
+		"the library itself":        {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([])\n", "the package is a library, so the test starts one of its examples", "tests/a.sa:4"},
+		"no example":                {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"tests/one\")\n", "start what is in its examples/, and tests/one is not there", "tests/a.sa:4"},
+		"no program":                {library, "a.sa", "use std::test\n\nfn adds():\n    _ = test.run([], program = \"examples/one\")\n", "examples/one has no main.sa", "tests/a.sa:4"},
+		"an index":                  {program, "a.sa", "use std::test\n\nfn adds():\n    done = test.run([])\n    lines = done.output.split(\"\\n\")\n    test.equal(lines[1], \"\")\n", "cannot prove", "tests/a.sa:6"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

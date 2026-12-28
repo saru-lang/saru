@@ -164,7 +164,10 @@ func checkTests(dir string, root *frontend.Package, isProgram bool) (*Result, []
 	var programs []string
 	if r.program != nil {
 		var wrong []*core.Diagnostic
-		programs, wrong = startedBy(dir, r.program, root.Named, isProgram)
+		root.Named, wrong = apartFromHelpers(r.program, root.Named)
+		var more []*core.Diagnostic
+		programs, more = startedBy(dir, r.program, root.Named, isProgram)
+		wrong = append(wrong, more...)
 		r.Diagnostics = append(r.Diagnostics, wrong...)
 		r.OK = r.OK && len(wrong) == 0
 	}
@@ -232,6 +235,49 @@ func startedBy(dir string, prog *core.Program, tests []frontend.Test, isProgram 
 		}
 	}
 	return programs, wrong
+}
+
+// apartFromHelpers gives those of some functions without parameters and results that no other
+// function calls, which are the tests. It refuses what no test reaches.
+func apartFromHelpers(prog *core.Program, named []frontend.Test) (tests []frontend.Test, wrong []*core.Diagnostic) {
+	called := map[core.Pos]bool{}
+	for _, f := range prog.Fns {
+		if f == prog.Main || core.Foreign(f.Pos.File) {
+			continue
+		}
+		for _, n := range f.Calls {
+			if g := prog.Fn(n); g != nil && g.Pos != f.Pos {
+				called[g.Pos] = true
+			}
+		}
+	}
+	reached, seen := map[core.Pos]bool{}, map[string]bool{}
+	var reach func(name string)
+	reach = func(name string) {
+		f := prog.Fn(name)
+		if f == nil || seen[name] {
+			return
+		}
+		seen[name], reached[f.Pos] = true, true
+		for _, n := range f.Calls {
+			reach(n)
+		}
+	}
+	for _, t := range named {
+		if !called[t.Pos] {
+			tests = append(tests, t)
+			reach(t.Name)
+		}
+	}
+	for _, f := range prog.Fns {
+		// A method belongs to its type, and the compiler says itself what no proof uses.
+		if f == prog.Main || core.Foreign(f.Pos.File) || reached[f.Pos] || f.Proof || f.Constant || f.Self != "" || f.Extern || f.Embeds {
+			continue
+		}
+		reached[f.Pos] = true // it is named once, for whatever types it is made
+		wrong = append(wrong, &core.Diagnostic{Pos: f.Pos, Code: "test", Message: fmt.Sprintf("no test uses %s, and it is none itself: a test is a fn without parameters and without a result that no other fn calls", core.PlainName(f.Name))})
+	}
+	return tests, wrong
 }
 
 func hasMain(dir string) bool {
