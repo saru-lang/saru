@@ -61,7 +61,7 @@ func main() {
 						fmt.Printf("FAIL %s, so provestd -less has to change %s\n", line, overFile())
 						failed = true
 					}
-					fmt.Printf("ok %s %.1fs, %d proved, %d reused\n", m, took, r.Proved, r.Reused)
+					fmt.Printf("ok %s %.1fs, %d proved, %d reused, %d steps\n", m, took, r.Proved, r.Reused, r.Steps)
 				}
 				mu.Unlock()
 			}
