@@ -1,40 +1,31 @@
-# Trees of files, wherever they are: below a directory, in an archive or in the
-# program itself.
-
 use std::errors
 use std::path
 use std::time
 
-pub type Kind = File | Directory | Link | Special  # Special is a device, a pipe or the like
+pub type Kind = File | Directory | Link | Special
 
-# Permissions are such as 0o644. modified is time.epoch where nobody knows it.
 pub type Info(kind: Kind, size: int, modified: time.Time, permissions: int)
 
-# What a directory has: a name and what that is.
 pub type Entry(name: bytes, kind: Kind)
 
+# What cannot be promised yet: read gives the whole file, and list all that a directory has.
+# A tree may change between two calls, so no other call says what that is.
 pub interface Files:
     fn info(self, path: bytes) -> Result[Info, errors.Problem]:
         ensure result is Err or isPath(path) and 0 <= result.value.size
         ensure result is Ok or result.why.isPossible()
 
-    # The whole file.
     fn read(self, path: bytes) -> Result[bytes, errors.Problem]:
         ensure result is Err or isPath(path)
         ensure result is Ok or result.why.isPossible()
 
-    # What a directory has, in the order of the names.
     fn list(self, path: bytes) -> Result[List[Entry], errors.Problem]:
         ensure result is Err or isPath(path) and all(isName(e.name) for e in result.value)
+        ensure result is Err or isByName(result.value)
         ensure result is Ok or result.why.isPossible()
 
-# What a walk comes to, by its path in the tree.
-pub type Step = Found(path: bytes, kind: Kind) | Failed(path: bytes, why: errors.Problem)  # a directory that cannot be listed
+pub type Step = Found(path: bytes, kind: Kind) | Failed(path: bytes, why: errors.Problem)
 
-# Goes through all that is below a place in a tree, each directory ahead of what
-# it has, and the names of one in their order. It follows no links. waiting is what is
-# still to come, the next at the end. entering is the directory that came last, and
-# listed what the last one had that the walk has listed.
 type Walk[T: Files](
     tree: T, waiting: List[Step], entering: Option[bytes], ghost listed: List[Entry]
 ):
@@ -46,7 +37,6 @@ type Walk[T: Files](
         ensure hasFailed(old(self), result, self) or self == ahead(old(self), self.listed)
         ensure hasFailed(old(self), result, self) or result == first(old(self), self.listed)
 
-    # Leaves out what is in the directory that came last.
     fn skip(mut self):
         ensure self == old(self).with(entering = None)
 
@@ -57,7 +47,6 @@ fn pathOf(step: Step) -> bytes:
         case Failed(path, _):
             return path
 
-# The directory that came last could not be listed. The walk goes on without it.
 fn hasFailed[T: Files](before: Walk[T], step: Option[Step], now: Walk[T]) -> bool:
     if before.entering is None or step is None:
         return false
@@ -69,22 +58,21 @@ fn hasFailed[T: Files](before: Walk[T], step: Option[Step], now: Walk[T]) -> boo
                 and why.isPossible()
                 and now == before.with(entering = None)
 
-# The walk after its first step.
-fn ahead[T: Files](w: Walk[T], entries: List[Entry]) -> Walk[T]:
-    steps = toCome(w, entries)
+fn ahead[T: Files](walk: Walk[T], entries: List[Entry]) -> Walk[T]:
+    steps = toCome(walk, entries)
     if steps == []:
-        return w.with(entering = None, listed = entries)
-    return w.with(
+        return walk.with(entering = None, listed = entries)
+    return walk.with(
         waiting = steps[:len(steps) - 1],
         entering = entered(steps[len(steps) - 1]),
         listed = entries
     )
 
-# What is still to come once the directory that came last is listed.
-fn toCome[T: Files](w: Walk[T], entries: List[Entry]) -> List[Step]:
-    return w.waiting if w.entering is None else w.waiting + stacked(w.entering.value, entries, 0)
+fn toCome[T: Files](walk: Walk[T], entries: List[Entry]) -> List[Step]:
+    return walk.waiting
+        if walk.entering is None
+        else walk.waiting + stacked(walk.entering.value, entries, 0)
 
-# What a directory puts on the stack: its entries from i on, the first at the end.
 fn stacked(directory: bytes, entries: List[Entry], i: int) -> List[Step]:
     decreases len(entries) - i
     if i < 0 or i >= len(entries):
@@ -99,12 +87,10 @@ fn entered(step: Step) -> Option[bytes]:
         case Failed(_, _):
             return None
 
-fn first[T: Files](w: Walk[T], entries: List[Entry]) -> Option[Step]:
-    steps = toCome(w, entries)
+fn first[T: Files](walk: Walk[T], entries: List[Entry]) -> Option[Step]:
+    steps = toCome(walk, entries)
     return None if steps == [] else Some(steps[len(steps) - 1])
 
-# Whether a path leads to a place in a tree. "." is the whole tree, and any other
-# path is of names with "/" between them, of which none is "." or "..".
 fn isPath(path: bytes) -> bool:
     return path == "."
         or all(
@@ -112,11 +98,12 @@ fn isPath(path: bytes) -> bool:
             for name in path.split("/")
         )
 
-# Whether something in a directory can have this name.
+pub fn isByName(entries: List[Entry]) -> bool:
+    return all(not entries[i].name.before(entries[i - 1].name) for i in range(1, len(entries)))
+
 fn isName(name: bytes) -> bool:
     return name != "" and name != "." and name != ".." and not '/' in name and not 0 in name
 
-# The path of a name in a directory.
 fn join(directory: bytes, name: bytes) -> bytes:
     return name if directory == "." else directory + "/" + name
 
@@ -124,8 +111,8 @@ fn walk[T: Files](tree: T, path: bytes) -> Walk[T]:
     require isPath(path)
     ensure result == Walk(tree, [], Some(path), [])
 
-# The paths in a tree that a pattern of std::path fits, in their order. Directories
-# that cannot be listed have none.
+# What cannot be promised yet: no path that fits is left out, and they are in their order.
+# Another walk through the tree may find something else.
 fn glob[T: Files](tree: T, pattern: bytes) -> List[bytes]:
     require path.isPattern(pattern)
     ensure all(isPath(p) and path.matches(pattern, p) for p in result)

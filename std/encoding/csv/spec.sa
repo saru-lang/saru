@@ -1,21 +1,11 @@
-# Tables as text after RFC 4180: a line for each row, and a separator, most
-# often ',', between the fields.
-#
-# A field in quotes may hold anything, with each quote in it written twice. It
-# is kept as it is, line breaks included. Empty lines do not count as rows, and
-# rows may differ in length. A table is UTF-8, as RFC 7111 has it.
-
-# at is where the field starts that has a quote in the wrong place, or is no UTF-8.
 pub type SyntaxError(at: int)
 
-# A separator is one character of ASCII.
-fn isSeparator(c: char) -> bool:
-    return separates(c.code)
+fn isSeparator(separator: char) -> bool:
+    return separates(separator.code)
 
-fn separates(c: int) -> bool:
-    return 0 <= c < 0x80 and c != '"' and c != '\n' and c != '\r'
+fn separates(separator: int) -> bool:
+    return 0 <= separator < 0x80 and separator != '"' and separator != '\n' and separator != '\r'
 
-# Reads on from i, where a field or a row starts. row has the fields before it.
 pub fn table(
     s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]
 ) -> Result[List[List[string]], SyntaxError]:
@@ -39,7 +29,6 @@ pub fn table(
         return Err(SyntaxError(i))
     return table(s, separator, next + breakAt(s, next), rows + [now], [])
 
-# The length of the line break at i, or 0.
 fn breakAt(s: bytes, i: int) -> n: int:
     ensure 0 <= n <= 2 and (i < 0 or i + n <= len(s) or n == 0)
     if not (0 <= i < len(s)):
@@ -48,7 +37,6 @@ fn breakAt(s: bytes, i: int) -> n: int:
         return 1
     return 2 if s[i] == '\r' and i + 1 < len(s) and s[i + 1] == '\n' else 0
 
-# Where the quote is that ends a field which goes on at i.
 fn closing(s: bytes, i: int) -> e: Option[int]:
     decreases len(s) - i
     ensure e is None or i <= e.value < len(s)
@@ -58,7 +46,6 @@ fn closing(s: bytes, i: int) -> e: Option[int]:
         return closing(s, i + 1)
     return closing(s, i + 2) if i + 1 < len(s) and s[i + 1] == '"' else Some(i)
 
-# Where a field without quotes that goes on at i ends.
 fn plainEnd(s: bytes, i: int, separator: int) -> e: int:
     decreases len(s) - i
     ensure e >= i and (i > len(s) or e <= len(s))
@@ -66,7 +53,6 @@ fn plainEnd(s: bytes, i: int, separator: int) -> e: int:
         return i
     return plainEnd(s, i + 1, separator)
 
-# With one quote for every two.
 fn undoubled(s: bytes) -> bytes:
     decreases len(s)
     if len(s) == 0:
@@ -79,14 +65,28 @@ fn parse(s: bytes, separator: char) -> Result[List[List[string]], SyntaxError]:
     require isSeparator(separator)
     return table(s, separator.code, 0, [], [])
 
-# How much of the beginning of a table is whole rows: up to the last line break that
-# is in no quotes. A table that is too long for the memory is read with it piece by
-# piece: parse takes the whole rows, and what is left stays in front of what comes
-# next. Rows are written one after the other as they are.
+pub law emptyLinesAreNoRows():
+    ensure parse("a\n\n\r\nb\n", ',') == Ok([["a"], ["b"]])
+
+pub law quotesHoldAnything():
+    ensure parse("\"a \"\"b\"\",\r\nc\",d", ',') == Ok([["a \"b\",\r\nc", "d"]])
+
+fn startsField(s: bytes, separator: int, at: int) -> bool:
+    return at == 0 or 0 < at <= len(s) and (s[at - 1] == separator or s[at - 1] == '\n')
+
+pub law errorsAreWhereFieldsStart(s: bytes, separator: char):
+    require isSeparator(separator) and parse(s, separator) is Err
+    ensure startsField(s, separator.code, parse(s, separator).why.at)
+
 fn wholeRows(s: bytes) -> bytes:
     return s[:rowsEnd(s, len(s))]
 
-# Where the last whole row ends in the first n bytes, or 0.
+pub law readsInPieces(s: bytes, separator: char):
+    require isSeparator(separator) and parse(s, separator) is Ok
+    ensure parse(wholeRows(s), separator) is Ok and parse(s[len(wholeRows(s)):], separator) is Ok
+    ensure parse(s, separator).value
+        == parse(wholeRows(s), separator).value + parse(s[len(wholeRows(s)):], separator).value
+
 fn rowsEnd(s: bytes, n: int) -> end: int:
     decreases n
     ensure 0 <= end and (n < 0 or end <= n)
@@ -110,11 +110,9 @@ fn rowsText(rows: List[List[string]], separator: int, n: int) -> bytes:
         return ""
     return rowsText(rows, separator, n - 1) + rowText(rows[n - 1], separator)
 
-# A row with one empty field has quotes, so that it is not an empty line.
 fn rowText(row: List[string], separator: int) -> bytes:
     return ("\"\"" if row == [""] else fieldsText(row, separator, len(row))) + "\n"
 
-# The first n fields of a row.
 fn fieldsText(row: List[string], separator: int, n: int) -> bytes:
     decreases n
     if n <= 0:
@@ -135,7 +133,6 @@ fn doubled(s: bytes) -> bytes:
         return ""
     return ("\"\"" if s[0] == '"' else [s[0]]) + doubled(s[1:])
 
-# What all strings are that code has.
 pub fn areTexts(rows: List[List[string]]) -> bool:
     return all(all(string.isText(field) for field in row) for row in rows)
 
