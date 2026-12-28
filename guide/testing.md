@@ -125,6 +125,7 @@ failed   pricesAreAdded  0.01 s
 ```
 
 - `--only pricesAreAdded` runs one test and builds only what that starts. `--json` gives the whole texts, of which a line shows what is around the first difference.
+- `--program FILE` starts that file and builds no program, to try what people download. It is taken as it is, so the package is not proved again and nothing looks at its memory.
 - `--strict` fails for a test that is skipped too. Use it in CI, where all that the tests need is there.
 - The programs are built as with `--check-memory`: freed memory is overwritten, so that a use of it shows, and a program that leaves memory at its end fails the test.
 - What has not changed since the last time is not built again, so only the tests take time.

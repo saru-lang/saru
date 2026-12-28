@@ -3,6 +3,8 @@ package toolchain
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -308,6 +310,54 @@ func TestDifferencesAreShown(t *testing.T) {
 	} {
 		if got := c.f.String(); got != c.want {
 			t.Errorf("shown as\n%s\nand not\n%s", got, c.want)
+		}
+	}
+}
+
+// A program that is given is started in place of one that is built, and is not started before.
+func TestGivenProgramIsTested(t *testing.T) {
+	t.Parallel()
+	started := filepath.Join(t.TempDir(), "started")
+	files := t.TempDir()
+	file := func(name, text string, mode os.FileMode) string {
+		t.Helper()
+		at := filepath.Join(files, name)
+		if err := os.WriteFile(at, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	given := file("given", "#!/bin/sh\necho \"$1\"\necho once >> '"+started+"'\n", 0o755)
+	program := write(t, map[string]string{
+		"main.sa":      "fn main(args: List[bytes]) -> int:\n    return args[0][0]\n", // which is not proved
+		"tests/all.sa": "use std::test\n\nfn repeats():\n    test.equal(test.run([\"this\"]), test.Ended(\"this\\n\", \"\", 0))\n",
+	})
+	r, err := Test(program, TestOptions{Program: given})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Refused != nil || !r.OK || r.Passed != 1 || r.Program != given {
+		t.Errorf("%+v", r)
+	}
+	if text, err := os.ReadFile(started); string(text) != "once\n" {
+		t.Errorf("the program was started so often: %q, %v", text, err)
+	}
+	library := write(t, map[string]string{
+		"spec.sa":      "fn one() -> int:\n    return 1\n",
+		"a.sa":         "pub impl one() -> int\n",
+		"tests/all.sa": "use std::test\n\nfn runs():\n    test.equal(test.run([]).status, 0)\n",
+	})
+	for _, c := range []struct{ dir, program, says string }{
+		{library, given, "is a library"},
+		{program, filepath.Join(files, "nothing"), "there is no program"},
+		{program, files, "is a directory"},
+		{program, file("text", "#!/bin/sh\n", 0o644), "cannot be started"},
+		{program, file("noise", "\x01\x02\x03\x04 no program", 0o755), "cannot be started"},
+	} {
+		if r, err := Test(c.dir, TestOptions{Program: c.program}); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: wanted %q, and came %v, %+v", c.program, c.says, err, r)
+		} else {
+			t.Log(err)
 		}
 	}
 }
