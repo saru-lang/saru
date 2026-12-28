@@ -24,7 +24,6 @@ This runs as it stands, and compares each name with all before it. With a set, 2
 impl isUnique(names: List[string]) -> bool:
     mut seen: Set[string] = Set.new()
     for i, name in names:
-        invariant all(not names[k] in names[:k] for k in range(i))
         invariant all(name in seen for name in names[:i])
         invariant all(name in names[:i] for name in seen)
         if name in seen:
@@ -33,7 +32,7 @@ impl isUnique(names: List[string]) -> bool:
     return true
 ```
 
-The first invariant is the promise for the part that is done. The others say what the faster structure stands for: `seen` has the names before `i`, and no more. Most fast code is proved with these two kinds.
+The invariants say what the faster structure stands for: `seen` has the names before `i`, and no more. No promise speaks of `seen`, so they have to be written. That no name came twice so far follows from the promise, and `check` finds it. Most fast code is proved with these two kinds.
 
 A copy of the promise is proved at once, which says nothing about its speed. Before you leave a function without an `impl`, or write one that follows the promise line by line, look for these forms:
 

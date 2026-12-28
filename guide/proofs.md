@@ -1,6 +1,6 @@
 # Proofs
 
-A caller knows only what `require` and `ensure` say, not the body. The one exception is an `fn` outside of `spec.sa` that has neither and does no more than compute a value: that value is known. After a loop, only its invariants, the negated condition and ranges (see below) are known of the variables that it changed.
+A caller knows only what `require` and `ensure` say, not the body. The one exception is an `fn` outside of `spec.sa` that has neither and does no more than compute a value: that value is known. After a loop, its invariants, those that `check` found and the negated condition are known of the variables that it changed, and nothing else.
 
 ## Steps
 
