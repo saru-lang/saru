@@ -99,10 +99,16 @@ func (c *checker) homeWith(word, name string) *module {
 	return nil
 }
 
-// sparing says that only what the program uses of a module is looked at. A home is there
-// for one name, or for none if the name was a method of another type, and the library was
-// checked and proved as a whole before.
-func (c *checker) sparing(m *module) bool { return m.shown && HomeAt(m.path) != "" }
+// atHome says that m is a home of the library. It is there for one name, or for none if the
+// name was a method of another type, so not even its types are looked at before one is used.
+func (m *module) atHome() bool { return m.shown && HomeAt(m.path) != "" }
+
+// sparing says that only what the program uses of the functions and promises of a module is
+// looked at, as the library was checked and proved as a whole before.
+func (c *checker) sparing(m *module) bool { return m.shown && !m.whole() }
+
+// whole says that operators and steps mean what m has, so that nothing names it.
+func (m *module) whole() bool { return m.path == bitsPath || m.path == coroutinesPath }
 
 // mayAsk notes a word behind a dot that may be what a home offers.
 func (p *parser) mayAsk(t token) {

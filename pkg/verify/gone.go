@@ -28,11 +28,16 @@ func (g *gen) left(st *state, names []string) {
 	}
 }
 
+// leavesTrace says that the function at hand has to know what giving up a value of type t does.
+func (g *gen) leavesTrace(t *core.Type) bool {
+	return !g.ghost && g.canTell(g.fn) && asksForEffects(g.fn) && g.prog.Leaves(t)
+}
+
 // gone adds what is done when v is given up: by its drop, and then for its parts in
 // their order. Nothing is known where the number of parts is not, as with a list that may
 // have some, or their type. The types in within are those that v is a part of.
 func (g *gen) gone(st *state, t *core.Type, v *kernel.Term, within []string) {
-	if g.ghost || !g.canTell(g.fn) || !asksForEffects(g.fn) || !g.prog.Leaves(t) {
+	if !g.leavesTrace(t) {
 		return
 	}
 	d := g.prog.Type(t.Name)
