@@ -48,6 +48,7 @@ type machine struct {
 	left  int
 	depth int
 	bits  map[*Def]atOnce // of the definitions that were called
+	calls calls
 }
 
 // Value computes a term that has no variables, and gives the fact that says
@@ -58,7 +59,7 @@ func Value(env *Env, t *Term, steps int) (*Term, int, error) {
 	if len(t.Free()) > 0 {
 		return nil, 0, errOpen
 	}
-	m := &machine{env: env, left: steps, bits: map[*Def]atOnce{}}
+	m := &machine{env: env, left: steps, bits: map[*Def]atOnce{}, calls: calls{map[call]any{}, MaxSteps}}
 	v, err := m.value(t, &frame{})
 	took := steps - m.left
 	if err != nil {
@@ -342,7 +343,18 @@ func (m *machine) call(t *Term, at *frame) (any, error) {
 			}
 		}
 	}
-	return m.value(def.Body, &frame{vars: in})
+	name, known := def.named(in)
+	if !known {
+		return m.value(def.Body, &frame{vars: in})
+	}
+	if v, done := m.calls.values[name]; done {
+		return v, nil
+	}
+	v, err := m.value(def.Body, &frame{vars: in})
+	if err == nil {
+		m.calls.keep(name, v)
+	}
+	return v, err
 }
 
 // pushed gives a list to which elements were added one by one, as those of a
