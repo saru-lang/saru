@@ -182,6 +182,53 @@ law a(xs: List[int]):
 proof a(xs: List[int]):
     pass
 `, true},
+		"an equation about itself in a function without a name": {`fn applied(change: fn(int) -> int, n: int) -> int:
+    return change(n)
+
+fn some(n: int) -> int:
+    ensure result == (n if -0x8000000000000000 <= n < 0x8000000000000000 else applied(fn(x) = result + x, 1))
+
+law a(n: int):
+    ensure 1 == 2
+`, `impl some(n: int) -> int:
+    return n
+
+proof a(n: int):
+    k = 0x8000000000000000
+    assert some(k) == applied(fn(x) = some(k) + x, 1)
+    assert some(k) == some(k) + 1
+`, true},
+		"a number that is none": {`fn some(n: int) -> f64:
+    ensure result == (0.0 if -0x8000000000000000 <= n < 0x8000000000000000 else 0.0 / 0.0)
+
+law a(n: int):
+    ensure 1 == 2
+`, `impl some(n: int) -> f64:
+    return 0.0
+
+proof a(n: int):
+    k = 0x8000000000000000
+    nan = 0.0 / 0.0
+    assert some(k) == nan
+    assert not some(k) == nan
+`, true},
+		"a record that holds one": {`type Box(x: f64)
+
+fn some(n: int) -> Box:
+    ensure result == Box(0.0 if -0x8000000000000000 <= n < 0x8000000000000000 else 0.0 / 0.0)
+
+law a(n: int):
+    ensure 1 == 2
+`, `impl some(n: int) -> Box:
+    return Box(0.0)
+
+proof a(n: int):
+    k = 0x8000000000000000
+    nan = 0.0 / 0.0
+    assert some(k) == Box(nan)
+    assert some(k).x == nan
+    assert not some(k).x == nan
+`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
