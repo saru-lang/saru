@@ -87,12 +87,14 @@ func float(e *core.Expr, args []*kernel.Term) *kernel.Term {
 // bits, each float has its own, and each such number is the bits of one. That a
 // float has its own is said with a function that proofs know nothing else of,
 // because with float.ofBits the two promises would call for each other for ever.
+// A literal has the bits that it is written with, which a def asks for that is given one.
 func floats() map[string]*kernel.Def {
 	x, n := kernel.Var("x", real), kernel.Var("n", kernel.Int)
 	word := &core.Type{Kind: core.U64}
 	bits := kernel.App("float.bits", kernel.Int, x)
 	own := kernel.Eq(kernel.App("float with the bits", real, bits), x)
 	made := kernel.App("float.bits", kernel.Int, kernel.App("float.ofBits", real, n))
+	written := kernel.App("float.bits", kernel.Int, kernel.App("float", real, n))
 	least := kernel.BigNum(new(big.Int).Lsh(big.NewInt(1), 63)) // the bits of -0.0
 	line := kernel.Ite(kernel.Lt(bits, least), bits, kernel.Sub(least, bits))
 	most := kernel.BigNum(new(big.Int).SetUint64(math.Float64bits(math.Inf(1))))
@@ -100,6 +102,7 @@ func floats() map[string]*kernel.Def {
 	return map[string]*kernel.Def{
 		placed:         {Name: placed, Params: []*kernel.Term{x}, Sort: kernel.Int, Promise: kernel.Eq(kernel.App(placed, kernel.Int, x), line)},
 		isNumeral:      {Name: isNumeral, Params: []*kernel.Term{x}, Sort: kernel.Bool, Promise: kernel.Iff(kernel.App(isNumeral, kernel.Bool, x), kernel.Le(size, most))},
+		"float":        {Name: "float", Params: []*kernel.Term{n}, Sort: real, Promise: kernel.Implies(ranged(n, word), kernel.Eq(written, n))},
 		"float.bits":   {Name: "float.bits", Params: []*kernel.Term{x}, Sort: kernel.Int, Promise: kernel.And(ranged(bits, word), own)},
 		"float.ofBits": {Name: "float.ofBits", Params: []*kernel.Term{n}, Sort: real, Promise: kernel.Implies(ranged(n, word), kernel.Eq(made, n))},
 	}
