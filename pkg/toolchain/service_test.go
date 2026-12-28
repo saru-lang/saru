@@ -178,7 +178,11 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		}
 		s.run(place)
 		taken := false
-		for i := 0; i < 50 && !taken; i++ {
+		wait := 500 * time.Millisecond
+		if fine { // macOS may look at the program first where every network can reach it
+			wait = 10 * time.Second
+		}
+		for begun := time.Now(); time.Since(begun) < wait && !taken; {
 			if c, err := net.Dial("tcp", to); err == nil {
 				taken = true
 				c.Close()
@@ -187,7 +191,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		}
 		s.kill()
 		if taken != fine {
-			t.Errorf("at %q it takes connections: %v", place, taken)
+			t.Errorf("at %q it takes connections: %v, and it says %q", place, taken, &s.said)
 		}
 		if at := strings.LastIndexByte(place, ':'); at <= 0 && !strings.Contains(s.said.String(), `"127.0.0.1:8080" is for this computer only, and "0.0.0.0:8080" for every network`) {
 			t.Errorf("at %q it says %q", place, &s.said)
