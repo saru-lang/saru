@@ -3,10 +3,15 @@ package toolchain
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/saru-lang/saru/pkg/native"
 )
@@ -101,5 +106,76 @@ func TestMemoryThatRunsOutIsSaid(t *testing.T) {
 	_ = cmd.Run()
 	if code := cmd.ProcessState.ExitCode(); code != native.ExitNoMemory || said.String() != "the memory ran out\n" {
 		t.Errorf("it ends with %d and says %q", code, said.String())
+	}
+}
+
+const asleep = `use std::time
+
+fn main(args: List[bytes]):
+    mut napping: List[Coroutine[int]] = []
+    for _ in range(20):
+        napping.push(spawn nap(len(args)))
+    while len(napping) > 0:
+        decreases len(napping)
+        _ = napping.pop().wait()
+
+fn nap(n: int) -> int:
+    require 0 <= n
+    _ = time.sleep(time.minute)
+    return depth(n)
+
+fn depth(n: int) -> int:
+    require 0 <= n
+    ensure result == n
+    decreases n
+    if n <= 0:
+        return 0
+    return 1 + depth(n - 1)
+`
+
+// A huge page would give a coroutine 2 MB for the little that it needs. Since 6.7 Linux gives none
+// to what is asked for as a stack, which is why this holds for the stack of main as well.
+func TestStacksHaveNoHugePages(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has them")
+	}
+	exe := filepath.Join(t.TempDir(), "asleep")
+	r, err := Build(write(t, map[string]string{"main.sa": asleep}), "main", exe, native.Options{Target: tested(t)})
+	if err != nil || !r.OK {
+		t.Fatal(err, r)
+	}
+	cmd := exec.Command(exe)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	defer cmd.Process.Kill()
+	// The stack of main and those of the first 64 coroutines have 512 MB each. Linux may show
+	// them as one.
+	const both = 1 << 20 // kB
+	for begun := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		maps, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, stacks := 0, 0
+		var wrong []string
+		for line := range strings.Lines(string(maps)) {
+			if of, ok := strings.CutPrefix(line, "Size:"); ok {
+				fmt.Sscan(of, &size)
+			} else if flags, ok := strings.CutPrefix(line, "VmFlags:"); ok && size >= both/4 {
+				stacks += size
+				if !slices.Contains(strings.Fields(flags), "nh") {
+					wrong = append(wrong, fmt.Sprintf("%d kB with %s", size, flags))
+				}
+			}
+		}
+		if stacks >= both && len(wrong) == 0 {
+			return
+		}
+		if time.Since(begun) > 10*time.Second {
+			t.Fatalf("there are %d kB of stacks, and these may be in huge pages: %q", stacks, wrong)
+		}
 	}
 }
