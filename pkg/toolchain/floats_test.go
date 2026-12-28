@@ -279,14 +279,6 @@ func TestBitsOfFloats(t *testing.T) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Fn("odds"), native.Options{CheckMemory: true, Target: target})
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "odds")
-	if err := writeProgram(exe, code); err != nil {
-		t.Fatal(err)
-	}
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	least := math.MinInt64
@@ -308,18 +300,28 @@ func TestBitsOfFloats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, exe, args...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Fields(out)
-	if len(got) != len(want.Parts) {
-		t.Fatalf("%d numbers, not %d", len(got), len(want.Parts))
-	}
-	for i, w := range want.Parts {
-		if n, _ := strconv.ParseInt(got[i], 10, 64); got[i] != w.String() {
-			m, _ := strconv.ParseInt(w.String(), 10, 64)
-			t.Errorf("number %d is %x, not %x", i, uint64(n), uint64(m))
+	for _, o := range []native.Options{{CheckMemory: true, Target: target}, bare(target)} {
+		code, err := executable(prog, prog.Fn("odds"), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "odds")
+		if err := writeProgram(exe, code); err != nil {
+			t.Fatal(err)
+		}
+		out, err := output(t, exe, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Fields(out)
+		if len(got) != len(want.Parts) {
+			t.Fatalf("%d numbers, not %d", len(got), len(want.Parts))
+		}
+		for i, w := range want.Parts {
+			if n, _ := strconv.ParseInt(got[i], 10, 64); got[i] != w.String() {
+				m, _ := strconv.ParseInt(w.String(), 10, 64)
+				t.Errorf("bare %v: number %d is %x, not %x", o.Bare, i, uint64(n), uint64(m))
+			}
 		}
 	}
 }
@@ -401,9 +403,16 @@ func TestWholeNumbersAndFloats(t *testing.T) {
         out.push(`+c.code+`)
     return out
 `, "fn made(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n")
-			exe := filepath.Join(t.TempDir(), "made")
-			if err := writeProgram(exe, compiled(t, prog, "made", target)); err != nil {
-				t.Fatal(err)
+			var exes []string
+			for _, o := range []native.Options{{CheckMemory: true, Target: target}, bare(target)} {
+				code, err := executable(prog, prog.Fn("made"), o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exes = append(exes, filepath.Join(t.TempDir(), "made"))
+				if err := writeProgram(exes[len(exes)-1], code); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for given := range slices.Chunk(c.given, 1000) {
 				want, err := interp.Run(prog, prog.Fn("made"), []*interp.Value{interp.ListValue(given...)})
@@ -414,17 +423,19 @@ func TestWholeNumbersAndFloats(t *testing.T) {
 				for _, n := range given {
 					args = append(args, strconv.FormatInt(n, 10))
 				}
-				out, err := output(t, exe, args...)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got := strings.Fields(out)
-				if len(got) != len(given) || len(want.Parts) != len(given) {
-					t.Fatalf("%d numbers, not %d", len(got), len(given))
-				}
-				for i, n := range given {
-					if got[i] != want.Parts[i].String() {
-						t.Errorf("%d gives %s, not %s", n, got[i], want.Parts[i])
+				for _, exe := range exes {
+					out, err := output(t, exe, args...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := strings.Fields(out)
+					if len(got) != len(given) || len(want.Parts) != len(given) {
+						t.Fatalf("%d numbers, not %d", len(got), len(given))
+					}
+					for i, n := range given {
+						if got[i] != want.Parts[i].String() {
+							t.Errorf("%d gives %s, not %s", n, got[i], want.Parts[i])
+						}
 					}
 				}
 			}
@@ -432,22 +443,22 @@ func TestWholeNumbersAndFloats(t *testing.T) {
 	}
 }
 
-// What an old processor lacks is found before anything else happens. An
-// emulator takes the name of one from its environment.
+// What an old processor lacks is found before anything else happens. There is none to try
+// this with, so the program asks for something that no processor has.
 func TestOldProcessor(t *testing.T) {
+	t.Parallel()
 	if tested(t) != LinuxX86 {
 		t.Skip("programs for ARM64 run on all of them")
 	}
-	exe := filepath.Join(t.TempDir(), "same")
-	code := compiled(t, loaded(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n"), "same", LinuxX86)
+	exe, prog := filepath.Join(t.TempDir(), "same"), loaded(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n")
+	code, err := executable(prog, prog.Fn("same"), native.Options{Target: LinuxX86, Demanding: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("QEMU_CPU", "Nehalem")
 	out, err := output(t, exe, "5")
-	if err == nil && out == "5\n" {
-		t.Skip("this processor is not emulated")
-	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != ir.ExitProcessor || !strings.HasPrefix(out, "this processor is too old") {
 		t.Errorf("got %q, %v", out, err)

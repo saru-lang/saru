@@ -37,6 +37,7 @@ type compiler struct {
 	sites   int // of parallel calls
 	tidy    bool
 	target  string
+	bare    bool
 	signs   map[*core.Fn]*signs
 	// guards says that a coroutine may fail alone, and fragile whose drop needs
 	// what its invariants say.
@@ -79,8 +80,9 @@ type frame struct {
 // Compile lowers entry and all it needs. Its command line is that of
 // ~main, which reads the arguments and prints the result. With tidy, the
 // program frees all memory before it ends. Each function goes to made as soon as
-// all of its code is there. The places that may copy what a share has go to copies.
-func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, copies *Copies, made func(*Func)) (funcs []*Func, err error) {
+// all of its code is there. A bare one does all by the code of the library, as a processor
+// without the instructions in Skilled does. The places that may copy what a share has go to copies.
+func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, bare bool, copies *Copies, made func(*Func)) (funcs []*Func, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			u, ok := r.(Unsupported)
@@ -95,6 +97,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, copie
 	prog = decided(prog, entry, target)
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
+		bare:    bare,
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
 		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
 	}

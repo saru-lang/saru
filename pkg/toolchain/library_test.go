@@ -454,6 +454,10 @@ impl f(s: bytes) -> bytes:
 
 func TestSumsAreThoseOfGo(t *testing.T) {
 	t.Parallel()
+	inEachWay(t, sums, bytesToBytes, "f", sumsAreThoseOfGo)
+}
+
+func sumsAreThoseOfGo(t *testing.T, exe string) {
 	data := make([]byte, 100000)
 	rand.New(rand.NewSource(1)).Read(data)
 	copy(data[20000:40000], bytes.Repeat([]byte{0xff}, 20000)) // the largest sums
@@ -461,7 +465,7 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, sums, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)
 	}

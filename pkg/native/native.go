@@ -36,6 +36,7 @@ type Compiler struct {
 	heeds         bool // it watches signals
 	guarded       bool // it has coroutines that may fail alone
 	starves       bool // it may be told to have no memory
+	Demanding     bool // no processor is new enough for it
 	ledger        ledger
 	Needs         []macho.Need // the functions of libraries that the code calls
 	marks         []Mark
@@ -56,6 +57,8 @@ type Options struct {
 	Without     []string // the ir.Passes to leave out
 	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
 	Held        *Held    // for tests: gets what each call holds, besides the table in the program
+	Bare        bool     // for tests: use none of the instructions that ir knows for functions of the library
+	Demanding   bool     // for tests: on x86-64, ask for a processor that does not exist
 }
 
 // Image is a program before it becomes a file.
@@ -91,7 +94,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	limits := traits.Limits
 	limits.Without = o.Without
 	copies := &ir.Copies{Counted: o.Copies}
-	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, copies, func(f *ir.Func) {
+	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, o.Bare, copies, func(f *ir.Func) {
 		turns <- true
 		wg.Go(func() {
 			ir.Optimize(f, limits)
@@ -113,6 +116,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.heeds = c.uses(setSignals)
 	c.HasCoroutines = c.funcs["~coroutines.begin"] != nil
 	c.guarded, c.starves, c.ledger.held = c.funcs[mourns] != nil, o.Starve, o.Held
+	c.Demanding = o.Demanding
 	for _, sym := range []string{deep, ".fail", ".again"} {
 		c.harms[sym] = 0
 	}
@@ -317,7 +321,7 @@ func (c *Compiler) function(f *ir.Func) {
 
 // Listing shows the code of a program before it becomes instructions.
 func Listing(prog *core.Program, entry *core.Fn, limits ir.Limits) (string, error) {
-	funcs, err := ir.Compile(prog, entry, false, core.MacOS, &ir.Copies{}, func(f *ir.Func) { ir.Optimize(f, limits) })
+	funcs, err := ir.Compile(prog, entry, false, core.MacOS, false, &ir.Copies{}, func(f *ir.Func) { ir.Optimize(f, limits) })
 	out := ""
 	for _, f := range funcs {
 		out += f.String() + "\n"

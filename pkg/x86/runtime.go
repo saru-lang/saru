@@ -23,9 +23,13 @@ func (c *compiler) Begin() {
 	c.bytes(0x0F, 0xA2)
 	c.with(0, cmp, in(rax), 7)
 	c.Bcond(native.Lo, "old processor")
-	ask(1, rcx, 1<<12|1<<23|1<<27|1<<28) // FMA, popcnt, xgetbv and AVX
-	ask(7, rbx, 1<<3|1<<5|1<<8)          // BMI1, AVX2 and BMI2
-	ask(0x80000001, rcx, 1<<5)           // lzcnt
+	first := 1<<12 | 1<<23 | 1<<27 | 1<<28 // FMA, popcnt, xgetbv and AVX
+	if c.Demanding {
+		first |= 1 << 16 // which means nothing, so no processor has it
+	}
+	ask(1, rcx, first)
+	ask(7, rbx, 1<<3|1<<5|1<<8) // BMI1, AVX2 and BMI2
+	ask(0x80000001, rcx, 1<<5)  // lzcnt
 	c.load(rcx, 0)
 	c.bytes(0x0F, 0x01, 0xD0) // xgetbv
 	c.with(0, and, in(rax), 6)

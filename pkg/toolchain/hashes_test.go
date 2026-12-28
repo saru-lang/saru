@@ -160,28 +160,23 @@ func lower(s []byte) []byte {
 	return out
 }
 
-// alike runs f of a program with data as its input, on processors with
-// instructions for ciphers and hashes and without, and compares what it writes.
+// alike runs f of a program with data as its input, in each of the ways, and compares what
+// it writes.
 func alike(t *testing.T, code string, data, want []byte) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, code, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
-	for _, processor := range []string{"", "Haswell-noTSX", "Haswell-noTSX,-aes,-pclmulqdq"} {
-		var more []string
-		if processor != "" {
-			more = []string{"QEMU_CPU=" + processor}
-		}
-		out, err := outputWith(t, more, exe, file)
+	for _, way := range ways(t, code, bytesToBytes, "f") {
+		out, err := output(t, way.exe, file)
 		if got := bytes.TrimSuffix([]byte(out), []byte("\n")); err != nil || !bytes.Equal(got, want) {
 			n := 0
 			for n < min(len(got), len(want)) && got[n] == want[n] {
 				n++
 			}
 			from := max(n-40, 0)
-			t.Fatalf("%q: another result, %v; %d bytes, not %d; %q, not %q", processor, err, len(got), len(want),
+			t.Fatalf("%s: another result, %v; %d bytes, not %d; %q, not %q", way.name, err, len(got), len(want),
 				got[from:min(n+40, len(got))], want[from:min(n+40, len(want))])
 		}
 	}

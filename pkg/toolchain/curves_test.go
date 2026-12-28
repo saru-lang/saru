@@ -53,6 +53,10 @@ impl f(s: bytes) -> bytes:
 // first digits are right, so there the distance itself has to be small.
 func TestCurvesAreThoseOfGo(t *testing.T) {
 	t.Parallel()
+	inEachWay(t, curves, bytesToBytes, "f", curvesAreThoseOfGo)
+}
+
+func curvesAreThoseOfGo(t *testing.T, exe string) {
 	r := rand.New(rand.NewSource(1))
 	type point struct {
 		n    int
@@ -75,7 +79,7 @@ func TestCurvesAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, curves, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)
 	}

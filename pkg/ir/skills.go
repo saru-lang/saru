@@ -20,12 +20,12 @@ const (
 // Skill is ahead of the names of the parts of the runtime that use these.
 const Skill = inner + "skills."
 
-// skilled lists functions of the standard library that such instructions do
+// Skilled lists functions of the standard library that such instructions do
 // many times faster. They change lists that they are lent, and those that need
 // nothing special may give a word. What they do is
 // proved, and the parts of the runtime do the same. Those with 0 need nothing
 // that the processors do not all have.
-var skilled = map[string]int64{
+var Skilled = map[string]int64{
 	"std/crypto/sha1.compress":   SkillSHA1,
 	"std/crypto/sha256.compress": SkillSHA256,
 	"std/crypto/sha512.compress": SkillSHA512,
@@ -46,8 +46,8 @@ var skilled = map[string]int64{
 // processor without the instructions, and says whether there is such a part.
 func (l *lowering) skill(f *core.Fn, in [][]*Value) (result []*Value, ok bool) {
 	name := f.Module + "." + f.Name[strings.LastIndexByte(f.Name, '.')+1:]
-	bit, ok := skilled[name]
-	if !ok {
+	bit, ok := Skilled[name]
+	if !ok || l.bare {
 		return nil, false
 	}
 	quick := func() {
