@@ -73,7 +73,7 @@ type checker struct {
 	standing   map[string]standing // the structs that say what they stand for
 	proofOnly  map[string]bool     // what interfaces promise for proofs alone
 	gathers    map[string]string
-	writers    []*writer
+	writers    map[string]*writer   // for the defs of gathers, also of those met while something is tried
 	listing    map[parameter]bool   // what lists found
 	brief      map[string]bool      // the defs of nameless functions
 	texts      map[string]*constant // the texts that are written out, as strings

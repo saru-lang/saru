@@ -395,6 +395,11 @@ func (s *search) define(k known, try maker) *result {
 		if r := s.told(k, try); r != nil {
 			return r
 		}
+		if s.env.Defs[t.Name].Means {
+			if whole, r := s.means(k, try); whole || r != nil {
+				return r
+			}
+		}
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}

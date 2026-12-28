@@ -15,6 +15,18 @@ func (s *search) shorter(k known, try maker) (wait bool, end *result) {
 	if !measured(n) {
 		return false, nil
 	}
+	if count := writtenOut(n); count > 0 && s.env.Defs[t.Name].Means {
+		u := kernel.App(t.Name, t.Sort, append([]*kernel.Term{kernel.Num(count)}, t.Args[1:]...)...)
+		hyps := make([]int, len(t.Args))
+		for i := range hyps {
+			hyps[i] = -1
+		}
+		name := fmt.Sprintf("shorter:%d", t.Key())
+		if s.lemmas[name] {
+			return true, nil
+		}
+		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
+	}
 	for _, m := range s.eq.group(s.eq.rootOf(n)) {
 		if measured(m) || m.Op == kernel.OpIte {
 			continue
@@ -37,6 +49,21 @@ func (s *search) shorter(k known, try maker) (wait bool, end *result) {
 		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
 	}
 	return !s.hasty, nil
+}
+
+// writtenOut gives n for the length of a list of so few elements that is given one by one, or 0.
+func writtenOut(t *kernel.Term) (n int64) {
+	if t.Op != kernel.OpLen {
+		return 0
+	}
+	list := t.Args[0]
+	for ; list.Op == kernel.OpPush && n <= fewRounds; list = list.Args[0] {
+		n++
+	}
+	if list.Op != kernel.OpEmpty || n > fewRounds {
+		return 0
+	}
+	return n
 }
 
 // measured says whether t speaks of the length of a list put together from
@@ -110,4 +137,33 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 		}
 	}
 	return all, nil
+}
+
+// means opens what a value stands for where it is known how the value is put together. That
+// leaves nothing to decide, and what the parts stand for is another matter, so it goes no
+// deeper. It says so if it did.
+func (s *search) means(k known, try maker) (whole bool, end *result) {
+	t := k.t
+	if len(t.Args) != 1 {
+		return false, nil
+	}
+	if t.Args[0].Op == kernel.OpCon {
+		return true, try(fmt.Sprintf("%d:%d", kernel.Unfold, t.Key()), k.gen, &kernel.Step{Rule: kernel.Unfold, Terms: []*kernel.Term{t}})
+	}
+	for _, m := range s.eq.group(s.eq.rootOf(t.Args[0])) {
+		if m.Op != kernel.OpCon {
+			continue
+		}
+		name := fmt.Sprintf("means:%d", t.Key())
+		if s.lemmas[name] {
+			return true, nil
+		}
+		id, r := s.equate(t.Args[0], m, k.gen)
+		if r != nil {
+			return true, r
+		}
+		u := kernel.App(t.Name, t.Sort, m)
+		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id}, Terms: []*kernel.Term{t, u}})
+	}
+	return false, nil
 }

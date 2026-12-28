@@ -80,7 +80,7 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 // met says whether e, which is wanted as a t, is what a t stands for. What it is
 // put together with then has to be given up for that too.
 func (c *checker) met(e *core.Expr, t *core.Type) bool {
-	if !c.carries(t) {
+	if core.Same(c.stands(t), t.Logic()) {
 		return false
 	}
 	u, bad := c.attempt(duplicate(e), false)
@@ -316,6 +316,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		arity(e, 1)
 		sub(0, nil)
+		e.Args[0] = c.abstract(e.Args[0]) // for a list as for its elements, so that one is smaller
 		e.Type = integer
 	case core.Set:
 		arity(e, 3)
@@ -345,6 +346,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		e.Type = &core.Type{Kind: core.List, Elem: elem}
 	case core.Call:
+		if e.Index != resolved {
+			if x := c.saidOfType(e); x != nil {
+				return c.ghost(x, want)
+			}
+		}
 		var d *core.Def
 		if e.Index == resolved {
 			d = c.prog.Def(e.Name)
@@ -610,7 +616,8 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		c.meansOfType(e, c.at.args[r.Name].Logic())
 		return
 	}
-	t := c.raw(duplicate(e.Args[0])).Type
+	on := c.raw(duplicate(e.Args[0]))
+	t := on.Type
 	if !commonly(e) && c.functionField(c.stands(t), e.Name, false) && (c.functionField(t, e.Name, false) || c.prog.Meaning(t) != nil) {
 		f := node(core.Field, e.Pos, e.Args[0])
 		f.Name, e.Args[0], e.Name = e.Name, f, applies
@@ -620,9 +627,14 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if c.meansOfTable(e, t) {
 		return
 	}
-	if x := c.said(e, t); x != nil {
-		*e = *x
-		return
+	for _, of := range []*core.Type{t, c.keptAs(on)} {
+		if of == nil {
+			continue
+		}
+		if x := c.said(e, of); x != nil {
+			*e = *x
+			return
+		}
 	}
 	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && c.defs[m.name+"."+e.Name] == nil {
 		c.obscures(e, t)

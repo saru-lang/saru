@@ -250,7 +250,8 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 // deep names what is bound within so many others.
 func deep(n int) string { return fmt.Sprintf("each%d'0", n+1) }
 
-// whole says that e is a variable or a field of one, from outside.
+// whole says that e is a variable or a field of one, from outside, or the list of what the
+// elements of one stand for.
 func (g *gathered) whole(e *core.Expr, local []string) bool {
 	switch e.Kind {
 	case core.Var:
@@ -259,6 +260,10 @@ func (g *gathered) whole(e *core.Expr, local []string) bool {
 		return true
 	case core.Field:
 		return len(g.c.prog.Type(e.Args[0].Type.Name).Logic) == 1 && g.whole(e.Args[0], local)
+	case core.Call:
+		if of := e.Args; strings.HasPrefix(e.Name, "["+core.Meaning) && len(of) == 2 && of[0].Kind == core.Len {
+			return render(of[0].Args[0]) == render(of[1]) && g.whole(of[1], local)
+		}
 	}
 	return false
 }
@@ -338,7 +343,7 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 	c.prog.AddDef(d)
 	if !starts {
 		w.properties()
-		c.writers = append(c.writers, w)
+		c.writers[name] = w
 	}
 	return d
 }
@@ -363,19 +368,23 @@ func gatheredAs(body, cond *core.Expr, sum, starts bool) string {
 // all that they stand for, and that is the same.
 func (c *checker) meanings() {
 	there := map[string]bool{}
+	var writers []*writer
 	for _, d := range c.prog.Defs {
 		there[d.Name] = true
+		if w := c.writers[d.Name]; w != nil {
+			writers = append(writers, w)
+		}
 	}
 	// Where together put an element back into its list, the writer still has the old body.
-	c.writers = slices.DeleteFunc(c.writers, func(w *writer) bool {
+	writers = slices.DeleteFunc(writers, func(w *writer) bool {
 		return slices.ContainsFunc(callees(w.body), func(n string) bool { return c.elements[n] != "" && !there[n] })
 	})
 	named := map[string][]*writer{}
-	for _, w := range c.writers {
+	for _, w := range writers {
 		named[w.name()] = append(named[w.name()], w)
 	}
 	in := circles{lent: c.lentDefs()}
-	for _, w := range c.writers {
+	for _, w := range writers {
 		for arg, p := range w.d.Params {
 			if arg == 0 || !p.Type.IsSeq() {
 				continue

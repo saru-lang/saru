@@ -249,7 +249,7 @@ func (g *gen) defs(ds []*core.Def) {
 	for _, d := range ds {
 		g.name, g.count, g.skip = d.Name, 0, d.Instance || !d.Asked && g.shown(d.Pos)
 		params := env{}
-		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result)}
+		def := &kernel.Def{Name: d.Name, Sort: sortOf(d.Result), Means: strings.HasPrefix(strings.TrimPrefix(d.Name, "["), core.Meaning)}
 		for _, p := range d.Params {
 			v := kernel.Var(p.Name, sortOf(p.Type))
 			params[p.Name] = v
