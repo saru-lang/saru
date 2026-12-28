@@ -92,6 +92,13 @@ type mistakes struct {
 	asPromise map[string][]*core.Diagnostic
 	// blocks counts the blocks that were read.
 	blocks int
+	// functions has the functions, lemmas and proofs, and unread what was wrong with the text
+	// of the files.
+	functions []function
+	unread    []*core.Diagnostic
+	// without has those of which something is left out, see Others. Then only reading the files
+	// goes on past a mistake.
+	without map[core.Pos]int
 	// idle asks about functions instead, see Idle.
 	idle []*Idle
 }

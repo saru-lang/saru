@@ -1,8 +1,12 @@
 package toolchain
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/native"
@@ -54,5 +58,37 @@ impl run(rounds: int) -> int:
 	}
 	if out, err := output(t, exe, "100"); err != nil || strings.TrimSpace(out) != "0" {
 		t.Errorf("%q, %v", out, err)
+	}
+}
+
+// A list that is a little longer each time gets the pages of the last one. It asks for more
+// each time, and for far more addresses than are kept with memory in them. What the system has
+// to do for new pages shows in how often it had to put one there.
+func TestPagesOfALongerList(t *testing.T) {
+	t.Parallel()
+	const rounds = 300
+	dir := write(t, map[string]string{"run.sa": `impl run(rounds: int) -> int:
+    mut total = 0
+    for r in range(rounds if 0 < rounds < 1000 else 0):
+        invariant 0 <= total <= r
+        mut xs: List[int] = []
+        xs.reserve(200000 + r * 500)
+        for i in range(200000 + r * 500):
+            invariant len(xs) == i
+            xs.push(i)
+        total += 1 if xs[len(xs) - 1] == len(xs) - 1 else 0
+    return total
+`, "spec.sa": "fn run(rounds: int) -> int:\n    ensure true\n"})
+	exe := filepath.Join(t.TempDir(), "run")
+	if r, err := Build(dir, "run", exe, native.Options{Target: tested(t)}); err != nil || !r.OK {
+		t.Fatal(err, r)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, strconv.Itoa(rounds))
+	if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(rounds) {
+		t.Fatalf("%q, %v", out, err)
+	}
+	each := rounds * 200000 * 8 / os.Getpagesize() // if all of them were new in each round
+	if got := int(cmd.ProcessState.SysUsage().(*syscall.Rusage).Minflt); got > each/4 {
+		t.Errorf("%d pages were put there, and new ones each time are %d", got, each)
 	}
 }
