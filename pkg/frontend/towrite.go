@@ -9,7 +9,8 @@ import (
 )
 
 // StandIns names the file that has a stand-in for each thing that a spec still needs. What the
-// functions in it promise is known, and nobody looks at how they keep it.
+// functions in it promise is known, and nobody looks at how they keep it. That goes for StillNeeds
+// alone: in a check a file with this name is one like any other.
 const StandIns = "'to write.sa"
 
 func standsIn(at core.Pos) bool { return path.Base(at.File) == StandIns }

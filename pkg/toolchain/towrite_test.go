@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"github.com/saru-lang/saru/pkg/frontend"
 	"os"
 	"path/filepath"
 	"slices"
@@ -167,5 +168,17 @@ func TestAMistakeInASpecIsNoNeed(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return d.Pos.Line == 2 && strings.Contains(d.Message, "m") }) {
 		t.Errorf("the mistake is not among %v", r.Diagnostics)
+	}
+}
+
+// Whoever names a file like the one with the stand-ins has to prove what is in it.
+func TestStandInsAreNoWayAroundAProof(t *testing.T) {
+	t.Parallel()
+	r := check(t, map[string]string{
+		"spec.sa":         "fn next(n: int) -> int:\n    require 0 <= n <= 100\n    ensure result == n + 1\n",
+		frontend.StandIns: "impl next(n: int) -> int:\n    return 7\n",
+	})
+	if r.OK || r.Diagnostics[0].Code != "unproved" {
+		t.Errorf("proved %v: %v", r.OK, r.Diagnostics)
 	}
 }

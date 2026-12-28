@@ -267,7 +267,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			sameClones(t.Pos, t.Name, t.params, t.defined.params)
 			c.agrees(f, t.defined)
 		}
-		if t.Extern || c.without[t.Pos] > 0 || standsIn(t.Pos) {
+		if t.Extern || c.without[t.Pos] > 0 || c.mistakes != nil && c.mistakes.needs != nil && standsIn(t.Pos) {
 			f.Extern = true
 			c.passable(f)
 			c.later(func() { c.contract(f, t) })
