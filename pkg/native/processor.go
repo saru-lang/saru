@@ -221,7 +221,7 @@ type Runtime interface {
 	Skills(d Reg)
 	// These are functions of the standard library, which say what they do:
 	// compress of crypto/sha256, sha1 and sha512, turn24 of
-	// crypto/sha3, fold of hash/crc32, crossBlocks and openBlocks of crypto/aes, addUp of
+	// crypto/sha3, fold of hash/crc32, crossBlocks, openBlocks and substitute of crypto/aes, addUp of
 	// internal/ghash, crossFours and draw of internal/chacha20, and addRow of
 	// math/big, or subRow if it takes away.
 	Compress()
@@ -231,6 +231,7 @@ type Runtime interface {
 	FoldSum()
 	CrossBlocks()
 	OpenBlocks()
+	Substitute()
 	AddUp()
 	CrossFours()
 	Draw()

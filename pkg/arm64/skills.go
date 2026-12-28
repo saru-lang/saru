@@ -334,6 +334,21 @@ func (c *compiler) CrossBlocks() {
 	c.Pin()
 }
 
+// Substitute changes the four bytes at x0. The instruction also moves the rows, which
+// changes nothing where all columns are the same.
+func (c *compiler) Substitute() {
+	const (
+		all   = 0x4D40C800 // ld1r of 4 bytes
+		round = 0x4E284800 // aese, with a part of the key that is zero
+		put   = 0x0D008000 // st1 of the first 4 bytes
+	)
+	c.one(all, 0, 0)
+	c.rrr(eorV, 1, 1, 1)
+	c.one(round, 0, 1)
+	c.one(put, 0, 0)
+	c.Pin()
+}
+
 // OpenBlocks takes the blocks to decrypt at x0, the stretched key at x2 with its
 // length in x3, and the count of blocks in x4.
 func (c *compiler) OpenBlocks() {

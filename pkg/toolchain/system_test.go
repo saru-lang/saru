@@ -350,7 +350,9 @@ fn others() -> int:
     mut c = Checks(0, 0)
     same(mut c, syscall.sleep(20000000), 0)
     holds(mut c, 1700000000000000000 < syscall.now() and syscall.now() < 5000000000000000000)
-    holds(mut c, syscall.random() != syscall.random())
+    mut drawn: bytes = []
+    syscall.random(mut drawn, 300)
+    holds(mut c, len(drawn) == 300 and drawn[:16] != drawn[16:32] and drawn[:16] != drawn[284:])
     holds(mut c, not syscall.ready(-1, 0, 0))
     mut out: bytes = []
     found = syscall.resolve("localhost\0", mut out)
