@@ -95,6 +95,9 @@ func told(w io.Writer, d *core.Diagnostic) {
 		fmt.Fprintln(w, "  write:")
 		indented(w, d.Write)
 	}
+	if d.Lacks != "" {
+		fmt.Fprintln(w, "  lacks a require:", d.Lacks)
+	}
 	if d.Weak != "" {
 		fmt.Fprintln(w, "  too weak:", d.Weak)
 	}

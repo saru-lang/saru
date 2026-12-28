@@ -1139,6 +1139,11 @@ type Diagnostic struct {
 	Counterexample string   `json:"counterexample,omitempty"`
 	// Weak says that no proof can show it, because of what another function leaves open.
 	Weak string `json:"weak,omitempty"`
+	// Lacks says that a function of a spec allows inputs for which what it says goes wrong,
+	// and with which require it would not.
+	Lacks string `json:"lacks,omitempty"`
+	// Require is that line for the declaration at Line, or nil if it is not known.
+	Require *Edit `json:"-"`
 	// Write is how what is missing begins, such as the impl of a function.
 	Write string `json:"write,omitempty"`
 	// Edits are lines that make the package pass, together with those of the others.

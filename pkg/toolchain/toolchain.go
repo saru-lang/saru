@@ -424,6 +424,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			}
 		}
 	}
+	lacks := lacking{root: root, prog: prog, by: map[string]*interp.Lack{}}
 	unused := make(chan left, 1)
 	if whole := fn == "" && !wrong && !own && !o.again && o.Entry == "" && o.among == nil; whole {
 		go func() { unused <- leftOf(root, prog) }()
@@ -438,13 +439,13 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			if f == nil || o.again || root.Tests || wrong {
 				return ""
 			}
-			bad, _ := interp.Counterexample(prog, f)
+			bad, _ := interp.CounterexampleBeside(prog, f, lacks.of(f))
 			return bad
 		},
 		Weak: func(name string) (string, core.Pos) {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again || root.Tests || wrong {
+			if f == nil || o.again || root.Tests || wrong || lacks.of(f) != nil {
 				return "", core.Pos{}
 			}
 			return tooWeak(root, prog, f)
@@ -452,7 +453,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Found: func(failures []*core.Diagnostic) {
 			explain(prog, failures)
 			if !o.again {
-				outsideNote(prog, failures)
+				if root.Tests || wrong || !lacks.say(failures) {
+					outsideNote(prog, failures)
+				}
 			}
 			tell(failures...)
 		},

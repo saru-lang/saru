@@ -163,7 +163,7 @@ fn composite() -> bool:
         return 5
     return x + x`, "unproved", "double(77)"},
 		{"overflow", `impl wide(x: int) -> int:
-    return x + 1`, "unproved", "wide(9223372036854775807) fails: int overflow"},
+    return x + 1`, "unproved", "wide at spec.sa:13 allows x = 9223372036854775807, and then x + 1 is 9223372036854775808"},
 		{"out of range", `impl first(xs: List[int]) -> int:
     return xs[len(xs)]`, "unproved", "out of range"},
 		{"endless loop", `impl double(x: int) -> int:
@@ -448,8 +448,8 @@ impl nothing(x: int) -> int:
 				t.Fatal("accepted")
 			}
 			d := r.Diagnostics[0]
-			if d.Code != c.code || !strings.Contains(d.Counterexample, c.counter) {
-				t.Fatalf("got %s, counterexample %q", d, d.Counterexample)
+			if d.Code != c.code || !strings.Contains(d.Counterexample+d.Lacks, c.counter) {
+				t.Fatalf("got %s, counterexample %q", d, d.Counterexample+d.Lacks)
 			}
 		})
 	}
