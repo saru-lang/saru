@@ -22,6 +22,9 @@ const (
 	patientLimit = 300000
 	// listingLimit is how many it may take to find out which cases a claim is about.
 	listingLimit = 150000
+	// mostListed is how many claims are listed at a time. Where many ways lead on from a loop,
+	// each is gone to its end, and those after so many tell little more.
+	mostListed = 400
 	// mostFollows is how many questions are asked about a loop.
 	mostFollows = 60
 	// mostParts is how many parts such a question has at most.
@@ -30,6 +33,9 @@ const (
 	mostWritten = 2000
 )
 
+// enough ends a listing run.
+type enough struct{}
+
 // claimed runs something and gives the goals of the claims that it states. Neither these nor
 // anything else that it leaves behind is there afterwards, but for the steps that it took.
 func (g *gen) claimed(run func()) (asked []question) {
@@ -37,7 +43,14 @@ func (g *gen) claimed(run func()) (asked []question) {
 	g.out, g.bound, g.ranges = nil, maps.Clone(g.bound), maps.Clone(g.ranges)
 	g.loops.depth++
 	g.loops.asking++
-	run()
+	func() {
+		defer func() {
+			if why := recover(); why != nil && why != (enough{}) {
+				panic(why)
+			}
+		}()
+		run()
+	}()
 	g.loops.asking--
 	g.loops.depth--
 	for _, o := range slices.Concat(g.loops.found[len(found):], g.out) {

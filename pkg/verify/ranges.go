@@ -285,7 +285,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads, rest func(*state)) [
 	}
 	conds := r.ends(s.Expr, ints)
 	var asked []guess
-	if g.loops.following {
+	if g.loops.following && r.asks() {
 		asked = r.follows(changed, head, rest)
 	}
 	// Up to here all goes as it did when a note was written, which counts loops and
@@ -392,6 +392,16 @@ func (r *ranging) inOrder(some []guess) (out []guess) {
 		}
 	}
 	return append(out, rest...)
+}
+
+// asks says whether the claims are to be asked about the loop at all: not if nothing is left of
+// the allowance, and not if an earlier check noted nothing that came from them.
+func (r *ranging) asks() bool {
+	l := r.gen.loops
+	if !l.given {
+		return l.effort.Left > 0
+	}
+	return l.next < len(l.list) && slices.ContainsFunc(l.list[l.next], func(x guess) bool { return x.Kind == follows })
 }
 
 // howLong is how many parts a term has when it is written out, up to one more than most. Terms
