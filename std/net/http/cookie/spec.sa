@@ -1,15 +1,11 @@
-# The cookies that servers gave a client, and which of them go with a call,
-# after RFC 6265.
-
 use std::net::ip
 use std::net::url
 use std::time
 
-pub const longest = 400 * time.day  # how long a server can ask a cookie to last
+pub const longest = 400 * time.day
 
 pub type SameSite = Strict | Lax | CrossSite
 
-# isFor leaves sameSite out, as a program has no site that its requests come from.
 pub type Cookie(
     name: string,
     value: bytes,
@@ -47,18 +43,15 @@ pub type Cookie(
 
 type Pair(name: bytes, value: bytes)
 
-# Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
-# hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
-# directly below "ck", or "!www.ck" for one that is none in spite of that.
+# What cannot be promised yet: the rules are those of today. They are in the file
+# public_suffix_list.dat of publicsuffix.org, which changes often, so a program brings the one that
+# it wants. What the file writes in other letters than those of ASCII is compared as it stands
+# there.
 type Suffixes(rules: List[bytes]):
-    # From the file public_suffix_list.dat of publicsuffix.org. It changes often, so a
-    # program brings the one that it wants. What the file writes in other letters than
-    # those of ASCII is compared as it stands there.
     fn parse(file: bytes) -> Suffixes:
         ensure result.rules
             == [trimmed(line).toLowerAscii() for line in file.split("\n") if isRule(trimmed(line))]
 
-    # Only names without a dot, such as "com".
     fn topLevel() -> Suffixes:
         ensure result == Suffixes([])
 
@@ -123,14 +116,12 @@ fn newCookie(name: string, value: bytes) -> Cookie:
 fn trimmed(s: bytes) -> bytes:
     return s.trim(" \t")
 
-# "name=value". What has no '=' is a name.
 fn pair(s: bytes) -> Pair:
     c = s.cut("=")
     return Pair(trimmed(c.value.before), trimmed(c.value.after))
         if c is Some
         else Pair(trimmed(s), "")
 
-# The attributes of a cookie. Of two with the same name the last one counts.
 fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
     decreases len(parts)
     if len(parts) == 0:
@@ -143,19 +134,13 @@ fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
 fn isWithin(host: bytes, domain: bytes) -> bool:
     return host == domain or ip.parse(host) is None and host.endsWith("." + domain)
 
-# Whether the path of a call is at or below that of a cookie.
 fn isBelow(path: bytes, top: bytes) -> bool:
     return path == top
         or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
 
-# The path of a cookie that names none: that of the address without its last part.
 fn folder(path: bytes) -> bytes:
     last = path.findLast("/")
     return path[:last.value] if last is Some and last.value > 0 else "/"
-
-# Dates come in many forms, such as "Sun, 06 Nov 1994 08:49:37 GMT" and
-# "Sunday, 06-Nov-94 08:49:37 GMT". What counts is the first word with colons,
-# the first two numbers and the first word that begins as a month does.
 
 fn isGap(byte: int) -> bool:
     return byte == '\t'
@@ -164,7 +149,6 @@ fn isGap(byte: int) -> bool:
         or '[' <= byte <= '`'
         or '{' <= byte <= '~'
 
-# The first month, from one on, that a word begins as.
 fn monthOf(word: bytes, month: int) -> Option[int]:
     decreases 13 - month
     require 1 <= month
@@ -202,7 +186,6 @@ fn dateOf(s: bytes) -> Option[time.Time]:
     )
     return Some(m.toTime()) if m.isValid() else None
 
-# Until when it is good. None is until the program ends.
 fn end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
     seconds = attribute(parts, "max-age")
     if seconds is Some and int.areDigits(seconds.value):
@@ -212,7 +195,6 @@ fn end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
         return Some(time.epoch)
     return dateOf(try attribute(parts, "expires"))
 
-# Whether s can stand in a header among other cookies.
 fn isPlain(s: bytes) -> bool:
     return all(' ' <= c != 127 and c != ';' for c in s)
 
@@ -325,14 +307,17 @@ fn isShared(suffixes: Suffixes, domain: bytes) -> bool:
     return (domain in suffixes.rules or "*" + domain[at.value:] in suffixes.rules)
         and not ("!" + domain in suffixes.rules)
 
+pub law rulesAreThoseOfTheFile(names: Suffixes):
+    require names == Suffixes(["com", "*.ck", "!www.ck"])
+    ensure isShared(names, "com") and isShared(names, "a.ck") and not isShared(names, "www.ck")
+    ensure not isShared(names, "example.com")
+
 fn permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
     one = try cookie
     if one.isHostOnly or not isShared(shared, one.domain):
         return Some(one)
     return Some(one.with(isHostOnly = true)) if one.domain == host else None
 
-# The value of the first cookie with a name in a header Cookie, as a server gets
-# it.
 fn get(header: bytes, name: bytes) -> Option[bytes]:
     found = [pair(part).value for part in header.split(";") if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None

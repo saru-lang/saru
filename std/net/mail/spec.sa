@@ -1,27 +1,15 @@
-# Messages of mail and the addresses in them, after RFC 5322.
-
 use std::mime
 use std::net::header
 use std::time
 
-# A message as it is sent: its headers and what follows them.
 pub type Message(headers: List[header.Header], body: bytes):
     fn encode(self) -> bytes:
         require header.areSafe(self.headers)
         return header.encode(self.headers) + self.body
 
-    # The value of the first header with a name, with its words as they are meant. Around
-    # these it can have any bytes, so string.of says whether it is a text.
     fn header(self, name: bytes) -> Option[bytes]:
         return Some(mime.decodeWords(try header.get(self.headers, name)))
 
-# Addresses. In
-#
-#   Ann Lee <ann@example.com>
-#
-# the name is "Ann Lee" and email is "ann@example.com". The name may be empty. RFC 6532
-# lets both have other characters than those of ASCII in UTF-8, and what is written
-# with other bytes is no address.
 pub type Address(name: string, email: string):
     fn text(self) -> string:
         return string.fromValid(nameText(self.name) + "<" + bareText(self.email) + ">")
@@ -38,19 +26,16 @@ pub law messageComesBack(m: Message):
     require header.areValid(m.headers)
     ensure decodeMessage(m.encode()) == Ok(m)
 
-# Whether c can be in a word without quotes.
-fn isPlain(c: int) -> bool:
-    return 'a' <= c <= 'z'
-        or 'A' <= c <= 'Z'
-        or '0' <= c <= '9'
-        or c >= 128
-        or c in "!#$%&'*+-/=?^_`{|}~."
+fn isPlain(code: int) -> bool:
+    return 'a' <= code <= 'z'
+        or 'A' <= code <= 'Z'
+        or '0' <= code <= '9'
+        or code >= 128
+        or code in "!#$%&'*+-/=?^_`{|}~."
 
-fn isBlank(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\r' or c == '\n'
+fn isBlank(code: int) -> bool:
+    return code == ' ' or code == '\t' or code == '\r' or code == '\n'
 
-# Where the comment ends that depth brackets opened before i. After '\' any
-# character stands for itself.
 fn commentEnd(s: bytes, i: int, depth: int) -> e: Option[int]:
     decreases len(s) - i
     ensure e is None or i <= e.value <= len(s)
@@ -64,7 +49,6 @@ fn commentEnd(s: bytes, i: int, depth: int) -> e: Option[int]:
         return commentEnd(s, i + 2, depth)
     return commentEnd(s, i + 1, depth + 1 if s[i] == '(' else depth - 1 if s[i] == ')' else depth)
 
-# What follows blanks and comments.
 fn skipped(s: bytes, i: int) -> e: Option[int]:
     decreases len(s) - i
     ensure e is None or i <= e.value <= len(s)
@@ -82,7 +66,6 @@ fn wordEnd(s: bytes, i: int) -> e: int:
     ensure i <= e and (e <= len(s) or e == i)
     return wordEnd(s, i + 1) if 0 <= i < len(s) and isPlain(s[i]) else i
 
-# What is in quotes that were opened before i.
 fn quoted(s: bytes, i: int) -> p: Option[Piece]:
     decreases len(s) - i
     ensure p is None or i < p.value.end <= len(s)
@@ -96,7 +79,6 @@ fn quoted(s: bytes, i: int) -> p: Option[Piece]:
     rest = try quoted(s, at + 1)
     return Some(Piece([s[at]] + rest.text, rest.end))
 
-# Words with single dots between them.
 fn isDotted(s: bytes) -> bool:
     return s != "" and all(part != "" for part in s.split("."))
 
@@ -105,8 +87,6 @@ fn dottedAt(s: bytes, i: int) -> p: Option[Piece]:
     end = wordEnd(s, i)
     return Some(Piece(s[i:end], end)) if 0 <= i <= len(s) and isDotted(s[i:end]) else None
 
-# A number for a host, as in "[127.0.0.1]". An '@' in it would make two hosts of
-# the address for one that looks for the last.
 fn literalEnd(s: bytes, i: int) -> e: Option[int]:
     decreases len(s) - i
     ensure e is None or i < e.value <= len(s)
@@ -127,7 +107,6 @@ fn firstPart(s: bytes, i: int) -> p: Option[Piece]:
         return quoted(s, i + 1)
     return dottedAt(s, i)
 
-# "ann@example.com"
 fn bareAt(s: bytes, i: int) -> p: Option[Piece]:
     ensure p is None or i < p.value.end <= len(s)
     first = try firstPart(s, i)
@@ -144,8 +123,6 @@ fn wordAt(s: bytes, i: int) -> p: Option[Piece]:
     end = wordEnd(s, i)
     return Some(Piece(s[i:end], end))
 
-# The name ahead of an address: words with blanks between, where a word may be in
-# quotes. Those in quotes are not looked through for coded words.
 fn nameAt(s: bytes, i: int) -> p: Option[Piece]:
     decreases len(s) - i
     ensure p is None or 0 <= i <= p.value.end <= len(s)
@@ -157,9 +134,9 @@ fn nameAt(s: bytes, i: int) -> p: Option[Piece]:
     rest = try nameAt(s, try skipped(s, word.end))
     return Some(Piece(word.text + (" " if rest.text != "" else "") + rest.text, rest.end))
 
-fn nameOf(s: bytes, i: int, p: Piece) -> bytes:
-    require 0 <= i <= p.end <= len(s)
-    return p.text if '"' in s[i:p.end] else mime.decodeWords(p.text)
+fn nameOf(s: bytes, i: int, piece: Piece) -> bytes:
+    require 0 <= i <= piece.end <= len(s)
+    return piece.text if '"' in s[i:piece.end] else mime.decodeWords(piece.text)
 
 fn addressAt(s: bytes, i: int) -> f: Option[Found]:
     ensure f is None or i < f.value.end <= len(s)
@@ -189,8 +166,11 @@ fn parseAddress(s: bytes) -> Option[Address]:
 fn parseAddresses(s: bytes) -> Option[List[Address]]:
     return addressesAt(s, 0, false)
 
-# Addresses with commas between. Those of a group, as in "Friends: ann@example.com,
-# bob@example.com;", count like all others. grouped says that one is open.
+pub law readsTheseAddresses():
+    ensure parseAddress("Ann Lee <ann@example.com>") == Some(Address("Ann Lee", "ann@example.com"))
+    ensure parseAddresses("Friends: ann@example.com, bob@example.com;")
+        == Some([Address("", "ann@example.com"), Address("", "bob@example.com")])
+
 fn addressesAt(s: bytes, i: int, grouped: bool) -> Option[List[Address]]:
     decreases len(s) - i
     start = try skipped(s, i)
@@ -218,7 +198,6 @@ fn escaped(s: bytes) -> bytes:
     c = s[len(s) - 1]
     return escaped(s[:len(s) - 1]) + (['\\', c] if c == '"' or c == '\\' else [c])
 
-# The part of an address before the last '@' goes into quotes if it has to.
 fn bareText(at: bytes) -> bytes:
     cut = at.findLast("@")
     if cut is None:
@@ -238,7 +217,6 @@ fn nameText(name: bytes) -> bytes:
         return "\"" + escaped(name) + "\" "
     return mime.encodeWords(name).bytes + " "
 
-# Whether an address is one that a server can take: a name and a host.
 fn isEmail(at: bytes) -> bool:
     p = bareAt(at, 0)
     return p is Some
@@ -247,7 +225,6 @@ fn isEmail(at: bytes) -> bool:
         and not '"' in at
         and string.isText(at)
 
-# So it can stand in a header or a command.
 pub law addressIsOneLine(at: bytes):
     require isEmail(at)
     ensure all(c > ' ' and c != 127 for c in at)
@@ -255,9 +232,6 @@ pub law addressIsOneLine(at: bytes):
 pub law addressComesBack(a: Address):
     require isEmail(a.email) and all(' ' <= c <= '~' for c in a.name.bytes)
     ensure parseAddress(a.text()) == Some(a)
-
-# Dates, as in "Wed, 23 Dec 2026 19:04:05 +0100". The day of the week and the
-# seconds may be missing.
 
 fn zoneOf(s: bytes) -> Option[int]:
     if s in ["GMT", "UT", "UTC", "Z"]:
@@ -302,10 +276,16 @@ fn parseDate(s: bytes) -> Option[time.Moment]:
     )
     return Some(m) if m.isValid() else None
 
+pub law readsThisDate():
+    ensure parseDate("Wed, 23 Dec 2026 19:04:05 +0100")
+        == Some(time.Moment(time.Date(2026, 12, 23), 19, 4, 5, 0, time.hour))
+    ensure parseDate("23 Dec 2026 19:04 +0100")
+        == Some(time.Moment(time.Date(2026, 12, 23), 19, 4, 0, 0, time.hour))
+
 fn yearOf(s: bytes) -> int:
     n = int.fromDigits(s)
     return n if len(s) > 2 else n + 2000 if n < 50 else n + 1900
 
-fn formatDate(m: time.Moment) -> string:
-    require m.isValid()
-    return m.format("%a, %d %b %Y %H:%M:%S %z")
+fn formatDate(moment: time.Moment) -> string:
+    require moment.isValid()
+    return moment.format("%a, %d %b %Y %H:%M:%S %z")

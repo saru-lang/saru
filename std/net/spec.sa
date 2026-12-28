@@ -1,9 +1,3 @@
-# Connections, listeners and datagrams.
-#
-# A listener and a connection are values with an owner, and are closed when that
-# gives them up. Their calls let other coroutines go on while they wait, and
-# several coroutines can share one by lending it.
-
 use std::crypto::tls
 use std::crypto::x509
 use std::errors
@@ -25,30 +19,26 @@ pub type Address(ip: Option[ip.Address], port: int):
     fn isValid(self) -> bool:
         return 0 <= self.port < 65536
 
-# Takes connections. A loop `for c in l:` goes over them until the listener is
-# shut down, and only waits when the system cannot open another one for lack of
-# files. id is the number that the system has for it.
+# What cannot be promised yet: a Listener and a connection are closed when their owner gives them
+# up, and several coroutines can use one that is lent to them. accept fails with Closed once the
+# Listener is stopped, and receive gives None then and only then: where the system cannot open
+# another connection for lack of files, it waits.
 type Listener(id: int, path: bytes):
-    # Fails with Closed when the listener is shut down.
     fn accept(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == effects.plain("") if result is Ok else result.why.isPossible()
         ensure effects == [effects.Other]
 
-    # It may take several tries.
     fn receive(self) -> Option[Connection]:
         ensure result is None or result.value.to == effects.plain("")
         ensure all(a is effects.Other for a in effects)
 
-    # Takes no more connections. Those that are open go on.
     fn stop(self):
         ensure effects == [effects.Other]
 
     fn address(self) -> Address:
         ensure result.isValid()
 
-# What a server does with a connection, whether that is encrypted or not.
 pub interface Stream:
-    # The methods are described at Connection.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
@@ -58,6 +48,7 @@ pub interface Stream:
         ensure effects.received() == into[len(old(into)):] and effects.delivered() == ""
         ensure result is Err or 0 < result.value or effects.hasEnded()
 
+    # What cannot be promised yet: it fails with Closed once the listener is stopped.
     fn readUnlessStopped(
         mut self, mut into: bytes, most: int, listener: Listener
     ) -> Result[int, errors.Problem]:
@@ -79,6 +70,8 @@ pub interface Stream:
         ensure effects.connects() == 0 and effects.sent() == [data] and effects.areNoFiles()
         ensure effects.delivered() == data and effects.received() == ""
 
+    # What cannot be promised yet: it does what setDeadline does, for a moment that is so far away,
+    # and stays so when somebody sets the time.
     fn setTimeout(mut self, limit: time.Duration):
         ensure effects == []
 
@@ -92,11 +85,12 @@ pub interface Stream:
     fn underlying(self) -> Result[Connection, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
+    # What cannot be promised yet: at first it is called with "", for what came together with the
+    # greeting. The result is whether more can come, and it fails as read does.
     fn feed(mut self, came: bytes, mut into: bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
 
-# A connection. One coroutine can read from it while another one writes. to is
-# what the effects of its methods call it.
+# What cannot be promised yet: one coroutine can read from a connection while another one writes.
 type Connection(
     id: int, readBy: int, writeBy: int, ghost to: effects.Line
 ) implements io.Reader, io.Writer, Stream:
@@ -115,19 +109,16 @@ type Connection(
             and did.delivered() == data
             and did.received() == ""
 
-    # Adds what comes next to into, at most so many bytes. The result is how much
-    # came, and 0 at the end. It takes more at once if into has room for that.
     fn read(self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
-    # That it fails with Closed once the listener is stopped cannot be promised yet.
     fn readUnlessStopped(
         self, mut into: bytes, most: int, listener: Listener
     ) -> Result[int, errors.Problem]:
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
-    # Adds to into what has come already, without waiting, and says whether more can come.
-    # Who has kept a connection learns with it whether it is still good for something.
+    # What cannot be promised yet: it does not wait, and the result says whether more can come. So
+    # who has kept a connection learns whether it is still good for something.
     fn readAvailable(self, mut into: bytes) -> bool:
         ensure into[:len(old(into))] == old(into)
         ensure result or effects.hasLost()
@@ -136,19 +127,17 @@ type Connection(
         ensure all(a is Came or a is Ended or a is Failed for a in effects)
         ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.to)
 
-    # Gives what comes next, so that a loop `for data in c:` goes over all of it.
-    # The result is None at the end, and also when the connection fails or its
-    # time is over.
+    # What cannot be promised yet: it gives None also when the connection fails or its time is over.
     fn receive(self) -> Option[bytes]:
         ensure effects == [effects.Came(self.to, result.value)] and result.value != ""
             if result is Some
             else effects == [effects.Failed(self.to)] or effects == [effects.Ended(self.to)]
 
-    # Writes all of data.
     fn write(self, data: bytes) -> Result[Void, errors.Problem]:
         ensure effects == effects.said(self.to, data, result is Err)
 
-    # Reads and writes fail with TimedOut from this moment on. With time.last they never do.
+    # What cannot be promised yet: reads and writes fail with TimedOut from this moment on. With
+    # time.last they never do.
     fn setDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id and self.to == old(self).to
 
@@ -158,25 +147,20 @@ type Connection(
     fn setWriteDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id and self.to == old(self).to
 
-    # Does what setDeadline does, for a moment that is so far away. Unlike that one, it stays
-    # so when somebody sets the time.
     fn setTimeout(mut self, limit: time.Duration):
         ensure self.id == old(self).id and self.to == old(self).to
 
-    # The same connection once more, for example to give one to what reads and one
-    # to what writes. It is closed when both are given up.
+    # What cannot be promised yet: it is the same connection once more, which is closed when both
+    # are given up.
     fn tryClone(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == self.to if result is Ok else result.why.isPossible()
 
-    # What TlsConnection has of these names, for whoever takes a connection of either kind. Here
-    # nothing is encrypted, so what came is what it carries.
     fn underlying(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == self.to if result is Ok else result.why.isPossible()
 
     fn feed(self, came: bytes, mut into: bytes) -> Result[bool, errors.Problem]:
         ensure result == Ok(true) and into == old(into) + came and effects == []
 
-    # Says that no more is sent, and still reads.
     fn closeWriting(self) -> Result[Void, errors.Problem]:
         ensure effects == [effects.Quit(self.to)]
 
@@ -188,8 +172,8 @@ type Connection(
     fn remoteAddress(self) -> Address:
         ensure result.isValid()
 
-    # Which failure it is cannot be promised yet, because the session is gone then. It is
-    # what toProblem says, and TimedOut after the timeout of this connection.
+    # What cannot be promised yet: which failure it is, because the session is gone then. It is what
+    # toProblem says, and TimedOut after the timeout of this connection.
     fn acceptTls(self, by: tls.Config) -> Result[TlsConnection, errors.Problem]:
         require by.isValid()
         ensure result.value.to == effects.secret(self.to.address, "", result.value.state.protocol)
@@ -197,9 +181,8 @@ type Connection(
             else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, "", true, result is Err)
 
-    # The side of a client over a connection to host that is open already, as protocols
-    # have it that begin without encryption. It waits as long as the timeout here allows.
-    # The protocol is one of those in by.protocols, or "" if the host chose none.
+    # What cannot be promised yet: it waits as long as the timeout of this connection allows. The
+    # protocol is one of those in by.protocols, or "" if the host chose none.
     fn startTlsWith(self, host: bytes, by: ClientTls) -> Result[TlsConnection, errors.Problem]:
         require by.isValid()
         ensure result is Err
@@ -210,7 +193,6 @@ type Connection(
             else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, host, by.identity is Some, result is Err)
 
-    # The same with the certificates of the system, and protocols as connectTls has them.
     fn startTls(self, host: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
         require tls.areNames(protocols)
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol)
@@ -266,7 +248,6 @@ type TlsConnection(
         ensure data == "" or old(self).canSend() or result == Err(errors.Closed)
         ensure effects == effects.said(self.to, data, result is Err)
 
-    # These do what they do for the connection below.
     fn readAvailable(mut self, mut into: bytes) -> bool:
         ensure into[:len(old(into))] == old(into) and self.to == old(self).to
         ensure result or effects.hasLost()
@@ -287,15 +268,12 @@ type TlsConnection(
     fn remoteAddress(self) -> Address:
         ensure result.isValid()
 
-    # The connection below, for a program that waits for other things besides what comes.
-    # One coroutine reads from it and gives what it reads to the one that has this value
-    # and calls feed. Nobody calls read then.
+    # What cannot be promised yet: it is for a program that waits for other things besides what
+    # comes. One coroutine reads from it and gives what it reads to the one that has this value and
+    # calls feed. Nobody calls read then.
     fn underlying(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == self.line.to if result is Ok else result.why.isPossible()
 
-    # Takes bytes that came over the connection below, and adds to into what they carry.
-    # At first it is called with "", for what came together with the greeting. The result
-    # is whether more can come. It fails as read does.
     fn feed(mut self, came: bytes, mut into: bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure self.to == old(self).to
@@ -313,17 +291,16 @@ type TlsConnection(
                         else [effects.Ended(self.to)]
                 )
 
-    # The protocol that both sides chose of those that they offered, or "".
+    # What cannot be promised yet: it is "" if the two sides did not choose one.
     fn protocol(self) -> bytes:
         return self.state.protocol
 
-    # The certificate that the other side has shown, as x509.decode takes it, or "" for a
-    # client that has shown none.
+    # What cannot be promised yet: it is "" if the other side has shown none.
     fn peerCertificate(self) -> bytes:
         return self.state.peer
 
-    # What a client can put into ClientTls to connect faster the next time. A server sends
-    # it with its first data, so it is there when something has been read.
+    # What cannot be promised yet: a server sends it with its first data, so it is there when
+    # something has been read.
     fn ticket(self) -> Option[tls.Ticket]:
         return self.state.ticket
 
@@ -335,10 +312,8 @@ type TlsConnection(
         ensure not self.canSend() and self.state.theirs == old(self).state.theirs
         ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
 
-# Sends and receives datagrams.
+# What cannot be promised yet: of a datagram that into has no room for, the rest is lost.
 type DatagramSocket(id: int, readBy: int):
-    # Adds the next datagram to into, as far as that has room, and gives where it
-    # came from.
     fn receive(self, mut into: bytes) -> Result[Address, errors.Problem]:
         ensure into[:len(old(into))] == old(into)
             and (result.value.isValid() if result is Ok else result.why.isPossible())
@@ -348,7 +323,6 @@ type DatagramSocket(id: int, readBy: int):
         ensure result is Ok or result.why.isPossible()
         ensure effects == ([effects.Other] if to.ip is Some and 0 <= to.port < 65536 else [])
 
-    # Sends a datagram to the one that connectDatagramSocket or connectUnixDatagramSocket was given.
     fn send(self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure effects == [effects.Other]
@@ -356,11 +330,10 @@ type DatagramSocket(id: int, readBy: int):
     fn setReadDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id
 
-    # Has what is sent to a group, which is an address for that such as 239.1.2.3,
-    # come here as well, until leaveGroup or the end of the connection. The system picks
-    # the interface, and fails with a group of IPv6 for which it cannot tell. For one of
-    # IPv4 the connection listens at "0.0.0.0:PORT". Whoever
-    # sends to the group needs none of this, and reaches the computers next to it.
+    # What cannot be promised yet: what is sent to the group comes here as well, until leaveGroup or
+    # the end of the connection. The system picks the interface, and fails with a group of IPv6 for
+    # which it cannot tell. For one of IPv4 the connection listens at "0.0.0.0:PORT". Whoever sends
+    # to the group needs none of this, and reaches the computers next to it.
     fn joinGroup(self, group: ip.Address) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure effects == [effects.Other]
@@ -372,10 +345,8 @@ type DatagramSocket(id: int, readBy: int):
     fn localAddress(self) -> Address:
         ensure result.isValid()
 
-# How a client connects with TLS. protocols are as in connectTls. trusted are the
-# certificates that can stand for a server, or None for those of the system. identity is what
-# the client shows to a server that asks who it is. A ticket of another host, or one
-# that has ended, does no harm.
+# What cannot be promised yet: trusted is None for the certificates of the system. A ticket of
+# another host, or one that has ended, does no harm.
 pub type ClientTls(
     protocols: List[bytes],
     trusted: Option[List[x509.Certificate]],
@@ -397,18 +368,14 @@ fn toProblem(why: tls.Problem) -> errors.Problem:
         case Forged: return errors.Malformed
         case Worn: return errors.Malformed
 
-# Listens at an address, which is always a host and a port. "127.0.0.1:8080", "[::1]:8080" and
-# "localhost:8080" are for this computer only. "0.0.0.0:8080" is for every network that it has,
-# and "[::]:8080" is too, with those of IPv6. With port 0 the system picks one.
-#
-# Fails with NoHost for an address without a host, such as "8080" or ":8080", before anything is
-# opened. So who can reach a program does not hang on one sign.
+# What cannot be promised yet: "127.0.0.1:8080", "[::1]:8080" and "localhost:8080" are for this
+# computer only, "0.0.0.0:8080" is for every network that it has, and "[::]:8080" is too, with those
+# of IPv6. With port 0 the system picks one.
 fn listen(address: bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure hasHost(address) or result == Err(errors.NoHost)
     ensure effects == ([effects.Other] if hasHost(address) else [])
 
-# Whether something stands ahead of the port, which is behind the last colon.
 fn hasHost(address: bytes) -> bool:
     match address.findLast(":"):
         case Some(at):
@@ -416,19 +383,22 @@ fn hasHost(address: bytes) -> bool:
         case None:
             return false
 
-# Connects to an address such as "example.com:80". Without a host, as in ":8080", it is that of
-# this computer.
+pub law whoCanReachItIsSaid():
+    ensure hasHost("127.0.0.1:0") and hasHost("[::]:80")
+    ensure not hasHost(":8080") and not hasHost("8080")
+
+# What cannot be promised yet: without a host, as in ":8080", it is that of this computer.
 fn connect(address: bytes) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     ensure effects == effects.connected(effects.plain(address), result is Err)
 
-# The same, but fails with TimedOut if there is no connection after so much time. The
-# addresses of a name share it, and to look the name up does not count.
+# What cannot be promised yet: it fails with TimedOut if there is no connection after so much time.
+# The addresses of a name share it, and to look the name up does not count.
 fn connectWithin(address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     ensure effects == effects.connected(effects.plain(address), result is Err)
 
-# The same for a connection that comes from an address of this computer, such as
+# What cannot be promised yet: it comes from the address local of this computer, such as
 # "192.168.1.5:0", where port 0 leaves the choice to the system.
 fn connectFrom(
     local: bytes, address: bytes, limit: time.Duration
@@ -436,7 +406,7 @@ fn connectFrom(
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     ensure effects == effects.connected(effects.plain(address), result is Err)
 
-# That the certificates of the system are those that stand for the host cannot be promised yet.
+# What cannot be promised yet: the certificates of the system are those that stand for the host.
 fn connectTls(address: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
     require tls.areNames(protocols)
     ensure result is Ok or result.why.isPossible()
@@ -452,8 +422,8 @@ pub fn isTlsTo(connection: TlsConnection, address: bytes, protocols: List[bytes]
 fn newClientTls(protocols: List[bytes]) -> ClientTls:
     return ClientTls(protocols, None, None, None)
 
-# That it fails with TimedOut if the connection is not open and keys are not agreed on after
-# so much time cannot be promised yet. To look the name up may take longer.
+# What cannot be promised yet: it fails with TimedOut if the connection is not open and keys are not
+# agreed on after so much time. To look the name up may take longer.
 fn connectTlsWith(
     address: bytes, by: ClientTls, limit: time.Duration
 ) -> Result[TlsConnection, errors.Problem]:
@@ -462,23 +432,21 @@ fn connectTlsWith(
     ensure result is Err or isTlsTo(result.value, address, by.protocols)
     ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
 
-# Takes datagrams at an address, which has a host as that of listen does.
 fn openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure hasHost(address) or result == Err(errors.NoHost)
     ensure effects == ([effects.Other] if hasHost(address) else [])
 
-# For datagrams to an address and from there only.
+# What cannot be promised yet: only datagrams from this address come here.
 fn connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects == [effects.Other]
 
-# The same for a socket that is a file.
 fn connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects == [effects.Other]
 
-# Connections to a socket that is a file, which goes away with the listener.
+# What cannot be promised yet: the file goes away with the Listener.
 fn listenUnix(path: bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects == [effects.Other]

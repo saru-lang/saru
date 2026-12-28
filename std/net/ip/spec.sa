@@ -52,11 +52,12 @@ pub law nextAndBack(a: Address):
     ensure a.next() is None or a.next().value.previous() == Some(a)
     ensure a.previous() is None or a.previous().value.next() == Some(a)
 
+pub law writesAsInRfc5952():
+    ensure Address("\x20\x01\x0d\xb8\0\0\0\0\0\x01\0\0\0\0\0\x01").text() == "2001:db8::1:0:0:1"
+    ensure Address("\0\0\0\0\0\0\0\0\0\0\xff\xff\xc0\0\x02\x01").text() == "::ffff:192.0.2.1"
+
 fn fromBytes(s: bytes) -> Option[Address]:
     return Some(Address(s)) if len(s) == 4 or len(s) == 16 else None
-
-# Version 4 is written as four numbers up to 255 without extra zeros in front,
-# as in "192.0.2.1".
 
 fn isPart(s: bytes) -> bool:
     return 1 <= len(s) <= 3
@@ -72,10 +73,6 @@ fn four(s: bytes) -> bytes:
     require isFour(s)
     return [int.fromDigits(p) for p in s.split(".")]
 
-# Version 6 is written as eight groups of up to four hexadecimal digits with
-# colons between them. The last two may be written like version 4. "::" stands
-# for one or more groups of zeros, as in "2001:db8::1" and "::ffff:192.0.2.1".
-
 fn isGroup(s: bytes) -> bool:
     return 1 <= len(s) <= 4 and all(hex.value(c) is Some for c in s)
 
@@ -83,13 +80,11 @@ fn group(s: bytes) -> int:
     require isGroup(s)
     return hex.number(s, len(s))
 
-# The groups on one side of "::", of which there may be none.
 fn side(s: bytes) -> List[bytes]:
     if s == "":
         return []
     return s.split(":")
 
-# Only the last group of an address can be of version 4.
 fn isSide(parts: List[bytes], ends: bool) -> bool:
     return all(
         isGroup(parts[i]) or ends and i == len(parts) - 1 and isFour(parts[i])
@@ -130,7 +125,6 @@ fn six(s: bytes) -> Option[bytes]:
         return None
     return Some(sideBytes(left) + zeros(16 - known) + sideBytes(right))
 
-# Where the first "::" among the first n bytes begins, if there is one.
 fn gap(s: bytes, n: int) -> at: Option[int]:
     decreases n
     ensure at is None or 0 <= at.value <= n - 2
@@ -144,15 +138,16 @@ fn gap(s: bytes, n: int) -> at: Option[int]:
 fn parse(s: bytes) -> Option[Address]:
     return fromBytes(four(s)) if isFour(s) else fromBytes(try six(s))
 
+pub law readsTheseAddresses():
+    ensure parse("192.0.2.1") == Some(Address("\xc0\0\x02\x01")) and parse("192.0.2.01") is None
+    ensure parse("::1") == Some(Address("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"))
+
 law parsesWhatIsWritten(s: bytes):
     ensure (parse(s) is Some) == (isFour(s) or six(s) is Some)
 
 pub law textComesBack(a: Address):
     require len(a.octets) == 4 and all(0 <= b < 256 for b in a.octets)
     ensure parse(a.text()) == Some(a)
-
-# Version 6 is written after RFC 5952: small letters, no zeros in front, and
-# "::" for the longest run of two or more groups of zeros, the first of equals.
 
 fn hexText(n: int) -> bytes:
     decreases n
@@ -165,34 +160,31 @@ fn groupAt(a: bytes, i: int) -> int:
     require len(a) == 16 and 0 <= i < 8
     return a[2 * i] * 256 + a[2 * i + 1]
 
-# How many of the groups from i on are zero before another one comes.
-fn run(a: bytes, i: int) -> n: int:
+fn run(octets: bytes, i: int) -> n: int:
     decreases 8 - i
-    require len(a) == 16 and 0 <= i <= 8
+    require len(octets) == 16 and 0 <= i <= 8
     ensure 0 <= n and i + n <= 8
-    if i >= 8 or groupAt(a, i) != 0:
+    if i >= 8 or groupAt(octets, i) != 0:
         return 0
-    return 1 + run(a, i + 1)
+    return 1 + run(octets, i + 1)
 
-# Where the longest run that begins at one of the first n groups does.
-fn longest(a: bytes, n: int) -> at: int:
+fn longest(octets: bytes, n: int) -> at: int:
     decreases n
-    require len(a) == 16 and 0 <= n <= 8
+    require len(octets) == 16 and 0 <= n <= 8
     ensure at == 0 or 0 <= at < n
     if n <= 1:
         return 0
-    before = longest(a, n - 1)
-    return n - 1 if run(a, n - 1) > run(a, before) else before
+    before = longest(octets, n - 1)
+    return n - 1 if run(octets, n - 1) > run(octets, before) else before
 
-# The groups from i up to to, with colons between them.
-fn groupsText(a: bytes, i: int, to: int) -> bytes:
+fn groupsText(octets: bytes, i: int, to: int) -> bytes:
     decreases to - i
-    require len(a) == 16 and 0 <= i <= to <= 8
+    require len(octets) == 16 and 0 <= i <= to <= 8
     if i >= to:
         return ""
     if i == to - 1:
-        return hexText(groupAt(a, i))
-    return hexText(groupAt(a, i)) + ":" + groupsText(a, i + 1, to)
+        return hexText(groupAt(octets, i))
+    return hexText(groupAt(octets, i)) + ":" + groupsText(octets, i + 1, to)
 
 fn fourText(a: bytes) -> bytes:
     require len(a) == 4
@@ -202,18 +194,18 @@ law fourComesBack(a: bytes):
     require len(a) == 4 and all(0 <= b < 256 for b in a)
     ensure isFour(fourText(a)) and four(fourText(a)) == a
 
-fn holdsFour(a: bytes) -> bool:
-    return len(a) == 16 and a[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
+fn holdsFour(octets: bytes) -> bool:
+    return len(octets) == 16 and octets[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
 
-fn sixText(a: bytes) -> bytes:
-    require len(a) == 16
-    if holdsFour(a):
-        return "::ffff:" + fourText(a[12:])
-    at = longest(a, 8)
-    n = run(a, at)
+fn sixText(octets: bytes) -> bytes:
+    require len(octets) == 16
+    if holdsFour(octets):
+        return "::ffff:" + fourText(octets[12:])
+    at = longest(octets, 8)
+    n = run(octets, at)
     if n < 2:
-        return groupsText(a, 0, 8)
-    return groupsText(a, 0, at) + "::" + groupsText(a, at + n, 8)
+        return groupsText(octets, 0, 8)
+    return groupsText(octets, 0, at) + "::" + groupsText(octets, at + n, 8)
 
 fn bit(a: bytes, i: int) -> int:
     require 0 <= i < 8 * len(a)
@@ -223,20 +215,20 @@ fn hasSameStart(a: bytes, b: bytes, length: int) -> bool:
     require 0 <= length <= 8 * len(b)
     return len(a) == len(b) and all(bit(a, i) == bit(b, i) for i in range(length))
 
-fn nextBytes(a: bytes) -> Option[bytes]:
+fn nextBytes(octets: bytes) -> Option[bytes]:
     return None
-        if all(b == 255 for b in a)
-        else Some(binary.toBig(binary.readBig(a, 0, len(a)) + 1, len(a)))
+        if all(b == 255 for b in octets)
+        else Some(binary.toBig(binary.readBig(octets, 0, len(octets)) + 1, len(octets)))
 
-fn previousBytes(a: bytes) -> Option[bytes]:
+fn previousBytes(octets: bytes) -> Option[bytes]:
     return None
-        if all(b == 0 for b in a)
-        else Some(binary.toBig(binary.readBig(a, 0, len(a)) - 1, len(a)))
+        if all(b == 0 for b in octets)
+        else Some(binary.toBig(binary.readBig(octets, 0, len(octets)) - 1, len(octets)))
 
 law bytesAndBack(a: bytes):
     require all(0 <= b < 256 for b in a)
     ensure nextBytes(a) is None or previousBytes(nextBytes(a).value) == Some(a)
     ensure previousBytes(a) is None or nextBytes(previousBytes(a).value) == Some(a)
 
-fn unmapped(a: bytes) -> bytes:
-    return a[12:] if holdsFour(a) else a
+fn unmapped(octets: bytes) -> bytes:
+    return octets[12:] if holdsFour(octets) else octets
