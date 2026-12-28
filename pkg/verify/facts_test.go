@@ -25,7 +25,7 @@ type Own(has: Set[Bar]) implements Clone
 
 type Few(numbers: List[int]) implements Clone
 
-type Low(n: int):
+type Low(n: int) implements Clone:
     invariant 10 <= self.n < 100
 
 type Deep(owns: Map[int, Own], rest: List[Own], low: Low)
