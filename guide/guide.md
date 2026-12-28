@@ -7,6 +7,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
 2. Write the code beside it, and run `saru check DIR` until it ends with `0 failed`. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
 3. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, `style` is code that is hard to read, and `slow` is a function that takes far more steps than it needs.
+4. If people run it, write a test for each thing that somebody does with it (`saru doc guide testing`), and run `saru test DIR`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, tell the person instead of changing it: a weaker promise is proved more easily and says less.
 
@@ -74,7 +75,7 @@ fn main(args: List[bytes]) -> int:
 
 ## The spec decides what the code does
 
-There are no tests, because an implementation that does anything else than its spec is not proved. Whatever the spec leaves open, some code will do.
+No function has a test, because an implementation that does anything else than its spec is not proved. Whatever the spec leaves open, some code will do. Only a program as a whole has tests, which start it and look at it from outside.
 
 - **Say when there is a result and when there is none.** The first of these lets the code give `None` always:
 
@@ -360,6 +361,7 @@ with these lines it passes:
 | `saru doc DIR` | the same for a package, and `saru doc DIR MODULE` for a module that it uses |
 | `saru run DIR ARGUMENTS` | proves a program and runs it |
 | `saru build -o FILE DIR` | proves it and writes an executable |
+| `saru test DIR` | proves a package and runs the tests in its `tests/` |
 | `saru perf DIR ARGUMENTS` | runs it and shows which lines take the time |
 
 ## The other pages
@@ -376,5 +378,6 @@ with these lines it passes:
 | `numbers` | code uses floats, bits or stored sizes such as `u8` |
 | `coroutines` | something runs beside the rest, waits, or is shared |
 | `programs` | you write a command with options, use files, time, a log or another package, or publish one |
+| `testing` | a program is there and somebody will use it, or a test fails |
 | `http` | you write a server, a web application or a client for HTTP |
 | `grammar` | you want to know every form that a file can take |

@@ -395,7 +395,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again {
+			if f == nil || o.again || root.Tests {
 				return ""
 			}
 			bad, _ := interp.Counterexample(prog, f)
@@ -404,7 +404,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Weak: func(name string) (string, core.Pos) {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again {
+			if f == nil || o.again || root.Tests {
 				return "", core.Pos{}
 			}
 			return tooWeak(root, prog, f)
@@ -685,8 +685,10 @@ func writeProgram(name string, code []byte) error {
 	return os.WriteFile(name, code, 0o755)
 }
 
+var installs atomic.Int64
+
 func install(path string, code []byte) error {
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid()) // two runs may install the same program
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", path, os.Getpid(), installs.Add(1)) // two may install the same program
 	if err := writeProgram(tmp, code); err != nil {
 		return err
 	}

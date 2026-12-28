@@ -37,6 +37,10 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
           list what is out of place and change nothing
   run     [--check-memory] [--without PASSES] DIR [ARGUMENTS]
           prove the program in DIR, then run it
+  test    [--json] [--only TEST] [--strict] DIR
+          prove the package in DIR and what stands in its tests/, run the tests,
+          and say where the program does something else than they want; with
+          --strict, fail if a test is skipped
   build   [--json] [--check-memory] [--target SYSTEM] [--without PASSES]
           [-o FILE] DIR
           prove the program in DIR, then write an executable
@@ -187,6 +191,22 @@ func run(args []string) error {
 		}
 		r, err := toolchain.Run(rest[0], e, native.Options{CheckMemory: *memory, Without: passes(*without)}, given)
 		return show(os.Stderr, r, err, false)
+	case "test":
+		only := flags.String("only", "", "run one test")
+		strict := flags.Bool("strict", false, "fail if a test is skipped")
+		rest, err := parse(1, 1)
+		if err != nil {
+			return err
+		}
+		o := toolchain.TestOptions{Only: *only}
+		if !*asJSON {
+			o.Found = func(t *toolchain.Outcome) { showTest(os.Stdout, t) }
+		}
+		r, err := toolchain.Test(rest[0], o)
+		if err != nil {
+			return err
+		}
+		return showTests(os.Stdout, r, *asJSON, *strict)
 	case "build":
 		out := flags.String("o", "", "the executable to write")
 		memory, without := flags.Bool("check-memory", false, spoil), leave()

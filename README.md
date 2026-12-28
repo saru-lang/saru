@@ -88,7 +88,7 @@ Programs run on macOS on ARM64, and on Linux on ARM64 and x86-64 (x86-64-v3, whi
 
 ## What you get
 
-- **Proofs in place of tests.** No index is out of range, no arithmetic overflows, no recursion goes on for ever, and every promise holds. There is no test command: a `law` says more than a test.
+- **Proofs in place of tests.** No index is out of range, no arithmetic overflows, no recursion goes on for ever, and every promise holds. A test looks at a program as a whole from outside, with `saru test`, and never at a function, because a `law` says more.
 - **Speed without a price for safety.** Proofs produce no machine code. There is no garbage collector, and no lifetimes are annotated. [The benchmarks](bench/README.md) compare it with C, C++, Rust and Go, and show where it is still behind.
 - **Coroutines without data races.** Any function can run beside the others with `spawn`. Coroutines share nothing that can change, and none outlives the function that started it.
 - **A standard library with the scope of Go's**, from JSON to HTTP and TLS, written in Saru and proved like any other code.

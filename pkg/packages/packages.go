@@ -28,6 +28,7 @@ package packages
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -176,6 +177,25 @@ func open(dir string) (*source, map[string]string, error) {
 	return root, sums, err
 }
 
+// untested leaves out the tests, which are no part of what a package gives. The digest has
+// them, because it stands for the package as it is on disk.
+func untested(files map[string]string) map[string]string {
+	out := maps.Clone(files)
+	maps.DeleteFunc(out, func(n, _ string) bool { return strings.HasPrefix(n, frontend.TestsDir+"/") })
+	return out
+}
+
+// Tests gives the tests of the package in a directory as a package of their own.
+func Tests(dir string) (*frontend.Package, error) {
+	s, err := read(filepath.Join(dir, frontend.TestsDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%s has no directory %s/ with tests", dir, frontend.TestsDir)
+	} else if err != nil {
+		return nil, err
+	}
+	return &frontend.Package{Files: s.files, Data: s.data, Tests: true, Needs: map[string]*frontend.Package{}}, nil
+}
+
 type graph struct {
 	dir     string
 	replace map[string]Need   // what stands in the place of packages, by their sources
@@ -300,7 +320,7 @@ func (g *graph) given(from node, n Need) node {
 }
 
 func (g *graph) link(s *source, at node) (*frontend.Package, error) {
-	p := &frontend.Package{Name: at.id, Files: s.files, Data: s.data, Saru: s.saru, Needs: map[string]*frontend.Package{}}
+	p := &frontend.Package{Name: at.id, Files: untested(s.files), Data: s.data, Saru: s.saru, Needs: map[string]*frontend.Package{}}
 	g.made[at.id] = p
 	for _, n := range s.needs {
 		for f := range s.files {

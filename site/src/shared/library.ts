@@ -87,7 +87,7 @@ export const pathOf = (m: Module) => `/library/${m.name.replaceAll('::', '/')}/`
 /** What the modules are for, with the first words of their names. */
 const topics: [title: string, first: string[]][] = [
   ['Built in', ['builtin']],
-  ['Files and programs', ['fs', 'path', 'io', 'os', 'cli', 'errors', 'log', 'metrics', 'time']],
+  ['Files and programs', ['fs', 'path', 'io', 'os', 'cli', 'errors', 'log', 'metrics', 'time', 'test']],
   ['Text', ['text', 'regex', 'template']],
   ['Formats', ['encoding', 'mime']],
   ['Compression', ['archive', 'compress']],

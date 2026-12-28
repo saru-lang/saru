@@ -85,7 +85,7 @@ These packages have no module of their own, because something else does their wo
 | `hash/maphash` | the function `hash(x)` of the language, which takes a value of any type and changes with each start of a program |
 | `embed` | [`embed("file")`](../guide/programs.md#files-in-a-program) in the language |
 | `unsafe` | direct access to memory, in the [roadmap](../ROADMAP.md) |
-| `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
+| `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check`, and [`saru test`](../guide/testing.md) for a program as a whole |
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
 | `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; `gob` and `net/rpc` speak formats of Go alone |
 | `reflect` | [`implements json.Coded`](../guide/formats.md) and the like: the compiler writes and proves what a program in Go does with the types of its fields while it runs |

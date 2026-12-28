@@ -1,0 +1,205 @@
+use std::errors
+use std::fs
+use std::internal::syscall
+use std::net
+use std::os
+use std::os::process
+
+const directoryVariable: bytes = "SARU_TEST"
+
+impl Started:
+    fn statusWithin(mut self, limit: time.Duration) -> Option[int]:
+        begun = time.monotonic()
+        mut pause = 100 * time.microsecond
+        while true:
+            match self.child.poll():
+                case Ok(status):
+                    if status is Some:
+                        return Some(numberOf(status.value))
+                case Err(_):
+                    return None
+            if time.monotonic() - begun >= limit:
+                return None
+            _ = time.sleep(pause)
+            if pause < 5 * time.millisecond:
+                pause = pause + pause
+
+    fn ended(self, status: int) -> Ended:
+        if status in [4, 5, 7]:
+            report("ended", "", "", f"{status}", "")
+        return Ended(taken(self.output), taken(self.errors), status)
+
+fn numberOf(status: process.ExitStatus) -> int:
+    match status:
+        case Code(code):
+            return code
+        case Signal(number):
+            return 128 + number if 0 < number < 128 else 255
+
+fn report(kind: bytes, place: bytes, what: bytes, came: bytes, due: bytes):
+    parts = [kind, place, what, came, due]
+    mut line: bytes = ""
+    for part in parts:
+        line.append(f"{len(part)} ")
+    for part in parts:
+        line.append(part)
+    _ = fs.append(f"{directory()}/report", line)
+
+fn taken(path: bytes) -> bytes:
+    text = fs.read(path)
+    _ = fs.remove(path)
+    return text.value.clone() if text is Ok else ""
+
+impl Server:
+    pub impl stop(mut self) -> Ended:
+        _ = self.started.child.signal(15)
+        mut status = self.started.statusWithin(5 * time.second)
+        if status is None:
+            _ = self.started.child.signal(9)
+            status = self.started.statusWithin(5 * time.second)
+        return self.started.ended(status.value if status is Some else 137)
+
+pub impl run(
+    args: List[bytes],
+    input: bytes,
+    environment: List[bytes],
+    limit: time.Duration,
+    program: bytes,
+    place: bytes
+) -> Ended:
+    mut started = begun(args, input, environment, program, place)
+    status = started.statusWithin(limit)
+    if status is None:
+        _ = started.child.signal(9)
+        fail(place, f"{called(program)} was not done after {limit}", started.ended(137))
+    return started.ended(status.value)
+
+fn begun(
+    args: List[bytes], input: bytes, environment: List[bytes], program: bytes, place: bytes
+) -> Started:
+    while true:
+        match start(args, input, environment, program):
+            case Ok(started):
+                return started
+            case Err(why):
+                fail(place, f"{called(program)} did not start: {why.text()}", nothing())
+
+fn start(
+    args: List[bytes], input: bytes, environment: List[bytes], program: bytes
+) -> Result[Started, errors.Problem]:
+    home = directory()
+    given: bytes = f"{home}/input"
+    try fs.write(given, input)
+    stdin = try fs.open(given)
+    output = try newFile(home, "output")
+    complaints = try newFile(home, "errors")
+    mut command = process.command(f"{home}/../programs/{nameOf(program)}", args)
+    command.environment = Some(together(environment))
+    child = try command.start(
+        process.File(stdin.id), process.File(output.file.id), process.File(complaints.file.id)
+    )
+    return Ok(Started(child, output.path, complaints.path))
+
+fn directory() -> bytes:
+    found = os.environmentVariable(directoryVariable)
+    return found.value.clone() if found is Some else "."
+
+fn newFile(home: bytes, name: bytes) -> Result[fs.TemporaryFile, errors.Problem]:
+    mut number = 0
+    while true:
+        path: bytes = f"{home}/{name}{number}"
+        match fs.createNew(path):
+            case Ok(file):
+                return Ok(fs.TemporaryFile(path, file))
+            case Err(why):
+                if why != errors.Exists:
+                    return Err(why)
+        number = number + 1 if number < 1000000 else 0
+
+fn together(given: List[bytes]) -> List[bytes]:
+    mut out = given.clone()
+    for variable in os.environment():
+        name = variable.cut("=")
+        if name is Some and name.value.before != directoryVariable:
+            if os.variableIn(given, name.value.before) is None:
+                out.push(variable.clone())
+    return out
+
+fn nothing() -> Ended:
+    return Ended("", "", 0)
+
+fn fail(place: bytes, why: bytes, last: Ended):
+    ensure false
+    report("failed", place, why, last.output, last.errors)
+    syscall.exit(1)
+
+pub impl serve(args: List[bytes], environment: List[bytes], program: bytes, place: bytes) -> Server:
+    if not any(isOpen(part) for part in args) and not any(isOpen(part) for part in environment):
+        fail(place, "neither args nor environment has test.address or test.port", nothing())
+    number = freePort()
+    at: bytes = f"127.0.0.1:{number}"
+    mut started = begun(
+        [filled(part, at, number) for part in args],
+        "",
+        [filled(part, at, number) for part in environment],
+        program,
+        place
+    )
+    begin = time.monotonic()
+    while true:
+        if net.connect(at) is Ok:
+            return Server(at, started)
+        status = started.statusWithin(5 * time.millisecond)
+        if status is Some:
+            fail(
+                place,
+                f"{called(program)} ended with {status.value} and accepted no connection",
+                started.ended(status.value)
+            )
+        if time.monotonic() - begin > 10 * time.second:
+            fail(
+                place,
+                f"{called(program)} accepts no connection at {at} after {10 * time.second}",
+                started.ended(137)
+            )
+
+fn isOpen(part: bytes) -> bool:
+    return part.contains(address) or part.contains(port)
+
+fn freePort() -> bytes:
+    mut number = 20000 + os.processId() % 300 * 40
+    while true:
+        listener = net.listen(f"127.0.0.1:{number}")
+        if listener is Ok:
+            return f"{number}"
+        number = number + 1 if number < 32000 else 20000
+
+pub impl equal[T: format.Shown](got: T, wanted: T, of: bytes, place: bytes):
+    came = got.toLook().text
+    due = wanted.toLook().text
+    if came != due:
+        report("differs", place, of, came, due)
+
+pub impl check(holds: bool, why: bytes, place: bytes):
+    if not holds:
+        fail(place, why, nothing())
+
+pub impl skip(lacks: bytes):
+    report("skipped", "", lacks, "", "")
+    syscall.exit(0)
+
+impl filled(text: bytes, at: bytes, number: bytes) -> bytes:
+    return text.replace(address, at).replace(port, number)
+
+proof bothAreFilled():
+    pass
+
+fn called(program: bytes) -> bytes:
+    if program == ".":
+        return "the program"
+    return program.clone()
+
+fn nameOf(program: bytes) -> bytes:
+    if program == ".":
+        return "self"
+    return program.clone()
