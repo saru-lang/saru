@@ -251,7 +251,16 @@ func (g *gen) defs(ds []*core.Def) {
 				def.Out = kernel.Var(d.ResultName, def.Sort)
 				def.Promise = promise(d, params, def.Out)
 				if d.Steady {
-					def.Promise = kernel.Implies(kernel.And(g.fit(d)...), def.Promise)
+					def.Within = g.fit(d)
+					def.Promise = kernel.Implies(kernel.And(def.Within...), def.Promise)
+					if is := equation(d); is != nil {
+						only := *d
+						if only.Checks = []*core.Expr{is}; len(d.Checks) == 1 {
+							def.Promise, def.Within = promise(&only, params, def.Out), nil
+						} else {
+							def.Promise = kernel.And(promise(&only, params, def.Out), def.Promise)
+						}
+					}
 				}
 			}
 			made[d.Name] = def
@@ -532,6 +541,39 @@ func opaquely(prog *core.Program) map[string]map[string]bool {
 		}
 	}
 	return out
+}
+
+// equation finds the promise of a function without a body that says result == E, where E does
+// not speak of the result. It is known for all arguments, and not only for those that fit in
+// memory, for which the impl shows it: there is always a value that is E, so nothing false
+// follows from it. E cannot rest on the function in turn, since the frontend refuses that. What
+// else is promised needs an impl to show that there is such a value, and so does a second
+// equation, because the two may ask for different ones.
+func equation(d *core.Def) *core.Expr {
+	for _, c := range d.Checks {
+		e := c
+		for e.Kind == core.Or { // a require stands ahead of it, as not REQUIRE or CHECK
+			e = e.Args[len(e.Args)-1]
+		}
+		if e.Kind != core.Eq {
+			continue
+		}
+		for i, a := range e.Args {
+			if a.Kind == core.Var && a.Name == d.ResultName && !speaksOf(e.Args[1-i], d.ResultName) {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+func speaksOf(e *core.Expr, name string) bool {
+	if e == nil {
+		return false
+	}
+	return e.Kind == core.Var && e.Name == name || slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return speaksOf(a, name) }) ||
+		slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return speaksOf(a.Result, name) }) ||
+		slices.ContainsFunc(e.Means, func(a *core.Expr) bool { return speaksOf(a, name) })
 }
 
 // fit says that the parameters of a function without a body are such as code can

@@ -39,6 +39,15 @@ fn place(xs: List[int]) -> int:
             at = i
     return at
 `, []string{"by what place promises", "out of range", "before the ensure lines of place at a.sa:4 say more"}},
+		"a helper that changes a list": {"fn first(n: int) -> int:\n    ensure result == n\n", `impl first(n: int) -> int:
+    mut out: List[int] = []
+    put(mut out, n)
+    return out[0]
+
+fn put(mut out: List[int], n: int):
+    ensure len(out) == len(old(out)) + 1
+    out.push(n)
+`, []string{" may leave ", " in out by what put promises"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

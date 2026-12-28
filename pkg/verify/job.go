@@ -413,6 +413,9 @@ func (j *job) end(tooMuch bool) error {
 				runs[f], f.Note = says, says
 			}
 		}
+		if says := c.beyondMemory(); says != "" {
+			f.Note = says
+		}
 		if j.loops != nil {
 			f.Message += j.loops.missing(c.Obligation)
 		}
@@ -441,6 +444,60 @@ func (j *job) end(tooMuch bool) error {
 		}
 	}
 	return j.kept.close(j.claims[0].Obligation)
+}
+
+// beyondMemory says of a call in the goal that what it promises is not known, because the impl
+// shows it only for what fits in memory and nothing here says that the arguments do. Code has no
+// others, but a proof speaks of all.
+func (c *claim) beyondMemory() string {
+	as := c.reads()
+	seen := map[*kernel.Term]bool{}
+	var in func(t *kernel.Term) string
+	in = func(t *kernel.Term) string {
+		if seen[t] {
+			return ""
+		}
+		seen[t] = true
+		if d := c.Env.Defs[t.Name]; t.Op == kernel.OpApp && d != nil && !aboutEach(t) {
+			known := func(f *kernel.Term) bool {
+				return prover.Glance(c.Env, kernel.Sequent{Hyps: c.Sequent.Hyps, Goal: f}, prover.NewEffort(prover.Limit)) != nil
+			}
+			if len(d.Within) > 0 && !known(kernel.And(d.Bounds(t)...)) {
+				call := bare(as.write(t))
+				says := "the impl of " + core.Plain(d.Name) + " shows what " + call + " promises only for what fits in memory, and a proof speaks of all values; "
+				var numbers []string
+				others := false
+				for _, a := range t.Args {
+					if a.Sort != kernel.Int {
+						others = true
+					} else if !known(machineInt(a)) {
+						numbers = append(numbers, "-0x8000000000000000 <= "+bare(as.write(a))+" < 0x8000000000000000")
+					}
+				}
+				if len(numbers) > 0 && !others {
+					return says + "with require " + strings.Join(numbers, " and ") + " it is known here"
+				}
+				return says + "what " + core.Plain(d.Name) + " says with return, or with ensure result == ..., is known of all"
+			}
+		}
+		for _, a := range t.Args {
+			if says := in(a); says != "" {
+				return says
+			}
+		}
+		return ""
+	}
+	return in(c.Sequent.Goal)
+}
+
+// aboutEach says that a term speaks of something that stands for each one of many.
+func aboutEach(t *kernel.Term) bool {
+	for n := range t.Free() {
+		if kernel.IsBound(n) {
+			return true
+		}
+	}
+	return false
 }
 
 // wentInto names the defs that the search for a proof took the meaning of most often.

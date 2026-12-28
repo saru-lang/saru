@@ -102,6 +102,14 @@ func (c *checker) homeWith(word, name string) *module {
 	return nil
 }
 
+// declaredFor says that the module of a type of the language offers a name for its values.
+func (c *checker) declaredFor(word, name string) bool {
+	if m := c.mods[tables[word]]; m != nil && tables[word] != "" {
+		return m.open[name]
+	}
+	return homes[word] != nil && c.homeWith(word, name) != nil
+}
+
 // atHome says that m is a home of the library. It is there for one name, or for none if the
 // name was a method of another type, so not even its types are looked at before one is used.
 func (m *module) atHome() bool { return m.shown && HomeAt(m.path) != "" }

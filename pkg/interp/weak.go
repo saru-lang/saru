@@ -98,15 +98,92 @@ const guesses = 12
 // free says that promises tell all that proofs know of a function, and that these can be tried.
 func (a *answers) free(f *core.Fn) bool {
 	s := f.Implements
-	if f.Proof || f.Extern || f.Constant || f.Instance || core.Foreign(f.Pos.File) || f.Result.Kind == core.Unit || s != nil && s.Returns != nil {
+	if f.Proof || f.Extern || f.Constant || f.Instance || core.Foreign(f.Pos.File) || s != nil && s.Returns != nil {
 		return false
 	}
-	if a.prog.Meaning(f.Result) != nil || slices.ContainsFunc(f.Params, func(p core.Param) bool {
-		return p.Ghost || p.Mode == core.MutRef || a.prog.Meaning(p.Type) != nil
+	if changed := changes(f); f.Result.Kind == core.Unit && changed < 0 || a.prog.Meaning(f.Result) != nil || slices.ContainsFunc(f.Params, func(p core.Param) bool {
+		return p.Ghost || p.Mode == core.MutRef && changed < 0 || a.prog.Meaning(p.Type) != nil
 	}) {
 		return false
 	}
 	return !slices.ContainsFunc(a.prog.Specs, func(l *core.Spec) bool { return l.About == f.Name || s != nil && l.About == s.Name })
+}
+
+// changes finds the parameter that a function changes, if it does no more than that and changes
+// one alone. It gives -1 for any other function.
+func changes(f *core.Fn) int {
+	is := func(p core.Param) bool { return p.Mode == core.MutRef }
+	at := slices.IndexFunc(f.Params, is)
+	if at < 0 || f.Result.Kind != core.Unit || slices.ContainsFunc(f.Params[at+1:], is) {
+		return -1
+	}
+	return at
+}
+
+// change lets a call leave anything in the parameter at i that its function promises, as answer
+// does for what others give. Code runs and leaves what it does, so that is known here.
+func (a *answers) change(f *core.Fn, args []*Value, i int, run func() *Value) *Value {
+	before, shown := make([]*Value, len(args)), make([]string, len(args))
+	for k, x := range args {
+		before[k], shown[k] = x.copy(), x.String()
+	}
+	in := "(" + strings.Join(shown, ", ") + ")"
+	call := f.Name + in
+	out := run()
+	if v := a.given[call]; v != nil {
+		*args[i] = *v.copy()
+		return out
+	}
+	real := args[i].copy()
+	for range guesses {
+		if len(a.told) > 0 || a.g.r.Intn(3) == 0 {
+			break
+		}
+		x := a.near(real, before[i], f.Params[i].Type)
+		if x.equal(real) || !a.leaves(f, before, i, x, out) {
+			continue
+		}
+		*args[i] = *x.copy()
+		a.told = append(a.told, Weakness{Of: f, Gives: core.PlainName(f.Name) + in + " may leave " + brief(x.String()) + " in " + f.Params[i].Name})
+		break
+	}
+	a.given[call] = args[i].copy()
+	after := make([]*Value, len(args))
+	for k, x := range args {
+		after[k] = x.copy()
+	}
+	a.calls = append(a.calls, called{f, before, after, out})
+	return out
+}
+
+// near gives a value that a promise may allow in the place of the one that code leaves: what was
+// there before, the same list with another element, or any.
+func (a *answers) near(real, before *Value, t *core.Type) *Value {
+	switch n := a.g.r.Intn(3); {
+	case n == 0:
+		return before.copy()
+	case n == 1 && t.IsSeq() && len(real.Parts) > 0:
+		x := real.copy()
+		x.Parts[a.g.r.Intn(len(x.Parts))] = a.g.value(t.Elem, 1+a.g.r.Intn(sizes))
+		return x
+	}
+	return a.g.value(t, 1+a.g.r.Intn(sizes))
+}
+
+// leaves says that a function may leave x in the parameter at i by what it promises.
+func (a *answers) leaves(f *core.Fn, before []*Value, i int, x, out *Value) bool {
+	p := &purse{left: Budget}
+	defer func() { a.purse.left -= Budget - p.left }()
+	meant, after := make([]*Value, len(before)), slices.Clone(before)
+	after[i] = x
+	for k, q := range f.Params {
+		var err error
+		if meant[k], err = modelled(p, a.prog, before[k], q.Type); err != nil {
+			return false
+		}
+	}
+	why, err := outcome(p, a.prog, f, before, meant, after, out)
+	return why == "" && err == nil && sound(p, a.prog, x, f.Params[i].Type) && p.left > 0
 }
 
 // answer gives one for a call, where code gives real, or nil if nobody knows that.

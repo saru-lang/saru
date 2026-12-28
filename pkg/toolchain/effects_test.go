@@ -105,7 +105,7 @@ func TestOnlyTheLibraryHasEffects(t *testing.T) {
 		"a method that changes it":  {promise, proof("effects.push(effects.Unspecified(\"\"))"), "has no method"},
 		"the same in code":          {promise, "impl ask(place: bytes) -> int:\n    effects.push(effects.Unspecified(\"\"))\n    return 0\n", "effects exists only in proofs"},
 		"a lemma that says so":      {promise, proof("did(place)") + "\nlemma did(place: bytes):\n    ensure effects == [effects.Unspecified(\"\")]\n    pass\n", "effects is not declared"},
-		"a lemma that adds one":     {promise, proof("did(place)") + "\nlemma did(place: bytes):\n    effects += [effects.Unspecified(\"\")]\n", "only the standard library"},
+		"a lemma that adds one":     {promise, proof("did(place)") + "\nlemma did(place: bytes):\n    ensure true\n    effects += [effects.Unspecified(\"\")]\n", "only the standard library"},
 		"a call of the system":      {promise, "impl ask(place: bytes) -> int:\n    return did(place)\n\nextern fn did(place: bytes) -> int:\n    ensure effects == [effects.Unspecified(\"\")]\n    macos-arm64 = 1\n    linux-arm64 = 1\n    linux-x86-64 = 1\n", "only the standard library"},
 		"the module by itself":      {promise, "use std::builtin::effects\n\nimpl ask(place: bytes) -> int:\n    return 0\n", "needs no use line"},
 		"nothing done at all":       {promise, "impl ask(place: bytes) -> int:\n    return 0\n", "cannot prove"},

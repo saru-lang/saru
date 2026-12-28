@@ -119,6 +119,9 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 			}
 		}
 		if m.free != nil && f != m.free.at && m.free.free(f) {
+			if i := changes(f); i >= 0 {
+				return m.free.change(f, args, i, func() *Value { return m.call(f, args) })
+			}
 			return m.free.answer(f, args, func() *Value {
 				own := make([]*Value, len(args))
 				for i, a := range args {

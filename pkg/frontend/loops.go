@@ -278,7 +278,11 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 	if n == 0 {
 		core.Fail(e.Pos, "ghost", "this speaks of all numbers there are, so it belongs in promises and proofs, not in code that runs")
 	}
-	means := c.wholeMeans(e, n, bodies)
+	var meant *core.Type // the type of an element, where nothing else tells it
+	if e.Kind == core.Each && want != nil && want.IsSeq() && isEmpty(e.Args[len(e.Args)-1]) {
+		meant = want.Elem.Logic()
+	}
+	means := c.wholeMeans(e, n, bodies, meant)
 	of := word64
 	if n == 1 {
 		if a := e.Args[0]; a.Kind == core.ListOf {
@@ -340,15 +344,30 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 	return e
 }
 
+// isEmpty says that a list has nothing in it that tells the type of its elements.
+func isEmpty(e *core.Expr) bool {
+	switch e.Kind {
+	case core.ListOf:
+		return !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !isEmpty(a) })
+	case core.Each:
+		return isEmpty(e.Args[len(e.Args)-1])
+	}
+	return false
+}
+
 // wholeMeans says of e what a promise would mean by it, and then what it goes over, the name
 // of one element and what is done with that. A promise goes over the list of what the
 // elements stand for, so this does as well, unless what is done takes more than that says,
 // such as a method of the type that code stores.
-func (c *checker) wholeMeans(e *core.Expr, lists, bodies int) (out []*core.Expr) {
+func (c *checker) wholeMeans(e *core.Expr, lists, bodies int, elem *core.Type) (out []*core.Expr) {
 	logic := duplicate(e)
+	var whole *core.Type
+	if elem != nil {
+		whole = &core.Type{Kind: core.List, Elem: elem}
+	}
 	if lists != 1 {
-		c.within(e.Name, integer, func(id string) { out = c.eachMeans(logic, id, bodies) })
-		return append([]*core.Expr{c.ghost(logic, nil)}, out...)
+		c.within(e.Name, integer, func(id string) { out = c.eachMeans(logic, id, bodies, elem) })
+		return append([]*core.Expr{c.ghost(logic, whole)}, out...)
 	}
 	list := c.ghost(duplicate(e.Args[0]), nil)
 	if !list.Type.IsSeq() {
@@ -357,8 +376,8 @@ func (c *checker) wholeMeans(e *core.Expr, lists, bodies int) (out []*core.Expr)
 	over := func(list, named *core.Expr) []*core.Expr {
 		of := duplicate(logic)
 		of.Args[0] = named
-		all := []*core.Expr{c.ghost(of, nil), list}
-		c.within(e.Name, list.Type.Elem, func(id string) { all = append(all, c.eachMeans(logic, id, bodies)...) })
+		all := []*core.Expr{c.ghost(of, whole), list}
+		c.within(e.Name, list.Type.Elem, func(id string) { all = append(all, c.eachMeans(logic, id, bodies, elem)...) })
 		return all
 	}
 	if stands := c.abstract(list); stands != list {
@@ -421,7 +440,7 @@ func (c *checker) takesInto(e *core.Expr, want *core.Type) *core.Expr {
 const madeAnew = ".new"
 
 // eachMeans says what is done with one element, as a promise would.
-func (c *checker) eachMeans(e *core.Expr, id string, bodies int) (out []*core.Expr) {
+func (c *checker) eachMeans(e *core.Expr, id string, bodies int, elem *core.Type) (out []*core.Expr) {
 	name := node(core.Var, e.Pos)
 	name.Name = id
 	out = append(out, name)
@@ -429,7 +448,7 @@ func (c *checker) eachMeans(e *core.Expr, id string, bodies int) (out []*core.Ex
 	for i, a := range e.Args[len(e.Args)-bodies:] {
 		want := boolean
 		if e.Kind == core.Each && i == bodies-1 {
-			want = nil
+			want = elem
 		}
 		c.knowing(known, func() { out = append(out, c.ghost(duplicate(a), want)) })
 		known = factsOf(out[len(out)-1], true)

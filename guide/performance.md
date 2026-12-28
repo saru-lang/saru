@@ -51,6 +51,56 @@ A promise that takes few steps for any input needs no other code: `n % 2 == 0` i
 
 `check` lists as `slow` two of these forms where they cost time in any program: a list that is searched for each element of another one, and a function that calls itself twice for nearly as much. It looks only at what runs, and says nothing of the others, since for a few elements they are as good.
 
+## A heap in an order of its own
+
+A heap has its elements in the order that their type says with `before`. To a promise it is a sorted list:
+
+```python spec.sa
+type Job(due: int, id: int) implements Ordered:
+    fn before(self, b: Job) -> bool:
+        return self.due < b.due or self.due == b.due and self.id < b.id
+
+fn next(jobs: List[Job]) -> Option[Job]:
+    return Some(jobs.sort()[0]) if len(jobs) > 0 else None
+
+law nothingIsSooner(jobs: List[Job], job: Job):
+    require job in jobs
+    ensure next(jobs) is Some and not job.before(next(jobs).value)
+```
+
+```python next.sa
+use std::collections::heap
+
+impl Job:
+    proof oneWay(self, b: Job):
+        pass
+
+    proof leadsOn(self, b: Job, c: Job):
+        pass
+
+    proof decides(self, b: Job):
+        pass
+
+impl next(move jobs: List[Job]) -> Option[Job]:
+    mut waiting = heap.Heap.from(jobs)
+    if waiting.len() == 0:
+        return None
+    first = waiting.pop()
+    return Some(first)
+
+proof nothingIsSooner(jobs: List[Job], job: Job):
+    List.sortHas(jobs, job)
+    isNotSooner(jobs.sort(), job)
+
+lemma isNotSooner(waiting: List[Job], job: Job):
+    require waiting.isSorted() and job in waiting
+    ensure not job.before(waiting[0])
+    i = waiting.index(job)
+    List.sortedFirst(waiting, i.value)
+```
+
+`isNotSooner` speaks of any sorted list. The same steps within a function that holds the heap run into the limit, because each claim there also sees what a heap is made of. After `push`, the law `heap.withValueHasIt` says what is in it.
+
 ## Copies
 
 - A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` is for a value that two owners need.

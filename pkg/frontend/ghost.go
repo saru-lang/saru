@@ -582,6 +582,9 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		case c.fns[full] != nil:
 			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}
+		if of, name, ok := strings.Cut(e.Name, "."); ok && len(e.Args) > 0 && c.declaredFor(of, name) {
+			core.Fail(e.Pos, "unknown-name", "%[1]s is written behind the value: %[2]s.%[1]s(...)", name, asText(e.Args[0]))
+		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e)+languageNow(e.Name))
 	}
 	ordered(e, c.valued(t.mod, t.Name, t.Params))
@@ -667,6 +670,9 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	if c.defs[name] != nil || c.behind(e) == "" {
 		c.offered(e.Pos, t, e.Name, false)
+	}
+	if c.defs[name] == nil && c.behind(e) == "" && (c.fns[name] != nil || c.specs[name] != nil) {
+		core.Fail(e.Pos, "unknown-name", "a promise or a proof cannot use %[1]s, since it has only ensure lines or steps; it can if %[2]s says with return what it gives, or if it is a fn outside of the type, as %[2]s(%[3]s)", core.Plain(name), e.Name, asText(e.Args[0]))
 	}
 	if c.defs[name] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name)+c.behind(e))

@@ -177,12 +177,14 @@ lemma some(xs: List[int], ys: List[int]):
 lemma last(a: List[int], b: List[int], i: int):
     require 0 <= i <= len(a) and i <= len(b)
     require any(x in b[i:] for x in a[i:])
+    ensure true
     some(a[i:], b[i:])
 `, true},
 		"names in a proof": {`
 lemma last(a: List[int], b: List[int], i: int):
     require 0 <= i <= len(a) and i <= len(b)
     require all(x in b[i:] for x in a[i:])
+    ensure true
     s = a[i:]
     t = b[i:]
     assert all(any(t[k] == s[j] for k in range(len(t))) for j in range(len(s)))
@@ -190,18 +192,21 @@ lemma last(a: List[int], b: List[int], i: int):
 		"any start": {`
 lemma last(a: List[int], b: List[int], i: int):
     require all(x in b[i:] for x in a[i:])
+    ensure true
     q(a[i:], b[i:])
 `, true},
 		"one element more to find": {`
 lemma last(a: List[int], b: List[int], i: int):
     require 0 < i <= len(a) and i <= len(b)
     require all(x in b[i:] for x in a[i:])
+    ensure true
     q(a[i - 1:], b[i:])
 `, false},
 		"one element less to find it in": {`
 lemma last(a: List[int], b: List[int], i: int):
     require 0 <= i < len(a) and i < len(b)
     require all(x in b[i:] for x in a[i:])
+    ensure true
     q(a[i:], b[i + 1:])
 `, false},
 	} {
