@@ -82,7 +82,6 @@ An `impl` is that of a function if a bracket `(` follows its name and generics, 
 statement  = [ "mut" ] NAME [ ":" type ] "=" expr
            | place ( "=" | "+=" | "-=" | "*=" | "//=" | "%=" ) expr
            | [ "mut" ] NAME "," [ "mut" ] NAME { "," [ "mut" ] NAME } "=" expr
-           | NAME "," NAME "=" "channel" "[" type "]" "(" expr ")"
            | "if" expr BLOCK(statement) { "elif" expr BLOCK(statement) } [ "else" BLOCK(statement) ]
            | "match" [ "move" ] expr BLOCK(case)
            | "while" expr BLOCK(loop)

@@ -87,7 +87,7 @@ func Before(module, name string) (Renamed, bool) {
 // a type now, and no module took their place.
 var AtHome = sync.OnceValue(func() (out []string) {
 	for _, r := range Renames() {
-		if slices.Contains(out, r.Module) || r.Module == "" {
+		if slices.Contains(out, r.Module) || r.Module == "" || strings.HasPrefix(r.Module, "std::builtin::") {
 			continue
 		}
 		if _, renamed := Now("", r.Module); !renamed && Module(strings.ReplaceAll(r.Module, "::", "/")) == nil {

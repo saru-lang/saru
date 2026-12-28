@@ -237,7 +237,7 @@ func (c *checker) shows(e *core.Expr) *core.Expr {
 			return e
 		}
 		return c.fit(e, &core.Type{Kind: core.Lent, Elem: t})
-	case core.Coroutine, core.Sender, core.Receiver, core.Latest:
+	case core.Coroutine, core.Sender, core.Receiver, core.Atomic:
 		core.Fail(e.Pos, "type", "a loop cannot look at each %s; go over the indexes with range", t)
 	}
 	return behind(e)

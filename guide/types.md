@@ -44,7 +44,7 @@ pub impl Queue:
         return self.items[self.taken - 1]
 ```
 
-- `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. A type that holds such values, as `Option[Queue]`, needs no `impl` for that, and may contain itself, as `type Value = Null | Object(members: Map[string, Value])` does. If a type has one field and stands for what is in it, also in a `Share`, proofs take the two for one, so it costs nothing to prove.
+- `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. A type that holds such values, as `Option[Queue]`, needs no `impl` for that, and may contain itself, as `type Value = Null | Object(members: Map[string, Value])` does. If a type has one field and stands for what is in it, also in a `Shared`, proofs take the two for one, so it costs nothing to prove.
 - `invariant` is true of every value outside its methods. It is proved wherever a value is made, may be used wherever code has one, and lets only methods change a field. A `lemma`, a `law` and its `proof` know it of their parameters and of the elements of a list, as `slots: List[Slot]`. In turn, whoever calls one for a value that a proof puts together, as `Slot(n, n + 1)`, has to show it. What they need of a field, of the value in an `Option` or of the bytes of a `string`, they say in `require`. A lemma that is true of any value takes the fields it speaks of, and not the whole.
 - Without `represents` the `impl` has the fields of its type, which it may store in other sizes, as `count: u32`. Other modules read those that have `pub`.
 - `Queue.new()` calls a method without `self`, and `T.start()` one of a type parameter. A method that `spec.sa` does not have is an `fn` of the `impl`, for its module only.
@@ -272,6 +272,6 @@ fn respond(routes: List[Route], request: Request) -> string:
 ```
 
 - A variable needs its type: `f: fn(int) -> int = fn(x) = x + 1`.
-- A nameless function that is kept owns what it reads: numbers are copied, and any other variable moves into it as a whole. What is needed afterwards gets a copy ahead of the function, as in `own = s.clone()`. It cannot keep a view, an end of a channel, a `Latest`, a value that is closed when it is given up, or a function that is only lent.
+- A nameless function that is kept owns what it reads: numbers are copied, and any other variable moves into it as a whole. What is needed afterwards gets a copy ahead of the function, as in `own = s.clone()`. It cannot keep a view, an end of a channel, an `Atomic`, a value that is closed when it is given up, or a function that is only lent.
 - What it calls has to say its answer, so it cannot write to a file or wait. A handler that does is a type that implements an interface.
 - A proof knows of a value from elsewhere only that it gives the same for the same arguments. Where callers rely on more, an interface with one method states it. Two functions are equal to a proof if they are written the same and hold the same, so a promise that gives one and its `impl` leave the work to one named `fn`, as `join`. Code cannot compare or hash functions.

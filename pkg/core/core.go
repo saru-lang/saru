@@ -46,7 +46,7 @@ const (
 	// The two ends of a channel, whose messages are values of the type Elem.
 	Sender
 	Receiver
-	Latest // a place that has one Share of the type Elem after another, which coroutines read and replace
+	Atomic // a place that has one Shared of the type Elem after another, which coroutines read and replace
 	Lent   // a value of the declared type Elem that someone else owns
 )
 
@@ -93,8 +93,8 @@ func (t *Type) String() string {
 		return Stored + "Sender[" + t.Elem.String() + "]"
 	case Receiver:
 		return Stored + "Receiver[" + t.Elem.String() + "]"
-	case Latest:
-		return Stored + "Latest[" + t.Elem.String() + "]"
+	case Atomic:
+		return Stored + "Atomic[" + t.Elem.String() + "]"
 	}
 	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "u64", "bool", "float"}[t.Kind]
 }
@@ -180,7 +180,7 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
 	case t.Kind == Coroutine || t.Kind == Lent:
 		return t.Elem.Logic()
-	case t.IsEnd() || t.Kind == Latest:
+	case t.IsEnd() || t.Kind == Atomic:
 		return &Type{Kind: t.Kind, Elem: t.Elem.Logic()}
 	case t.Kind == Named && t.Spec != "":
 		args := make([]*Type, len(t.Args))
@@ -253,11 +253,9 @@ const (
 	// Start is the call Args[0] as a coroutine, which has no name if Index is
 	// NoName.
 	Start
-	// Channel makes a channel with room for Args[0] messages and gives the end
-	// to send, or gives the other end of the one in the variable Args[0], if
-	// Index is 1.
+	// Channel makes a channel with room for Args[0] messages and gives both ends.
 	Channel
-	Publish // makes a Latest with the Share in Args[0]
+	Publish // makes an Atomic with the Shared in Args[0]
 	Try     // the value in Args[0]; reading a function makes it a match
 	Format  // a text made of the texts and numbers in Args; checking joins them
 	Leave   // in the place of a value of a case: the function returns, with Args[0] if it gives a value; checking makes it a statement
@@ -320,7 +318,7 @@ type Expr struct {
 	Kind Kind
 	Mut  bool
 	Move bool
-	// Apart says that what the Share in Args[0] has changes here, so that it needs
+	// Apart says that what the Shared in Args[0] has changes here, so that it needs
 	// a value that no other one has.
 	Apart bool
 	// Wraps says that a number counts only up to a multiple of 2^64, or that
@@ -452,7 +450,7 @@ type TypeDecl struct {
 	Speaks []*Type
 	// Owned says that a value looks into no memory but its own.
 	Owned bool
-	// Shared says that this is Share: many owners may have the same value, which
+	// Shared says that this is Shared: many owners may have the same value, which
 	// is freed with the last one.
 	Shared bool
 	// Always holds of every value that code outside the type's methods can
@@ -678,7 +676,7 @@ type Fn struct {
 	// Talks says that the function itself sends or receives, so that it may
 	// wait for ever.
 	Talks bool
-	// Varies says that it reads or replaces what a Latest has, so that it may give
+	// Varies says that it reads or replaces what an Atomic has, so that it may give
 	// something else each time.
 	Varies bool
 	// Hears says that it has a loop over what comes, which nobody showed to end.
@@ -918,7 +916,7 @@ func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 // owns keeps in within the types that it has met, and whether it is still
 // inside them. A type inside itself has parts in memory of their own.
 func (p *Program) owns(t *Type, within map[string]bool) bool {
-	if t.Kind == Vec || t.Kind == Coroutine || t.IsEnd() || t.Kind == Latest {
+	if t.Kind == Vec || t.Kind == Coroutine || t.IsEnd() || t.Kind == Atomic {
 		return true
 	}
 	if t.Kind != Named {
@@ -1003,14 +1001,14 @@ func (p *Program) Closes(t *Type) bool {
 }
 
 // Single says whether a copy of a value of type t would need another one of
-// something of which there is only one. A copy of a Share is one more owner.
+// something of which there is only one. A copy of a Shared is one more owner.
 func (p *Program) Single(t *Type) bool {
 	var single func(t *Type, seen map[string]bool) bool
 	single = func(t *Type, seen map[string]bool) bool {
 		if t.Kind == Named && p.types[t.Name].Shared {
 			return false
 		}
-		if t.Kind == Latest || t.Kind == Named && p.types[t.Name].Drop != "" {
+		if t.Kind == Atomic || t.Kind == Named && p.types[t.Name].Drop != "" {
 			return true
 		}
 		if t.IsSeq() || t.Kind == Coroutine || t.Kind == Lent {
@@ -1027,10 +1025,10 @@ func (p *Program) Single(t *Type) bool {
 	return single(t, map[string]bool{})
 }
 
-// Latest says whether a value of type t is or holds a place that coroutines
+// Atomic says whether a value of type t is or holds a place that coroutines
 // replace the value of.
-func (p *Program) Latest(t *Type) bool {
-	return p.within(t, func(t *Type) bool { return t.Kind == Latest }, map[string]bool{})
+func (p *Program) Atomic(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Atomic }, map[string]bool{})
 }
 
 // Receives says whether a value of type t is or holds an end that receives.
@@ -1226,6 +1224,15 @@ const AtHome = "'"
 // Several begins the names of the records that the language has for several values
 // that a function gives. The number of these ends it.
 const Several = "Results'"
+
+// Written gives a constructor as programs write it. Only the compiler makes a Shared, for
+// what they write as new.
+func Written(name string) string {
+	if name = Plain(name); name == "Shared" {
+		return name + ".new"
+	}
+	return name
+}
 
 // Plain gives a text with names as programs write them.
 func Plain(text string) string { return bracketed(plain.Replace(text)) }

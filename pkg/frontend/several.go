@@ -160,12 +160,6 @@ func (p *parser) takeApart() []*core.Stmt {
 		}
 	}
 	p.expect("=")
-	if next := p.ahead(1).text; p.is(channelWord) && (next == "[" || next == "(") {
-		if len(to) != 2 || to[0].mut || to[1].mut {
-			core.Fail(from.pos, "syntax", "two names are for the ends of a channel, as in out, inbox = channel[int](16)")
-		}
-		return p.channel(to[0].token, to[1].token)
-	}
 	enough(from.pos, len(to))
 	p.asides++
 	whole := &core.Stmt{Kind: core.Let, Ghost: p.ghost, Pos: from.pos, Name: fmt.Sprintf("%s%d", apartFrom, p.asides), Parts: len(to)}

@@ -151,8 +151,8 @@ func (c *checker) keepable() {
 					why = "looks into memory that somebody else owns"
 				case c.prog.Ends(t):
 					why = "has an end of a channel"
-				case c.prog.Latest(t):
-					why = "has a Latest"
+				case c.prog.Atomic(t):
+					why = "has an Atomic"
 				case c.prog.Single(t):
 					why = "is closed when its owner gives it up"
 				}

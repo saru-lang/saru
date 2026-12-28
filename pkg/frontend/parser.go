@@ -344,7 +344,7 @@ func (p *parser) path() token {
 		t = p.name()
 	}
 	p.inCode(t)
-	if t.text == latestType {
+	if t.text == atomicType {
 		p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 	}
 	p.needsTable(t)
@@ -1561,7 +1561,7 @@ func renamed(e *core.Expr, from, to string) *core.Expr {
 // acts says that a value of the written type t waits or sends, so that what a function does with it is
 // more than what it gives.
 func acts(t *core.Type) bool {
-	return t != nil && (slices.Contains([]string{"Coroutine", "Sender", "Receiver", "Latest"}, t.Name) || acts(t.Elem) || slices.ContainsFunc(t.Args, acts))
+	return t != nil && (slices.Contains([]string{"Coroutine", "Sender", "Receiver", "Atomic"}, t.Name) || acts(t.Elem) || slices.ContainsFunc(t.Args, acts))
 }
 
 // pure gives the value of statements that do nothing but compute it, or nil.

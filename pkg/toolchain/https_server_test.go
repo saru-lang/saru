@@ -37,10 +37,10 @@ fn runSafely(by: tls.Config) -> int:
             int.appendTo(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
-            seen, all_ = channel[int](100)
+            seen, all_ = Channel[int].new(100)
             t = spawn total(all_, l)
             all_.close()
-            http.serveTls(l, Latest(Share(http.newServerTls(by))), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
+            http.serveTls(l, Atomic.new(http.newServerTls(by)), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
             return t.wait()
         case Err(_):
             return -1

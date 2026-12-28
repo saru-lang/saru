@@ -58,7 +58,7 @@ fn server(limit: int, rest: int) -> int:
             say(why.text())
             return -1
 fn serve(l: net.Listener, limit: int) -> int:
-    quit, asked = channel[int](1)
+    quit, asked = Channel[int].new(1)
     spawn closer(l, asked)
     asked.close()
     mut n = 0

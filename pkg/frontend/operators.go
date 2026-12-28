@@ -551,7 +551,7 @@ func (m *module) ordered(d *typeDecl, alias *core.Type) *defDecl {
 func (c *checker) quiet() {
 	for _, f := range c.operators {
 		if !c.prog.Sure(f) || c.prog.Varies(f) || f.Acts == core.DoesAct {
-			core.Fail(f.Pos, "effect", "%s is there for %s, so it only computes: it cannot use the system, a channel or a Latest", strings.ReplaceAll(f.Name, stored, ""), signs[plainName(f.Name[strings.LastIndexByte(f.Name, '.')+1:])])
+			core.Fail(f.Pos, "effect", "%s is there for %s, so it only computes: it cannot use the system, a channel or an Atomic", strings.ReplaceAll(f.Name, stored, ""), signs[plainName(f.Name[strings.LastIndexByte(f.Name, '.')+1:])])
 		}
 	}
 }

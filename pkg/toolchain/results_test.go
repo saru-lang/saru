@@ -306,8 +306,8 @@ fn g(n: int) -> int:
         case (1, Some(_)): return 1
         case (_, None): return 2
 `},
-		{`a.sa:2:5: syntax: two names are for the ends of a channel, as in out, inbox = channel[int](16)`, `fn g(n: int) -> int:
-    out, inbox, z = channel[int](3)
+		{`a.sa:2:21: type: this gives 2 values, and there are 3 names for them`, `fn g(n: int) -> int:
+    out, inbox, z = Channel[int].new(3)
     return 1
 `},
 		{`a.sa:5:17: try: try hands a failure to the caller, so this function has to return an Option, but it returns (int, int); use match to deal with the failure here`, `fn g(n: int) -> int:
@@ -545,7 +545,7 @@ impl run(n: int) -> int:
 
 fn third(_: int, _: int, n: int) -> int:
     ensure result == n
-    _, inbox = channel[int](3)
+    _, inbox = Channel[int].new(3)
     _ = second(1, n)
     for _ in range(2):
         _ = inbox.receive(time.millisecond)

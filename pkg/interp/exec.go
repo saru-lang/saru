@@ -89,12 +89,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		if e.Args[0].Type != nil && e.Args[0].Type.IsEnd() && e.Name != "replace" {
 			unknowable(e, "what comes through a channel is up to other coroutines")
 		}
-		if t := e.Args[0].Type; t != nil && t.Kind == core.Latest && e.Name != "replace" {
-			unknowable(e, "what a Latest has is up to other coroutines")
+		if t := e.Args[0].Type; t != nil && t.Kind == core.Atomic && e.Name != "replace" {
+			unknowable(e, "what an Atomic has is up to other coroutines")
 		}
 		return m.builtin(e, at)
 	case core.Channel, core.Publish:
-		unknowable(e, "channels and a Latest are there only when the program runs")
+		unknowable(e, "channels and an Atomic are there only when the program runs")
 	case core.Start: // when a coroutine runs makes no difference to what it gives
 		return m.run(e.Args[0], at)
 	case core.Call:

@@ -453,6 +453,10 @@ func (p *parser) unary() *core.Expr {
 				e.Name, e.Targs = n.text, targs
 				break
 			}
+			if e.Kind == core.Var && makers[e.Name] && n.text == creates {
+				e = p.maker(e)
+				break
+			}
 			if n.text == "with" {
 				e = node(core.With, t.pos, e)
 				p.list("(", ")", func() { e.Arms = append(e.Arms, p.field()) })
@@ -581,8 +585,8 @@ func (p *parser) primary() *core.Expr {
 	p.maySpeakOf(t)
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
-		if t.text == latestType {
-			p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
+		if makers[t.text] {
+			core.Fail(t.pos, "syntax", "a value of %s is made with %s.%s(...)", t.text, t.text, creates)
 		}
 		p.reads(t.text)
 		p.mayMean(t)

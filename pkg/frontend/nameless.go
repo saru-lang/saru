@@ -408,8 +408,8 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 		if t.IsEnd() {
 			core.Fail(v.Pos, "channel", "a nameless function cannot use an end of a channel")
 		}
-		if t.Kind == core.Latest {
-			core.Fail(v.Pos, "share", "a nameless function cannot use a Latest; take a share of what it has first")
+		if t.Kind == core.Atomic {
+			core.Fail(v.Pos, "shared", "a nameless function cannot use an Atomic; get what it has first")
 		}
 		if kept && machine && c.function(t) == nil && c.lentHere(v, t) {
 			core.Fail(v.Pos, "moved", "%[1]s is only lent here, so a function that is kept cannot hold it, and %[1]s.clone() within that function comes too late; ahead of it, give it a copy with a name of its own, as in own = %[1]s.clone()", v.Name)

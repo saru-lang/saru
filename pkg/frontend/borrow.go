@@ -275,7 +275,7 @@ func (t *tracker) cell(e *core.Expr) sources {
 }
 
 // changed gives the memory that a change of a place reaches. One that goes through
-// a share may give that another value, and the one before may be gone then.
+// a Shared may give that another value, and the one before may be gone then.
 func (t *tracker) changed(e *core.Expr) sources {
 	if s := through(e); s != nil {
 		return t.storage(s)
@@ -578,7 +578,7 @@ func (t *tracker) asks(name string, seen map[string]bool) string {
 	} else if f.Talks {
 		return "a channel in " + name
 	} else if f.Varies {
-		return "a Latest in " + name
+		return "an Atomic in " + name
 	}
 	seen[name] = true
 	for _, n := range t.calls["fn "+name] {
@@ -624,7 +624,7 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 		place := e.Args[i].Args[0]
 		s, all := t.cell(place), t.changed(place)
 		for k, a := range e.Args {
-			// Two that change find the same value of a share.
+			// Two that change find the same value of a Shared.
 			if k != i && (s.overlap(reads[k]) || !a.Mut && all.overlap(reads[k])) {
 				core.Fail(e.Args[k].Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}

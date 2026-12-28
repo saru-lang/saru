@@ -891,7 +891,7 @@ func (c *checker) definable(mods []*module) {
 				}
 			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
 				break // promises take it for the value itself
-			} else if builtins[e.Name] && !ofString(e) || meets(m, e.Name) && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] && !ofString(e) || meets(m, e.Name) && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || atomically[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

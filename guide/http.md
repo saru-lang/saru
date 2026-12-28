@@ -53,13 +53,13 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 ```
 
 - `isRight` says which responses are right for a request, and `serve` is proved to give one.
-- Many coroutines call `serve` at once and only read the handler. What changes is a `Share[Latest[T]]` in a field if it is replaced as a whole, or else belongs to one coroutine that the handler asks through a `Sender` in a field (`saru doc guide coroutines`). A type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels.
+- Many coroutines call `serve` at once and only read the handler. What changes is a `Shared[Atomic[T]]` in a field if it is replaced as a whole, or else belongs to one coroutine that the handler asks through a `Sender` in a field (`saru doc guide coroutines`). A type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels.
 - `isSafe` must hold for a response, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them.
 - `request.method`, `request.target` with the query, and `request.path()` without it are strings of visible ASCII signs. What comes as `request.body`, `request.header(name)`, `request.cookie(name)`, `request.field(name)` of a form or the query, and `request.login()` is `bytes`, and `string.from` says whether it is text.
 - `request.hasLogin(login)` compares a password without telling by its time how much was right. `cookie.newCookie(name, value).encode(now)` of `std::net::http::cookie` is the value of a header `Set-Cookie`, which scripts and other sites cannot use.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - `http.serve` takes a listener that can be stopped, and `http.serveWith` also limits of time.
-- For HTTPS and HTTP/2, `tls.parseIdentity` makes an identity from the bytes of the file with the certificates and of that with their key, and `http.serveTlsAt(address, tls.newConfig([identity], []), handler)` serves with it. `http.serveTls` takes a listener and a `Latest[http.ServerTls]`, so that new certificates count without a restart.
+- For HTTPS and HTTP/2, `tls.parseIdentity` makes an identity from the bytes of the file with the certificates and of that with their key, and `http.serveTlsAt(address, tls.newConfig([identity], []), handler)` serves with it. `http.serveTls` takes a listener and an `Atomic[http.ServerTls]`, so that new certificates count without a restart.
 
 ## Web applications
 

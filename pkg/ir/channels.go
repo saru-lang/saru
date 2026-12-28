@@ -25,15 +25,13 @@ func (l *lowering) side(t *core.Type) *Value {
 	return l.num(2)
 }
 
-// opened gives an end of a new channel, or the other end of one.
-func (l *lowering) opened(e *core.Expr) *Value {
+// opened gives the two ends of a new channel.
+func (l *lowering) opened(e *core.Expr) []*Value {
 	space := l.value(e.Args[0])[0]
-	if e.Index == 1 {
-		return space
-	}
 	l.bounded(space)
-	call := l.scheduler("channel", 0, space, l.num(int64(l.words(e.Type.Elem))))
-	return l.emit(Result, 0, call)
+	call := l.scheduler("channel", 0, space, l.num(int64(l.words(e.Type.Args[0].Elem))))
+	channel := l.emit(Result, 0, call)
+	return []*Value{channel, channel}
 }
 
 // bounded ends the program where so many elements are asked for that no memory

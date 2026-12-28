@@ -4,11 +4,11 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// A Share is the address of the value that it has. Behind the value is a word
-// that counts the owners. What changes a value through a share first makes sure
+// A Shared is the address of the value that it has. Behind the value is a word
+// that counts the owners. What changes a value through a Shared first makes sure
 // that this is the only one, or gets a copy.
 //
-// A Latest is the address of a place with the address of such a word. The
+// An Atomic is the address of a place with the address of such a word. The
 // functions of the scheduler for it are part of a program only if that makes one.
 // They also count the owners of all values that may be in a place, which is
 // known by their type.
@@ -22,7 +22,7 @@ const placeSize = 128
 
 var aByte = &core.Type{Kind: core.U8} // takes one byte
 
-func (l *lowering) isShare(t *core.Type) bool {
+func (l *lowering) isShared(t *core.Type) bool {
 	return t.Kind == core.Named && l.prog.Type(t.Name).Shared
 }
 
@@ -98,7 +98,7 @@ func (l *lowering) freer(t *core.Type, h how) string {
 	})
 }
 
-// alone makes the share of type t at p the only one of its value.
+// alone makes the Shared of type t at p the only one of its value.
 func (l *lowering) alone(p place, t *core.Type) {
 	of := t.Args[0]
 	p = l.inside(p, l.shape(t).fields[0][0], of)
@@ -111,7 +111,7 @@ func (l *lowering) alone(p place, t *core.Type) {
 	})
 }
 
-// parts says that a change of e reaches into what a share has.
+// parts says that a change of e reaches into what a Shared has.
 func parts(e *core.Expr) bool {
 	for ; e.Kind == core.Field || e.Kind == core.Index || e.Kind == core.Shown; e = e.Args[0] {
 		if e.Apart {
@@ -121,7 +121,7 @@ func parts(e *core.Expr) bool {
 	return false
 }
 
-// published makes a place that has a share.
+// published makes a place that has a Shared.
 func (l *lowering) published(e *core.Expr) *Value {
 	share := e.Args[0].Type
 	vs := l.value(e.Args[0])
@@ -140,11 +140,11 @@ func (l *lowering) publishes(t *core.Type, box *Value) *Value {
 	return word
 }
 
-// publish takes a share of what a place has, or puts another one there.
+// publish gives one more owner of what a place has, or puts another value there.
 func (l *lowering) publish(e *core.Expr) []*Value {
 	of := e.Args[0].Type.Elem
 	at := l.value(e.Args[0])[0]
-	if e.Name == "now" {
+	if e.Name == "get" {
 		word := l.emit(Result, 0, l.scheduler("newest", 0, at))
 		return []*Value{l.op(Sub, word, l.num(l.owners(of)))}
 	}

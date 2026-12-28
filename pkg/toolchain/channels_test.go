@@ -69,7 +69,7 @@ fn f(inbox: Receiver[Job], limit: time.Duration) -> int:
 		"workers": `
 fn f(n: int) -> int:
     ensure 0 <= result <= 100
-    out, inbox = channel[Job](16)
+    out, inbox = Channel[Job].new(16)
     a = spawn tally(inbox)
     b = spawn tally(inbox)
     feed(out, n)
@@ -79,20 +79,35 @@ fn f(n: int) -> int:
     return x if x > y else y`,
 		"an owner gives an end away": `
 fn f():
-    out, inbox = channel[int](0)
+    out, inbox = Channel[int].new(0)
     _ = spawn keep(out)
     _ = first(inbox)`,
 		"an answer": `
 fn f(asks: Sender[Ask]) -> int:
-    reply, answer = channel[int](1)
+    reply, answer = Channel[int].new(1)
     if asks.send(Ask(3, reply)) is Err:
         return 0
     return first(answer)`,
+		"both ends as one value": `
+fn f():
+    ends = Channel[int].new(1)
+    out, inbox = ends
+    _ = out.send(1)
+    _ = inbox.receive()`,
+		"ends that a function gives": `
+fn opened(n: int) -> (Sender[int], Receiver[int]):
+    require 0 <= n
+    return Channel[int].new(n)
+
+fn f():
+    out, inbox = opened(3)
+    _ = out.send(1)
+    _ = inbox.receive()`,
 		"ends in lists": `
 fn f():
     mut outs: List[Sender[int]] = []
     for _ in range(3):
-        out, _ = channel[int](1)
+        out, _ = Channel[int].new(1)
         outs.push(out)
     for i in range(len(outs)):
         give(outs[i])`,
@@ -114,7 +129,7 @@ func TestWrongChannelsAreRejected(t *testing.T) {
     for job in inbox:
         assert job.share < 100 #!`, "unproved", ""},
 		{"no room", `fn f(n: int):
-    _, _ = channel[int](n) #!`, "unproved", "the room for messages is not negative"},
+    _, _ = Channel[int].new(n) #!`, "unproved", "the room for messages is not negative"},
 		{"a number as a limit", `fn f(inbox: Receiver[int], n: int):
     _ = inbox.receive(n) #!`, "type", "a Duration of std::time such as 5 * time.second, found int"},
 		{"a moment as a limit to send", `fn f(out: Sender[int]):
@@ -130,7 +145,7 @@ fn f(out: Sender[Look]): #!
     pass`, "channel", "a Receiver cannot be sent"},
 		{"a receiver in a message", `type Box(r: Receiver[int])
 fn f():
-    _, _ = channel[Box](1) #!`, "channel", "a Receiver cannot be sent"},
+    _, _ = Channel[Box].new(1) #!`, "channel", "a Receiver cannot be sent"},
 		{"a receiver in a list in a message", `type Box(rs: List[Receiver[int]])
 fn f(out: Sender[Option[Box]]): #!
     pass`, "channel", "a Receiver cannot be sent"},
@@ -143,20 +158,20 @@ fn f(out: Sender[Option[Box]]): #!
 		{"to close a part", `fn f(move b: Both):
     b.out.close() #!`, "channel", "a part of something"},
 		{"to send after close", `fn f():
-    out, _ = channel[int](1)
+    out, _ = Channel[int].new(1)
     out.close()
     _ = out.send(1) #!`, "moved", ""},
 		{"to close twice", `fn f():
-    out, _ = channel[int](1)
+    out, _ = Channel[int].new(1)
     out.close()
     out.close() #!`, "moved", ""},
 		{"to close in one branch", `fn f(b: bool):
-    out, _ = channel[int](1)
+    out, _ = Channel[int].new(1)
     if b:
         out.close()
     _ = out.send(1) #!`, "moved", ""},
 		{"to use what was given away", `fn f():
-    out, _ = channel[int](1)
+    out, _ = Channel[int].new(1)
     keep(out)
     _ = out.send(1) #!`, "moved", ""},
 		{"to use a message after it was sent", `fn f(out: Sender[List[int]]) -> int:
@@ -170,7 +185,7 @@ fn f(out: Sender[Option[Box]]): #!
 		{"to compare", `fn f(a: Sender[int], b: Sender[int]):
     _ = a == b #!`, "channel", ""},
 		{"an end as a result", `fn made() -> Receiver[int]:
-    _, inbox = channel[int](1)
+    _, inbox = Channel[int].new(1)
     return inbox
 fn f():
     _ = spawn made() #!`, "coroutine", "make the channel here and pass an end"},
@@ -182,10 +197,17 @@ fn f(inbox: Receiver[int]) -> int:
     for _ in inbox: #!
         decreases 3
         pass`, "syntax", "no decreases line"},
-		{"one name", `fn f():
-    _ = channel[int](1) #!`, "unknown-name", "no fn named channel"},
+		{"three names", `fn f():
+    a, b, c = Channel[int].new(1) #!`, "type", "gives 2 values"},
 		{"no type", `fn f():
-    out, inbox = channel(1) #!`, "syntax", "the type of its messages"},
+    out, inbox = Channel.new(1) #!`, "type", "the type of its messages"},
+		{"no number", `fn f():
+    out, inbox = Channel[int].new() #!`, "type", "how many messages may wait"},
+		{"the word before", `fn f():
+    out, inbox = channel[int](1) #!`, "unknown-name", "write Channel[T].new(n)"},
+		{"in a proof", `fn f():
+    proof:
+        a, b = Channel[int].new(1) #!`, "ghost", "for code that runs"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code := channelHead + c.code + "\n"
@@ -270,9 +292,9 @@ fn hear(inbox: Receiver[Never]) -> int:
 		}
 		return true
 	}
-	const opened = "_, inbox = channel[Never](1)\n"
+	const opened = "_, inbox = Channel[Never].new(1)\n"
 	for _, body := range []string{
-		"_, _ = channel[Never](1)\nassert 1 == 2",
+		"_, _ = Channel[Never].new(1)\nassert 1 == 2",
 		opened + "_ = inbox.receive()\nassert 1 == 2",
 		opened + "r = inbox.receive()\nassert r is Some",
 		opened + "r = inbox.receive()\nassert r is None",
@@ -281,11 +303,11 @@ fn hear(inbox: Receiver[Never]) -> int:
 		opened + "_ = spawn hear(inbox)\nassert 1 == 2",
 		opened + "_ = hear(inbox)\nassert 1 == 2",
 		opened + "for _ in inbox:\n    pass\nassert 1 == 2",
-		"out, inbox = channel[Never](1)\nr = inbox.receive()\nout.close()\ns = inbox.receive()\nassert r == s",
-		"out, _ = channel[int](1)\nr = out.send(5)\nassert r is Ok",
-		"out, inbox = channel[int](1)\n_ = out.send(5)\ns = inbox.receive()\nassert s is Some",
-		"_, inbox = channel[int](1)\n_, last = channel[int](1)\nr = inbox.receive()\ns = last.receive()\nassert r == s",
-		"_, inbox = channel[Fine](1)\nr = inbox.receive()\nassert r is Some",
+		"out, inbox = Channel[Never].new(1)\nr = inbox.receive()\nout.close()\ns = inbox.receive()\nassert r == s",
+		"out, _ = Channel[int].new(1)\nr = out.send(5)\nassert r is Ok",
+		"out, inbox = Channel[int].new(1)\n_ = out.send(5)\ns = inbox.receive()\nassert s is Some",
+		"_, inbox = Channel[int].new(1)\n_, last = Channel[int].new(1)\nr = inbox.receive()\ns = last.receive()\nassert r == s",
+		"_, inbox = Channel[Fine].new(1)\nr = inbox.receive()\nassert r is Some",
 	} {
 		if prove(body) {
 			t.Errorf("this is proved:\n%s", body)
@@ -301,7 +323,7 @@ fn hear(inbox: Receiver[Never]) -> int:
 			t.Errorf("a coroutine that talks tells this before it ends:\n%s", body)
 		}
 	}
-	if !prove("_, inbox = channel[Fine](1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass") {
+	if !prove("_, inbox = Channel[Fine].new(1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass") {
 		t.Error("a message keeps no promise")
 	}
 }
@@ -373,7 +395,7 @@ fn get(inbox: Receiver[int]) -> int:
         case None:
             return 0
 impl silence(kind: int) -> int:
-    out, inbox = channel[int](0)
+    out, inbox = Channel[int].new(0)
     if kind == 0:
         return get(inbox)
     if kind == 1:
@@ -438,10 +460,10 @@ fn told(inbox: Receiver[List[int]]) -> int:
             return 0
 
 impl lonely(n: int) -> int:
-    out, _ = channel[Letter](5)
+    out, _ = Channel[Letter].new(5)
     mut sum = 0
     for i in range(n):
-        reply, back = channel[List[int]](1)
+        reply, back = Channel[List[int]].new(1)
         _ = reply.send([i, i, i], time.zero)
         _ = out.send(Letter(reply, "never read".clone()), time.zero)
         got = told(back)
@@ -478,7 +500,7 @@ fn next(inbox: Receiver[int]) -> int:
             return 3
 
 impl twins(n: int) -> int:
-    out, inbox = channel[int](4)
+    out, inbox = Channel[int].new(4)
     other = out.clone()
     out.close()
     a = told(other.send(n))
@@ -487,7 +509,7 @@ impl twins(n: int) -> int:
     b = next(late)
     other.close()
     c = next(late)
-    more, last = channel[int](4)
+    more, last = Channel[int].new(4)
     copy = last.clone()
     last.close()
     d = told(more.send(n))
@@ -507,7 +529,7 @@ impl twins(n: int) -> int:
 func TestNoChannelNoCode(t *testing.T) {
 	t.Parallel()
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = spawn half(n)\n    return t.wait()\n"
-	const loud = quiet + "fn unused():\n    out, _ = channel[int](1)\n    _ = out.send(1)\n"
+	const loud = quiet + "fn unused():\n    out, _ = Channel[int].new(1)\n    _ = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
 	without, with := loaded(t, quiet, spec), loaded(t, loud, spec)
 	for _, each := range targets(t) {

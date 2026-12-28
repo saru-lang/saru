@@ -80,8 +80,8 @@ type Job(id: int, share: int):
     invariant 0 <= self.share <= 100
 
 impl sumOfShares(count: int) -> int:
-    out, todo = channel[Job](16)
-    done, results = channel[int](16)
+    out, todo = Channel[Job].new(16)
+    done, results = Channel[int].new(16)
     _ = spawn feed(out, count)
     out.close()
     mut team: List[Coroutine[Result[Void, errors.Problem]]] = []
@@ -105,7 +105,7 @@ fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Void, errors.Problem]:
     return Ok
 ```
 
-The number in `channel[T](n)` is how many messages may lie in it. With 0, a sender waits until somebody takes the message.
+The number in `Channel[T].new(n)` is how many messages may lie in it. With 0, a sender waits until somebody takes the message.
 
 | Call | Result |
 | --- | --- |
@@ -142,14 +142,14 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
           last = ask.id
 
   fn previous(asks: Sender[Ask], id: int) -> Result[int, errors.Problem]:
-      reply, back = channel[int](1)
+      reply, back = Channel[int].new(1)
       try asks.send(Ask(id, reply))
       return back.receive(time.second)
   ```
 
 ## Values with many owners
 
-`Share(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`:
+`Shared.new(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`:
 
 ```python settings.sa
 type Settings(names: List[bytes], most: int)
@@ -157,28 +157,28 @@ type Settings(names: List[bytes], most: int)
 type Job(id: int)
 
 fn names():
-    mut mine = Share(Settings(["one"], 5))
+    mut mine = Shared.new(Settings(["one"], 5))
     other = mine.clone()
     mine.value.names.push("two")
     assert len(mine.value.names) == 2 and len(other.value.names) == 1
 
-fn work(settings: Latest[Settings], todo: Receiver[Job]):
+fn work(settings: Atomic[Settings], todo: Receiver[Job]):
     for job in todo:
-        now = settings.now()
-        run(job, now.value)
+        by = settings.get()
+        run(job, by.value)
 
 fn run(job: Job, by: Settings):
     pass
 
 fn begin(todo: Receiver[Job]):
-    settings = Latest(Share(Settings(["one"], 5)))
+    settings = Atomic.new(Settings(["one"], 5))
     _ = spawn work(settings, todo)
-    settings.set(Share(Settings(["one", "two"], 8)))
+    settings.set(Settings(["one", "two"], 8))
 ```
 
-- An owner that changes its value gets a copy of its own first, unless it is the only one. So no owner sees a change of another, and proofs know a share as nothing but its value. The copy ends at the shares within it, so a large table that changes while others read it is a tree with shares between its parts.
-- `Latest(share)` makes a place whose value coroutines replace while others read it, such as the settings of a server. `now()` gives a share of what is there at that moment, and `set(share)` replaces it at once. When a new value depends on the one before, only one coroutine sets it. For owners that outlive each other it is a `Share[Latest[T]]`, read with `s.value.now()`.
-- What is shared holds no view, no coroutine and no end of a channel. Unlike an end of a channel, a `Latest[T]` can be a parameter or a field in `spec.sa`.
+- An owner that changes its value gets a copy of its own first, unless it is the only one. So no owner sees a change of another, and proofs know a `Shared` as nothing but its value. The copy ends where there is another `Shared` in it, so a large table that changes while others read it is a tree with one between its parts.
+- `Atomic.new(x)` makes a place whose value coroutines replace while others read it, such as the settings of a server. `get()` gives a `Shared` of what is there at that moment, and `set(x)` replaces it at once. When a new value depends on the one before, only one coroutine sets it. For owners that outlive each other it is a `Shared[Atomic[T]]`, read with `s.value.get()`.
+- What is in a `Shared` holds no view, no coroutine and no end of a channel. Unlike an end of a channel, an `Atomic[T]` can be a parameter or a field in `spec.sa`.
 
 ## When a coroutine fails
 

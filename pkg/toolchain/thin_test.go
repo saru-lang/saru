@@ -21,12 +21,12 @@ type Cell = No | Yes(row: Row)
 
 `
 	rowCode = `impl Row:
-    s: Share[List[int]]
+    s: Shared[List[int]]
 
     represents self.s.value
 
     impl of(move xs: List[int]) -> Row:
-        return Row(Share(xs))
+        return Row(Shared.new(xs))
 
     impl list(self) -> view List[int]:
         return self.s.value
@@ -58,7 +58,7 @@ type Odds = NoOdds | SomeOdds(bag: Bag[Odd])
 
 `
 	bagCode = `impl Bag[T]:
-    s: Share[List[T]]
+    s: Shared[List[T]]
 
     represents self.s.value
 
@@ -115,8 +115,8 @@ func stored(fields, stands, list string) string {
 func TestTypesThatOnlyWrap(t *testing.T) {
 	t.Parallel()
 	const some = "type Row = List[int]:\n    fn list(self) -> List[int]:\n        ensure result == self\n\ntype Cell = No | Yes(row: Row)\n\n"
-	const deeper = "fn isDeeper[T](s: Share[T]) -> bool:\n    return size(s) > size(s.value)\n\n"
-	const smaller = "lemma smaller[T](s: Share[T]):\n    ensure size(s.value) < size(s)\n    pass\n\n"
+	const deeper = "fn isDeeper[T](s: Shared[T]) -> bool:\n    return size(s) > size(s.value)\n\n"
+	const smaller = "lemma smaller[T](s: Shared[T]):\n    ensure size(s.value) < size(s)\n    pass\n\n"
 	for name, c := range map[string]struct{ spec, impl, code, says string }{
 		"what is equal": {rowSpec + sameSpec, rowCode + sameCode, "", ""},
 
@@ -135,11 +135,11 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		"and the start of it":          {meantSpec + "fn one(xs: List[Value]) -> int:\n    ensure result == 1\n", meantItems + "impl one(xs: List[Value]) -> int:\n    if len(xs) == 2:\n        assert [x for x in xs[:1]] == xs[:1]\n        return 1\n    return 1\n", "", ""},
 		"the start of a list of lists": {meantSpec + "fn one(xs: List[List[Value]]) -> int:\n    ensure result == 1\n", meantItems + "impl one(xs: List[List[Value]]) -> int:\n    if len(xs) == 2:\n        assert [x for x in xs[:1]] == xs\n        return 2\n    return 1\n", "unproved", "the assertion holds"},
 		"only the start is meant":      {meantSpec, strings.Replace(meantItems, "represents self.shared.value", "represents [x for x in self.shared.value[:min(1, len(self.shared.value))]]", 1), "unproved", "a promise of Items"},
-		"without its first link":       {"type Chain = End | Link(n: int, next: Chain)\n\ntype Rest = Chain:\n    fn got(self) -> Chain:\n        ensure result == self\n\ntype Hold = No | Yes(rest: Rest)\n", "impl Rest:\n    from: Share[Chain]\n\n    represents self.from.value.next\n\n    impl got(self) -> Chain:\n        return self.from.value.clone()\n", "unproved", "a promise of Rest"},
-		"a part of each is meant":      {"type Value = Null | More(items: Items, inner: Option[Value])\n\ntype Items = List[Value]:\n    fn list(self) -> List[Value]:\n        ensure result == self\n", "impl Items:\n    s: Share[List[Value]]\n\n    represents [x if x is Null else Null for x in self.s.value]\n\n    impl list(self) -> List[Value]:\n        return self.s.value.clone()\n", "unproved", "a promise of Items"},
+		"without its first link":       {"type Chain = End | Link(n: int, next: Chain)\n\ntype Rest = Chain:\n    fn got(self) -> Chain:\n        ensure result == self\n\ntype Hold = No | Yes(rest: Rest)\n", "impl Rest:\n    from: Shared[Chain]\n\n    represents self.from.value.next\n\n    impl got(self) -> Chain:\n        return self.from.value.clone()\n", "unproved", "a promise of Rest"},
+		"a part of each is meant":      {"type Value = Null | More(items: Items, inner: Option[Value])\n\ntype Items = List[Value]:\n    fn list(self) -> List[Value]:\n        ensure result == self\n", "impl Items:\n    s: Shared[List[Value]]\n\n    represents [x if x is Null else Null for x in self.s.value]\n\n    impl list(self) -> List[Value]:\n        return self.s.value.clone()\n", "unproved", "a promise of Items"},
 
 		"and what is equal there":      {meantSpec + alikeSpec, strings.Replace(meantItems, "represents self.shared.value", "represents [x for x in self.shared.value[:min(1, len(self.shared.value))]]", 1) + alikeCode, "unproved", "the result equals spec alike"},
-		"what is within each is meant": {innerSpecs + alikeSpec, "impl Items:\n    s: Share[List[Value]]\n\n    represents [x.inner for x in self.s.value]\n\n" + alikeCode, "unproved", "the result equals spec alike"},
+		"what is within each is meant": {innerSpecs + alikeSpec, "impl Items:\n    s: Shared[List[Value]]\n\n    represents [x.inner for x in self.s.value]\n\n" + alikeCode, "unproved", "the result equals spec alike"},
 
 		// It has no operator that its list has not, and two of them are two types.
 		"an order of its own": {strings.Replace(rowSpec, "List[int]:\n", "List[int] implements Ordered:\n    fn before(self, b: Row) -> bool:\n        ensure result == (len(self) > len(b))\n\n", 1), rowCode, "missing-method", "fn before"},
@@ -149,15 +149,15 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 		// Only size tells it from its list.
 		"a step to the list":     {meantSpec + fallSpec, meantItems + fallCode, "unproved", "a Items is as large as what is in it, so that a step from the one to the other needs a number of its own in decreases, as in size(row), 1"},
 		"with a number":          {meantSpec + fallSpec, meantItems + strings.NewReplacer("size(row)", "size(row), 1", "size(xs)", "size(xs), 0").Replace(fallCode), "", ""},
-		"of all types":           {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + smaller + "impl one() -> int:\n    s = Share([1])\n    proof:\n        smaller(s)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
-		"through a def":          {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "lemma isSo[T](s: Share[T]):\n    ensure isDeeper(s)\n    pass\n\nimpl one() -> int:\n    s = Share([1])\n    proof:\n        isSo(s)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
-		"by what is given":       {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "fn depth[T](s: Share[T]) -> int:\n    ensure result == (1 if isDeeper(s) else 0)\n    return 1\n\nimpl one() -> int:\n    s = Share([1])\n    n = depth(s)\n    assert n == 0\n    return 2\n", "unproved", "the assertion holds"},
-		"in what a def gives":    {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "fn climb[T](s: Share[T], n: int) -> int:\n    decreases n\n    if isDeeper(s) or n < 0:\n        return 0\n    return climb(s, n) + 1\n\nimpl one() -> int:\n    s = Share([1])\n    proof:\n        assert climb(s, 1) == climb(s, 1) + 1\n    return 2\n", "unproved", "the assertion holds"},
-		"in an invariant":        {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "type Deep[T](s: Share[T], n: int):\n    invariant isDeeper(self.s)\n\nlemma kept[T](deep: Deep[T]):\n    ensure isDeeper(deep.s)\n    pass\n\nimpl one() -> int:\n    s = Share([1])\n    deep = Deep(s, 0)\n    proof:\n        kept(deep)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
-		"in an invariant alone":  {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + "type Flat[T](s: Share[T], n: int):\n    invariant size(self.s.value) >= size(self.s)\n\nlemma never[T](flat: Flat[T]):\n    ensure flat.n != flat.n\n    pass\n\nimpl one() -> int:\n    flat = Flat(Share([1]), 0)\n    proof:\n        never(flat)\n        assert 1 == 2\n    return 2\n", "unproved", "what always holds of Flat"},
-		"of what is within":      {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "type Deep[T](s: Share[T], n: int)\n\nfn within[T](deep: Deep[T]) -> T:\n    return deep.s.value\n\nlemma far[T](deep: Deep[T]):\n    ensure size(within(deep)) + 1 < size(deep)\n    pass\n\nimpl one() -> int:\n    s = Share([1])\n    deep = Deep(s, 0)\n    proof:\n        far(deep)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
-		"a spec of all types":    {rowSpec + "fn depth[T](s: Share[T]) -> int:\n    return 1 if isDeeper(s) else 0\n\nfn isDeeper[T](s: Share[T]) -> bool:\n    ensure result == (size(s) > size(s.value))\n\nfn one() -> int:\n    ensure result == 1\n", rowCode + "impl isDeeper[T](s: Share[T]) -> bool:\n    return true\n\nimpl depth[T](s: Share[T]) -> int:\n    return 1\n\nimpl one() -> int:\n    s = Share([1])\n    n = depth(s)\n    assert n == 0\n    return 2\n", "type", "isDeeper might tell them apart"},
-		"where all types may be": {"fn one() -> int:\n    ensure result == 1\n", smaller + "impl one() -> int:\n    s = Share([1])\n    proof:\n        smaller(s)\n        assert size(s.value) < size(s)\n    return 1\n", "", ""},
+		"of all types":           {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + smaller + "impl one() -> int:\n    s = Shared.new([1])\n    proof:\n        smaller(s)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
+		"through a def":          {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "lemma isSo[T](s: Shared[T]):\n    ensure isDeeper(s)\n    pass\n\nimpl one() -> int:\n    s = Shared.new([1])\n    proof:\n        isSo(s)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
+		"by what is given":       {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "fn depth[T](s: Shared[T]) -> int:\n    ensure result == (1 if isDeeper(s) else 0)\n    return 1\n\nimpl one() -> int:\n    s = Shared.new([1])\n    n = depth(s)\n    assert n == 0\n    return 2\n", "unproved", "the assertion holds"},
+		"in what a def gives":    {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "fn climb[T](s: Shared[T], n: int) -> int:\n    decreases n\n    if isDeeper(s) or n < 0:\n        return 0\n    return climb(s, n) + 1\n\nimpl one() -> int:\n    s = Shared.new([1])\n    proof:\n        assert climb(s, 1) == climb(s, 1) + 1\n    return 2\n", "unproved", "the assertion holds"},
+		"in an invariant":        {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "type Deep[T](s: Shared[T], n: int):\n    invariant isDeeper(self.s)\n\nlemma kept[T](deep: Deep[T]):\n    ensure isDeeper(deep.s)\n    pass\n\nimpl one() -> int:\n    s = Shared.new([1])\n    deep = Deep(s, 0)\n    proof:\n        kept(deep)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
+		"in an invariant alone":  {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + "type Flat[T](s: Shared[T], n: int):\n    invariant size(self.s.value) >= size(self.s)\n\nlemma never[T](flat: Flat[T]):\n    ensure flat.n != flat.n\n    pass\n\nimpl one() -> int:\n    flat = Flat(Shared.new([1]), 0)\n    proof:\n        never(flat)\n        assert 1 == 2\n    return 2\n", "unproved", "what always holds of Flat"},
+		"of what is within":      {rowSpec + "fn one() -> int:\n    ensure result == 1\n", rowCode + deeper + "type Deep[T](s: Shared[T], n: int)\n\nfn within[T](deep: Deep[T]) -> T:\n    return deep.s.value\n\nlemma far[T](deep: Deep[T]):\n    ensure size(within(deep)) + 1 < size(deep)\n    pass\n\nimpl one() -> int:\n    s = Shared.new([1])\n    deep = Deep(s, 0)\n    proof:\n        far(deep)\n        assert 1 == 2\n    return 2\n", "unproved", "the assertion holds"},
+		"a spec of all types":    {rowSpec + "fn depth[T](s: Shared[T]) -> int:\n    return 1 if isDeeper(s) else 0\n\nfn isDeeper[T](s: Shared[T]) -> bool:\n    ensure result == (size(s) > size(s.value))\n\nfn one() -> int:\n    ensure result == 1\n", rowCode + "impl isDeeper[T](s: Shared[T]) -> bool:\n    return true\n\nimpl depth[T](s: Shared[T]) -> int:\n    return 1\n\nimpl one() -> int:\n    s = Shared.new([1])\n    n = depth(s)\n    assert n == 0\n    return 2\n", "type", "isDeeper might tell them apart"},
+		"where all types may be": {"fn one() -> int:\n    ensure result == 1\n", smaller + "impl one() -> int:\n    s = Shared.new([1])\n    proof:\n        smaller(s)\n        assert size(s.value) < size(s)\n    return 1\n", "", ""},
 
 		// It may be one for some types and not for others.
 		"a bag of cells":           {rowSpec + bagSpec + "fn alike(a: Rows, b: Rows) -> bool:\n    return a == b\n", rowCode + bagCode + "impl alike(a: Rows, b: Rows) -> bool:\n    return a == b\n", "", ""},
@@ -167,11 +167,11 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 
 		// None of these has a value that comes first, or it is no wrapper.
 		"itself":              {"type Loop(next: Loop)\n", "", "type", "always contains another"},
-		"itself in a Share":   {"type Loop(next: Share[Loop])\n", "", "type", "always contains another"},
-		"each other":          {"type A(next: Share[B])\ntype B(next: Share[A])\n", "", "type", "always contains another"},
-		"a list of itself":    {"type Row = List[Row]:\n    fn list(self) -> List[Row]:\n        ensure result == self\n", "impl Row:\n    s: Share[List[Row]]\n\n    represents self.s.value\n\n    impl list(self) -> view List[Row]:\n        return self.s.value\n", "", "endless"},
-		"itself in an Option": {rowSpec + "type Loop(next: Share[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    if a.next.value is Some:\n        return end(a.next.value.value, c)\n    return true\n", "", ""},
-		"and what is wrong":   {rowSpec + "type Loop(next: Share[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    return end(a, c)\n", "unproved", "the recursion of end ends"},
+		"itself in a Shared":  {"type Loop(next: Shared[Loop])\n", "", "type", "always contains another"},
+		"each other":          {"type A(next: Shared[B])\ntype B(next: Shared[A])\n", "", "type", "always contains another"},
+		"a list of itself":    {"type Row = List[Row]:\n    fn list(self) -> List[Row]:\n        ensure result == self\n", "impl Row:\n    s: Shared[List[Row]]\n\n    represents self.s.value\n\n    impl list(self) -> view List[Row]:\n        return self.s.value\n", "", "endless"},
+		"itself in an Option": {rowSpec + "type Loop(next: Shared[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    if a.next.value is Some:\n        return end(a.next.value.value, c)\n    return true\n", "", ""},
+		"and what is wrong":   {rowSpec + "type Loop(next: Shared[Option[Loop]])\n\nfn end(a: Loop, c: Cell) -> bool:\n    ensure result\n", rowCode + "impl end(a: Loop, c: Cell) -> bool:\n    decreases size(a)\n    return end(a, c)\n", "unproved", "the recursion of end ends"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -192,7 +192,7 @@ func TestTypesThatOnlyWrap(t *testing.T) {
 	}
 }
 
-// A program does with such values what proofs say, also with two owners of one Share.
+// A program does with such values what proofs say, also with two owners of one Shared.
 func TestWhatOnlyWrapsRuns(t *testing.T) {
 	t.Parallel()
 	spec := strings.Replace(rowSpec+`interface Weighed:
@@ -206,24 +206,24 @@ type Nums = List[f64]:
 type Held = Nothing | Holds(nums: Nums)
 
 fn floats(nan: f64) -> List[bool]:
-    return [Holds([nan]) == Holds([nan]), Holds([0.0]) == Holds([-0.0]), Share(nan) == Share(nan), nan == nan]
+    return [Holds([nan]) == Holds([nan]), Holds([0.0]) == Holds([-0.0]), Shared.new(nan) == Shared.new(nan), nan == nan]
 
 fn run(n: int) -> bytes:
     ensure true
 `, "type Row = List[int]:\n", "type Row = List[int] implements Weighed:\n    fn weight(self) -> int:\n        ensure result == len(self) + 100\n\n", 1)
 	code := strings.Replace(rowCode, "    impl list", "    impl weight(self) -> int:\n        return len(self.s.value) + 100\n\n    impl list", 1) + `impl Nums:
-    s: Share[List[f64]]
+    s: Shared[List[f64]]
 
     represents self.s.value
 
     impl of(move xs: List[f64]) -> Nums:
-        return Nums(Share(xs))
+        return Nums(Shared.new(xs))
 
 impl floats(nan: f64) -> List[bool]:
     one = Holds(Nums.of([nan]))
     shared = one.clone()
     assert (one == shared) == (one == Holds(Nums.of([nan])))
-    share = Share(nan)
+    share = Shared.new(nan)
     owner = share.clone()
     zero = Holds(Nums.of([0.0]))
     return [one == shared, zero == Holds(Nums.of([-0.0])), share == owner, nan == nan]

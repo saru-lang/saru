@@ -9,15 +9,13 @@ import (
 // Sending and receiving may never return, so whatever they tell is known only
 // after they did.
 
-// channel gives an end of a new channel. Both are the same number.
+// channel gives the ends of a new channel. Both are the same number.
 func (g *gen) channel(st *state, e *core.Expr) *kernel.Term {
-	if e.Index == 1 {
-		return g.place(st, e.Args[0]).term
-	}
 	room := kernel.Le(kernel.Num(0), g.run(st, e.Args[0]))
 	g.prove(st, e.Pos, "the room for messages is not negative", room)
 	st.assume(room)
-	return g.fresh("channel", kernel.Int)
+	end := g.fresh("channel", kernel.Int)
+	return g.made(e.Type, 0, []*kernel.Term{end, end})
 }
 
 // talk gives what sending or receiving tells. That a message came says that
@@ -52,7 +50,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 	return out
 }
 
-// publish gives what a Latest has at the moment. Another coroutine may have put
+// publish gives what an Atomic has at the moment. Another coroutine may have put
 // it there, so all that is known is what always holds of its type.
 func (g *gen) publish(st *state, e *core.Expr) *kernel.Term {
 	if e.Name == "set" {

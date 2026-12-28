@@ -261,7 +261,7 @@ fn both(r: Rep) -> Rep:
 fn one[T](x: T) -> T:
     return x.clone()
 
-lemma anyType[T](x: T, xs: List[T], c: Share[C], r: Rep):
+lemma anyType[T](x: T, xs: List[T], c: Shared[C], r: Rep):
     ensure one(x) == x and one(xs) == xs and one(c) == c
     ensure c.clone().value == c.value and both(r).xs == r.xs
 
@@ -278,7 +278,7 @@ impl go(n: int) -> int:
     assert v == cs[1].xs.clone()[1:]
     named = sameName(Named(fn() = 7))
     assert named.clone() == named
-    out, inbox = channel[int](1)
+    out, inbox = Channel[int].new(1)
     other = again(out)
     _ = other.send(1, time.zero)
     _ = inbox
@@ -295,7 +295,7 @@ impl go(n: int) -> int:
 	for name, c := range map[string]struct{ code, kind, says string }{
 		"an end of a channel":  {"lemma l(s: Sender[int]):\n    ensure s.clone() == s", "channel", "one owner"},
 		"what holds an end":    {"type Box[T](x: T)\nlemma l(s: List[Box[Receiver[int]]]):\n    ensure len(s.clone()) == len(s)", "channel", "one owner"},
-		"a Latest":             {"lemma l(s: Latest[C]):\n    ensure s.clone() == s", "unknown-name", "has no method clone"},
+		"an Atomic":            {"lemma l(s: Atomic[C]):\n    ensure s.clone() == s", "unknown-name", "has no method clone"},
 		"a connection":         {"use std::net\nlemma l(s: net.Connection):\n    ensure s.clone() == s", "owner", "there is only one"},
 		"another method":       {"lemma l(cs: List[C]):\n    ensure cs.pop() == cs[0]", "unknown-name", "has no method pop"},
 		"another value":        {"lemma l(cs: List[C], ds: List[C]):\n    ensure cs.clone() == ds", "unproved", ""},

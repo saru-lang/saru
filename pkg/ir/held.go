@@ -273,7 +273,7 @@ func (l *lowering) wordOf(e *core.Expr) int {
 	}
 	t, vars := e.Type, l.frame.vars[e.Name]
 	for _, step := range slices.Backward(way) {
-		if step.Kind != core.Field || t.Kind != core.Named || !l.prog.Type(t.Name).Struct || l.isShare(t) {
+		if step.Kind != core.Field || t.Kind != core.Named || !l.prog.Type(t.Name).Struct || l.isShared(t) {
 			break
 		}
 		f := l.prog.Type(t.Name).Machine[0].Fields[step.Index]
@@ -480,7 +480,7 @@ func (l *lowering) dropper(t *core.Type, h how) string {
 		switch {
 		case t.Kind == core.Receiver:
 			l.leaves(t, in[0])
-		case t.Kind == core.Latest:
+		case t.Kind == core.Atomic:
 			l.closed(t, in[0])
 		case l.isEnum(t):
 			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in, h) })
@@ -647,7 +647,7 @@ func fieldsOf(e *core.Expr, found map[string]bool) {
 
 // lawful says that a value of type t holds one that has invariants.
 func lawful(prog *core.Program, t *core.Type, seen map[string]bool) bool {
-	if t.IsEnd() || t.Kind == core.Coroutine || t.Kind == core.Latest {
+	if t.IsEnd() || t.Kind == core.Coroutine || t.Kind == core.Atomic {
 		return false // what is in there is whole
 	}
 	if t.Elem != nil {

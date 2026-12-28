@@ -184,7 +184,7 @@ fn count(inbox: Receiver[Door]) -> int:
         n += len(x)
     return n
 fn work(n: int) -> int:
-    out, inbox = channel[Door](2)
+    out, inbox = Channel[Door].new(2)
     _ = spawn feed(out, 5)
     out.close()
     u = spawn count(inbox)
@@ -193,37 +193,38 @@ fn work(n: int) -> int:
 `,
 	"shares": `
 type Room(door: Door, names: List[bytes])
-type Tree = Leaf | Node(left: Share[Tree], door: Share[Door], right: Share[Tree])
-fn tree(n: int) -> Share[Tree]:
+type Tree = Leaf | Node(left: Shared[Tree], door: Shared[Door], right: Shared[Tree])
+fn tree(n: int) -> Shared[Tree]:
     decreases n
     if n <= 0:
-        return Share(Leaf)
-    return Share(Node(tree(n - 1), Share(Door.new(n)), tree(n - 2)))
+        return Shared.new(Leaf)
+    return Shared.new(Node(tree(n - 1), Shared.new(Door.new(n)), tree(n - 2)))
 fn work(n: int) -> int:
-    a = Share(Room(Door.new(0), [(3).decimal()]))
+    a = Shared.new(Room(Door.new(0), [(3).decimal()]))
     b = [a.clone(), a.clone()]
     t = tree(3)
     _ = t.clone()
-    mut names = Share([(1).decimal(), (2).decimal()])
+    mut names = Shared.new([(1).decimal(), (2).decimal()])
     _ = names.clone()
     names.value.push((4).decimal())
     names.value[0].append("and more than there was room for")
     return len(names.value) + len(b)
 `,
 	"places": `
-fn takes(place: Latest[Door]) -> int:
-    a = place.now()
+fn takes(place: Atomic[Door]) -> int:
+    a = place.get()
     b = a.value.name.decimal()
-    _ = place.now()
+    _ = place.get()
     return len(b)
 fn work(n: int) -> int:
-    place = Latest(Share(Door.new(1)))
+    place = Atomic.new(Door.new(1))
     t = spawn takes(place)
-    many = Share(Latest(Share(Door.new(2))))
-    place.set(Share(Door.new(3)))
-    was = place.now()
-    many.value.set(was.clone())
-    place.set(Share(Door.new(4)))
+    many = Shared.new(Atomic.new(Door.new(2)))
+    place.set(Door.new(3))
+    was = place.get()
+    _ = was.clone()
+    many.value.set(Door.new(5))
+    place.set(Door.new(4))
     _ = spawn takes(many.value)
     return t.wait()
 `,
@@ -397,7 +398,7 @@ impl run(kind: int) -> int:
     if kind == 5:
         left()
         return 0
-    out, inbox = channel[int](4)
+    out, inbox = Channel[int].new(4)
     _ = spawn feed(out, 100000000)
     out.close()
     mut sum = 0

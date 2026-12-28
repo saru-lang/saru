@@ -98,8 +98,8 @@ func (c *checker) copied(e *core.Expr) *core.Expr {
 			break // a module or a type has it, and not a value
 		}
 		t := c.raw(duplicate(r)).Type
-		if t.Kind == core.Latest {
-			notOfLatest(e, t)
+		if t.Kind == core.Atomic {
+			notOfAtomic(e, t)
 		}
 		// Code gets the same end for another owner, and what it gives has a name in
 		// proofs when a function does no more than that.
@@ -578,7 +578,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		case c.fns[full] != nil:
 			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e))
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e)+languageNow(e.Name))
 	}
 	ordered(e, c.valued(t.mod, t.Name, t.Params))
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))

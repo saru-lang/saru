@@ -163,7 +163,7 @@ const a = P(0)
 `}},
 		{`a.sa:1:15: type: expected int, found bool`, map[string]string{"a.sa": `const a = [1, true]
 `}},
-		{`a.sa:1:11: constant: the constant a cannot be a Share[List[int]], which has a Share, which counts its owners`, map[string]string{"a.sa": `const a = Share([1])
+		{`a.sa:1:11: constant: the constant a cannot be a Shared[List[int]], which has a Shared, which counts its owners`, map[string]string{"a.sa": `const a = Shared.new([1])
 `}},
 		{`a.sa:3:6: type: push changes a variable, a field or an element`, map[string]string{"a.sa": `const a = [1, 2]
 fn f():

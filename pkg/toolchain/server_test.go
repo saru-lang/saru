@@ -79,7 +79,7 @@ fn run(idle: int, read: int, write: int) -> int:
             int.appendTo(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
-            seen, all_ = channel[int](100)
+            seen, all_ = Channel[int].new(100)
             t = spawn total(all_, l)
             all_.close()
             http.serveWith(l, Site(seen), http.Limits(idle * time.millisecond, read * time.millisecond, write * time.millisecond))

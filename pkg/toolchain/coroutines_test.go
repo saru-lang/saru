@@ -187,7 +187,7 @@ fn f(t: Coroutine) -> int:
 fn hears(inbox: Receiver[int]):
     _ = inbox.receive()
 fn f():
-    _, inbox = channel[int](1)
+    _, inbox = Channel[int].new(1)
     spawn hears(inbox)`,
 		"a coroutine without a name for each message": `
 fn answer(n: int, out: Sender[int]):
@@ -433,7 +433,7 @@ fn f():
 		{"one without a name that sends", `fn feed(out: Sender[int]):
     _ = out.send(1)
 fn f():
-    out, _ = channel[int](1)
+    out, _ = Channel[int].new(1)
     spawn feed(out) #!`, "coroutine", "name the coroutine"},
 		{"one without a name that has an end to send in a value", `type Job(n: int, back: Sender[int])
 fn answer(j: Job):
