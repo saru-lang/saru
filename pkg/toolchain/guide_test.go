@@ -175,10 +175,10 @@ func TestGuideExamples(t *testing.T) {
 				for _, u := range r.Unsaid {
 					fmt.Fprintf(&said, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
 				}
+				for _, h := range r.Style {
+					fmt.Fprintln(&said, h)
+				}
 				if len(p.said) == 0 {
-					for _, h := range r.Style {
-						fmt.Fprintf(&said, "%s:%d: style: %s\n", h.Pos.File, h.Pos.Line, h.Text)
-					}
 					if len(r.Diagnostics)+len(r.Style) > 0 {
 						t.Errorf("%s shows a program that is refused:\n%s\n%s", p.at, &said, listing(p.files))
 					}
