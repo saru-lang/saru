@@ -4,9 +4,14 @@ name: Proofs
 # requests soon after a merge: a run of CI waits there for the one before it.
 on:
   workflow_call:
+    inputs:
+      parts:
+        description: What .github/actions/proofs gives
+        type: string
+        required: true
   push:
     branches: [main]
-    paths: [std/**, cmd/provestd/**, pkg/**, go.mod, .github/workflows/proofs.yml]
+    paths: [std/**, cmd/provestd/**, pkg/**, go.mod, .github/workflows/proofs.yml, .github/actions/**]
 
 permissions:
   contents: read
@@ -25,31 +30,25 @@ env: # as in ci.yml
   GOMEMLIMIT: 10GiB
 
 jobs:
-  # The kernel checks each proof from here again. But a proof that an older prover found
-  # would hide that the present one no longer finds it, so a change to what searches starts
-  # from nothing, which takes eight machines. With the proofs of a run before, one is enough.
+  # A pull request has looked already.
   look:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      parts: ${{ steps.earlier.outputs.cache-matched-key && '["0/1"]' || '["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8"]' }}
+      parts: ${{ steps.proofs.outputs.parts }}
     steps:
       - uses: actions/checkout@v7
-      - name: Look for the proofs of earlier runs
-        id: earlier
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/saru/proofs/std
-          key: proofs of std 0/1 ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
-          restore-keys: proofs of std 0/1 ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
-          lookup-only: true
+      - id: proofs
+        uses: ./.github/actions/proofs
 
   std:
     needs: look
+    if: ${{ !cancelled() && needs.look.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(needs.look.outputs.parts) }}
+        part: ${{ fromJSON(inputs.parts || needs.look.outputs.parts) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

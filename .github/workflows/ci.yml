@@ -31,13 +31,16 @@ jobs:
     outputs:
       changed: ${{ steps.plan.outputs.changed }}
       site: ${{ steps.plan.outputs.site }}
-      proofs: ${{ steps.plan.outputs.proofs }}
+      proofs: ${{ steps.plan.outputs.proofs == 'true' && steps.proofs.outputs.parts || '' }}
       mutants: ${{ steps.plan.outputs.mutants }}
       programs: ${{ steps.plan.outputs.programs }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: proofs
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/proofs
       - id: plan
         run: |
           say() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
@@ -49,7 +52,7 @@ jobs:
           all=language,library,examples,slow
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             say site true
-            jobs="$(programs ubuntu-24.04 $all 3)$(programs ubuntu-24.04-arm $all,runs 2)"
+            jobs="$(programs ubuntu-24.04 $all 3)$(programs ubuntu-24.04-arm $all,runs 1)"
             say programs "[${jobs%,}]"
             exit
           fi
@@ -72,7 +75,7 @@ jobs:
           if changes "^(pkg/(arm64|core|elf|interp|ir|native|x86)/|std/internal/(coroutines|entry|machine|syscall)/|$ci)"; then
             # What runs can be wrong anywhere, on either processor.
             echo 'changed=' >> "$GITHUB_OUTPUT"
-            jobs="$(programs ubuntu-24.04 $tests,library,slow 3)$(programs ubuntu-24.04-arm language,library,slow,runs 2)"
+            jobs="$(programs ubuntu-24.04 $tests,library,slow 3)$(programs ubuntu-24.04-arm language,library,slow,runs 1)"
           else
             { echo 'changed<<END'; grep -E '^(std|examples|bench|pkg/toolchain)/' paths || true; echo END; } >> "$GITHUB_OUTPUT"
             if grep -qE '^(std|examples)/|^pkg/toolchain/' paths; then tests+=,library; fi
@@ -131,17 +134,15 @@ jobs:
   # On main, proofs.yml runs by itself.
   proofs:
     needs: plan
-    if: needs.plan.outputs.proofs == 'true'
+    if: needs.plan.outputs.proofs != ''
     uses: ./.github/workflows/proofs.yml
+    with:
+      parts: ${{ needs.plan.outputs.proofs }}
 
   # They take as long as all the rest of pkg/toolchain, and do not depend on the system.
   mutants:
     needs: plan
     if: needs.plan.outputs.mutants == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -150,8 +151,6 @@ jobs:
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
-        env:
-          MUTANTS_PART: ${{ matrix.part }}/2
         run: ../../toolchain.test -test.v -test.timeout 8m -test.run '^TestMutants$' | tee ../../log
       - name: Slowest tests
         if: always()
