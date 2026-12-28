@@ -126,59 +126,61 @@ pub impl Directory:
                         refusedOnly(tree.join(self.from.path, way), why)
                         saysMore(talk.status(), did, effects[len(did):])
                 return told
-            case Ok(f):
+            case Ok(file):
                 proof:
                     did = effects
-                sent = self.sendOpen(request, way, f, mut talk)
+                sent = self.sendOpen(request, way, file, mut talk)
                 proof:
-                    openIsBelow(self.from.path, way, f.id, seen, did, effects[len(did):])
+                    openIsBelow(self.from.path, way, file.id, seen, did, effects[len(did):])
                     saysAfter(talk.status(), did, effects[len(did):])
                 return sent
 
     fn sendOpen(
-        self, request: http.Request, way: bytes, move f: fs.File, mut talk: stream.Talk
+        self, request: http.Request, way: bytes, move file: fs.File, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Requested
-        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+        ensure (result is Ok or result.why.isPossible()) and onlyReads(file.id, effects)
         ensure saysWhy(talk.status(), effects)
-        known = about(f, way)
+        known = about(file, way)
         proof:
             before = effects
-        sent = self.sendKnown(request, known, f, mut talk)
+        sent = self.sendKnown(request, known, file, mut talk)
         proof:
-            readsJoin(f.id, before, effects[len(before):])
-            readsSay(f.id, talk.status(), effects)
+            readsJoin(file.id, before, effects[len(before):])
+            readsSay(file.id, talk.status(), effects)
             faultStays(before, effects[len(before):])
-            closes(f.id, talk.status(), effects)
+            closes(file.id, talk.status(), effects)
         return sent
 
     fn sendKnown(
         self,
         request: http.Request,
         known: Result[About, errors.Problem],
-        f: fs.File,
+        file: fs.File,
         mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Requested
-        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+        ensure (result is Ok or result.why.isPossible()) and onlyReads(file.id, effects)
         ensure talk.status() == Some(500) implies known is Err and statusOf(known.why) == 500
         match known:
             case Err(why):
                 return talk.respond(failure(why))
-            case Ok(a):
-                c = choice(request, a)
-                match spanOf(c, a.length):
+            case Ok(info):
+                chosen = choice(request, info)
+                match spanOf(chosen, info.length):
                     case None:
-                        return talk.respond(answerFor(a, c, self.maxAge))
+                        return talk.respond(answerFor(info, chosen, self.maxAge))
                     case Some(span):
-                        begun = talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
+                        begun = talk.beginSized(
+                            answerFor(info, chosen, self.maxAge), span.to - span.from
+                        )
                         if begun is Err or request.method == "HEAD":
                             return begun
                         proof:
                             before = effects
-                        sent = copied(f, span, mut talk)
+                        sent = copied(file, span, mut talk)
                         proof:
-                            readsJoin(f.id, before, effects[len(before):])
+                            readsJoin(file.id, before, effects[len(before):])
                         return sent
 
 fn wrongMethod() -> http.Response:
@@ -353,8 +355,8 @@ lemma readIsBelow(root: bytes, file: int, s: disk.Step, done: List[effects.Effec
         case _:
             pass
 
-fn isRead(file: int, s: disk.Step) -> bool:
-    match s:
+fn isRead(file: int, step: disk.Step) -> bool:
+    match step:
         case ReadAt(at, _, _, _):
             return at == file
         case LengthRead(measured, _):
@@ -369,10 +371,10 @@ fn isRead(file: int, s: disk.Step) -> bool:
 fn onlyReads(file: int, did: List[effects.Effect]) -> bool:
     return all(a is FileAccessed implies isRead(file, a.step) for a in did)
 
-fn about(f: fs.File, way: bytes) -> Result[About, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+fn about(file: fs.File, way: bytes) -> Result[About, errors.Problem]:
+    ensure (result is Ok or result.why.isPossible()) and onlyReads(file.id, effects)
     ensure result is Err and statusOf(result.why) == 500 implies hasFault(effects)
-    info = try f.info()
+    info = try file.info()
     if info.kind is not File:
         return Err(errors.NotFound)
     proof:
@@ -380,9 +382,9 @@ fn about(f: fs.File, way: bytes) -> Result[About, errors.Problem]:
     mut start: bytes = []
     ending = path.extension(way)
     if mime.typeByEnding(ending) is None:
-        got = f.readAt(mut start, 512, 0)
+        got = file.readAt(mut start, 512, 0)
         proof:
-            readsJoin(f.id, before, effects[len(before):])
+            readsJoin(file.id, before, effects[len(before):])
         if got is Err:
             return Err(got.why)
     proof:
@@ -455,9 +457,9 @@ lemma closes(file: int, status: Option[int], did: List[effects.Effect]):
     faultStays(did, last)
     assert all(not isRefusal(a) for a in last)
 
-fn spanOf(c: Choice, length: int) -> Option[Span]:
-    require 0 <= length and (c is Part implies 0 <= c.from < c.to <= length)
-    match c:
+fn spanOf(choice: Choice, length: int) -> Option[Span]:
+    require 0 <= length and (choice is Part implies 0 <= choice.from < choice.to <= length)
+    match choice:
         case Whole:
             return Some(Span(0, length))
         case Part(from, to):
@@ -465,34 +467,34 @@ fn spanOf(c: Choice, length: int) -> Option[Span]:
         case _:
             return None
 
-fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
-    require c is Part implies 0 <= c.from < c.to
+fn answerFor(info: About, choice: Choice, fresh: time.Duration) -> http.Response:
+    require choice is Part implies 0 <= choice.from < choice.to
     ensure result.isSafe() and result.body == "" and result.status != 500
-    mut headers = headersFor(a, fresh)
+    mut headers = headersFor(info, fresh)
     proof:
-        headersAreFree(a, fresh)
-        numberIsText(a.length)
-        if c is Part:
-            numberIsText(c.from)
-            numberIsText(c.to - 1)
-    match c:
+        headersAreFree(info, fresh)
+        numberIsText(info.length)
+        if choice is Part:
+            numberIsText(choice.from)
+            numberIsText(choice.to - 1)
+    match choice:
         case Whole:
-            return http.Response(200, http.Other(a.kind.clone()), headers, "")
+            return http.Response(200, http.Other(info.kind.clone()), headers, "")
         case Part(from, to):
             proof:
                 some = "bytes " + from.decimal() + "-" + (to - 1).decimal()
                 assert header.isText(some)
-                assert header.isText(some + "/" + a.length.decimal())
-                isFreeWith("Content-Range", some + "/" + a.length.decimal())
-            headers.push(header.Header("Content-Range", f"bytes {from}-{to - 1}/{a.length}"))
-            return http.Response(206, http.Other(a.kind.clone()), headers, "")
+                assert header.isText(some + "/" + info.length.decimal())
+                isFreeWith("Content-Range", some + "/" + info.length.decimal())
+            headers.push(header.Header("Content-Range", f"bytes {from}-{to - 1}/{info.length}"))
+            return http.Response(206, http.Other(info.kind.clone()), headers, "")
         case Same:
             return http.Response(304, http.Plain, headers, "")
         case Failed:
             return http.Response(412, http.Plain, [], "")
         case Beyond:
             return http.Response(
-                416, http.Plain, [header.Header("Content-Range", f"bytes */{a.length}")], ""
+                416, http.Plain, [header.Header("Content-Range", f"bytes */{info.length}")], ""
             )
 
 lemma headersAreFree(a: About, fresh: time.Duration):
@@ -540,36 +542,36 @@ lemma isFreeWith(name: string, value: bytes):
     ensure http.isAllowedHeader(header.Header(name, value))
     pass
 
-fn copied(f: fs.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+fn copied(file: fs.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    ensure (result is Ok or result.why.isPossible()) and onlyReads(file.id, effects)
     ensure talk.status() == old(talk).status()
     mut buffer: bytes = []
     mut at = span.from
     while at < span.to:
-        invariant 0 <= at <= span.to and onlyReads(f.id, effects)
+        invariant 0 <= at <= span.to and onlyReads(file.id, effects)
         invariant talk.state == old(talk).state
         decreases span.to - at
         most = piece if span.to - at > piece else span.to - at
         buffer.clear()
         proof:
             before = effects
-        came = f.readAt(mut buffer, most, at)
+        came = file.readAt(mut buffer, most, at)
         proof:
             read = effects
-            readsJoined(f.id, before, effects[len(before):])
+            readsJoined(file.id, before, effects[len(before):])
             assert effects == before + effects[len(before):]
-            assert onlyReads(f.id, effects[len(before):])
-            assert onlyReads(f.id, effects)
+            assert onlyReads(file.id, effects[len(before):])
+            assert onlyReads(file.id, effects)
         n = try came
         if n == 0:
             return Err(errors.Truncated)
         written = talk.write(buffer)
         proof:
-            readsJoined(f.id, read, effects[len(read):])
+            readsJoined(file.id, read, effects[len(read):])
             assert effects == read + effects[len(read):]
             assert effects[len(read):].hasNoFileAccesses()
-            assert onlyReads(f.id, effects[len(read):])
-            assert onlyReads(f.id, effects)
+            assert onlyReads(file.id, effects[len(read):])
+            assert onlyReads(file.id, effects)
         try written
         at += n
     return Ok
@@ -619,13 +621,13 @@ pub impl Tree:
         ensure result is Ok or result.why.isPossible()
         proof:
             kindIsText(way, data)
-        a = About(kindOf(way, data), len(data), changed, digestTag(data))
-        c = choice(request, a)
-        match spanOf(c, a.length):
+        info = About(kindOf(way, data), len(data), changed, digestTag(data))
+        chosen = choice(request, info)
+        match spanOf(chosen, info.length):
             case None:
-                return talk.respond(answerFor(a, c, self.maxAge))
+                return talk.respond(answerFor(info, chosen, self.maxAge))
             case Some(span):
-                try talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
+                try talk.beginSized(answerFor(info, chosen, self.maxAge), span.to - span.from)
                 mut at = span.from
                 while at < span.to and at < len(data):
                     invariant 0 <= at
