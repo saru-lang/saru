@@ -276,6 +276,7 @@ func (g *gen) defs(ds []*core.Def) {
 					}
 				}
 			}
+			def.Nameless = isNameless(g.prog, d) != nil
 			made[d.Name] = def
 			continue
 		}
@@ -745,6 +746,8 @@ type contract struct {
 	pos  core.Pos
 	what string
 	f    *kernel.Term
+	// names is what Obligation has.
+	names []*kernel.Term
 	// lasting says that it follows from the types of what is given.
 	lasting bool
 }
@@ -829,16 +832,21 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 	}
 	if s.Returns != nil {
 		var answer *kernel.Term
-		if d := g.prog.Def(s.Name); caller && d != nil && d.Pos == s.Pos {
+		var names []*kernel.Term
+		if d := g.prog.Def(s.Name); d != nil && d.Pos == s.Pos {
 			args := make([]*kernel.Term, len(s.Params))
 			for i, p := range s.Params {
 				args[i] = at[p.Name]
 			}
 			answer = kernel.App(g.named(d.Name), g.sortOf(d.Result), args...)
-		} else {
+		}
+		if !caller || answer == nil {
+			if answer != nil {
+				names = []*kernel.Term{answer}
+			}
 			answer = g.meaning(s.Returns, at)
 		}
-		out = append(out, contract{pos: s.Returns.Pos, what: "the result equals spec " + s.Name, f: same(result, answer)})
+		out = append(out, contract{pos: s.Returns.Pos, what: "the result equals spec " + s.Name, f: same(result, answer), names: names})
 		if d := g.prog.Def(s.Name); !caller && g.loops != nil && g.loops.asking > 0 && d != nil && d.Pos == s.Pos {
 			args := make([]*kernel.Term, len(s.Params))
 			for i, p := range s.Params {
@@ -882,17 +890,22 @@ func (g *gen) functionWithin(f *core.Fn, first int) *way {
 		// What is wanted where ways meet takes a search, so it waits for their number.
 		g.ways, g.asks = ways, false
 		kept := within(share)
+		facts := g.taken()
 		if kept && g.met {
 			g.asks = true
 			kept = within(most)
 		}
 		if kept {
-			return &way{g, f, g.env, ways, g.sought}
+			need := 0
+			if max(facts, g.taken()) > FunctionLimit || ways > 1 && facts > FunctionLimit/shareOfFacts {
+				need = max(facts, g.taken(), FunctionLimit+1)
+			}
+			return &way{g, f, g.env, ways, g.sought, need}
 		}
 	}
 	g.rounds, g.returns, g.ghost = nil, nil, false
 	g.out, g.doubts = append(g.out[:first], &Obligation{Fn: f.Name, Pos: f.Pos, tooMany: true, Env: g.env, Sequent: kernel.Sequent{Goal: kernel.False()}}), g.doubts[:doubts]
-	return &way{g, f, g.env, 1, 0}
+	return &way{g, f, g.env, 1, 0, 0}
 }
 
 // broken stands for the claims of a function that cannot be stated, by a fault of Saru.
@@ -1000,7 +1013,11 @@ func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
 		g.finished(st, pos, st.env["self"], g.fn.Params[0].Type)
 	}
 	for _, c := range g.ensures(g.fn, g.entry, final, result, false) {
+		had := len(g.out)
 		g.prove(st, pos, fmt.Sprintf("%s (%s)", c.what, c.pos), c.f)
+		for _, o := range g.out[had:] {
+			o.names = c.names
+		}
 		st.assume(c.f)
 	}
 }

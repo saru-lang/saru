@@ -42,7 +42,7 @@ func (m *machine) part(t *Term, at *frame) (any, error) {
 }
 
 // machine computes terms by the definitions of what they are made of. A value
-// is a *big.Int, a bool, a []any or a record.
+// is a *big.Int, a bool, a []any, a record or a word.
 type machine struct {
 	env   *Env
 	left  int
@@ -107,6 +107,8 @@ func (w *writer) literal(v any, s Sort) *Term {
 		return list
 	case hidden:
 		return nil
+	case word:
+		return App(floatWith, s, BigNum(new(big.Int).SetUint64(v.bits)))
 	}
 	r := v.(record)
 	if len(r.fields) == 0 {
@@ -319,6 +321,9 @@ func (m *machine) arith(t *Term, at *frame) (any, error) {
 func (m *machine) call(t *Term, at *frame) (any, error) {
 	def := m.env.Defs[t.Name]
 	if def == nil || def.Body == nil {
+		if v, is, err := m.float(t, at); is {
+			return v, err
+		}
 		return nil, errOpen
 	}
 	in := make(map[string]any, len(t.Args))
@@ -404,13 +409,16 @@ func (m *machine) lists(t *Term, at *frame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if j.Cmp(i) <= 0 { // ListLen says so, wherever the two are
+			return []any{}, nil
+		}
 		from, err := place(i, n+1)
 		if err != nil {
 			return nil, err
 		}
 		to, err := place(j, n+1)
-		if err != nil || to < from {
-			return nil, errOpen
+		if err != nil {
+			return nil, err
 		}
 		return l[from:to:to], nil
 	}
@@ -440,6 +448,8 @@ func (m *machine) alike(x, y any) (bool, error) {
 		return x.Cmp(y.(*big.Int)) == 0, nil
 	case bool:
 		return x == y.(bool), nil
+	case word:
+		return x == y.(word), nil
 	case []any:
 		a, b = x, y.([]any)
 	case record:

@@ -38,6 +38,9 @@ type Obligation struct {
 	// without it.
 	lasting []*kernel.Term
 	Env     *kernel.Env
+	// names has the call that the claim gives the meaning of, if it says what the function
+	// returns. Whoever writes a proof speaks of the call.
+	names []*kernel.Term
 	// from is the function that the claim is about and nth its place among those
 	// of this function. A lemma has none.
 	from *way
@@ -206,6 +209,9 @@ const factsPerClaim = 40
 // tooMany ends a function whose claims know too many facts together.
 type tooMany struct{}
 
+// taken is how many steps the facts of the claims so far cost.
+func (g *gen) taken() int { return g.facts / prover.FactsPerStep }
+
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	if g.skip || g.making {
 		return
@@ -222,7 +228,7 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 		}
 		return
 	}
-	if g.facts += len(st.hyps) + factsPerClaim; g.facts/prover.FactsPerStep > g.most {
+	if g.facts += len(st.hyps) + factsPerClaim; g.taken() > g.most {
 		panic(tooMany{})
 	}
 	hyps := append(st.hyps[:len(st.hyps):len(st.hyps)], g.narrow(st, goal)...)

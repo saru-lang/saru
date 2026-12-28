@@ -41,6 +41,98 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 - Two sums, or two lists made with `for`, that go over equally many elements are found equal if what they do with each is. Where the elements agree only by a step of their own, assert that for all of them first.
 - What maps and sets do is known without a step: what `put` left for a key, that no other key changed, and that what was removed is gone. In a `law` or a `lemma` a `Map` can be any list of entries, so say `require Map.isUnique(m)` where it matters that each key is there once. `Map.areSame(a, b)` compares the entries without their order. In a map that was written with keys that are no literals, `Map.found(m, 0)` says where the first one is.
 
+## Steps that always pass
+
+`check` first decides each claim by the rules below, before it searches. A step that keeps to them passes at once, whatever its names are, however long the proof is and whatever else is known. It may use all that is known at its line. Only where that is hundreds of facts can it be too much, and then the search takes over. `check` counts the proofs that needed a search, and `check --json` lists them under `searched`: those may fail after a change elsewhere, until their steps are written.
+
+1. **A call stands for what it returns, once.** That goes for each call in the claim, and for each known fact that is a call or is made of calls with `and`, `or` and `not`. The calls inside of what it returns stay as they are.
+2. **Equals take each other's place**, also within calls, values and lists, and along a chain `a == b == c`.
+3. **Linear arithmetic**, with `//` and `%` by a number: sums, multiples by a number, and comparisons of them.
+4. **The only case left.** Of `if`, `match` and a known `or`, the case that remains when all others are ruled out.
+5. **A claim in parts.** Each side of an `and`, both directions of an equality of truths, and each case where one side of the claim is an `if` or a `match`.
+6. **Induction** by a call of the lemma itself for something smaller, below `decreases`.
+7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known.
+8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is.
+9. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
+
+```python spec.sa
+type Shape = Dot | Line(length: int) | Box(width: int, height: int)
+
+fn total(xs: List[int]) -> int:
+    decreases len(xs)
+    if len(xs) == 0:
+        return 0
+    return xs[0] + total(xs[1:])
+
+fn sides(shape: Shape) -> int:
+    match shape:
+        case Dot: return 0
+        case Line(length): return length
+        case Box(width, height): return width + height
+```
+
+```python steps.sa
+lemma openedOnce(xs: List[int]):
+    require len(xs) == 2
+    ensure total(xs) == xs[0] + xs[1]
+    assert total(xs[1:][1:]) == 0
+    assert total(xs[1:]) == xs[1] + total(xs[1:][1:])
+    assert total(xs) == xs[0] + total(xs[1:])
+
+lemma equals(a: List[int], b: List[int]):
+    require a == b
+    ensure Line(total(a)) == Line(total(b))
+    pass
+
+lemma linear(a: int, b: int):
+    require a < b and 3 * b <= a + 7
+    ensure a <= 2
+    pass
+
+lemma onlyCaseLeft(shape: Shape):
+    require not shape is Box and not shape is Dot
+    ensure sides(shape) == shape.length
+    pass
+
+lemma inParts(shape: Shape, n: int):
+    ensure (sides(shape) if shape is Dot else n) == (0 if shape is Dot else n)
+    pass
+
+lemma smaller(xs: List[int]):
+    require all(x >= 0 for x in xs)
+    ensure total(xs) >= 0
+    decreases len(xs)
+    if len(xs) > 0:
+        smaller(xs[1:])
+
+lemma forEach(xs: List[int]):
+    require all(x >= 1 for x in xs)
+    ensure all(2 * x >= 2 for x in xs)
+    assert all(2 * xs[i] >= 2 for i in range(len(xs))):
+        assert xs[i] >= 1
+
+lemma samePieces(a: List[int], b: List[int]):
+    require len(a) > 0
+    ensure (a + b)[1:] == a[1:] + b
+    pass
+
+lemma computed():
+    ensure total([1, 2, 3]) == 6
+    pass
+```
+
+No rule does these, so write them:
+
+| What the step needs | What to write |
+| --- | --- |
+| A call that a call returns | an `assert` ahead of it that says what the inner one is, as in `openedOnce` |
+| One of several cases that are all possible | `if`, `elif` and `else`, or `match`, with the steps of each |
+| A lemma, a law, or what an interface promises | a call of it with its values |
+| Something smaller of the same kind | a call of the lemma itself |
+| A known `all(…)` or a claimed `any(…)` for a term that nothing names yet | an `assert` that says it of this term, such as `assert xs[i] >= 1` |
+| A product of two unknowns | a call of `int.productIsNotNegative(a, b)`, `int.productGrows(less, more, by)` or `int.productIsWithin(a, b, mostA, mostB)`, or of a lemma |
+| The value of a function of which only `ensure` lines are known | an `assert` that follows from these lines, since nothing computes it |
+
 ## Steps that check finds
 
 **Inductions.** Where a lemma has `decreases`, does not call itself and fails without it, `check` looks for the calls that could stand at its beginning. So begin with `pass`:
@@ -192,6 +284,6 @@ For a helper outside of `spec.sa`, add to its `ensure` lines what the message sh
 1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. Of a loop the note says what `check` found, and a fact that is missing there is an invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
 2. Work on one function with `check --only FUNCTION DIR`. It takes the lemmas and promises that the proof rests on at their word and names them. Add an `assert` for each step that you would write on paper, and see which fails first.
 3. If a step needs induction, write a lemma.
-4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. Move the step into a lemma first: its proof sees only what it requires, and neither the other facts nor what the values in the function are made of, such as a heap. An `assert` on the way to the claim also makes two short proofs of it.
-5. If the proofs of a function `need more than one check can spend`, move a part of it into a function or a lemma of its own, first the claim that the message names. A function with many branches splits best along the functions of its promise. Each path is proved apart, so paths multiply.
+4. A search ends after a number of steps that is the same on every machine, for each claim apart. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. A note below it names the functions that the search unfolded most. Write the steps so that each keeps to the rules above. A lemma helps too: its proof sees only what it requires, and neither the other facts nor what the values in the function are made of, such as a heap.
+5. Each path through a function is proved apart, so paths multiply. If its proofs `need more than one check can spend`, move a part of it into a function of its own, best along the functions of its promise.
 6. A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left: `f(xs) == done + f(xs[i:])`.

@@ -32,6 +32,9 @@ func (s *search) first(kind, a, b int) bool {
 
 // deep says that a fact is as far from the claim as this attempt goes.
 func (s *search) deep(gen int) bool {
+	if s.written {
+		return false // how far something is depends on the order in which it was found
+	}
 	if gen >= s.limit {
 		s.held = true
 	}
@@ -57,6 +60,9 @@ func (s *search) lemmaRound() (bool, *result) {
 	terms := s.terms[:len(s.terms):len(s.terms)]
 	s.looks += len(terms)
 	for _, k := range terms {
+		if s.tooLong() {
+			return false, nil
+		}
 		if r := s.define(k, try); r != nil {
 			return true, r
 		}
@@ -66,6 +72,9 @@ func (s *search) lemmaRound() (bool, *result) {
 		sort := f.Args[0].Args[0].Sort
 		rule := kernel.DataDiffer
 		if sort.Elem() != "" {
+			if s.written {
+				continue // samePlaces compares what they are joined from
+			}
 			rule = kernel.ListDiffer
 		} else if s.env.Data[sort] == nil {
 			continue
@@ -79,6 +88,11 @@ func (s *search) lemmaRound() (bool, *result) {
 	}
 	if r := s.instances(terms, s.candidates, try); r != nil {
 		return true, r
+	}
+	if s.written {
+		if r := s.instancesOf(terms, s.each, true, try); r != nil {
+			return true, r
+		}
 	}
 	if added {
 		return true, nil
@@ -108,15 +122,28 @@ func (s *search) lemmaRound() (bool, *result) {
 			return true, r
 		}
 	}
+	if s.written {
+		if r := s.instances(terms, s.named, try); r != nil || added {
+			return true, r
+		}
+	}
 	return false, nil
 }
 
 // instances says what is known of all for those that find names.
 func (s *search) instances(terms []known, find func(all *kernel.Term, terms []known) []known, try maker) *result {
+	return s.instancesOf(terms, find, false, try)
+}
+
+// instancesOf is instances, where always says that what find gives is of use though nobody names it.
+func (s *search) instancesOf(terms []known, find func(all *kernel.Term, terms []known) []known, always bool, try maker) *result {
 	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
 		f := s.scope[id]
+		if s.tooLong() {
+			return nil
+		}
 		for _, c := range find(f, terms) {
-			if s.deep(c.gen) {
+			if s.deep(c.gen) || s.written && !always && !s.native[c.t.Key()] {
 				continue
 			}
 			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
@@ -195,6 +222,14 @@ func degree(t *kernel.Term) int {
 
 // products multiplies the bounds of the factors of each product in play.
 func (s *search) products(try maker) *result {
+	if s.written { // it knows what a known factor makes of a product, and what equals make of it that is there
+		for _, k := range sortedKeys(s.nonlinear) {
+			if r := s.expand(s.nonlinear[k], try); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
 	pairs := map[[2]int]bool{}
 	bounds := map[int][]int{}
 	ids := sortedKeys(s.scope)
@@ -241,6 +276,65 @@ func (s *search) products(try maker) *result {
 	return nil
 }
 
+// inTwo gives the factors as two, the first of those whose bits are set in i.
+func inTwo(fs []*kernel.Term, i int) (f, rest *kernel.Term) {
+	for k, x := range fs {
+		part := &rest
+		if i>>k&1 == 1 {
+			part = &f
+		}
+		if *part == nil {
+			*part = x
+		} else {
+			*part = kernel.Mul(*part, x)
+		}
+	}
+	return f, rest
+}
+
+// equalProducts puts what is known to equal the factors of a product in their place, where that
+// gives only products that something speaks of already. So there are never more of them.
+func (s *search) equalProducts(p known, fs []*kernel.Term, try maker) *result {
+	for i := 1; i < 1<<(len(fs)-1); i++ { // the last factor is always in the second part
+		f, g := inTwo(fs, i)
+		for _, m := range s.eq.group(s.eq.rootOf(f)) {
+			for _, n := range s.eq.group(s.eq.rootOf(g)) {
+				to := kernel.Mul(m, n)
+				if to.Key() == p.t.Key() || !s.inPlay(to) {
+					continue
+				}
+				name := fmt.Sprintf("equal:%d:%d:%d:%d", f.Key(), g.Key(), m.Key(), n.Key())
+				if s.lemmas[name] {
+					continue
+				}
+				step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{-1, -1}, Terms: []*kernel.Term{kernel.Mul(f, g), to}}
+				for k, pair := range [][2]*kernel.Term{{f, m}, {g, n}} {
+					if pair[0].Key() == pair[1].Key() {
+						continue
+					}
+					id, r := s.equate(pair[0], pair[1], p.gen)
+					if r != nil {
+						return r
+					}
+					step.Hyps[k] = id
+				}
+				if r := try(name, p.gen, step); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// inPlay says that no part of a sum is a product that nothing speaks of yet.
+func (s *search) inPlay(t *kernel.Term) bool {
+	return !slices.ContainsFunc(t.Poly().Parts, func(x kernel.Part) bool {
+		_, is := s.nonlinear[x.Key]
+		return x.Atom.Op == kernel.OpMul && !is
+	})
+}
+
 // expand puts what is known to equal a part of a product in its place, if
 // that is a sum, a product or the one that stands for all its equals.
 func (s *search) expand(p known, try maker) *result {
@@ -255,23 +349,14 @@ func (s *search) expand(p known, try maker) *result {
 			known = 1 << k
 		}
 	}
+	if s.written && known == 0 {
+		return s.equalProducts(p, fs, try)
+	}
 	for i := 1; i < 1<<len(fs)-1; i++ {
 		if known != 0 && i != known {
 			continue
 		}
-		// Bit k of i says that factor k belongs to the part that is replaced.
-		var f, rest *kernel.Term
-		for k, x := range fs {
-			part := &rest
-			if i>>k&1 == 1 {
-				part = &f
-			}
-			if *part == nil {
-				*part = x
-			} else {
-				*part = kernel.Mul(*part, x)
-			}
-		}
+		f, rest := inTwo(fs, i)
 		root := s.eq.rootOf(f)
 		for _, m := range s.eq.group(root) {
 			if root.Op == kernel.OpNum && m.Op != kernel.OpNum {
@@ -341,7 +426,8 @@ func (s *search) define(k known, try maker) *result {
 		}
 		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
 	}
-	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.thorough || s.goal[t.Key()] || s.recurs(t.Name)) {
+	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.written || s.thorough || s.goal[t.Key()] || s.recurs(t.Name)) ||
+		s.written && (t.Op == kernel.OpSlice || t.Op == kernel.OpConcat || t.Op == kernel.OpSet || t.Op == kernel.OpPush) {
 		if known, r := s.concrete(k, try); known || r != nil {
 			return r
 		}
@@ -360,8 +446,17 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
+		if s.written { // what it is a part of is looked into where it matters, see form
+			return give(kernel.Sliced, t, k.gen)
+		}
 		return s.slice(k, try)
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
+		if s.written && inFull(t) { // to go from one element to the next would take too long
+			if n := kernel.Len(t); s.fact(n) != nil {
+				return give(kernel.Compute, n, k.gen)
+			}
+			return nil
+		}
 		return give(kernel.ListLen, t, k.gen)
 	case kernel.OpCon:
 		if r := give(kernel.ConFacts, t, k.gen); r != nil || len(t.Free()) > 0 {
@@ -403,7 +498,7 @@ func (s *search) define(k known, try maker) *result {
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
-		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) {
+		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) && !s.puts(t) {
 			break
 		}
 		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {
@@ -434,6 +529,9 @@ func (s *search) define(k known, try maker) *result {
 			return give(kernel.Unfold, t, k.gen+1)
 		}
 	case kernel.OpAt:
+		if s.written {
+			return s.readThrough(k, try)
+		}
 		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 			switch l.Op {
 			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:

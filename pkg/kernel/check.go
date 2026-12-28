@@ -24,6 +24,9 @@ type Def struct {
 	// Means tells a search that this says what a value stands for, or each of a list, so that
 	// one which is put together there can be taken apart at once.
 	Means bool
+	// Nameless tells a search that this computes a function without a name, which the first
+	// parameter is. Its call says no more than the values put into its text.
+	Nameless bool
 	// Within is what the parameters have to be for all that is promised to be known. No rule
 	// reads it: Promise says so itself, and this is for messages.
 	Within []*Term

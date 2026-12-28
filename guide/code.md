@@ -41,7 +41,7 @@ fn lookUp(xs: List[int], i: int) -> int:
 - Of a function that judges, a proof knows what `ensure` says, and that it gives the same whenever it is given the same. So its `impl` cannot depend on the system or on chance, unless `ensure` speaks of nothing that would then differ.
 - `pub` stands before a type, a constant, an interface or a law in `spec.sa`, and before the `impl` of a type that is stored in another way. What is given to others speaks only of types that they can know. A `pub impl` has its promise in `spec.sa`, which has no `pub` of its own.
 - `ensure false` is the promise of a function that never returns. `check` names each promised function that may wait for ever in a loop, because what it promises may then never come.
-- `law twiceGrows(n: int) for twice:` belongs to a function: proofs use it wherever they meet a call of `twice`.
+- `law twiceGrows(n: int) for twice:` belongs to a function: proofs use it wherever they meet a call of `twice`, which says its answer with a body. An `ensure` next to a body in `spec.sa` is shown without it, and has no place for steps, so what needs either is a `law` as well.
 
 ## Patterns
 
