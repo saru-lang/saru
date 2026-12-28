@@ -56,7 +56,7 @@ The ratio is to the fastest rival for each program, so a mean of 1 is more than 
 
 `sh bench/hardware.sh` does the same for a release on a Linux machine with an x86-64 processor, and checks for races there.
 
-[speed.yml](../.github/workflows/speed.yml) compares each release with the one before it on x86-64 and on ARM64, and opens an issue if something became clearly slower on both. On one alone it is mostly the place that the code has in the program: `go run ./bench/library -data FILE` and a count of the instructions tell. `gh workflow run speed.yml` does this for `main` before a tag, and `-f new=VERSION -f old=VERSION` for any two versions. The same on your machine, with a checkout of each version:
+[speed.yml](../.github/workflows/speed.yml) compares each release with the one before it on x86-64 and on ARM64, and opens an issue if something became clearly slower on both. On one alone it is mostly the place that the code has in the program: `go run ./bench/library -data FILE` and a count of the instructions tell. `gh workflow run speed.yml` does this for `main` before a tag, and `-f new=VERSION -f old=VERSION` for any two versions. It takes the library in three parts, each on a machine of its own, as `-part 0/3` does. The same on your machine, with a checkout of each version:
 
 ```sh
 git worktree add ../old v0.3.0

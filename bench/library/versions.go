@@ -10,7 +10,7 @@ import (
 // twoVersions compares the library of two checkouts, each used by the program that its own
 // checkout has for it. Its functions have had the same numbers since v0.3.0, and read the
 // same input.
-func twoVersions(old, new, slower string, pairs int, target int64, filters []string) error {
+func twoVersions(old, new, slower string, pairs int, target int64, chosen []bench) error {
 	dir, err := os.MkdirTemp("", "saru-library")
 	if err != nil {
 		return err
@@ -30,10 +30,7 @@ func twoVersions(old, new, slower string, pairs int, target int64, filters []str
 	writeInput(input, buildSections())
 	r := &versions.Report{W: os.Stdout}
 	r.Head("Module and what it does")
-	for _, b := range benches {
-		if !matches(b, filters) {
-			continue
-		}
+	for _, b := range chosen {
 		if err := oneItem(r, b, exes[0], exes[1], input, pairs, target); err != nil {
 			return err
 		}
