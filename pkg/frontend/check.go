@@ -54,6 +54,7 @@ type waiting struct {
 }
 
 type checker struct {
+	shadowed   bool                // what is found now is thrown away
 	mistakes   *mistakes           // those that were passed by, or nil if the first one ends it
 	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
 	prog       *core.Program
@@ -276,7 +277,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			if !c.settled(t, args, f) {
 				f.Body = repeated(t.Body)
 			}
-			if t.nameless && c.prog.Owns(f.Result) {
+			if t.nameless && c.owns(f.Result) {
 				f.Body[0].Expr = own(f.Body[0].Expr)
 			}
 			owner := f.Self
@@ -1014,7 +1015,7 @@ func (c *checker) body(f *core.Fn, owner string, requires []*core.Expr) {
 			continue
 		}
 		f.Locals[p.Name] = p
-		if p.Mode == core.Own && c.prog.Owns(p.Type) {
+		if p.Mode == core.Own && c.owns(p.Type) {
 			c.live[p.Name] = true
 			c.declared = append(c.declared, p.Name)
 		}
@@ -1105,7 +1106,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 	n := len(c.hoisted)
 	run()
 	for _, h := range c.hoisted[n:] {
-		if c.prog.Owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
+		if c.owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
 			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name: write value = ... in a line of its own ahead of this, and value here")
 		}
 	}
@@ -1129,7 +1130,7 @@ func (c *checker) declare(pos core.Pos, name string, b *binding) {
 		return
 	}
 	c.fnc.Locals[b.id] = core.Param{Name: b.id, Type: b.typ, Mode: b.mode}
-	if b.mode == core.Own && c.prog.Owns(b.typ) {
+	if b.mode == core.Own && c.owns(b.typ) {
 		c.live[b.id] = true
 		c.declared = append(c.declared, b.id)
 	}
@@ -1518,7 +1519,7 @@ func (c *checker) match(s *core.Stmt) {
 		}
 		var held []string
 		for k, n := range a.Binds {
-			owned := s.Move && c.prog.Owns(fields[k].Type)
+			owned := s.Move && c.owns(fields[k].Type)
 			if n == "_" && owned {
 				n = fmt.Sprintf(".unused%d", k)
 				for c.scope[n] != nil { // within a match that has one too
@@ -1654,7 +1655,7 @@ func (c *checker) assign(s *core.Stmt) {
 		}
 		s.Expr = c.outermost(s.Expr, b.typ)
 		c.forget(b.id)
-		if c.prog.Owns(b.typ) {
+		if c.owns(b.typ) {
 			s.DropOld = c.live[b.id] || b.mode == core.MutRef
 			if b.mode == core.Own {
 				if !s.DropOld {
@@ -1668,7 +1669,7 @@ func (c *checker) assign(s *core.Stmt) {
 	s.Place = c.spot(s.Place)
 	c.changes(s.Place)
 	s.Expr = c.outermost(s.Expr, s.Place.Type)
-	s.DropOld = c.prog.Owns(s.Place.Type)
+	s.DropOld = c.owns(s.Place.Type)
 	c.alive(s.Place)
 }
 

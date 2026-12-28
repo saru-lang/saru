@@ -208,11 +208,12 @@ impl redeem(move ticket: Ticket) -> int:
 ```
 
 - The compiler writes the code, so no `fn clone` follows. Each field has to be of a type that can be copied too, and `check` names one that is not.
-- `ticket.clone()` is refused, so a `Ticket` is used once by a function that takes it with `move`. Leave the line out for whatever does harm when it is there twice, such as a key, and say it for plain values. The message of `check` has the line to write.
+- `ticket.clone()` is refused, so a `Ticket` is used once by a function that takes it with `move`. Leave the line out for whatever does harm when it is there twice, such as a key, and say it for plain values. `check` names all types of the package that lack it, with the line to write.
 - `[T: Clone]` stands in `spec.sa` and at the `impl`. A method can ask it of a parameter of its type, as `fn all[T: Clone](self) -> List[T]` of a `type Pool[T]`, and then only this method needs it.
 - An interface asks for it with `fn clone(self) -> Self` among its functions. A type then writes `implements Clone` and the interface.
 - The keys of a `Map` and the values of a `Set` can always be copied.
-- A type without texts, lists and the like, as `type Point(x: int, y: int)`, and one whose cases have no fields, are copied without the line.
+- With the line, a type that holds only numbers, as `type Point(x: int, y: int) implements Clone`, is copied where it is used again, without `clone()`. A type whose cases have no fields, as `type Color = Red | Blue`, needs no line for that.
+- A value that is known by its interface alone, as a `Discount` below, cannot be copied.
 - `clone()` of a `Shared` makes one more owner of the same value, whatever is in it. A change of `s.value` copies what others own as well, so the type has to say `Clone`.
 - Promises and proofs can use a value as often as they like.
 

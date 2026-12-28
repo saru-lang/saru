@@ -116,7 +116,7 @@ func (c *checker) codeOf(k *constant) *core.Fn {
 	means := node(core.Call, k.is.Pos)
 	means.Name, means.Index, means.Echo = c.meaningOf(k).Name, resolved, true
 	f := &fnDecl{decl: k.decl(c.lent(k.runs, true)), Fn: &core.Fn{Pos: k.is.Pos, Name: k.name, Result: named(kindOf)}}
-	if !c.prog.Owns(k.runs) {
+	if !c.owns(k.runs) {
 		f.with[kindOf] = k.runs // it is copied as fast as looked at
 	}
 	f.Ensures = []*core.Expr{node(core.Eq, k.is.Pos, variableAt(k.is.Pos, "result"), means)}

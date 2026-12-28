@@ -561,7 +561,7 @@ func (p *parser) list(open, close string, item func()) {
 	p.out.close(p.at - 1)
 }
 
-// typeParams parses [T, U: Interface] after a name. A method has those of its type. It can name
+// typeParams parses [T, U: Interface, V: Interface + Clone] after a name. A method has those of its type. It can name
 // one of them again, as in fn values[V: Clone](self), to be there only where V can be copied.
 func (p *parser) typeParams() []typeParam {
 	out := slices.Clone(p.owner)
@@ -569,17 +569,29 @@ func (p *parser) typeParams() []typeParam {
 		return out
 	}
 	p.list("[", "]", func() {
-		q := typeParam{name: p.fresh().text}
-		if p.accept(":") {
-			if b := p.interfacePath(); b.text == cloneWord {
+		name := p.fresh()
+		q := typeParam{name: name.text}
+		for more := p.accept(":"); more; more = p.accept("+") {
+			switch b := p.interfacePath(); {
+			case b.text == cloneWord && q.clone == nil:
 				q.clone = &b
-			} else {
+			case b.text != cloneWord && q.bound == nil:
 				q.bound = &b
+			case b.text == cloneWord || b.text == q.bound.text:
+				core.Fail(b.pos, "duplicate", "%s stands there twice", b.text)
+			default:
+				core.Fail(b.pos, "syntax", "a type parameter asks for one interface and for %s beside it; declare an interface with the functions of %s and %s", cloneWord, q.bound.text, b.text)
 			}
 		}
-		if i := slices.IndexFunc(p.owner, func(of typeParam) bool { return of.name == q.name }); i >= 0 && q.clone != nil {
+		switch i := slices.IndexFunc(out, func(of typeParam) bool { return of.name == q.name }); {
+		case i < 0:
+		case i < len(p.owner) && q.clone != nil && q.bound == nil:
 			out[i].clone = q.clone
 			return
+		case i < len(p.owner):
+			core.Fail(name.pos, "duplicate", "%s is a type parameter of the type that this method belongs to; give the one of the method another name", q.name)
+		default:
+			core.Fail(name.pos, "duplicate", "type parameter %s is declared twice", q.name)
 		}
 		out = append(out, q)
 	})

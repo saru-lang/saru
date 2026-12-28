@@ -15,20 +15,6 @@ import (
 // asks for is no method of a program but a property of all that a type holds.
 const cloneWord = "Clone"
 
-// These are not decided yet. Each says of a kind of type that has no line of its own whether
-// its values can be there twice. Nothing else in the compiler depends on the answer, but for
-// the copies without a word, which Owns allows of whatever has no memory.
-const (
-	smallCanClone = true // a type that owns nothing, such as a record of two numbers
-	bareCanClone  = true // a type whose cases have no fields
-	mixedCanClone = true // an interface that is used as a type
-)
-
-// orderedCanClone has the modules whose code copies a T of which only Ordered is asked, since a
-// type parameter has one interface. For a type that does not say Clone this is a copy that
-// nobody allowed.
-var orderedCanClone = []string{sortedPath}
-
 // noClone keeps the name for the language, so that it means the same wherever it is read.
 func (p *parser) noClone(name token) string {
 	if name.text == cloneWord && !p.src.std() {
@@ -48,9 +34,57 @@ func (p *parser) asksForClone(f *fnDecl) bool {
 
 // needsClone requires that a value of type t can be there twice.
 func (c *checker) needsClone(pos core.Pos, t *core.Type, why string) {
-	if of := c.clones(t, map[string]bool{}); of != nil {
-		core.Fail(pos, "owner", "%s", c.oneOwner(t, of, why))
+	for of := c.clones(t, map[string]bool{}); of != nil; of = c.clones(t, map[string]bool{}) {
+		c.lacksWord(of, func() { core.Fail(pos, "owner", "%s", c.oneOwner(t, of, why)) })
 	}
+}
+
+// lacksWord fails because of, a type or a part of one, does not say Clone. Where somebody
+// looks for all mistakes, a type of the package is named once and then taken as if it said it,
+// so that the other types are found that lack it as well.
+func (c *checker) lacksWord(of *core.Type, fails func()) {
+	if d := c.ownType(of); d == nil || c.mistakes == nil || c.shadowed {
+		fails()
+	} else {
+		var bad *core.Diagnostic
+		func() {
+			defer core.Catch(&bad)
+			fails()
+		}()
+		d.clone = &token{text: cloneWord, pos: d.Pos}
+		if slices.ContainsFunc(c.mistakes.left, func(o *core.Diagnostic) bool { return o.Pos.File == bad.Pos.File && o.Pos.Line == bad.Pos.Line }) {
+			bad.Pos = d.Pos // of two in one line only the first is told
+		}
+		c.mistakes.passes(bad)
+	}
+}
+
+// onlyMoves fails if a value of type t cannot be used once more for no other reason than that
+// its type does not say Clone, and has no memory. how says what became of the value.
+func (c *checker) onlyMoves(pos core.Pos, t *core.Type, how string) bool {
+	if c.prog.Owns(t) || !c.owns(t) {
+		return false
+	}
+	for of := c.clones(t, map[string]bool{}); of != nil; of = c.clones(t, map[string]bool{}) {
+		c.lacksWord(of, func() { core.Fail(pos, "owner", "%s: %s", how, c.oneOwner(t, of, "copied")) })
+	}
+	return true
+}
+
+// ownType gives the declaration of t if it can be changed by whoever is told about it.
+func (c *checker) ownType(t *core.Type) *typeDecl {
+	from := c.made[t.Name].of
+	if c.prog.Type(t.Name).Opaque || from == nil || from.logic == nil && from.machine == nil {
+		return nil
+	}
+	at := from.logic
+	if at == nil {
+		at = from.machine
+	}
+	if at.mod == c.at.mod || at.mod.pkg != nil && !at.mod.std() && at.mod.pkg.Name == "" {
+		return at
+	}
+	return nil
 }
 
 // clones gives what stands in the way of a second value of type t, which is t itself or a part
@@ -73,13 +107,16 @@ func (c *checker) clones(t *core.Type, within map[string]bool) *core.Type {
 	case d.Shared:
 		return nil
 	case d.Mixed:
-		return unless(mixedCanClone, t)
+		return t
 	case d.Opaque:
-		return unless(c.asksClone(t), t)
+		if c.asksClone(t) {
+			return nil
+		}
+		return t
 	case of == nil || of.nameless:
 		return nil // a function, whose parts the compiler has chosen
 	case !of.saysClone() && !throughout(of):
-		if bareCanClone && bare(d) || smallCanClone && !c.prog.Owns(t) {
+		if bare(d) {
 			return nil
 		}
 		return t
@@ -101,15 +138,19 @@ func (c *checker) clones(t *core.Type, within map[string]bool) *core.Type {
 	return nil
 }
 
+// owns says that a value of type t has one owner at a time, so that it moves where it is not
+// copied by name. Others are copied without a word, since they have no memory and their type
+// lets them be there twice.
+func (c *checker) owns(t *core.Type) bool {
+	return c.prog.Owns(t) || t.Kind == core.Named && c.clones(t, map[string]bool{}) != nil
+}
+
 // asksClone says of the stand-in of a type parameter that what is checked now asks for Clone. The
 // stand-in is the same with and without it, so that nothing is proved twice. Where nothing has
 // type parameters, it stands for itself.
 func (c *checker) asksClone(t *core.Type) bool {
 	by := c.opaque[t.Name]
 	if len(c.at.params) == 0 || by != nil && by.clone != nil {
-		return true
-	}
-	if by != nil && by.name == "Ordered" && slices.ContainsFunc(orderedCanClone, c.at.mod.is) {
 		return true
 	}
 	return slices.ContainsFunc(c.at.params, func(p typeParam) bool {
@@ -143,13 +184,6 @@ func sameClones(pos core.Pos, name string, code, promise []typeParam) {
 	}
 }
 
-func unless(can bool, t *core.Type) *core.Type {
-	if can {
-		return nil
-	}
-	return t
-}
-
 // throughout says of the types of the language itself, such as an Option, a string and several
 // values, that these can be there twice if what is in them can.
 func throughout(of *typeEntry) bool {
@@ -175,23 +209,21 @@ func (c *checker) oneOwner(t, of *core.Type, why string) string {
 	if d.Opaque && !d.Mixed {
 		name, _, _ := strings.Cut(of.Shown(), ":")
 		if by := c.opaque[of.Name]; by != nil {
-			return fmt.Sprintf("a %s may be of a type that cannot be %s, since %s does not ask for that; it does with fn clone(self) -> Self", name, why, by.name)
+			return fmt.Sprintf("a %[1]s may be of a type that cannot be %[2]s, since %[3]s does not ask for that; write [%[1]s: %[3]s + %[4]s]", name, why, by.name, cloneWord)
 		}
 		return fmt.Sprintf("a %[1]s may be of a type that cannot be %[2]s; write [%[1]s: %[3]s]", name, why, cloneWord)
 	}
 	out := fmt.Sprintf("a %s has one owner", of.Shown())
-	if !core.Same(t, of) {
-		out = fmt.Sprintf("this %s cannot be %s: a %s has one owner", t.Shown(), why, of.Shown())
+	if d.Mixed {
+		out = fmt.Sprintf("a %s may be of any type that implements it, so it has one owner", of.Shown())
 	}
-	from := c.made[of.Name].of
-	if from == nil || from.logic == nil && from.machine == nil {
+	if !core.Same(t, of) {
+		out = fmt.Sprintf("this %s cannot be %s: %s", t.Shown(), why, out)
+	}
+	if from := c.made[of.Name].of; from == nil || from.logic == nil && from.machine == nil {
 		return out
 	}
-	at := from.logic
-	if at == nil {
-		at = from.machine
-	}
-	if at.mod == c.at.mod || at.mod.pkg != nil && !at.mod.std() && at.mod.pkg.Name == "" {
+	if at := c.ownType(of); at != nil {
 		line := cloneWord
 		for _, n := range at.implements {
 			line += ", " + n.text
@@ -210,8 +242,14 @@ func (c *checker) keepsClone(d *typeDecl, t *core.Type) {
 			if f.Ghost || f.Mode == core.Ref || f.Type.Kind == core.Slice || f.Type.Kind == core.Lent {
 				continue
 			}
-			if of := c.clones(f.Type, map[string]bool{t.Name: true}); of != nil && !c.prog.Type(of.Name).Opaque {
-				core.Fail(d.clone.pos, "owner", "a %s cannot be there twice, because its field %s has a %s, which has one owner", d.Name, f.Name, of.Shown())
+			for {
+				of := c.clones(f.Type, map[string]bool{t.Name: true})
+				if of == nil || c.prog.Type(of.Name).Opaque && !c.prog.Type(of.Name).Mixed {
+					break
+				}
+				c.lacksWord(of, func() {
+					core.Fail(d.clone.pos, "owner", "a %s cannot be there twice, because its field %s has a %s: %s", d.Name, f.Name, of.Shown(), c.oneOwner(of, of, "copied"))
+				})
 			}
 		}
 	}

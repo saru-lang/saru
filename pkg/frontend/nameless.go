@@ -272,7 +272,7 @@ func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.
 // onlyLends refuses a function that owns what it is given where it would only be lent that.
 func (c *checker) onlyLends(e *core.Expr, as *signature, takes []*core.Type, owns func(int) bool) {
 	for i, t := range takes {
-		if owns(i) && !as.owns(i) && c.prog.Owns(t) {
+		if owns(i) && !as.owns(i) && c.owns(t) {
 			core.Fail(e.Pos, "moved", "%s takes the %s that it is given to own it, and here it is only lent one; the parameter would have to be a fn(move …), or clone it in fn(x) = %s(x.clone())", e.Name, t, e.Name)
 		}
 	}
@@ -477,10 +477,10 @@ func (c *checker) lentHere(v *core.Expr, t *core.Type) bool {
 		return v.Kind == core.Var
 	}
 	if t.Kind == core.Lent {
-		return c.prog.Owns(t.Elem)
+		return c.owns(t.Elem)
 	}
 	b := c.scope[v.Name]
-	return b != nil && (b.mode == core.Ref || b.mode == core.MutRef) && c.prog.Owns(t)
+	return b != nil && (b.mode == core.Ref || b.mode == core.MutRef) && c.owns(t)
 }
 
 // bindAll declares the parameters of a nameless function.
@@ -490,12 +490,12 @@ func (c *checker) bindAll(e *core.Expr, s *signature, machine bool) {
 		ps[i] = core.Param{Name: e.Arms[0].Binds[i], Type: t, Mode: s.mode(i)}
 	}
 	for i, p := range c.settle(e.Pos, ps) {
-		if p.Mode == core.Own && c.prog.Owns(p.Type) && !s.owns(i) {
+		if p.Mode == core.Own && c.owns(p.Type) && !s.owns(i) {
 			p.Mode = core.Ref
 		}
 		b := &binding{id: c.unique(p.Name), typ: p.Type, mode: p.Mode, owned: p.Private, ghost: !machine}
 		c.scope[p.Name] = b
-		if s.owns(i) && c.prog.Owns(p.Type) {
+		if s.owns(i) && c.owns(p.Type) {
 			c.live[b.id] = true
 		}
 	}

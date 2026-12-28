@@ -556,7 +556,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 	}
 	// A row that names a value whose parts move gets it made again of them, so
 	// all of them need names.
-	whole := on.moves && c.prog.Owns(on.typ) && slices.ContainsFunc(rows, func(r *row) bool {
+	whole := on.moves && c.owns(on.typ) && slices.ContainsFunc(rows, func(r *row) bool {
 		return len(r.names) > 0 || r.pats[at].Kind == core.Anything && r.pats[at].Name != ""
 	})
 	var order []int
@@ -923,7 +923,7 @@ func (c *checker) first(s *core.Stmt, b *binding) {
 	severally(s.Expr, b.later.Parts)
 	s.Place.Name, s.Place.Type, b.later.Type = b.id, b.typ, b.typ
 	c.fnc.Locals[b.id] = core.Param{Name: b.id, Type: b.typ}
-	if c.prog.Owns(b.typ) {
+	if c.owns(b.typ) {
 		c.live[b.id] = true
 	}
 }

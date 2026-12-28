@@ -361,7 +361,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		c.steady(e.Pos, func() {
 			c.knowing(factsOf(e.Args[0], true), func() { e.Args[1] = c.value(e.Args[1], want) })
-			if t := e.Args[1].Type; c.prog.Owns(t) {
+			if t := e.Args[1].Type; c.owns(t) && !c.onlyMoves(e.Pos, t, "within a statement, if chooses between values that can be copied") {
 				core.Fail(e.Pos, "type", "within a statement, if chooses between values that can be copied; for %s write an if statement", t)
 			}
 			c.knowing(factsOf(e.Args[0], false), func() { e.Args[2] = c.value(e.Args[2], want) })
@@ -475,10 +475,13 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 // moves takes a value that owns memory out of the place e, which has to be a variable
 // that owns it.
 func (c *checker) moves(e *core.Expr) {
-	if !c.prog.Owns(e.Type) {
+	if !c.owns(e.Type) {
 		return
 	}
 	if e.Kind == core.Shown {
+		if c.onlyMoves(e.Pos, e.Type, "this is a view, so it cannot be moved") {
+			return
+		}
 		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write .clone() behind it to copy the value")
 	}
 	if e.Kind != core.Var {
@@ -487,6 +490,9 @@ func (c *checker) moves(e *core.Expr) {
 	}
 	b := c.byID(e.Name)
 	if b.mode != core.Own || b.bound {
+		if c.onlyMoves(e.Pos, e.Type, plain(e.Name)+" is borrowed, so it cannot be moved") {
+			return
+		}
 		if of := b.declared(); c.clones(of, map[string]bool{}) != nil {
 			core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved, and a %s has one owner; take it with move %s", plain(e.Name), of.Shown(), plain(e.Name))
 		}
@@ -635,7 +641,7 @@ func (c *checker) passing(e *core.Expr) {
 
 // fleeting says that e is the result of a call that lives in registers alone.
 func (c *checker) fleeting(e *core.Expr) bool {
-	return (e.Kind == core.Call || e.Kind == core.Make) && e.Type != nil && e.Type.Kind == core.Named && !c.prog.Owns(e.Type) && !c.prog.Views(e.Type)
+	return (e.Kind == core.Call || e.Kind == core.Make) && e.Type != nil && e.Type.Kind == core.Named && !c.owns(e.Type) && !c.prog.Views(e.Type)
 }
 
 func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
@@ -651,7 +657,7 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	c.looks = true
 	e = c.value(e, want)
-	if c.prog.Owns(e.Type) || e.Type.Kind == core.Named || e.Type.Kind == core.Lent {
+	if c.owns(e.Type) || e.Type.Kind == core.Named || e.Type.Kind == core.Lent {
 		return behind(c.hoist(e))
 	}
 	return e

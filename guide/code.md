@@ -152,7 +152,7 @@ const colors = ["red", "green", "blue"]
 const squares: List[int] = [n * n for n in range(256)]
 const usual = Limits(10, 30 * day)
 
-type Limits(most: int, seconds: int)
+type Limits(most: int, seconds: int) implements Clone
 
 fn bounds(xs: List[int]) -> (low: int, high: int):
     require len(xs) > 0

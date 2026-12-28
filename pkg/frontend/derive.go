@@ -382,10 +382,12 @@ func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
 		var names, whole []string
 		for _, p := range d.params {
 			names, whole = append(names, p.name), append(whole, p.name)
-			if p.bound != nil {
-				whole[len(whole)-1] += ": " + p.bound.text
-			} else if p.clone != nil {
-				whole[len(whole)-1] += ": " + cloneWord
+			sign := ": "
+			for _, n := range []*token{p.bound, p.clone} {
+				if n != nil {
+					whole[len(whole)-1] += sign + n.text
+					sign = " + "
+				}
 			}
 		}
 		w.args, w.params = "["+strings.Join(names, ", ")+"]", "["+strings.Join(whole, ", ")+"]"

@@ -836,6 +836,7 @@ func (c *checker) guess(e *core.Expr, machine bool) *core.Type {
 // shadow runs something that leaves no trace but the work it finds.
 func (c *checker) shadow(run func()) {
 	save := *c
+	c.shadowed = true
 	c.live = maps.Clone(c.live)
 	c.scope = maps.Clone(c.scope)
 	c.taken = maps.Clone(c.taken)
