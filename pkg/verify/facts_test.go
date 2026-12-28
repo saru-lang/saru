@@ -290,7 +290,38 @@ var kinds = map[string]func(g *gen, v *kernel.Term, t *core.Type) []*kernel.Term
 
 func TestWhatIsKnownOfVeiledValuesIsTrue(t *testing.T) {
 	t.Parallel()
-	prog := factProgram(t)
+	factsAreTrue(t, factProgram(t), 4, func(g *gen, of *core.Type) bool {
+		return g.standing(of).Model != nil && g.prog.Holds(of, g.veiled)
+	})
+}
+
+// A Shared is what is in it to a proof, in a program in which nothing else is stored in another way
+// than promises see it.
+func TestWhatIsKnownOfASharedIsTrue(t *testing.T) {
+	t.Parallel()
+	prog, d := frontend.Load(&frontend.Package{Shown: true, Files: map[string]string{"spec.sa": sharedFacts, "a.sa": "impl told(held: Held) -> int:\n    return 0\n"}}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	factsAreTrue(t, prog, 2, func(g *gen, of *core.Type) bool { return prog.Holds(of, g.thin) })
+}
+
+const sharedFacts = `type Low(n: int):
+    invariant 10 <= self.n < 100
+
+type Twice(low: Shared[Low], other: Shared[Low]):
+    invariant self.low.value.n <= self.other.value.n
+    invariant self.other.value.n < 99
+
+type Held(own: Shared[Low], lows: Shared[List[Shared[List[Low]]]], some: Option[Shared[Low]], twice: List[Twice], deep: Shared[Shared[Twice]], raw: Shared[bytes])
+
+fn told(held: Held) -> int:
+    ensure result == 0
+`
+
+// factsAreTrue computes what is known of the types that told is given and that are asked for, of
+// which some values have as many lists in each other as it says.
+func factsAreTrue(t *testing.T, prog *core.Program, lists int, about func(*gen, *core.Type) bool) {
 	open := declared(prog, true, func(*core.TypeDecl) bool { return false })
 	for name, before := range map[string]func(*core.TypeDecl) bool{
 		"types of the library": func(d *core.TypeDecl) bool { return strings.HasPrefix(d.Pos.File, "std/") },
@@ -300,7 +331,7 @@ func TestWhatIsKnownOfVeiledValuesIsTrue(t *testing.T) {
 			g := declared(prog, true, before)
 			asked, deepest := map[string]int{}, 0
 			for _, of := range storedTypes(prog, prog.Fn("told")) {
-				if d := g.standing(of); d.Model == nil || !prog.Holds(of, g.veiled) {
+				if !about(g, of) {
 					continue
 				}
 				v, facts := kernel.Var("v", g.sortOf(of)), map[string][]*kernel.Term{}
@@ -344,7 +375,7 @@ func TestWhatIsKnownOfVeiledValuesIsTrue(t *testing.T) {
 					}
 				}
 			}
-			if deepest < 4 {
+			if deepest < lists {
 				t.Errorf("no value has more than %d lists in each other", deepest)
 			}
 			for kind := range kinds {
@@ -398,7 +429,11 @@ func storedTypes(prog *core.Program, f *core.Fn) (out []*core.Type) {
 			return
 		}
 		seen[t.Name], out = true, append(out, t)
-		for _, v := range prog.Type(t.Name).Machine {
+		cases := prog.Type(t.Name).Machine
+		if cases == nil {
+			cases = prog.Type(t.Name).Logic
+		}
+		for _, v := range cases {
 			for _, p := range v.Fields {
 				in(p.Type)
 			}

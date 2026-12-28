@@ -195,3 +195,34 @@ func TestValuesPutTogetherAgain(t *testing.T) {
 		}
 	}
 }
+
+// A value with one case is what is made of its fields. Of one with several a search does not even
+// try that where nothing says which it is, and the kernel would refuse it.
+func TestOneCaseNeedsNoFactThatTellsIt(t *testing.T) {
+	value := Sort("Value")
+	a, r, x, y := Var("a", value), Var("r", Int), Var("x", value), Var("y", Int)
+	one := Variant{Name: "One", Fields: []Sort{Int, Int}}
+	for _, c := range []struct {
+		cases []Variant
+		holds bool
+	}{{[]Variant{one}, true}, {[]Variant{one, {Name: "None"}}, false}} {
+		env := &Env{Defs: map[string]*Def{"f": {Name: "f", Params: []*Term{x, y}, Sort: Int}}, Data: map[Sort]*Data{value: {Name: "Value", Variants: c.cases}}}
+		again := Con(value, 0, Field(a, 0, 0, Int), Field(a, 0, 1, Int))
+		claim := sq([]*Term{Eq(r, App("f", Int, again, y))}, Eq(r, App("f", Int, a, y)))
+		e := NewEffort(Limit)
+		p := Soon(env, claim, e)
+		if e.again != c.holds {
+			t.Errorf("of %d cases: noted %v", len(c.cases), e.again)
+		}
+		if p == nil {
+			p = Rest(env, claim, e)
+		}
+		if (p != nil) != c.holds {
+			t.Errorf("of %d cases: proved %v", len(c.cases), p != nil)
+		} else if p != nil {
+			if err := Check(env, claim, p); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
