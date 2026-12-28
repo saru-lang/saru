@@ -66,14 +66,14 @@ fn isShort(p: Point) -> bool:
 # Field a holds the base point 1 * 256**r times, and field h 8 * 256**r times.
 fn isRow(row: Row, r: int) -> bool:
     return (
-        onC(asPoint(row.a)) and sameP(asPoint(row.a), few(1 * bits.two(8 * r), base())) and
-        onC(asPoint(row.b)) and sameP(asPoint(row.b), few(2 * bits.two(8 * r), base())) and
-        onC(asPoint(row.c)) and sameP(asPoint(row.c), few(3 * bits.two(8 * r), base())) and
-        onC(asPoint(row.d)) and sameP(asPoint(row.d), few(4 * bits.two(8 * r), base())) and
-        onC(asPoint(row.e)) and sameP(asPoint(row.e), few(5 * bits.two(8 * r), base())) and
-        onC(asPoint(row.f)) and sameP(asPoint(row.f), few(6 * bits.two(8 * r), base())) and
-        onC(asPoint(row.g)) and sameP(asPoint(row.g), few(7 * bits.two(8 * r), base())) and
-        onC(asPoint(row.h)) and sameP(asPoint(row.h), few(8 * bits.two(8 * r), base()))
+        isEntry(asPoint(row.a), 1 * bits.two(8 * r)) and
+        isEntry(asPoint(row.b), 2 * bits.two(8 * r)) and
+        isEntry(asPoint(row.c), 3 * bits.two(8 * r)) and
+        isEntry(asPoint(row.d), 4 * bits.two(8 * r)) and
+        isEntry(asPoint(row.e), 5 * bits.two(8 * r)) and
+        isEntry(asPoint(row.f), 6 * bits.two(8 * r)) and
+        isEntry(asPoint(row.g), 7 * bits.two(8 * r)) and
+        isEntry(asPoint(row.h), 8 * bits.two(8 * r))
     )
 
 lemma nextEntry(p: Point, a: Point, b: Point, m: int, n: int):
@@ -121,7 +121,7 @@ def write_entry(r, j):
     name = "%d_%d" % (r, j)
     unit = " and result.z.n == 1" if r == 0 and j % 2 == 1 else ""
     w.append("fn entry_%s() -> Spot:" % name)
-    w.append("    ensure onC(asPoint(result)) and sameP(asPoint(result), few(%s, base()))%s" % (count(r, j), unit))
+    w.append("    ensure isEntry(asPoint(result), %s)%s" % (count(r, j), unit))
     w.append("    x: field25519.Element = %s" % limbs(x))
     w.append("    y: field25519.Element = %s" % limbs(y))
     w.append("    z: field25519.Element = field25519.small(1)")

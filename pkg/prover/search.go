@@ -177,14 +177,15 @@ var (
 		{folded, 1, 1500000, 0, true}, {plainOnly, 1, 1000000, 0, true}, {usual, 2, 1000000, 0, true}, {folded, 2, 1000000, 0, true}, {thorough, 3, 1000000, 0, true},
 		{usual, 1, 1000000, 0, true}, {thorough, 2, 1000000, 0, true},
 	}
-	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
-	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
-	fromGoal = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
-	joined   = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
-	joinedBy = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
-	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
-	ofTables = []try{{withLaws, 2, 34000, 0, false}}
-	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
+	glance       = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
+	briefly      = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
+	fromGoalSoon = []try{{outward, 4, 3000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 6000, 8, false}}
+	fromGoal     = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
+	joined       = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
+	joinedBy     = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
+	first        = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
+	ofTables     = []try{{withLaws, 2, 34000, 0, false}}
+	helped       = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
 // AtOnce finds nine of ten proofs in few steps.
@@ -198,6 +199,46 @@ func FromGoal(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	n := newNotes()
 	n.joins = true
 	return n.schedule(env, sq, fromGoal, e)
+}
+
+// manyFacts is from where on a step costs so much that a search in vain is what takes the time.
+const manyFacts = 100
+
+// FromGoalSoon gives up earlier than FromGoal where much is known. Nearly all that is found
+// there takes few steps.
+func FromGoalSoon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	if len(sq.Hyps) < manyFacts {
+		return FromGoal(env, sq, e)
+	}
+	n := newNotes()
+	n.joins = true
+	return n.schedule(env, sq, fromGoalSoon, e)
+}
+
+// FromGoalAgain is FromGoal for the claims for which FromGoalSoon gave up earlier.
+func FromGoalAgain(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	if len(sq.Hyps) < manyFacts {
+		return nil
+	}
+	return FromGoal(env, sq, e)
+}
+
+// Computed proves a claim without variables by its value, however long that takes to compute
+// within what is left. It searches for nothing, and so gives up soon where that does not tell.
+func Computed(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	if len(sq.Goal.Free()) > 0 {
+		return nil
+	}
+	f, took, _ := kernel.Value(env, sq.Goal, min(max(e.Left/mostForValue, 1)*stepsPerEffort, kernel.MaxSteps))
+	cost := took / stepsPerEffort
+	if f == nil || f.Key() != sq.Goal.Key() {
+		e.Left -= cost
+		return nil
+	}
+	own := &Effort{Left: e.Left, Unfolded: e.Unfolded} // which has not tried this in vain with less
+	p := newNotes().schedule(env, sq, []try{{folded, 1, 1000 + 2*mostForValue*cost, min(1, len(sq.Hyps)/2), true}}, own)
+	e.Left = own.Left
+	return p
 }
 
 // Soon searches after AtOnce in the ways that are enough for nearly all claims that hold.

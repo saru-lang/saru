@@ -252,23 +252,36 @@ func (j *job) do() error {
 	if j.allowed == 0 {
 		return j.within(FunctionLimit)
 	}
-	// What was kept shows that the limits were not enough. Otherwise they come first.
-	took, needs := 0, false
-	for _, c := range j.claims {
-		took += c.spent()
-		needs = needs || c.spent() > prover.Limit && !(c.byKnown && c.spent() <= c.most(prover.Limit)) || c.noted != nil && c.noted.Spent > prover.Limit
-	}
 	first := slices.Clone(j.claims)
-	if !needs && took <= FunctionLimit {
-		for i, c := range j.claims {
-			j.claims[i] = j.fresh(c, prover.Limit)
-		}
-		if err := j.within(FunctionLimit); err != nil || len(j.failures) == 0 {
-			return err
-		}
+	for i, c := range j.claims {
+		j.claims[i] = j.fresh(c, c.allowed)
 	}
-	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, over: true, claims: first, faults: j.faults}
-	return j.within(j.allowed)
+	j.over = true
+	if err := j.within(j.allowed); err != nil || len(j.failures) > 0 || !j.short() {
+		return err
+	}
+	// The limits may be enough by now. Only a search that keeps to them can tell.
+	long := *j
+	for i, c := range first {
+		first[i] = j.fresh(c, prover.Limit)
+	}
+	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, claims: first, faults: j.faults}
+	if err := j.within(FunctionLimit); err != nil || len(j.failures) == 0 {
+		return err
+	}
+	*j = long
+	return nil
+}
+
+// short says that the limits may have been enough, going by what was spent.
+func (j *job) short() bool {
+	return j.spent <= FunctionLimit && !slices.ContainsFunc(j.claims, func(c *claim) bool {
+		most := c.most(prover.Limit)
+		if c.reused && !c.byKnown {
+			most = prover.Limit
+		}
+		return c.spent() > most || c.noted != nil && c.noted.Spent > prover.Limit
+	})
 }
 
 // fresh gives a claim as recall found it, with another limit.
@@ -294,8 +307,10 @@ func (j *job) within(most int) error {
 	stages := []func() error{
 		func() error { return j.with(byNote) },
 		func() error { return j.try(atOnce, len(j.claims)) },
-		func() error { return j.try(fromGoal, len(j.claims)) },
+		func() error { return j.try(computed, len(j.claims)) },
+		func() error { return j.try(fromGoalSoon, len(j.claims)) },
 		func() error { return j.try(soon, len(j.claims)) },
+		func() error { return j.try(fromGoalAgain, len(j.claims)) },
 		func() error { return j.with(bySmaller) },
 		func() error { return j.try(helpedSoon, patience) },
 		func() error { return j.try(helpedWithTables, patience) },
@@ -508,7 +523,10 @@ var (
 	ofLists          = search{alone: prover.Joined, joins: true}
 	helpedOfLists    = search{with: prover.HelpedJoined, joins: true}
 	atOnce           = search{alone: prover.AtOnce}
+	computed         = search{alone: prover.Computed}
 	fromGoal         = search{alone: prover.FromGoal, joins: true}
+	fromGoalSoon     = search{alone: prover.FromGoalSoon, joins: true}
+	fromGoalAgain    = search{alone: prover.FromGoalAgain, joins: true}
 	soon             = search{alone: prover.Soon}
 	rest             = search{alone: prover.Rest}
 	helpedSoon       = search{with: prover.HelpedSoon}
