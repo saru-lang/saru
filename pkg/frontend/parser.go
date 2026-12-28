@@ -1368,6 +1368,9 @@ func (p *parser) function() *fnDecl {
 	case p.accept("extern"):
 		p.system(at.pos)
 		f.Extern = true
+		if proof = p.accept("proof"); proof {
+			break // of a law that is taken for granted
+		}
 		f.Slow = p.accept(slow)
 		// The system takes its values as they are stored.
 		defer func(spec bool) { p.spec = spec }(p.spec)

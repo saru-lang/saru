@@ -3,12 +3,15 @@ package toolchain
 import (
 	"errors"
 	"math"
+	"math/rand"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/ir"
@@ -321,6 +324,114 @@ func TestBitsOfFloats(t *testing.T) {
 	}
 }
 
+// What a proof takes for granted of f64(n) and f64.trunc(x) is what std says of them. The laws
+// are computed as they stand there, and a program has to give the same on the processor.
+func TestWholeNumbersAndFloats(t *testing.T) {
+	t.Parallel()
+	target := tested(t)
+	r := rand.New(rand.NewSource(471))
+	var whole, codes []int64
+	near := func(to *[]int64, n int64) {
+		for d := int64(-2); d <= 2; d++ {
+			*to = append(*to, n+d)
+		}
+	}
+	near(&whole, 0)
+	near(&whole, math.MinInt64) // around the smallest and the largest
+	for p := 1; p < 63; p++ {
+		near(&whole, 1<<p)
+		near(&whole, -1<<p)
+		if p > 53 { // the ties, below an even number and below an odd one
+			unit := int64(1) << (p - 52)
+			for _, m := range []int64{0, 1, 2, r.Int63n(1 << 51), 1<<52 - 1} {
+				near(&whole, 1<<p+m*unit+unit/2)
+				near(&whole, -(1<<p + m*unit + unit/2))
+			}
+		}
+	}
+	for range 4000 {
+		whole = append(whole, int64(r.Uint64())>>r.Intn(64))
+	}
+	for _, f := range []float64{0, 0.5, 1, 1.5, 1 << 52, 1 << 53, 1 << 62, 1 << 63, 1 << 64, math.MaxFloat64, math.SmallestNonzeroFloat64, 0x1p-1022, math.Inf(1), math.NaN()} {
+		near(&codes, int64(math.Float64bits(f)))
+		near(&codes, int64(math.Float64bits(f)|1<<63))
+	}
+	for e := int64(0); e < 2048; e++ { // each power of two, and one in between
+		for _, sign := range []int64{0, math.MinInt64} {
+			codes = append(codes, sign|e<<52, sign|e<<52|r.Int63n(1<<52))
+		}
+	}
+	for range 2000 {
+		f := math.Ldexp(r.Float64(), r.Intn(70)) // with something behind the point
+		codes = append(codes, int64(math.Float64bits(f)), int64(math.Float64bits(-f)), int64(r.Uint64()))
+	}
+
+	home, _, err := packageIn("std::builtin::f64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	std64, d := frontend.Load(home, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	for _, c := range []struct {
+		law, code string
+		given     []int64
+		value     func(int64) *interp.Value
+	}{
+		{"wholeIsRounded", "signed(f64(x))", whole, interp.IntValue},
+		{"wholePartIsLeft", "f64.trunc(f64.ofBits(x))", codes, func(n int64) *interp.Value {
+			return &interp.Value{Kind: core.Float, F: math.Float64frombits(uint64(n))}
+		}},
+	} {
+		t.Run(c.law, func(t *testing.T) {
+			t.Parallel()
+			at := slices.IndexFunc(std64.Specs, func(s *core.Spec) bool { return s.Law && strings.HasSuffix(s.Name, c.law) })
+			if at < 0 {
+				t.Fatal("std has no such law")
+			}
+			for _, n := range c.given {
+				if why, err := interp.Judge(std64, std64.Specs[at], []*interp.Value{c.value(n)}, nil); why != "" || err != nil {
+					t.Errorf("%d: %s %v", n, why, err)
+				}
+			}
+			prog := loaded(t, floats[:strings.Index(floats, "type Pair")]+`impl made(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    for x in xs:
+        out.push(`+c.code+`)
+    return out
+`, "fn made(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n")
+			exe := filepath.Join(t.TempDir(), "made")
+			if err := writeProgram(exe, compiled(t, prog, "made", target)); err != nil {
+				t.Fatal(err)
+			}
+			for given := range slices.Chunk(c.given, 1000) {
+				want, err := interp.Run(prog, prog.Fn("made"), []*interp.Value{interp.ListValue(given...)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var args []string
+				for _, n := range given {
+					args = append(args, strconv.FormatInt(n, 10))
+				}
+				out, err := output(t, exe, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Fields(out)
+				if len(got) != len(given) || len(want.Parts) != len(given) {
+					t.Fatalf("%d numbers, not %d", len(got), len(given))
+				}
+				for i, n := range given {
+					if got[i] != want.Parts[i].String() {
+						t.Errorf("%d gives %s, not %s", n, got[i], want.Parts[i])
+					}
+				}
+			}
+		})
+	}
+}
+
 // What an old processor lacks is found before anything else happens. An
 // emulator takes the name of one from its environment.
 func TestOldProcessor(t *testing.T) {
@@ -384,6 +495,41 @@ func TestProofsAboutFloats(t *testing.T) {
 			if !strings.Contains(d.Error(), "unproved") {
 				t.Errorf("%s: %v", c.claim, d)
 			}
+		}
+	}
+}
+
+// The laws of std say of f64(n) and f64.trunc what is exact, also where a function is given a
+// literal, and say no more than that.
+func TestProofsAboutWholeNumbersAndFloats(t *testing.T) {
+	t.Parallel()
+	const spec = `fn firstOf(items: List[int], count: f64) -> List[int]:
+    require count >= 0.0
+    if count > f64(len(items)):
+        return items
+    return items[:f64.trunc(count)]
+
+law claimed(items: List[int], more: List[int], n: int, far: int):
+    require 2 <= len(items) and n < far
+    ensure `
+	for _, c := range []struct {
+		claim, by string
+		holds     bool
+	}{
+		{"firstOf(items + more, 2.0) == firstOf(items, 2.0)", "f64.wholeIsRounded(2)\n    f64.wholePartIsLeft(2.0)\n    f64.orderIsKept(2, len(items))\n    f64.orderIsKept(2, len(items + more))\n    assert (items + more)[:2] == items[:2]", true},
+		{"f64(n) <= f64(far)", "f64.orderIsKept(n, far)", true},
+		{"f64(n) < f64(far)", "f64.orderIsKept(n, far)", false},
+		{"f64(n) < f64(far)", "f64.smallAreApart(n, far)", false}, // not beyond 2^53
+		{"f64.trunc(f64(n)) == n", "f64.intComesBack(n)", false},
+		{"f64(3) == 3.0 and f64(-3) == -3.0", "f64.wholeIsRounded(3)\n    f64.wholeIsRounded(-3)", true},
+		{"f64(3) == 4.0", "f64.wholeIsRounded(3)", false},
+		{"f64(9007199254740993) == 9007199254740992.0", "f64.wholeIsRounded(9007199254740993)", true},
+		{"f64.trunc(-2.5) == -2 and f64.trunc(1e300) == 9223372036854775807", "f64.wholePartIsLeft(-2.5)\n    f64.wholePartIsLeft(1e300)", true},
+		{"f64(n) <= f64(far)", "pass", false},
+	} {
+		r := check(t, map[string]string{"spec.sa": spec + c.claim + "\n", "a.sa": "proof claimed(items: List[int], more: List[int], n: int, far: int):\n    " + c.by + "\n"})
+		if r.OK != c.holds {
+			t.Errorf("%s by %s: proved %v: %v", c.claim, c.by, r.OK, r.Diagnostics)
 		}
 	}
 }
