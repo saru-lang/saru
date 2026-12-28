@@ -232,6 +232,16 @@ func (c *compiler) CrossBlocks() {
 	c.Label("crossed")
 }
 
+// Substitute changes the four bytes at rdi. The instruction also moves the rows, which
+// changes nothing where all columns are the same.
+func (c *compiler) Substitute() {
+	const last = v66 | t0F38 | 0xDD
+	c.vex(every4, 0, nothing, at(rdi, 0))
+	c.vex(xorV, 1, 1, in(1))
+	c.vex(last, 0, 0, in(1))
+	c.vex(storeX&^vW, 0, nothing, at(rdi, 0))
+}
+
 // OpenBlocks takes the blocks to decrypt at rdi, the stretched key at rdx with its
 // length in r10, and the count of blocks in r8.
 func (c *compiler) OpenBlocks() {

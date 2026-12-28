@@ -33,6 +33,7 @@ var skilled = map[string]int64{
 	"std/hash/crc32.fold":        SkillAES,
 	"std/crypto/aes.crossBlocks": SkillAES,
 	"std/crypto/aes.openBlocks":  SkillAES,
+	"std/crypto/aes.substitute":  SkillAES,
 	"std/internal/ghash.addUp":   SkillAES,
 
 	"std/internal/chacha20.crossFours": 0,
