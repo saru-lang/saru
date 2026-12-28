@@ -277,3 +277,22 @@ func TestAllowedIsTakenWhereNeeded(t *testing.T) {
 		t.Errorf("150 parts with an allowance took %d steps, over %v: %v", r.Steps, r.Over, r.Diagnostics)
 	}
 }
+
+// What has no variables is computed, however much was said before it.
+func TestClosedClaimsAreComputed(t *testing.T) {
+	t.Parallel()
+	r := check(t, map[string]string{"a.sa": `
+fn turned(x: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return x
+    return turned((x * 75 + 74) % 65537, n - 1)
+
+lemma far():
+    ensure all(0 <= turned(x, 1000) and turned(x, 1000) < 65537 for x in range(16))
+`})
+	if !r.OK || r.Steps > 100000 {
+		t.Errorf("%d steps: %v", r.Steps, r.Diagnostics)
+	}
+	t.Log(r.Steps)
+}
