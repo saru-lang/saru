@@ -24,7 +24,7 @@ impl Command:
                     case None:
                         return Err(errors.Invalid)
                     case Some(ended):
-                        return startAt(ended, self, stdin, stdout, stderr)
+                        return startAt(path, ended, self, stdin, stdout, stderr)
 
 fn runUntil(
     command: Command, stdin: bytes, limit: Option[time.Duration]
@@ -32,20 +32,39 @@ fn runUntil(
     ensure areAboutPrograms(effects)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.status.isValid()
+    ensure result is Ok implies isRun(command, result.value.status, effects.programs())
+    ensure effects.programs() == [] or isStarted(command, effects.programs())
     begun = own.monotonic()
     mut way: Stdio = Null
     if len(stdin) > 0:
         way = Pipe
     mut child = try command.start(way, Pipe, Pipe)
+    proof:
+        first = effects
+        id = child.id
     done = exchanged(mut child, stdin, begun, limit)
+    proof:
+        second = effects[len(first):]
+        effects.programsJoined(first, second)
+        both = effects
     leave(child)
+    proof:
+        effects.programsJoined(both, effects[len(both):])
+        assert effects.programs() == first.programs() + second.programs()
+        assert first.programs() == [first.programs()[0]]
+        assert isStart(command, id, first.programs()[0])
+        goesOn(command, first.programs(), second.programs())
     return done
 
 fn exchanged(
     mut child: Child, stdin: bytes, begun: time.Duration, limit: Option[time.Duration]
 ) -> Result[Output, errors.Problem]:
     require child.status is None
+    ensure child.id == old(child).id
     ensure areAboutPrograms(effects)
+    ensure isEnd(
+        child.id, result.value.status if result is Ok else Code(0), result is Ok, effects.programs()
+    )
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.status.isValid()
     mut stdout: bytes = []
@@ -61,12 +80,17 @@ fn exchanged(
     mut fromStderr = child.stderr.value.id if child.stderr is Some else -1
     while true:
         invariant 0 <= sent <= len(stdin) and child.status is None and areAboutPrograms(effects)
+        invariant child.id == old(child).id and effects.programs() == []
         if fromIt < 0 and fromStderr < 0:
             status = try endWithin(mut child, begun, limit)
             return Ok(Output(status, stdout, stderr))
         rest = left(begun, limit)
         proof:
+            effects.programsOfOne(effects.Unspecified("run program"))
+            effects.programsJoined(effects, [effects.Unspecified("run program")])
             effects += [effects.Unspecified("run program")]
+            assert effects.programs() == []
+            told = effects
         came = syscall.readyAmong([fromIt, fromStderr, toIt], [0, 0, 1], rest)
         if came == syscall.late:
             if left(begun, limit) != 0:
@@ -91,16 +115,29 @@ fn exchanged(
             if n < 0 and n != syscall.later or sent == len(stdin):
                 toIt = -1
                 child.closeStdin()
+                proof:
+                    effects.programsJoined(told, effects[len(told):])
+
+fn isEnd(id: int, status: ExitStatus, done: bool, did: List[effects.Effect]) -> bool:
+    if done:
+        return did == [endOf(id, status)]
+    return all(a is not effects.ProgramStarted for a in did)
 
 fn endWithin(
     mut child: Child, begun: time.Duration, limit: Option[time.Duration]
 ) -> Result[ExitStatus, errors.Problem]:
+    require child.status is None
+    ensure child.id == old(child).id
     ensure areAboutPrograms(effects)
+    ensure isEnd(
+        child.id, result.value if result is Ok else Code(0), result is Ok, effects.programs()
+    )
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.isValid()
     child.closeStdin()
     while true:
-        invariant areAboutPrograms(effects)
+        invariant areAboutPrograms(effects) and effects.programs() == []
+        invariant child.id == old(child).id and child.status is None
         if limit is None:
             return child.wait()
         match try child.poll():
@@ -124,7 +161,9 @@ fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
             return rest.nanos if rest > time.zero else 0
 
 fn cutOff(mut child: Child) -> errors.Problem:
+    ensure child.id == old(child).id
     ensure areAboutPrograms(effects)
+    ensure all(a is not effects.ProgramStarted for a in effects.programs())
     ensure result.isPossible()
     killed = child.signal(9)
     if killed is Err:
@@ -133,11 +172,18 @@ fn cutOff(mut child: Child) -> errors.Problem:
     return ended.why if ended is Err else errors.TimedOut
 
 fn leave(move child: Child):
-    ensure areAboutPrograms(effects)
+    ensure areAboutPrograms(effects) and effects.programs() == []
     pass
 
+lemma goesOn(command: Command, first: List[effects.Effect], second: List[effects.Effect]):
+    require len(first) == 1 and isStarted(command, first)
+    require all(a is not effects.ProgramStarted for a in second)
+    ensure isStarted(command, first + second)
+    assert (first + second)[0] == first[0] and (first + second)[1:] == second
+
 fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
-    ensure areAboutPrograms(effects)
+    ensure result is None or isPathOf(result.value, name)
+    ensure areAboutPrograms(effects) and effects.programs() == []
     if name.contains("/"):
         return runnable(name, directory)
     match os.environmentVariable("PATH"):
@@ -146,19 +192,21 @@ fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
         case Some(places):
             parts = places.split(":")
             for part in parts:
-                invariant areAboutPrograms(effects)
+                invariant areAboutPrograms(effects) and effects.programs() == []
                 mut path = part.clone()
                 if len(path) == 0:
                     path.push('.')
                 path.push('/')
                 path.append(name)
+                assert path.endsWith("/" + name)
                 found = runnable(path, directory)
                 if found is Some:
                     return found
             return None
 
 fn runnable(path: bytes, directory: bytes) -> Option[bytes]:
-    ensure areAboutPrograms(effects)
+    ensure result is None or result.value == path
+    ensure areAboutPrograms(effects) and effects.programs() == []
     mut place: bytes = []
     if directory != "" and not path.startsWith("/"):
         place.append(directory)
@@ -171,14 +219,19 @@ fn runnable(path: bytes, directory: bytes) -> Option[bytes]:
     return Some(path.clone()) if found else None
 
 fn startAt(
-    path: bytes, command: Command, stdin: Stdio, stdout: Stdio, stderr: Stdio
+    path: bytes, ended: bytes, command: Command, stdin: Stdio, stdout: Stdio, stderr: Stdio
 ) -> Result[Child, errors.Problem]:
-    require 0 < len(path) and path[len(path) - 1] == 0
+    require isPathOf(path, command.name) and ended == path + [0]
     ensure areAboutPrograms(effects)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.status is None
+    ensure effects.programs() == []
+        if result is Err
+        else len(effects.programs()) == 1
+            and isStart(command, result.value.id, effects.programs()[0])
     mut args: List[bytes] = [command.name.clone()]
-    for arg in command.args:
+    for i, arg in command.args:
+        invariant args == [command.name] + command.args[:i]
         args.push(arg.clone())
     mut environment: List[bytes] = []
     match command.environment:
@@ -191,7 +244,7 @@ fn startAt(
     mut theirs = Ends([])
     mut ours = Pipes(None, None, None)
     started = startWith(
-        path, args, environment, command.directory, [stdin, stdout, stderr], mut theirs, mut ours
+        ended, args, environment, command.directory, [stdin, stdout, stderr], mut theirs, mut ours
     )
     match started:
         case Ok(id):
@@ -221,15 +274,37 @@ fn startWith(
     mut theirs: Ends,
     mut ours: Pipes
 ) -> Result[int, errors.Problem]:
-    require 0 < len(path) and path[len(path) - 1] == 0 and len(ways) == 3
+    require 0 < len(path) and path[len(path) - 1] == 0 and len(ways) == 3 and len(args) > 0
     ensure areAboutPrograms(effects)
+    ensure effects.programs()
+        == (
+            [
+                effects.ProgramStarted(
+                    result.value, path[:len(path) - 1], args[1:], directory, environment
+                )
+            ]
+                if result is Ok
+                else []
+        )
     ensure 0 < result.value if result is Ok else result.why.isPossible()
     first = try connected(ways[0], 0, mut theirs, mut ours.stdin)
     second = try connected(ways[1], 1, mut theirs, mut ours.stdout)
     third = try connected(ways[2], 2, mut theirs, mut ours.stderr)
     started = syscall.start(path, args, environment, directory, [first, second, third])
     proof:
-        effects += [effects.Unspecified("start program")]
+        assert effects.programs() == []
+        before = effects
+        if started > 0:
+            step: effects.Effect = effects.ProgramStarted(
+                started, path[:len(path) - 1], args[1:], directory, environment
+            )
+            effects += [step]
+            effects.programsJoined(before, [step])
+            effects.programsOfOne(step)
+        else:
+            effects += [effects.Unspecified("start program")]
+            effects.programsJoined(before, [effects.Unspecified("start program")])
+            effects.programsOfOne(effects.Unspecified("start program"))
     id = try errors.toResult(started)
     return Ok(id) if id > 0 else Err(errors.Invalid)
 
@@ -237,7 +312,7 @@ fn connected(
     w: Stdio, to: int, mut theirs: Ends, mut ours: Option[fs.File]
 ) -> Result[int, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure areAboutPrograms(effects)
+    ensure areAboutPrograms(effects) and effects.programs() == []
     match w:
         case Null:
             opened = syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 0o666)
@@ -264,7 +339,7 @@ fn connected(
             return Ok(its)
 
 fn shut(move ends: Pipes):
-    ensure areAboutPrograms(effects)
+    ensure areAboutPrograms(effects) and effects.programs() == []
     pass
 
 impl ExitStatus:
@@ -289,7 +364,14 @@ impl Child:
             return Ok(self.status.value)
         ended = syscall.endedProgram(self.id, true)
         proof:
-            effects += [effects.Unspecified("wait for program")]
+            step: effects.Effect = endOf(self.id, statusOf(ended))
+                if ended >= 0
+                else effects.Unspecified("wait for program")
+            assert effects.programs() == []
+            effects.programsJoined(effects, [step])
+            effects += [step]
+            effects.programsOfOne(step)
+            assert effects.programs() == [step].programs()
         status = statusOf(try errors.toResult(ended))
         self.status = Some(status)
         return Ok(status)
@@ -298,7 +380,11 @@ impl Child:
         if self.status is None:
             ended = syscall.endedProgram(self.id, false)
             proof:
-                effects += [effects.Unspecified("look after program")]
+                step: effects.Effect = endOf(self.id, statusOf(ended))
+                    if 0 <= ended and ended != syscall.running
+                    else effects.Unspecified("look after program")
+                effects += [step]
+                effects.programsOfOne(step)
             came = try errors.toResult(ended)
             if came != syscall.running:
                 self.status = Some(statusOf(came))
@@ -309,7 +395,11 @@ impl Child:
             return Ok
         done = syscall.signal(self.id, number)
         proof:
-            effects += [effects.Unspecified("signal program")]
+            step: effects.Effect = effects.ProgramSignaled(self.id, number)
+                if done >= 0
+                else effects.Unspecified("signal program")
+            effects += [step]
+            effects.programsOfOne(step)
         return errors.toVoid(done)
 
 fn statusOf(came: int) -> ExitStatus:
@@ -337,3 +427,35 @@ pub impl command(name: bytes, args: List[bytes]) -> Command:
 
 pub impl find(name: bytes) -> Option[bytes]:
     return findFrom(name, "")
+
+lemma aboutPrograms(did: List[effects.Effect]):
+    require areAboutPrograms(did)
+    ensure did.connectCount() == 0 and did.sent() == []
+    decreases len(did)
+    if len(did) > 0:
+        n = len(did) - 1
+        aboutPrograms(did[:n])
+        assert did == did[:n] + [did[n]]
+        effects.joined(did[:n], [did[n]])
+        effects.joinedSent(did[:n], [did[n]])
+
+lemma startsAreOf(command: Command, did: List[effects.Effect]):
+    require did.programs() == [] or isStarted(command, did.programs())
+    ensure all(a is effects.ProgramStarted implies isStart(command, a.id, a) for a in did)
+    assert all(
+        did[i] is effects.ProgramStarted implies isStart(command, did[i].id, did[i])
+        for i in range(len(did))
+    ):
+        if did[i] is effects.ProgramStarted:
+            startsAreTold(did, i)
+
+lemma startsAreTold(did: List[effects.Effect], i: int):
+    require 0 <= i < len(did) and did[i] is effects.ProgramStarted
+    ensure did[i] in did.programs()
+    before = did[:i]
+    after = did[i + 1:]
+    assert did == before + [did[i]] + after
+    effects.programsJoined(before + [did[i]], after)
+    effects.programsJoined(before, [did[i]])
+    effects.programsOfOne(did[i])
+    assert did.programs()[len(before.programs())] == did[i]

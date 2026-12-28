@@ -1,10 +1,9 @@
-# What cannot be promised yet, because effects says of a program only that something was done:
+# What cannot be promised yet, because effects does not say it:
 #
-# - name is a path, or a name without "/" that is looked for in the directories of the
-#   variable PATH. The program starts in directory, or where this one is if that is "", and a
-#   path that does not begin with "/" counts from there, also one in PATH.
-# - args come after the name of the program. environment is such as "HOME=/root", and None
-#   stands for that of this program.
+# - A name without "/" is looked for in the directories of the variable PATH, from the first on. A
+#   path that does not begin with "/" counts from directory, also one in PATH, and "" is the
+#   directory where this program is.
+# - None as the environment stands for that of this program.
 # - run gives the program its standard input and has all that it wrote. After limit it is
 #   killed, and the result is TimedOut. What it has started itself may go on.
 # - A Child that is given up closes the ends of its pipes, and nobody waits for the program.
@@ -26,15 +25,53 @@ pub type Command(
         self, stdin: bytes = "", limit: Option[time.Duration] = None
     ) -> Result[Output, errors.Problem]:
         ensure areAboutPrograms(effects)
+        ensure effects.connectCount() == 0 and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.status.isValid()
+        ensure result is Ok implies isRun(self, result.value.status, effects.programs())
+        ensure effects.programs() == [] or isStarted(self, effects.programs())
+        ensure all(a is effects.ProgramStarted implies isStart(self, a.id, a) for a in effects)
 
     fn start(
         self, stdin: Stdio = Inherit, stdout: Stdio = Inherit, stderr: Stdio = Inherit
     ) -> Result[Child, errors.Problem]:
         ensure areAboutPrograms(effects)
+        ensure effects.connectCount() == 0 and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.status is None
+        ensure effects.programs() == []
+            if result is Err
+            else len(effects.programs()) == 1
+                and isStart(self, result.value.id, effects.programs()[0])
+        ensure all(a is effects.ProgramStarted implies isStart(self, a.id, a) for a in effects)
+
+fn isRun(command: Command, status: ExitStatus, did: List[effects.Effect]) -> bool:
+    return len(did) == 2
+        and did[0] is effects.ProgramStarted
+        and isStart(command, did[0].id, did[0])
+        and did[1] == endOf(did[0].id, status)
+
+fn endOf(id: int, status: ExitStatus) -> effects.Effect:
+    match status:
+        case Code(code): return effects.ProgramEnded(id, code)
+        case Signal(number): return effects.ProgramKilled(id, number)
+
+fn isStarted(command: Command, did: List[effects.Effect]) -> bool:
+    return len(did) > 0
+        and did[0] is effects.ProgramStarted
+        and isStart(command, did[0].id, did[0])
+        and all(a is not effects.ProgramStarted for a in did[1:])
+
+fn isStart(command: Command, id: int, step: effects.Effect) -> bool:
+    return step is effects.ProgramStarted
+        and step.id == id
+        and isPathOf(step.path, command.name)
+        and step.args == command.args
+        and step.directory == command.directory
+        and (command.environment is None or command.environment == Some(step.environment))
+
+fn isPathOf(path: bytes, name: bytes) -> bool:
+    return path == name if name.contains("/") else path.endsWith("/" + name)
 
 pub type ExitStatus = Code(code: int) | Signal(number: int):
     fn isValid(self) -> bool:
@@ -67,30 +104,51 @@ pub type Child(
         ensure result == old(self).stderr and self == old(self).with(stderr = None)
 
     fn closeStdin(mut self):
-        ensure self == old(self).with(stdin = None) and areAboutPrograms(effects)
+        ensure self == old(self).with(stdin = None)
+        ensure areAboutPrograms(effects) and effects.programs() == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn wait(mut self) -> Result[ExitStatus, errors.Problem]:
         ensure areAboutPrograms(effects)
+        ensure effects.connectCount() == 0 and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.status == Some(result.value)
+        ensure effects.programs()
+            == ([endOf(self.id, result.value)] if result is Ok and old(self).status is None else [])
         ensure self.id == old(self).id and self.stdin is None
 
     fn poll(mut self) -> Result[Option[ExitStatus], errors.Problem]:
         ensure areAboutPrograms(effects)
+        ensure effects.connectCount() == 0 and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.status == result.value
+        ensure effects.programs()
+            == (
+                [endOf(self.id, self.status.value)]
+                    if result is Ok and self.status is Some and old(self).status is None
+                    else []
+            )
         ensure self.id == old(self).id
 
     fn signal(self, number: int) -> Result[Void, errors.Problem]:
         require 0 < number < 65
         ensure areAboutPrograms(effects)
+        ensure effects.connectCount() == 0 and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
+        ensure effects.programs()
+            == (
+                [effects.ProgramSignaled(self.id, number)]
+                    if result is Ok and self.status is None
+                    else []
+            )
 
 fn command(name: bytes, args: List[bytes] = []) -> Command:
     return Command(name, args, "", None)
 
 fn find(name: bytes) -> Option[bytes]:
-    ensure areAboutPrograms(effects)
+    ensure result is None or isPathOf(result.value, name)
+    ensure areAboutPrograms(effects) and effects.programs() == []
+    ensure effects.connectCount() == 0 and effects.sent() == []
 
 pub fn areAboutPrograms(did: List[effects.Effect]) -> bool:
     return all(
@@ -98,5 +156,9 @@ pub fn areAboutPrograms(did: List[effects.Effect]) -> bool:
             or a is effects.EnvironmentRead
             or a is effects.VariableRead
             or a is effects.FileAccessed and a.step is disk.Closed
+            or a is effects.ProgramStarted
+            or a is effects.ProgramSignaled
+            or a is effects.ProgramEnded
+            or a is effects.ProgramKilled
         for a in did
     )
