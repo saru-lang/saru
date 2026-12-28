@@ -66,6 +66,13 @@ func TestElementsAheadOfWhatALoopWrites(t *testing.T) {
             xs[next] = (xs[next] + xs[k] + j + 1) % 200
         next = k + 1
 `, -1},
+		{"filledAgain", `    mut at = lo + 1
+    for k in range(lo + 1, hi):
+        xs[at] = (xs[at] + xs[lo] + k) % 200
+        for j in range(lo, at):
+            xs[j] = k
+        at += 1
+`, -1},
 		{"whatEndsTheList", `    for i in range(lo + 1, hi):
         xs[i] = (xs[i] + xs[lo]) % 200
         last = xs.pop()

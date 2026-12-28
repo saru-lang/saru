@@ -55,9 +55,6 @@ func (l *loop) climbs(v, from *Value, seen map[*Value]bool) bool {
 	if v = find(v); seen[v] {
 		return true
 	}
-	if v == from {
-		return false
-	}
 	switch v.Op {
 	case Phi:
 		if !l.blocks[v.Block] {
