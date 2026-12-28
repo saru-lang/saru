@@ -13,13 +13,13 @@ import (
 // A Map belongs to another module, so it is its entries to all that is proved here. Members
 // wraps one, and Value holds that and is held by it.
 const (
-	veiledSpec = `type Value = Null | Number(size: int) | Array(items: Items) | Object(members: Members)
+	veiledSpec = `type Value = Null | Number(size: int) | Array(items: Items) | Object(members: Members) implements Clone
 
-type Items = List[Value]:
+type Items = List[Value] implements Clone:
     fn list(self) -> List[Value]:
         ensure result == self
 
-type Members = Map[string, Value]:
+type Members = Map[string, Value] implements Clone:
     fn of(map: Map[string, Value]) -> Members:
         ensure result == map
 
@@ -297,8 +297,8 @@ func TestWhatTypesSayOfPartsIsKnown(t *testing.T) {
 		"text":                   {"fn told(pattern: regex.Pattern) -> int:\n    ensure all(0 <= b < 256 for b in pattern.text)\n    return 1\n", true},
 		"in a value":             {"type Held(n: int, key: aes.Key)\n\nfn told(held: Held) -> int:\n    ensure " + of(isBytes, "held.key") + "\n    return 1\n", true},
 		"in a list":              {"fn told(keys: List[aes.Key]) -> int:\n    ensure result == 1\n    for key in keys:\n    " + deeper(of(some, "key")) + "    return 1\n", true},
-		"in an Option":           {"fn told(key: Option[aes.Key]) -> int:\n    ensure result == 1\n    if key is Some:\n        it = key.value.clone()\n    " + deeper(of(some, "it")) + "    return 1\n", true},
-		"in a Map":               {"fn told(keys: Map[string, aes.Key]) -> int:\n    ensure result == 1\n    found = keys.get(\"a\")\n    if found is Some:\n        it = found.value.clone()\n    " + deeper(of(some, "it")) + "    return 1\n", true},
+		"in an Option":           {"fn told(key: Option[aes.Key]) -> int:\n    ensure result == 1\n    if key is Some:\n        it: view aes.Key = key.value\n    " + deeper(of(some, "it")) + "    return 1\n", true},
+		"in a Map":               {"fn told(keys: Map[string, aes.Key]) -> int:\n    ensure result == 1\n    found = keys.get(\"a\")\n    if found is Some:\n        it: view aes.Key = found.value\n    " + deeper(of(some, "it")) + "    return 1\n", true},
 		"what a call gives":      {"fn told(move raw: bytes) -> int:\n    require len(raw) == 16\n    ensure result == 1\n    key = aes.newKey(raw)\n" + of(some, "key") + "    return 1\n", true},
 		"how long a Map is":      {"fn told(m: Map[string, int]) -> int:\n    ensure len(m) <= 72057594037927936\n    return 1\n", true},
 		"but not how short":      {"fn told(m: Map[string, int]) -> int:\n    ensure len(m) < 4294967296\n    return 1\n", false},

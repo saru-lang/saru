@@ -13,9 +13,9 @@ import (
 
 const shareHead = `
 use std::fs
-type Table(names: List[bytes], n: int):
+type Table(names: List[bytes], n: int) implements Clone:
     invariant self.n >= 0
-type Room(names: List[bytes], n: int)
+type Room(names: List[bytes], n: int) implements Clone
 type Wrap(room: Shared[Room], more: List[Shared[Room]])
 type Tree = Leaf | Node(left: Shared[Tree], n: int, right: Shared[Tree])
 type Pack(file: fs.File, n: int)
@@ -45,7 +45,7 @@ fn f(mut w: Wrap):
     ensure w.more[1].value.n == 5 and w.room == old(w).room and w.more[0] == old(w).more[0]
     w.more[1].value.n = 5`,
 		"two parts change": `
-type Two(a: List[int], b: List[int])
+type Two(a: List[int], b: List[int]) implements Clone
 fn more(mut a: List[int], mut b: List[int]):
     a.push(1)
     b.push(2)
@@ -144,7 +144,7 @@ fn f(a: Has, b: Has) -> bool:
     v = w.more[0].value.names[:0]
     w.more[0].value.n = 2
     return len(v) #!`, "ended-view", ""},
-		{"a part read and another changed", `type Two(a: List[int], b: List[int])
+		{"a part read and another changed", `type Two(a: List[int], b: List[int]) implements Clone
 fn more(mut a: List[int], b: List[int]):
     a.append(b)
 fn f(mut s: Shared[Two]):
@@ -232,7 +232,7 @@ impl f(n: int) -> int:
 }
 
 const randomShares = `
-type Room(names: List[bytes], n: int, next: List[Shared[Room]])
+type Room(names: List[bytes], n: int, next: List[Shared[Room]]) implements Clone
 fn text(n: int) -> bytes:
     mut out: bytes = []
     for i in range(n % 7 if n > 0 else 0):

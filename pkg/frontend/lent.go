@@ -117,7 +117,7 @@ func (c *checker) promisesOfAll(e *typeEntry, visit func(of *interfaceDecl)) {
 	}
 	for _, d := range e.also {
 		for _, n := range d.implements {
-			c.in(context{d.mod, nil}, func() { visit(c.interfaceOf(&n)) })
+			c.in(context{mod: d.mod}, func() { visit(c.interfaceOf(&n)) })
 		}
 	}
 }
@@ -154,7 +154,7 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 		}
 		for _, n := range d.implements {
 			ok := false
-			c.in(context{d.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
+			c.in(context{mod: d.mod}, func() { ok = c.interfaceOf(&n) == want })
 			if ok {
 				return d, args
 			}

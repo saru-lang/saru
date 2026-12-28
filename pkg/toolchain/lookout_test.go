@@ -15,9 +15,9 @@ import (
 	"github.com/saru-lang/saru/pkg/native"
 )
 
-const lookout = `type Thing(name: bytes, parts: List[bytes])
+const lookout = `type Thing(name: bytes, parts: List[bytes]) implements Clone
 type Item = Lent(thing: view Thing) | Own(thing: Thing)
-type Slot(held: view bytes, own: bytes)
+type Slot(held: view bytes, own: bytes) implements Clone
 type Nest(slots: List[Slot], last: Option[view bytes])
 type Keeper(run: fn(int) -> int)
 fn thing(n: int) -> Thing:
@@ -54,7 +54,7 @@ fn putHeld(mut to: List[view bytes], slot: Slot):
     to.push(slot.held)
 fn handed[T](move x: T) -> T from x:
     return x
-fn head[T](xs: List[T]) -> Option[T] from xs:
+fn head[T: Clone](xs: List[T]) -> Option[T] from xs:
     for x in xs:
         return Some(x.clone())
     return None

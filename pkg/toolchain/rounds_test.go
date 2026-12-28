@@ -118,7 +118,7 @@ fn name(words: List[string]) -> string:
         return mine
     return "none"
 
-fn first[T](xs: List[T], skip: int, other: T) -> T:
+fn first[T: Clone](xs: List[T], skip: int, other: T) -> T:
     for i, x in xs:
         if i < skip:
             continue

@@ -136,7 +136,7 @@ func TestTablesAreKnown(t *testing.T) {
 func TestLoopsWithTables(t *testing.T) {
 	t.Parallel()
 	const spec = `
-type Point(x: int, name: string)
+type Point(x: int, name: string) implements Clone
 type Even(n: int):
     invariant self.n % 2 == 0
 

@@ -177,9 +177,9 @@ pages
 whole
 at 15: this is no JSON
 `},
-		{"xml", `type Inner(names: List[string]) implements xml.Coded
+		{"xml", `type Inner(names: List[string]) implements Clone, xml.Coded
 
-type Doc(name: string, tags: List[string], rows: List[List[string]], more: Option[string], some: Option[List[string]], inner: List[Inner]) implements xml.Coded
+type Doc(name: string, tags: List[string], rows: List[List[string]], more: Option[string], some: Option[List[string]], inner: List[Inner]) implements Clone, xml.Coded
 `, `    d = Doc("é", ["漢", "b"], [["a"], ["😀", "c"]], Some("x"), Some(["y"]), [Inner(["é"])])
     if Doc.fromXml(d.clone().toXml()) == Ok(d.clone()):
         out.append("same\n")
@@ -199,7 +199,7 @@ type Doc(name: string, tags: List[string], rows: List[List[string]], more: Optio
 read
 refused
 `},
-		{"sql", `type Pet(id: int, name: string, nick: Option[string]) implements sql.Coded
+		{"sql", `type Pet(id: int, name: string, nick: Option[string]) implements Clone, sql.Coded
 `, `    for p in [Pet(1, "é漢", None), Pet(2, "", Some("😀"))]:
         if Pet.fromRow(p.clone().toRow()) == Ok(p.clone()):
             out.append("same\n")
@@ -212,7 +212,7 @@ refused
     if sql.decodeRow[Pet](names, [driver.Integer(1), driver.Text("a"), driver.Text(bad)]) is Err:
         out.append("refused\n")
 `, "same\nsame\nread\nrefused\nrefused\n"},
-		{"cli", `type Choices(name: string, more: Option[string], port: int) implements cli.Coded
+		{"cli", `type Choices(name: string, more: Option[string], port: int) implements Clone, cli.Coded
 `, `    for c in [Choices("é", None, 1), Choices("漢", Some("😀"), 2)]:
         if Choices.fromOptions(c.clone().toOptions()) == Ok(c.clone()):
             out.append("same\n")

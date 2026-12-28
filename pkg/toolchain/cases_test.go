@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-const acts = `type Step = Read(file: int, data: bytes) | Written(file: int, data: bytes) | Closed(file: int)
+const acts = `type Step = Read(file: int, data: bytes) | Written(file: int, data: bytes) | Closed(file: int) implements Clone
 
-type Act = Sent(line: int, data: bytes) | Received(line: int, data: bytes) | FileAccessed(step: Step) | Failed(line: bytes)
+type Act = Sent(line: int, data: bytes) | Received(line: int, data: bytes) | FileAccessed(step: Step) | Failed(line: bytes) implements Clone
 
 fn main(args: List[bytes]) -> int:
     return len(args) % 2

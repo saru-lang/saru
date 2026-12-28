@@ -14,7 +14,7 @@ func TestMethodsOfLists(t *testing.T) {
 	runsAlike(t, `fn run(n: int) -> bytes:
     ensure true
 
-type Person(name: string, age: int)
+type Person(name: string, age: int) implements Clone
 
 fn grown(people: List[Person], least: int) -> List[string]:
     return people.filter(fn(p) = p.age >= least).sortBy(fn(p) = p.age).map(fn(p) = p.name)

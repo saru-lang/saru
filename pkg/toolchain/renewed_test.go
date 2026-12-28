@@ -20,37 +20,37 @@ use std::internal::syscall
 use std::net
 use std::net::http
 use std::time
-type Renewed(by: Shared[Atomic[http.ServerTls]], next: http.ServerTls) implements http.Handler:
+type Renewed(by: Shared[Atomic[http.ServerTls]], chain: bytes, key: bytes) implements http.Handler:
     fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
     fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         if request.target == "/renew":
-            self.by.value.set(self.next.clone())
+            match identity(self.chain, self.key):
+                case Some(next):
+                    self.by.value.set(next)
+                case None:
+                    pass
         return http.Response(200, http.Plain, [], request.body.clone())
 fn identity(certificates: bytes, key: bytes) -> Option[http.ServerTls]:
     id = try tls.parseIdentity(certificates, key)
     return Some(http.newServerTls(tls.newConfig([id], [])))
-fn begin(first: http.ServerTls, next: http.ServerTls) -> int:
+fn begin(move first: http.ServerTls, chain: bytes, key: bytes) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             mut out: bytes = []
             int.appendTo(mut out, l.address().port)
             out.push('\n')
             _ = syscall.put(1, out)
-            by = Shared.new(Atomic.new(first.clone()))
-            http.serveTls(l, by.value, Renewed(by.clone(), next.clone()), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
+            by = Shared.new(Atomic.new(first))
+            http.serveTls(l, by.value, Renewed(by.clone(), chain.clone(), key.clone()), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
             return 0
         case Err(_):
             return 1
 impl renewed(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:
     match identity(chain, key):
         case Some(first):
-            match identity(chain2, key2):
-                case Some(next):
-                    return begin(first, next)
-                case None:
-                    return 2
+            return begin(first, chain2, key2)
         case None:
             return 2
 `

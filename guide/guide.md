@@ -296,7 +296,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 - `mut` changes the caller's value. The promise says it too, `old(queue)` is what it was, and the call is `rename(mut names, 0, "ann")`.
 - `move` makes the function the owner, and the caller cannot use the value afterwards. Like `view` and `from`, it is about memory, so only an `impl` has it.
-- What is only lent cannot be moved: `x.clone()` copies it, and `name: view T = x.field` gives a part of it a name. `xs.pop()` and `place.replace(x)` take a value out of a list or a variable.
+- What is only lent cannot be moved: `x.clone()` copies it, and `name: view T = x.field` gives a part of it a name. A type of your own can be copied if it says so, as in `type Tree(name: string) implements Clone`, and code for any type if it says `[T: Clone]`. Numbers, `bool` and texts can, and a list, a `Map` or a `Set` if what is in it can. `xs.pop()` and `place.replace(x)` take a value out of a list or a variable.
 - `for x in move xs` and `[f(x) for x in move xs if p(x)]` take the elements out of a list of one's own, so each can be moved on. `xs` is gone afterwards, and invariants still speak of it as it was.
 - A field moves out of a record of one's own, as in `Tree(parsed.items)`. After that the other fields can still be used, and the record as a whole cannot. In code `r.with(count = 3)` moves the other fields too, so write `r.clone().with(count = 3)` where `r` is lent.
 - `xs[a:b]` and `view T` point into a value and copy nothing. It cannot change while a view of it is in use. Which parameters a result looks into follows from the body, and `saru doc` says it where it is less than the signature allows.

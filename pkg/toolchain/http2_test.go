@@ -65,7 +65,7 @@ type Pieces(n: int) implements stream.Handler:
             if n == 0:
                 return Ok
             try talk.write(piece)
-fn runBoth(listener: net.Listener, by: tls.Config, pieces: int):
+fn runBoth(listener: net.Listener, move by: tls.Config, pieces: int):
     require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Atomic.new(http.newServerTls(by))

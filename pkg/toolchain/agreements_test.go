@@ -7,7 +7,7 @@ import (
 )
 
 const cells = `
-type C(a: int, xs: List[int])
+type C(a: int, xs: List[int]) implements Clone
 
 fn w(c: C) -> int:
     ensure result >= 1
@@ -218,13 +218,13 @@ lemma last(a: List[int], b: List[int], i: int):
 func TestClonesInProofs(t *testing.T) {
 	t.Parallel()
 	const spec = `
-type C(a: int, xs: List[int])
+type C(a: int, xs: List[int]) implements Clone
 
-type Rep(xs: List[int])
+type Rep(xs: List[int]) implements Clone
 
-type Handler(run: fn(int) -> int)
+type Handler(run: fn(int) -> int) implements Clone
 
-type Named(clone: fn() -> int)
+type Named(clone: fn() -> int) implements Clone
 
 fn words(cs: List[C]) -> List[List[int]]:
     return [c.xs.clone() for c in cs]
@@ -258,7 +258,7 @@ lemma lastsAre(cs: List[C]):
 fn both(r: Rep) -> Rep:
     return r.clone()
 
-fn one[T](x: T) -> T:
+fn one[T: Clone](x: T) -> T:
     return x.clone()
 
 lemma anyType[T](x: T, xs: List[T], c: Shared[C], r: Rep):
@@ -301,11 +301,11 @@ impl go(n: int) -> int:
 		"another value":        {"lemma l(cs: List[C], ds: List[C]):\n    ensure cs.clone() == ds", "unproved", ""},
 		"a clone of its own":   {"type Own(n: int)\nimpl Own:\n    n: int\n    fn clone(self) -> Own:\n        return Own(self.n + 1)", "duplicate", "by itself"},
 		"a replace of its own": {"type Own(n: int)\nimpl Own:\n    n: int\n    fn replace(mut self, x: Own) -> Own:\n        self.n = x.n\n        return Own(7)", "duplicate", "by itself"},
-		"one that is asked":    {"interface Two:\n    fn clone(self) -> Self", "duplicate", "by itself"},
+		"one that is asked":    {"interface Two:\n    fn clone(self) -> int", "duplicate", "by itself"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ds := check(t, map[string]string{"spec.sa": "type C(a: int, xs: List[int])\n", "a.sa": c.code + "\n"}).Diagnostics
+			ds := check(t, map[string]string{"spec.sa": "type C(a: int, xs: List[int]) implements Clone\n", "a.sa": c.code + "\n"}).Diagnostics
 			if len(ds) == 0 || ds[0].Code != c.kind || !strings.Contains(ds[0].Message, c.says) {
 				t.Errorf("got %v, want %s: %s", ds, c.kind, c.says)
 			}

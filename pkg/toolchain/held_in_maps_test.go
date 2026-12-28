@@ -16,16 +16,16 @@ func TestTypesThatHoldThemselvesInOthers(t *testing.T) {
 	const count = "\nfn count(a: A) -> int:\n    ensure result == len(a.of)\n"
 	const more = "use std::collections::deque\nuse std::collections::sorted\n\n"
 	for name, types := range map[string]string{
-		"a Map":                  "type A(of: Map[string, A])",
-		"a Set":                  "type A(of: Set[A])",
-		"keys":                   "type A(of: Map[A, int])",
-		"an Option beside a Map": "type A(of: Map[string, int], next: Option[A])",
-		"a List beside a Set":    "type A(of: Set[int], below: List[A])",
-		"a Map in a List":        "type A(of: List[Map[string, A]])",
-		"each other":             "type A(of: Map[string, B])\ntype B = End | More(back: List[A], one: Option[A])",
-		"a type for any type":    "type A(of: Map[string, Tree[A]])\ntype Tree[T](value: T, below: Map[string, Tree[T]], beside: List[Tree[T]])",
-		"two for any type":       "type A(of: Map[string, Tree[Set[int]]])\ntype Tree[T](value: T, below: List[Leaf[T]])\ntype Leaf[T](value: T, back: List[Tree[T]], one: Option[Tree[T]])",
-		"others of the library":  more + "type A(of: Deque[A], by: sorted.Map[string, A])",
+		"a Map":                  "type A(of: Map[string, A]) implements Clone",
+		"a Set":                  "type A(of: Set[A]) implements Clone",
+		"keys":                   "type A(of: Map[A, int]) implements Clone",
+		"an Option beside a Map": "type A(of: Map[string, int], next: Option[A]) implements Clone",
+		"a List beside a Set":    "type A(of: Set[int], below: List[A]) implements Clone",
+		"a Map in a List":        "type A(of: List[Map[string, A]]) implements Clone",
+		"each other":             "type A(of: Map[string, B]) implements Clone\ntype B = End | More(back: List[A], one: Option[A]) implements Clone",
+		"a type for any type":    "type A(of: Map[string, Tree[A]]) implements Clone\ntype Tree[T](value: T, below: Map[string, Tree[T]], beside: List[Tree[T]]) implements Clone",
+		"two for any type":       "type A(of: Map[string, Tree[Set[int]]]) implements Clone\ntype Tree[T](value: T, below: List[Leaf[T]]) implements Clone\ntype Leaf[T](value: T, back: List[Tree[T]], one: Option[Tree[T]]) implements Clone",
+		"others of the library":  more + "type A(of: Deque[A], by: sorted.Map[string, A]) implements Clone",
 	} {
 		types = strings.ReplaceAll(types, "Deque[", "deque.Deque[")
 		t.Run(name, func(t *testing.T) {
@@ -36,10 +36,10 @@ func TestTypesThatHoldThemselvesInOthers(t *testing.T) {
 			}
 			for _, stores := range []string{"", "impl A:\n    pub of: OF\n\n"} {
 				if of, one := strings.CutPrefix(types, "type A(of: "); stores != "" {
-					if !one || !strings.HasSuffix(of, ")") || strings.ContainsAny(of, "\n") || strings.Contains(of, ": ") {
+					if !one || !strings.HasSuffix(of, ") implements Clone") || strings.ContainsAny(of, "\n") || strings.Contains(of, ": ") {
 						continue
 					}
-					stores = strings.Replace(stores, "OF", strings.TrimSuffix(of, ")"), 1)
+					stores = strings.Replace(stores, "OF", strings.TrimSuffix(of, ") implements Clone"), 1)
 				}
 				for _, d := range check(t, map[string]string{"spec.sa": types + "\n" + count, "a.sa": stores + code}).Diagnostics {
 					t.Errorf("%s\n goal %s", d, d.Goal)
@@ -82,7 +82,7 @@ func TestTypesThatCannotHoldThemselves(t *testing.T) {
 // Such values are made, copied, compared, changed and freed as any others.
 func TestValuesThatHoldThemselvesRun(t *testing.T) {
 	t.Parallel()
-	got := numbered(t, `type Value = Null | Number(n: int) | Array(items: List[Value]) | Object(members: Map[string, Value])
+	got := numbered(t, `type Value = Null | Number(n: int) | Array(items: List[Value]) | Object(members: Map[string, Value]) implements Clone
 
 fn deep(n: int) -> Value:
     mut value = Number(n)
@@ -145,8 +145,8 @@ func TestAnEquationIsEnoughForAnImpl(t *testing.T) {
 		fmt.Fprintf(&options, "    has%d: bool,\n", i)
 		fmt.Fprintf(&ways, "    if args[0] == \"-%d\":\n        return read(args[1:], options.with(has%d = true))\n", i, i)
 	}
-	fmt.Fprintf(&spec, "type Options(\n%s    names: Map[string, Value]\n)\n\ntype Value = Null | Array(items: Items)\n\n", &options)
-	spec.WriteString("type Items = List[Value]:\n    fn of(items: List[Value]) -> Items:\n        ensure result == items\n\n")
+	fmt.Fprintf(&spec, "type Options(\n%s    names: Map[string, Value]\n) implements Clone\n\ntype Value = Null | Array(items: Items) implements Clone\n\n", &options)
+	spec.WriteString("type Items = List[Value] implements Clone:\n    fn of(items: List[Value]) -> Items:\n        ensure result == items\n\n")
 	fmt.Fprintf(&spec, "fn read(args: List[bytes], options: Options) -> Option[Options]:\n    decreases len(args)\n    if len(args) == 0:\n        return Some(options)\n%s    return None\n", &ways)
 	code.WriteString("impl Items:\n    shared: Shared[List[Value]]\n\n    represents self.shared.value\n\n    impl of(move items: List[Value]) -> Items:\n        return Items(Shared.new(items))\n\n" +
 		"impl read(args: List[bytes], options: Options) -> Option[Options]:\n    return given(args, options)\n\n" +

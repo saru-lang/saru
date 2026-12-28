@@ -146,7 +146,7 @@ func (m *module) holdsItself(d *typeDecl) bool {
 // as one of spec.sa has. They see a Map as a list, so what fromJson of json.Coded
 // gives there cannot be the value that is stored.
 func (m *module) promise(d *typeDecl) {
-	logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements}
+	logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements, clone: d.clone}
 	for _, v := range d.Machine {
 		logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
 	}
@@ -384,6 +384,8 @@ func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
 			names, whole = append(names, p.name), append(whole, p.name)
 			if p.bound != nil {
 				whole[len(whole)-1] += ": " + p.bound.text
+			} else if p.clone != nil {
+				whole[len(whole)-1] += ": " + cloneWord
 			}
 		}
 		w.args, w.params = "["+strings.Join(names, ", ")+"]", "["+strings.Join(whole, ", ")+"]"

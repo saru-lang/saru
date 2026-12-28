@@ -73,7 +73,7 @@ fn call(r: Route, x: int) -> int:
 		{"through the def of a field", makers + "fn go(x: int) -> r: int:\n    ensure r == x % 7\n", "impl go(x: int) -> int:\n    r = Route(1, fn(y) = y % 7)\n    return call(r, x)\n", "", ""},
 		{"nothing of what others are", makers + "law zero(r: Route):\n    ensure r.run(0) == 0\n", "fn f() -> Route:\n    return Route(1, fn(y) = y % 7)\nproof zero(r: Route):\n    pass\n", "unproved", ""},
 		{"only functions that are made from others", "fn then(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "impl then(move f: fn(int) -> int, move g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "", ""},
-		{"what one gives that reads a part", "type R(xs: List[int], n: int)\nfn go(r: R) -> out: int:\n    ensure out == len(r.xs) + r.n % 5\n", "type H(f: fn(int) -> int)\nimpl go(r: R) -> int:\n    q = r.clone()\n    n = q.n\n    h = H(fn(x) = len(q.xs) + x % 5)\n    return h.f(n)\n", "", ""},
+		{"what one gives that reads a part", "type R(xs: List[int], n: int) implements Clone\nfn go(r: R) -> out: int:\n    ensure out == len(r.xs) + r.n % 5\n", "type H(f: fn(int) -> int)\nimpl go(r: R) -> int:\n    q = r.clone()\n    n = q.n\n    h = H(fn(x) = len(q.xs) + x % 5)\n    return h.f(n)\n", "", ""},
 		{"a named function that both sides call", "fn tagged(f: fn(bytes) -> bytes, tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nfn joined(s: bytes, tag: bytes) -> bytes:\n    return s + tag\n", "impl tagged(move f: fn(bytes) -> bytes, move tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nimpl joined(s: bytes, tag: bytes) -> bytes:\n    return f\"{s}{tag}\"\n", "", ""},
 		{"a wrong claim where no function is the first", "type H = fn(bytes) -> bytes\nfn go(h: H, hs: List[H], x: int) -> r: int:\n    ensure r == x\n", "fn twice(move h: H) -> H:\n    return fn(s) = h(h(s))\nimpl go(h: H, hs: List[H], x: int) -> int:\n    k = twice(h.clone())\n    return x + len(k(\"\")) % 2 + len(hs) % 2\n", "unproved", ""},
 		{"a chain", "fn chain(f: fn(int) -> int, n: int) -> fn(int) -> int:\n    return fn(x) = f(x % 9) if n > 0 else f(x)\n", "", "", ""},
@@ -240,7 +240,7 @@ type Loop(n: int) implements Bad:
         decreases size(self)
         b: Bad = self
         b.up()`, "unproved"},
-		{"what a value hides from proofs", `type P(n: int):
+		{"what a value hides from proofs", `type P(n: int) implements Clone:
     fn go(self, x: int) -> int:
         ensure result == 0
 impl P:
@@ -273,7 +273,7 @@ impl P:
     fn new(move hidden: List[Shape]) -> P:
         ensure result == P(0)
         return P(0, hidden)
-type Q(part: Shape) implements Shape:
+type Q(part: Shape) implements Clone, Shape:
     invariant self.part == P(0)
     fn area(self) -> int:
         decreases size(self)
@@ -287,10 +287,10 @@ impl through(q: Q) -> int:
     return t.area()`, "termination"},
 		{"a part that hides shapes from proofs", `interface Shape:
     fn area(self) -> int
-type P(n: int):
+type P(n: int) implements Clone:
     fn deep(self) -> int:
         return 7
-type Q(p: P) implements Shape:
+type Q(p: P) implements Clone, Shape:
     fn area(self) -> int:
         return self.p.deep()
 impl P:
@@ -501,8 +501,8 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 	const law = "law same(x: int):\n    ensure pick(x, 0) == pick(x, 0)\n"
 	const proof = "proof same(x: int):\n    pass\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
-		{"another result each time", "fn pick[T](a: T, b: T) -> r: T:\n    ensure r == a or r == b\n",
-			"use std::time\nimpl pick[T](a: T, b: T) -> T:\n    return a.clone() if time.now().seconds % 2 == 0 else b.clone()\n", "effect", "something else each time"},
+		{"another result each time", "fn pick[T: Clone](a: T, b: T) -> r: T:\n    ensure r == a or r == b\n",
+			"use std::time\nimpl pick[T: Clone](a: T, b: T) -> T:\n    return a.clone() if time.now().seconds % 2 == 0 else b.clone()\n", "effect", "something else each time"},
 		{"a promise that shows itself", "fn pick[T](a: T, b: T) -> r: int:\n    ensure r == r + 1\n",
 			"impl pick[T](a: T, b: T) -> int:\n    assert pick(1, 1) == pick(1, 1) + 1\n    return 1\n", "unproved", "the assertion"},
 		{"one that keeps a function", "fn pick(f: fn(int) -> int, x: int) -> r: int:\n    ensure r == f(x) or r == x\n",

@@ -266,14 +266,14 @@ impl double(x: int) -> int:
     for _ in range(2):
         eat(a)
     return 2 * x`, "moved", ""},
-		{"changed while matched", `type E = A(xs: List[int]) | B
+		{"changed while matched", `type E = A(xs: List[int]) | B implements Clone
 fn f(mut e: E):
     match e:
         case A(_):
             e = B
         case B:
             pass`, "borrowed", ""},
-		{"used after match move", `type E = A(xs: List[int]) | B
+		{"used after match move", `type E = A(xs: List[int]) | B implements Clone
 fn f(move e: E) -> int:
     match move e:
         case A(_):
@@ -339,7 +339,7 @@ fn keep(mut k: Keep, v: view List[int]):
 fn f(mut k: Keep):
     a = [1, 2]
     keep(mut k, a)`, "ended-view", ""},
-		{"view kept by a generic call", `fn keep[T](mut out: List[T], x: T):
+		{"view kept by a generic call", `fn keep[T: Clone](mut out: List[T], x: T):
     out.push(x.clone())
 fn f() -> int:
     mut a = [1, 2]
@@ -944,7 +944,7 @@ lemma members(os: List[Order], o: Order):
     ensure o in os + [o] and all(x in os + [o] for x in os) and all(x.paid for x in os if x.paid)
     pass`,
 		"generics": `
-type Pair[A, B](a: A, b: B):
+type Pair[A: Clone, B: Clone](a: A, b: B):
     fn swap(move self) -> Pair[B, A]:
         ensure result.a == self.b and result.b == self.a
         return Pair(self.b.clone(), self.a.clone())
@@ -1353,7 +1353,7 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 // Only a change while somebody else owns the value makes a copy, and only that is told.
 func TestPerfNamesCopies(t *testing.T) {
 	hosted(t)
-	const code = `type Row = List[int]:
+	const code = `type Row = List[int] implements Clone:
     fn new() -> Row:
         ensure result == []
 
@@ -1786,8 +1786,8 @@ func reachable(o *verify.Obligation) bool {
 
 // rows appends elements that hold memory of their own, and changes the copies.
 const rows = `
-type Row(cells: List[int], next: Option[List[int]], n: int)
-fn extend[T](mut a: List[T], b: List[T]):
+type Row(cells: List[int], next: Option[List[int]], n: int) implements Clone
+fn extend[T: Clone](mut a: List[T], b: List[T]):
     ensure a == old(a) + b
     a.append(b)
 impl rows(xs: List[int]) -> List[int]:

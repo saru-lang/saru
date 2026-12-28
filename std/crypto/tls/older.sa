@@ -44,30 +44,6 @@ impl olderUnwrapped(side: Side, whole: bytes) -> Option[Inner]:
     head = olderHead(side.count, whole[0], len(whole) - 29)
     return Some(Inner(whole[0], try side.key.unseal(given, head, whole[13:])))
 
-impl agreedOlder(session: Session, message: bytes) -> Session:
-    mut out = session.clone()
-    if not choosesOlderVersion(message):
-        out.stage = Broken(Wrong)
-        return out
-    if session.stage is not Hello or session.stage.oldest is Tls13 or message[5] < 3:
-        out.stage = Broken(OtherVersion)
-        return out
-    match pickOf(message, session.seen[6:38]):
-        case None:
-            out.stage = Broken(Wrong)
-        case Some(pick):
-            match protocolIn(message[44 + message[38]:], session.protocols):
-                case None:
-                    out.stage = Broken(Wrong)
-                case Some(protocol):
-                    out.stage = Older(AwaitCertificate, pick)
-                    out.seen.append(message)
-                    out.protocol = protocol.clone()
-                    out.ticket = None
-                    out.ours = nobody(Tls12)
-                    out.theirs = nobody(Tls12)
-    return out
-
 proof onlyTheNewestIfAsked(session: Session, message: bytes):
     pass
 
@@ -97,57 +73,6 @@ impl pickOf(message: bytes, client: bytes) -> Option[Pick]:
                 return None
             return Some(Pick(way, client.clone(), message[6:38].clone(), true))
 
-impl olderAnswer(
-    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
-) -> Sent:
-    match session.stage:
-        case Older(AwaitCertificate, pick):
-            return Sent(olderShown(session, message, pick, trusted, now), "")
-        case Older(AwaitExchange, pick):
-            return Sent(olderExchanged(session, message, pick), "")
-        case Older(AwaitDone(exchange), pick):
-            return olderDone(session, message, exchange, pick)
-        case Older(AwaitFinish, pick):
-            return Sent(olderFinished(session, message, pick), "")
-        case _:
-            return Sent(stopped(session, Wrong), "")
-
-fn stopped(session: Session, why: Problem) -> Session:
-    ensure result == session.with(stage = Broken(why))
-    mut out = session.clone()
-    out.stage = Broken(why.clone())
-    return out
-
-impl olderShown(
-    session: Session, message: bytes, pick: Pick, trusted: List[x509.Certificate], now: time.Time
-) -> Session:
-    if len(message) < 7 or message[0] != 11 or binary.readBig(message, 4, 3) != len(message) - 7:
-        return stopped(session, Wrong)
-    chain = tls12.certificates(message, 7)
-    match x509.verifyServer(session.host, chain, trusted, now):
-        case Ok(key):
-            if not pick.way.fits(key):
-                return stopped(session, Wrong)
-            mut out = session.clone()
-            out.stage = Older(AwaitExchange, pick.clone())
-            out.seen.append(message)
-            out.key = key.clone()
-            out.peer = chain[0].clone()
-            out.until = untilOf(chain[0])
-            return out
-        case Err(why):
-            return stopped(session, Untrusted(why))
-
-impl olderExchanged(session: Session, message: bytes, pick: Pick) -> Session:
-    if tls12.decodeExchange(message) is None:
-        return stopped(session, Wrong)
-    if not tls12.isProved(message, pick.client, pick.server, session.key):
-        return stopped(session, Forged)
-    mut out = session.clone()
-    out.stage = Older(AwaitDone(message.clone()), pick.clone())
-    out.seen.append(message)
-    return out
-
 impl kindsIn(message: bytes) -> Option[bytes]:
     if len(message) < 5 or message[0] != 13 or 7 + message[4] > len(message):
         return None
@@ -156,29 +81,6 @@ impl kindsIn(message: bytes) -> Option[bytes]:
     if end < at or end > len(message):
         return None
     return Some(message[at:end].clone())
-
-impl olderDone(session: Session, message: bytes, exchange: bytes, pick: Pick) -> Sent:
-    mut next = session.clone()
-    if session.asks is None:
-        match kindsIn(message):
-            case Some(kinds):
-                next.seen.append(message)
-                next.asks = Some(kinds.clone())
-                return Sent(next, "")
-            case None:
-                pass
-    if message != [14, 0, 0, 0]:
-        return Sent(stopped(session, Wrong), "")
-    next.seen.append(message)
-    next.asks = None
-    match session.asks:
-        case None:
-            return olderReply(next, exchange, pick, "", "")
-        case Some(kinds):
-            if not pick.isExtended:
-                return olderReply(next, exchange, pick, tls12.encodeCertificates([]), "")
-            next.stage = Older(AwaitIdentity(exchange.clone(), kinds.clone()), pick.clone())
-            return Sent(next, "")
 
 impl exchangeAnswer(exchange: bytes, secret: bytes) -> bytes:
     match tls12.decodeExchange(exchange):
@@ -227,14 +129,131 @@ fn within(data: bytes, from: int, to: int) -> view bytes from data:
     end = to if to < len(data) else len(data)
     return data[start:end]
 
-impl olderReply(session: Session, exchange: bytes, pick: Pick, who: bytes, signed: bytes) -> Sent:
+fn agreeOlder(mut session: Session, message: bytes):
+    require isSound(session) and len(message) < longest
+    ensure session == agreedOlder(old(session), message)
+    if not choosesOlderVersion(message):
+        session.stage = Broken(Wrong)
+        return
+    if session.stage is not Hello or session.stage.oldest is Tls13 or message[5] < 3:
+        session.stage = Broken(OtherVersion)
+        return
+    match pickOf(message, session.seen[6:38]):
+        case None:
+            session.stage = Broken(Wrong)
+        case Some(pick):
+            match protocolIn(message[44 + message[38]:], session.protocols):
+                case None:
+                    session.stage = Broken(Wrong)
+                case Some(protocol):
+                    session.stage = Older(AwaitCertificate, pick)
+                    session.seen.append(message)
+                    session.protocol = protocol.clone()
+                    session.ticket = None
+                    session.ours = nobody(Tls12)
+                    session.theirs = nobody(Tls12)
+
+fn answerOlder(
+    mut session: Session,
+    message: bytes,
+    trusted: List[x509.Certificate],
+    now: time.Time,
+    mut reply: bytes
+):
+    require isSound(session) and 4 <= len(message) < longest
+    ensure session == olderAnswer(old(session), message, trusted, now).state
+    ensure reply == old(reply) + olderAnswer(old(session), message, trusted, now).reply
+    match session.stage.clone():
+        case Older(AwaitCertificate, pick):
+            showOlder(mut session, message, pick, trusted, now)
+        case Older(AwaitExchange, pick):
+            exchangeOlder(mut session, message, pick)
+        case Older(AwaitDone(exchange), pick):
+            finishOlder(mut session, message, exchange, pick, mut reply)
+        case Older(AwaitFinish, pick):
+            openOlder(mut session, message, pick)
+        case _:
+            session.stage = Broken(Wrong)
+
+fn showOlder(
+    mut session: Session,
+    message: bytes,
+    pick: Pick,
+    trusted: List[x509.Certificate],
+    now: time.Time
+):
+    require len(message) < longest
+    ensure session == olderShown(old(session), message, pick, trusted, now)
+    if len(message) < 7 or message[0] != 11 or binary.readBig(message, 4, 3) != len(message) - 7:
+        session.stage = Broken(Wrong)
+        return
+    chain = tls12.certificates(message, 7)
+    match x509.verifyServer(session.host, chain, trusted, now):
+        case Ok(key):
+            if not pick.way.fits(key):
+                session.stage = Broken(Wrong)
+                return
+            session.stage = Older(AwaitExchange, pick.clone())
+            session.seen.append(message)
+            session.key = key.clone()
+            session.peer = chain[0].clone()
+            session.until = untilOf(chain[0])
+        case Err(why):
+            session.stage = Broken(Untrusted(why))
+
+fn exchangeOlder(mut session: Session, message: bytes, pick: Pick):
+    require len(message) < longest
+    ensure session == olderExchanged(old(session), message, pick)
+    if tls12.decodeExchange(message) is None:
+        session.stage = Broken(Wrong)
+        return
+    if not tls12.isProved(message, pick.client, pick.server, session.key):
+        session.stage = Broken(Forged)
+        return
+    session.stage = Older(AwaitDone(message.clone()), pick.clone())
+    session.seen.append(message)
+
+fn finishOlder(mut session: Session, message: bytes, exchange: bytes, pick: Pick, mut reply: bytes):
+    require isSound(session)
+        and session.stage == Older(AwaitDone(exchange), pick)
+        and len(message) < longest
+    ensure session == olderDone(old(session), message, exchange, pick).state
+    ensure reply == old(reply) + olderDone(old(session), message, exchange, pick).reply
+    if session.asks is None:
+        match kindsIn(message):
+            case Some(kinds):
+                session.seen.append(message)
+                session.asks = Some(kinds)
+                return
+            case None:
+                pass
+    if message != [14, 0, 0, 0]:
+        session.stage = Broken(Wrong)
+        return
+    session.seen.append(message)
+    match move session.asks.replace(None):
+        case None:
+            replyOlder(mut session, exchange, pick, "", "", mut reply)
+        case Some(kinds):
+            if not pick.isExtended:
+                replyOlder(mut session, exchange, pick, tls12.encodeCertificates([]), "", mut reply)
+                return
+            session.stage = Older(AwaitIdentity(exchange.clone(), kinds), pick.clone())
+
+fn replyOlder(
+    mut session: Session, exchange: bytes, pick: Pick, who: bytes, signed: bytes, mut reply: bytes
+):
+    require isSound(session) and session.stage is Older and len(session.secret) == groups.kept
+    require isChecked(exchange, pick, session.key)
+    ensure session == olderReply(old(session), exchange, pick, who, signed).state
+    ensure reply == old(reply) + olderReply(old(session), exchange, pick, who, signed).reply
     mut said = who.clone()
     said.append(exchangeAnswer(exchange, session.secret))
     mut seen = session.seen.clone()
     seen.append(said)
     match olderSecret(exchange, pick, session.key, session.secret, seen):
         case None:
-            return Sent(stopped(session, Wrong), "")
+            session.stage = Broken(Wrong)
         case Some(master):
             suite = pick.way.suite
             keys = tls12.keys(suite, master, pick.client, pick.server)
@@ -248,28 +267,28 @@ impl olderReply(session: Session, exchange: bytes, pick: Pick, who: bytes, signe
                 olderSideShape(suite, keys.client)
                 tls12.shape(suite, master, "client finished", suites.hashed(suite, seen), 12)
                 assert len(last) == 16
-            mut reply = spread(greetingKind, said, (len(said) + pieceLimit - 1) // pieceLimit)
-            reply.append([20, 3, 3, 0, 1, 1])
-            wrap(mut ours, greetingKind, last, mut reply)
+            mut sent = spread(greetingKind, said, (len(said) + pieceLimit - 1) // pieceLimit)
+            sent.append([20, 3, 3, 0, 1, 1])
+            wrap(mut ours, greetingKind, last, mut sent)
             seen.append(last)
-            mut next = session.clone()
-            next.stage = Older(AwaitSwitch, pick.clone())
-            next.seen = seen
-            next.secret = zeros(groups.kept)
-            next.master = master.clone()
-            next.ours = ours
-            next.theirs = olderSide(suite, keys.server)
+            session.stage = Older(AwaitSwitch, pick.clone())
+            session.seen = seen
+            session.secret = zeros(groups.kept)
+            session.master = master.clone()
+            session.ours = ours
+            session.theirs = olderSide(suite, keys.server)
             proof:
-                whole = who + exchangeAnswer(exchange, session.secret) + signed
+                whole = who + exchangeAnswer(exchange, old(session).secret) + signed
                 assert said == whole
-                assert last == tls12.finish(suite, master, "client finished", session.seen + whole)
-                assert next.seen == session.seen + whole + last
-                assert next.ours == used(olderSide(suite, keys.client))
-                assert reply
+                assert last
+                    == tls12.finish(suite, master, "client finished", old(session).seen + whole)
+                assert session.seen == old(session).seen + whole + last
+                assert session.ours == used(olderSide(suite, keys.client))
+                assert sent
                     == spread(greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
                         + [20, 3, 3, 0, 1, 1]
                         + wrapped(olderSide(suite, keys.client), greetingKind, last)
-            return Sent(next, reply)
+            reply.append(sent)
 
 lemma olderSideShape(suite: suites.Suite, half: tls12.Half):
     require len(half.key) == suites.keyWidth(suite)
@@ -281,16 +300,16 @@ lemma olderSideShape(suite: suites.Suite, half: tls12.Half):
         and olderSide(suite, half).count == 0
     pass
 
-impl olderFinished(session: Session, message: bytes, pick: Pick) -> Session:
+fn openOlder(mut session: Session, message: bytes, pick: Pick):
+    ensure session == olderFinished(old(session), message, pick)
     if message != tls12.finish(pick.way.suite, session.master, "server finished", session.seen):
-        return stopped(session, Forged)
-    mut out = session.clone()
-    out.stage = Open
-    out.seen = ""
-    out.secret = zeros(suites.width(session.ours.key.which()))
-    out.master = ""
-    out.ticket = None
-    return out
+        session.stage = Broken(Forged)
+        return
+    session.stage = Open
+    session.seen = ""
+    session.secret = zeros(suites.width(session.ours.key.which()))
+    session.master = ""
+    session.ticket = None
 
 lemma olderComesBack(side: Side, kind: int, data: bytes):
     require isSide(side)

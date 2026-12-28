@@ -14,7 +14,7 @@ import (
 // Two maps with the same entries are equal, whatever tables they have beside these. A proof
 // has always taken them for that where code compares values of any type.
 const (
-	equalSpec = `type Held = Nothing | Holds(m: Map[int, int], s: Set[int]) | Both(many: List[Held])
+	equalSpec = `type Held = Nothing | Holds(m: Map[int, int], s: Set[int]) | Both(many: List[Held]) implements Clone
 
 fn alike[T](a: T, b: T) -> bool:
     return a == b

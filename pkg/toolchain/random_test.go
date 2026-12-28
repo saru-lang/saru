@@ -336,9 +336,9 @@ type Size(n: int, m: int) implements Ordered, Minus, Negative, Plus, Times:
         pass
     proof decides(self, b: Size):
         pass
-type Item(n: int, keys: List[int], more: List[int])
-type Cell(s: string, of: Option[bytes], k: Option[int])
-type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
+type Item(n: int, keys: List[int], more: List[int]) implements Clone
+type Cell(s: string, of: Option[bytes], k: Option[int]) implements Clone
+type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int]) implements Clone
 type Turn = fn(int) -> int
 const table = [3, 1, 4, 1, 5, 926, 535, -8]
 const words: List[bytes] = ["key", "", "desc", "a constant that is a little longer than the others"]

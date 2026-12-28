@@ -79,7 +79,7 @@ func (c *checker) listsIn(mod *module, params []typeParam, types []*core.Type, a
 			return false
 		}
 		var e *typeEntry
-		c.in(context{mod, nil}, func() { e = c.types[c.absolute(t.Name)] })
+		c.in(context{mod: mod}, func() { e = c.types[c.absolute(t.Name)] })
 		for ; e != nil && i < len(t.Args); i++ {
 			if k := (parameter{e, i}); is(t.Args[i]) && !seen[k] {
 				seen[k] = true
@@ -150,7 +150,7 @@ func (c *checker) apartFromTexts(d *typeDecl) {
 	if q.bound != nil {
 		bad := func() (bad *core.Diagnostic) {
 			defer core.Catch(&bad)
-			c.bounds(d.Pos, d.params, []*core.Type{octet}, context{d.mod, nil})
+			c.bounds(d.Pos, d.params, []*core.Type{octet}, context{mod: d.mod})
 			return nil
 		}()
 		if bad != nil {

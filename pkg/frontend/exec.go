@@ -487,6 +487,9 @@ func (c *checker) moves(e *core.Expr) {
 	}
 	b := c.byID(e.Name)
 	if b.mode != core.Own || b.bound {
+		if of := b.declared(); c.clones(of, map[string]bool{}) != nil {
+			core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved, and a %s has one owner; take it with move %s", plain(e.Name), of.Shown(), plain(e.Name))
+		}
 		core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
 	}
 	if b.frozen {
@@ -1054,6 +1057,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "append":
 		still(e.Pos, t)
 		c.single(e.Pos, t.Elem, "copied")
+		c.needsClone(e.Pos, t.Elem, "copied")
 		if a := e.Args[1]; a.Kind == core.ListOf && len(a.Args) > 0 {
 			// The elements go straight to their places.
 			e.Args[1] = c.value(a, &core.Type{Kind: core.Vec, Elem: t.Elem})
@@ -1077,6 +1081,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "clone":
 		still(e.Pos, t)
 		c.single(e.Pos, t, "copied")
+		c.needsClone(e.Pos, t, "copied")
 		// What a view shows is copied to a list. For a T of generic code, the copy
 		// is a T, also where that is a view.
 		if e.Type = t; t.Kind == core.Slice && !c.unknown(t) {

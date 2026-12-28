@@ -21,9 +21,9 @@ const factTypes = `use std::collections::deque
 
 type Bar(n: int)
 
-type Own(has: Set[Bar])
+type Own(has: Set[Bar]) implements Clone
 
-type Few(numbers: List[int])
+type Few(numbers: List[int]) implements Clone
 
 type Low(n: int):
     invariant 10 <= self.n < 100

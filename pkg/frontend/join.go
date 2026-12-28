@@ -220,6 +220,7 @@ func (m *module) joinTypes() {
 			if len(s.params) != len(d.params) {
 				core.Fail(s.Pos, "type", "an impl has the type parameters of its type: write impl %s", d.head())
 			}
+			sameClones(s.Pos, s.Name, s.params, d.params)
 			seen[s.Name] = true
 			switch {
 			case s.bare && d.alias == nil:
@@ -231,7 +232,7 @@ func (m *module) joinTypes() {
 						core.Fail(s.Pos, "syntax", "%s stands for something else than it stores, so only its methods know its field %s, and that cannot have pub", s.Name, f.Name)
 					}
 				}
-				s.implements = append(slices.Clone(d.implements), s.implements...)
+				s.implements, s.clone = append(slices.Clone(d.implements), s.implements...), d.clone
 				m.apart(s)
 				// What always holds of the values of the type holds of what the
 				// impl stands for.
@@ -243,7 +244,7 @@ func (m *module) joinTypes() {
 					gone[d] = true
 					for _, l := range m.logic {
 						if l.Name == d.Name {
-							l.implements = d.implements
+							l.implements, l.clone = d.implements, d.clone
 						}
 					}
 				}
@@ -251,7 +252,7 @@ func (m *module) joinTypes() {
 				core.Fail(s.Pos, "syntax", "impl %s needs a line represents ... that says which value it stands for", s.Name)
 			default:
 				gone[d] = true
-				s.implements, s.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
+				s.implements, s.Always, s.clone = append(d.implements, s.implements...), append(d.Always, s.Always...), d.clone
 				if !d.derived {
 					logic := *d
 					t := *d.TypeDecl
@@ -851,7 +852,7 @@ func (c *checker) definable(mods []*module) {
 			if p.bound == nil {
 				continue
 			}
-			c.in(context{m, nil}, func() {
+			c.in(context{mod: m}, func() {
 				of := c.interfaceOf(p.bound)
 				for _, g := range of.fns {
 					out[g.Name] = out[g.Name] || !g.Proof && !slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == g.Name })

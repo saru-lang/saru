@@ -496,9 +496,16 @@ func (c *checker) checkTypes(m *module) {
 	}
 	for _, d := range m.machine {
 		c.tried(func() {
-			c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
+			t := c.instance(d.Pos, c.types[m.full(d.Name)], c.anyTypes(d.params, c.at), true)
+			if d.clone != nil {
+				c.keepsClone(d, t)
+			}
 			for _, n := range d.implements {
-				c.delivers(d, c.interfaceOf(&n))
+				of := c.interfaceOf(&n)
+				if of.clone != nil && !c.types[m.full(d.Name)].saysClone() {
+					core.Fail(d.Pos, "owner", "%s asks for values that can be copied, so write implements %s, %s", of.name, cloneWord, n.text)
+				}
+				c.delivers(d, of)
 			}
 		})
 	}
@@ -538,7 +545,7 @@ func (c *checker) checkWanted(m *module, wants func(core.Pos) bool) {
 	}
 	for _, f := range m.fns {
 		if !f.lazy && wants(f.Pos) {
-			c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
+			c.tried(func() { c.anyFn(f) })
 		}
 	}
 }
@@ -741,7 +748,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	}
 	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
 	_, s.Public = t.mod.pubs[t.Name]
-	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
+	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{mod: t.mod}))
 	c.declares[s] = t
 	c.prog.Specs = append(c.prog.Specs, s)
 	c.in(t.decl.context(args), func() {
@@ -780,7 +787,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 		})
 	})
 	if f := c.fns[t.mod.full(t.Name)]; f != nil && !t.Law && t.Returns == nil && c.sparing(t.mod) {
-		c.fn(f, c.anyTypes(f.params, context{mod: t.mod})) // a promise speaks of it, and only its code shows that there is such a value
+		c.anyFn(f) // a promise speaks of it, and only its code shows that there is such a value
 	}
 	return s
 }
@@ -807,7 +814,7 @@ func (c *checker) about(s *core.Spec, t *specDecl, args []*core.Type) {
 }
 
 func (c *checker) boundOf(d *defDecl, p typeParam) (of *interfaceDecl) {
-	c.in(context{d.mod, nil}, func() { of = c.interfaceOf(p.bound) })
+	c.in(context{mod: d.mod}, func() { of = c.interfaceOf(p.bound) })
 	return of
 }
 
@@ -821,7 +828,7 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 		if t.about != nil && t.about.text == d.Name {
 			c.spec(t, args)
 			if f := d.mod.proofOf(t.Name); f != nil && c.sparing(d.mod) {
-				c.fn(f, c.anyTypes(f.params, context{mod: d.mod})) // or nothing proves it
+				c.anyFn(f) // or nothing proves it
 			}
 		}
 	}
@@ -843,7 +850,7 @@ func (c *checker) lemmasNear(first *module, order []*module) {
 			for _, t := range m.specs {
 				if t.about != nil && !(m.atHome() && len(t.params) > 0) && c.prog.Def(instanceName(m.full(t.about.text), c.anyTypes(t.params, c.at))) != nil {
 					if f := m.proofOf(t.Name); f != nil {
-						c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
+						c.tried(func() { c.anyFn(f) })
 					}
 				}
 			}
@@ -994,7 +1001,7 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 			names := c.forms(e, f.Name)
 			for _, n := range names {
 				if g := c.methodOf(e, n); g != nil && !g.Proof {
-					c.fn(g, c.anyTypes(g.params, context{mod: g.mod})) // also if this module has no use for it
+					c.anyFn(g) // also if this module has no use for it
 				}
 			}
 			if names == nil && c.methodOf(e, f.Name) == nil {
@@ -1044,7 +1051,7 @@ func (c *checker) promises(e *typeEntry, visit func(of *interfaceDecl)) {
 		d = e.logic
 	}
 	for _, n := range d.implements {
-		c.in(context{d.mod, nil}, func() { visit(c.interfaceOf(&n)) })
+		c.in(context{mod: d.mod}, func() { visit(c.interfaceOf(&n)) })
 	}
 }
 
@@ -1073,7 +1080,7 @@ func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 			if i.open() || p.Name != short {
 				continue
 			}
-			c.in(context{i.mod, map[string]*core.Type{selfType: self}}, func() {
+			c.in(context{mod: i.mod, args: map[string]*core.Type{selfType: self}}, func() {
 				ps := c.params(p.decl, p.Params, false)
 				result := c.resolve(p.Pos, p.Result, false)
 				if !core.Same(result, d.Result) || !slices.EqualFunc(ps, d.Params, func(a, b core.Param) bool { return core.Same(a.Type, b.Type) }) {

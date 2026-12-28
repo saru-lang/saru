@@ -213,7 +213,7 @@ func (c *checker) applied(e *core.Expr) {
 // functions finds the type arguments of a call that are functions, and what
 // their results make of the others.
 func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.Expr, solved map[string]*core.Type, machine bool) {
-	at := context{d.mod, nil}
+	at := context{mod: d.mod}
 	missing := func(t *core.Type) (name string) {
 		for _, q := range d.params {
 			if solved[q.name] == nil && speaks(t, q.name) {
@@ -247,7 +247,7 @@ func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.
 				core.Fail(e.Pos, "type", "the type %s of %s is not known here; write it in brackets", n, e.Name)
 			}
 		}
-		in := context{d.mod, map[string]*core.Type{}}
+		in := context{mod: d.mod, args: map[string]*core.Type{}}
 		for n, t := range solved {
 			if t != nil {
 				in.args[n] = t

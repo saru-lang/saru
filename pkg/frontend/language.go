@@ -20,7 +20,7 @@ const (
 
 // operatorNames has what programs can write of it.
 var operatorNames = map[string]bool{
-	"Ordered": true, "Plus": true, "Minus": true, "Times": true, "Divide": true, "FloorDivide": true, "Remainder": true, "Negative": true, "Written": true,
+	"Ordered": true, cloneWord: true, "Plus": true, "Minus": true, "Times": true, "Divide": true, "FloorDivide": true, "Remainder": true, "Negative": true, "Written": true,
 	"min": true, "max": true,
 }
 

@@ -11,7 +11,7 @@ func TestMethodsThatMoveSelf(t *testing.T) {
 fn run(n: int) -> bytes:
     ensure true
 `, `
-type Held(data: bytes):
+type Held(data: bytes) implements Clone:
     fn into(move self) -> bytes:
         ensure result == self.data
         match move self:
@@ -38,7 +38,7 @@ impl run(n: int) -> bytes:
     out.append(other)
     return out
 `, "number 7 and a text number 7")
-	const held = `type Held(data: bytes):
+	const held = `type Held(data: bytes) implements Clone:
     fn into(move self) -> bytes:
         ensure true
         match move self:

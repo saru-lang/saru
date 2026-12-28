@@ -32,7 +32,6 @@ impl Session:
         wrapAll(mut self.ours, dataKind, data, mut reply)
 
     pub impl sendIdentity(mut self, id: Option[Identity], mut reply: bytes) -> bytes:
-        before = self.clone()
         mut signature: bytes = ""
         if id is Some:
             msg = self.identityClaim(id.value.chain)
@@ -41,36 +40,17 @@ impl Session:
                     signature = sig.clone()
                 case None:
                     signature = ""
-        sent = before.identityMessage(id, signature)
-        state = sent.state.clone()
-        rep = sent.reply.clone()
         proof:
-            assert sent == before.identityMessage(id, signature)
-            assert state == sent.state and rep == sent.reply
-            introducedSound(before, id, signature)
+            introducedSound(self, id, signature)
         reply.clear()
-        proof:
-            assert reply == ""
-        self = state
-        reply.append(rep)
-        proof:
-            assert Sent(self, reply) == before.identityMessage(id, signature)
+        self.introduce(id, signature, mut reply)
         return signature
 
     pub impl sendTicket(mut self, key: bytes, chance: bytes, now: time.Time, mut reply: bytes):
-        before = self.clone()
-        sent = before.ticketMessage(key, chance, now)
-        state = sent.state.clone()
-        rep = sent.reply.clone()
         proof:
-            assert sent == before.ticketMessage(key, chance, now)
-            assert state == sent.state and rep == sent.reply
-            invitedSound(before, key, chance, now)
+            invitedSound(self, key, chance, now)
         reply.clear()
-        self = state
-        reply.append(rep)
-        proof:
-            assert Sent(self, reply) == before.ticketMessage(key, chance, now)
+        self.invite(key, chance, now, mut reply)
 
     pub impl closeWriting(mut self, mut reply: bytes):
         reply.clear()
@@ -98,22 +78,40 @@ impl Session:
 
     pub impl isOver(self) -> bool
 
-    pub impl identityMessage(self, id: Option[Identity], signature: bytes) -> Sent:
-        match self.stage:
+    fn introduce(mut self, id: Option[Identity], signature: bytes, mut reply: bytes):
+        require isSound(self)
+            and self.isAskedForIdentity()
+            and len(signature) <= 1024
+            and (id is None or id.value.isValid())
+            and (signature == "" or id is Some)
+            and reply == ""
+        ensure Sent(self, reply) == old(self).identityMessage(id, signature)
+        match self.stage.clone():
             case Older(AwaitIdentity(exchange, _), pick):
                 if signature == "":
-                    return olderReply(self, exchange, pick, tls12.encodeCertificates([]), "")
-                return olderReply(
-                    self,
+                    replyOlder(
+                        mut self, exchange, pick, tls12.encodeCertificates([]), "", mut reply
+                    )
+                    return
+                replyOlder(
+                    mut self,
                     exchange,
                     pick,
                     tls12.encodeCertificates(id.value.chain),
-                    proofText(id.value.key, signature)
+                    proofText(id.value.key, signature),
+                    mut reply
                 )
             case _:
-                return self.newestIdentity(id, signature)
+                self.introduceNewest(id, signature, mut reply)
 
-    pub impl newestIdentity(self, id: Option[Identity], signature: bytes) -> Sent:
+    fn introduceNewest(mut self, id: Option[Identity], signature: bytes, mut reply: bytes):
+        require isSound(self)
+            and self.stage is Show
+            and len(signature) <= 1024
+            and (id is None or id.value.isValid())
+            and (signature == "" or id is Some)
+            and reply == ""
+        ensure Sent(self, reply) == old(self).newestIdentity(id, signature)
         s = self.ours.key.which()
         proof:
             assert s == self.ours.key.suite
@@ -163,39 +161,24 @@ impl Session:
                 )
                     // pieceLimit
         if self.ours.count + n > limit:
-            mut worn = self.clone()
-            worn.stage = Broken(Worn)
-            proof:
-                assert worn == self.with(stage = Broken(Worn))
-            return Sent(worn, "")
-        mut reply: bytes = []
-        mut sideOld = self.ours.clone()
-        proof:
-            hidden = pieces(self.ours, greetingKind, whole, n)
-        wrapAll(mut sideOld, greetingKind, whole, mut reply)
-        assert reply == hidden
-        mut state = self.clone()
-        state.stage = Open
-        state.seen = ""
-        mut seenAll = self.seen.clone()
-        seenAll.append(whole)
-        proof:
-            assert seenAll == self.seen + whole
-        state.secret = ticketSecret(s, self.master, seenAll)
-        state.master = ""
-        state.ours = side(s, self.secret)
-        proof:
-            assert state
-                == self.with(
-                    stage = Open,
-                    seen = "",
-                    secret = ticketSecret(s, self.master, self.seen + whole),
-                    master = "",
-                    ours = side(s, self.secret)
-                )
-        return Sent(state, reply)
+            self.stage = Broken(Worn)
+            return
+        wrapAll(mut self.ours, greetingKind, whole, mut reply)
+        self.seen.append(whole)
+        self.stage = Open
+        self.ours = side(s, self.secret)
+        self.secret = ticketSecret(s, self.master, self.seen)
+        self.master = ""
+        self.seen = ""
 
-    pub impl ticketMessage(self, key: bytes, chance: bytes, now: time.Time) -> Sent:
+    fn invite(mut self, key: bytes, chance: bytes, now: time.Time, mut reply: bytes):
+        require isSound(self)
+            and self.stage is Open
+            and self.version() is Tls13
+            and len(key) == 32
+            and len(chance) == 24
+            and reply == ""
+        ensure Sent(self, reply) == old(self).ticketMessage(key, chance, now)
         s = self.ours.key.which()
         mut end = now + longestVisit
         if self.peer != "":
@@ -227,7 +210,7 @@ impl Session:
             assert len(secret) == suites.width(s)
             assert len(self.visited) <= 253
         if end <= now or not past.isValid():
-            return Sent(self.clone(), "")
+            return
         proof:
             assert past.isValid()
             time.earlier(now, end)
@@ -248,13 +231,10 @@ impl Session:
                     chance[:12]
                 )
         if len(ticket) > mostTicket:
-            return Sent(self.clone(), "")
+            return
         if self.ours.count >= limit:
-            mut worn = self.clone()
-            worn.stage = Broken(Worn)
-            proof:
-                assert worn == self.with(stage = Broken(Worn))
-            return Sent(worn, "")
+            self.stage = Broken(Worn)
+            return
         mut body: bytes = binary.toBig64((end - now) // time.second, 4)
         body.append(chance[12:16])
         body.push(8)
@@ -275,14 +255,7 @@ impl Session:
                     + ticket
                     + [0, 0]
             assert msg == [4] + binary.toBig(len(body), 3) + body
-        mut reply: bytes = []
-        mut side = self.ours.clone()
-        wrap(mut side, greetingKind, msg, mut reply)
-        mut state = self.clone()
-        state.ours = used(self.ours)
-        proof:
-            assert state == self.with(ours = used(self.ours))
-        return Sent(state, reply)
+        wrap(mut self.ours, greetingKind, msg, mut reply)
 
 fn takeRecords(
     mut t: Session,

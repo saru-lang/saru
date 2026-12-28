@@ -14,7 +14,7 @@ func TestChains(t *testing.T) {
 	const spec = `fn run(n: int) -> bytes:
     ensure true
 
-type Person(name: string, age: int)
+type Person(name: string, age: int) implements Clone
 
 fn grown(people: List[Person], least: int) -> List[string]:
     return people.filter(fn(p) = p.age >= least).sortBy(fn(p) = p.age).map(fn(p) = p.name)
@@ -39,8 +39,11 @@ fn two(x: int) -> Bag:
 	const code = `impl grown(people: List[Person], least: int) -> List[string]:
     return people.filter(fn(p) = p.age >= least).sortBy(fn(p) = p.age).map(fn(p) = p.name)
 
-impl downwards[T: Ordered](xs: List[T]) -> List[T]:
-    return xs.clone().sort().reverse()
+impl downwards[T: Ordered](move xs: List[T]) -> List[T]:
+    mut own = xs
+    own.sort()
+    own.reverse()
+    return own
 
 impl table(k: string) -> Map[string, int]:
     return Map[string, int].new().put(k.clone(), 1).put(k.clone(), 2)
@@ -58,7 +61,7 @@ impl run(n: int) -> bytes:
     for name in grown(people, 18):
         out.append(f"{name} ")
     xs = [3, 1, 2]
-    for x in downwards(xs):
+    for x in downwards(xs.clone()):
         out.append(f"{x}")
     out.append(f" {xs == [3, 1, 2]} {table("a").getOr("a", 0)} {two(4).items == [4, 5]}")
     k = len([5, 4].append([9, 8]).truncate(3)) + 1

@@ -210,9 +210,18 @@ func (c *checker) fnName(t *fnDecl, args []*core.Type) string {
 	return instanceName(instanceName(of.name, args[:n])+strings.TrimPrefix(t.Name, t.Self), args[n:])
 }
 
+// anyFn gives a function for the stand-ins of its type parameters.
+func (c *checker) anyFn(t *fnDecl) (f *core.Fn) {
+	c.in(context{mod: t.mod}, func() { f = c.fn(t, c.anyTypes(t.params, c.at)) })
+	return f
+}
+
 func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	from := c.asking(t.Pos)
 	args = c.unmarked(t, t.mod, t.params, typesOf(t.Params, t.Result), args)
+	if !t.Proof {
+		c.clonesOf(from, t.params, args)
+	}
 	name := c.fnName(t, args)
 	if f := c.prog.Fn(name); f != nil {
 		return f
@@ -226,7 +235,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	}
 	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, Wide: t.Pos.Made != 0, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
 	if (t.lazy || c.sparing(t.mod)) && f.Instance {
-		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
+		c.anyFn(t)
 	}
 	c.origin(ofCode+name, t, f.Instance)
 	if t.Self != "" {
@@ -249,9 +258,11 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			c.implements(f, t)
 		}
 		if t.contract != nil {
+			sameClones(t.Pos, t.Name, t.params, t.contract.params)
 			c.agrees(f, t.contract)
 		}
 		if t.defined != nil {
+			sameClones(t.Pos, t.Name, t.params, t.defined.params)
 			c.agrees(f, t.defined)
 		}
 		if t.Extern {
@@ -415,13 +426,16 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	if len(f.Params) != len(of.Params) {
 		bad("%s takes %d parameters, its promise takes %d", f.Name, len(f.Params), len(of.Params))
 	}
+	if !t.Proof && len(t.params) == len(of.params) {
+		sameClones(t.Pos, t.Name, t.params, of.params)
+	}
 	muts := 0
 	out := f.Result
 	solved := map[string]*core.Type{}
 	for _, q := range of.params {
 		solved[q.name] = nil
 	}
-	sp := context{of.mod, nil}
+	sp := context{mod: of.mod}
 	for i, p := range f.Params {
 		c.unify(sp, of.Params[i].Type, c.stands(p.Type), solved)
 		if p.Mode == core.MutRef {
@@ -798,7 +812,7 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	c.modelling[t.Name] = true
 	defer delete(c.modelling, t.Name)
 	save := *c
-	c.in(context{m.of.machine.mod, bindings(m.of.params, m.args)}, func() {
+	c.in(inside(m.of.machine.mod, m.of.params, m.args), func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
 		c.owner = m.of.name
 		d.Model = c.standsFor(m, d, t.Logic())
@@ -867,7 +881,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			if len(t.Requires) > 0 {
 				core.Fail(t.Requires[0].Pos, "weakened-spec", "%s carries out a promise of %s, so it cannot add a require", t.Name, of.name)
 			}
-			c.in(context{of.mod, map[string]*core.Type{selfType: self}}, func() {
+			c.in(context{mod: of.mod, args: map[string]*core.Type{selfType: self}}, func() {
 				want := &core.Fn{Pos: p.Pos, Name: f.Name, Proof: p.Proof}
 				want.Params = c.params(p.decl, p.Params, !p.Proof)
 				want.Result = c.resolve(p.Pos, p.Result, true)

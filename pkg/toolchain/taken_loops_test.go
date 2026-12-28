@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const takenTypes = `type V = Null | Text(text: string) | Many(items: List[V])
+const takenTypes = `type V = Null | Text(text: string) | Many(items: List[V]) implements Clone
 type Pair(xs: List[V], n: int)
 fn eat(move v: V) -> int:
     ensure 0 <= result <= 9
@@ -148,7 +148,7 @@ impl run(n: int) -> bytes:
 	runsAlike(t, "fn run(n: int) -> bytes:\n    ensure true\n", code, "024 20 ccc 106 12 40 33! 3 2 2 2 0:0/1,2=2,3:3/1,4-5.1.1,5.2.1,7=7,8:8/1, bad")
 }
 
-const takenSpec = `type V = Null | Text(text: string)
+const takenSpec = `type V = Null | Text(text: string) implements Clone
 
 fn kept(values: List[V]) -> List[V]:
     return [value for value in values if not value is Null]

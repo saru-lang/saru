@@ -8,9 +8,9 @@ import (
 const steps = `
 use std::collections::deque
 
-type Box(amounts: Map[int, int])
+type Box(amounts: Map[int, int]) implements Clone
 
-type Tree = Leaf | Node(parts: Map[int, Tree])
+type Tree = Leaf | Node(parts: Map[int, Tree]) implements Clone
 
 fn step(box: Box, change: fn(Box) -> Box) -> Box:
     return change(box)

@@ -106,6 +106,9 @@ func (c *checker) copied(e *core.Expr) *core.Expr {
 		if !t.IsEnd() || c.making == "" || c.judged {
 			c.copyable(e.Pos, t, map[string]bool{})
 		}
+		if c.standsForAny() {
+			c.needsClone(e.Pos, t, "copied")
+		}
 		e = r
 	}
 	return e

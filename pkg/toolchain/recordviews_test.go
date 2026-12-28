@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const recordViewSpec = `type Tree = Leaf(n: int) | Fork(name: bytes, kids: List[Tree])
+const recordViewSpec = `type Tree = Leaf(n: int) | Fork(name: bytes, kids: List[Tree]) implements Clone
 type Pair[T](key: bytes, value: T)
 
 fn f(s: bytes) -> bytes:
