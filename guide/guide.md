@@ -6,7 +6,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 
 1. Write `spec.sa` from what is wanted, before any code. It belongs to the person who asked, who approves it.
 2. Write the code beside it, and run `saru check DIR` until it ends with `0 failed`. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
-3. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, and `style` is code that is hard to read.
+3. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, `style` is code that is hard to read, and `slow` is a function that takes far more steps than it needs.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, tell the person instead of changing it: a weaker promise is proved more easily and says less.
 
@@ -347,7 +347,7 @@ with these lines it passes:
 - A function has at most 40 lines of code without its invariants and proofs, and at most four levels within each other. A part that does one thing becomes a function, and a long proof a lemma.
 - `a if c else b` is for two values on one line. Whatever is more is an `if` or a `match`.
 
-`check` lists as `style` what of this can be counted, for a parameter where `spec.sa` names it, and `check --strict` fails with it.
+`check` lists as `style` what of this can be counted, for a parameter where `spec.sa` names it, and `check --strict` fails with it, and with what it lists as `slow`.
 
 ## Commands
 

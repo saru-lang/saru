@@ -4,9 +4,18 @@
 
 ## From a promise to an algorithm
 
+<!-- main.sa:
+fn main(args: List[bytes]) -> int:
+    names: List[string] = ["ann", "bob"]
+    return 1 if isUnique(names) else 0
+-->
 ```python spec.sa
 fn isUnique(names: List[string]) -> bool:
     return all(not names[i] in names[:i] for i in range(len(names)))
+```
+
+```text
+spec.sa:2: slow: isUnique runs as spec.sa says it, and goes through names for each of names; write an impl: fill a Set or a Map once and ask that (saru doc guide performance)
 ```
 
 This runs as it stands, and compares each name with all before it. With a set, 20,000 names take 11 ms in place of 416 ms. Ten times as many names take 0.2 s, while the promise as it stands makes a hundred times as many comparisons:
@@ -39,6 +48,8 @@ A copy of the promise is proved at once, which says nothing about its speed. Bef
 | Values that are taken from the front, or changed in the middle | A type that is stored in another way (`saru doc guide types`) |
 
 A promise that takes few steps for any input needs no other code: `n % 2 == 0` is as fast as it gets.
+
+`check` lists as `slow` two of these forms where they cost time in any program: a list that is searched for each element of another one, and a function that calls itself twice for nearly as much. It looks only at what runs, and says nothing of the others, since for a few elements they are as good.
 
 ## Copies
 

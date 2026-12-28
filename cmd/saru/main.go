@@ -21,7 +21,7 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
   check   [--json] [--only FUNCTION] [--strict] DIR
           prove that the package in DIR does what its spec.sa says, and say what
-          makes its code hard to read; with --strict, fail if anything does
+          makes its code hard to read or slow; with --strict, fail if anything does
   doc guide [PAGE]
           print the guide to Saru, for whoever writes it
   doc     [--json] std
@@ -126,7 +126,7 @@ func run(args []string) error {
 	switch name {
 	case "check":
 		only := flags.String("only", "", "prove the claims of one function and nothing else")
-		strict := flags.Bool("strict", false, "fail if something makes the code hard to read")
+		strict := flags.Bool("strict", false, "fail if something makes the code hard to read or slow")
 		rest, err := parse(1, 1)
 		if err != nil {
 			return err
@@ -454,7 +454,7 @@ func sum(w io.Writer, r *toolchain.Result) error {
 		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s%s\n", n, have, strings.Join(names, ", "), more)
 	}
 	for _, h := range r.Style {
-		fmt.Fprintf(w, "%s:%d: style: %s\n", h.Pos.File, h.Pos.Line, h.Text)
+		fmt.Fprintln(w, h)
 	}
 	for _, n := range r.Idle {
 		fmt.Fprintf(w, "unused: %s names %s, which neither the code nor another package needs\n", packages.Manifest, n)

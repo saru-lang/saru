@@ -1,5 +1,5 @@
-// Package style finds what makes a program harder to read than it has to be, as far as
-// that can be counted. Each rule leaves out what is all right though it looks alike, so
+// Package style finds what makes a program harder to read or slower than it has to be, as
+// far as its text shows it. Each rule leaves out what is all right though it looks alike, so
 // that what a hint says is nearly always worth doing.
 package style
 
@@ -14,11 +14,20 @@ import (
 	"github.com/saru-lang/saru/pkg/frontend"
 )
 
-// Hint says what is hard to read in one place, and what to do about it.
+// Hint says what is hard to read or slow in one place, and what to do about it.
 type Hint struct {
 	Pos  core.Pos `json:"position"`
 	Rule Rule     `json:"rule"`
 	Text string   `json:"text"`
+}
+
+// String is the line that a check has for it.
+func (h Hint) String() string {
+	kind := "style"
+	if h.Rule == Slowness {
+		kind = "slow"
+	}
+	return fmt.Sprintf("%s:%d: %s: %s", h.Pos.File, h.Pos.Line, kind, h.Text)
 }
 
 // Rule is the short name of what a hint is about.
@@ -30,6 +39,7 @@ const (
 	Long       Rule = "long"       // a function has more than mostLines
 	Deep       Rule = "deep"       // more than mostLevels within each other
 	Choice     Rule = "choice"     // a if c else b between more than two, or over lines
+	Slowness   Rule = "slow"       // far more steps than it takes, as Slow finds them
 )
 
 const (

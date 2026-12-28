@@ -78,7 +78,7 @@ type Result struct {
 	// outside of a list, so that no impl could be shown to do the same.
 	Outside []interp.Outside `json:"outside,omitempty"`
 
-	// Style has what makes the package harder to read than it has to be.
+	// Style has what makes the package harder to read or slower than it has to be.
 	Style []style.Hint `json:"style,omitempty"`
 
 	// Idle has what saru.toml names and nothing needs.
@@ -445,7 +445,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
 		if o.Entry == "" { // whoever runs or builds a program wants that and no advice
-			r.Style = style.Module(root.Files)
+			r.Style = append(style.Module(root.Files), style.Slow(prog, func(file string) bool {
+				return !core.Foreign(file) || own && path.Dir(file) == root.Path
+			})...)
 		}
 		r.Idle = root.Idle
 		still := <-unused
