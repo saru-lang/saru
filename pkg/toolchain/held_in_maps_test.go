@@ -133,3 +133,32 @@ impl results() -> List[int]:
 		t.Error(s)
 	}
 }
+
+// The spec of an impl is known in its proof by name, and what has to be shown is what it says. An
+// equation that is known has to be enough, however many fields a value has, and also where what is
+// stored is taken apart field by field, since a part of it stands for something else.
+func TestAnEquationIsEnoughForAnImpl(t *testing.T) {
+	t.Parallel()
+	const fields = 12
+	var spec, options, ways, code strings.Builder
+	for i := range fields {
+		fmt.Fprintf(&options, "    has%d: bool,\n", i)
+		fmt.Fprintf(&ways, "    if args[0] == \"-%d\":\n        return read(args[1:], options.with(has%d = true))\n", i, i)
+	}
+	fmt.Fprintf(&spec, "type Options(\n%s    names: Map[string, Value]\n)\n\ntype Value = Null | Array(items: Items)\n\n", &options)
+	spec.WriteString("type Items = List[Value]:\n    fn of(items: List[Value]) -> Items:\n        ensure result == items\n\n")
+	fmt.Fprintf(&spec, "fn read(args: List[bytes], options: Options) -> Option[Options]:\n    decreases len(args)\n    if len(args) == 0:\n        return Some(options)\n%s    return None\n", &ways)
+	code.WriteString("impl Items:\n    shared: Shared[List[Value]]\n\n    represents self.shared.value\n\n    impl of(move items: List[Value]) -> Items:\n        return Items(Shared.new(items))\n\n" +
+		"impl read(args: List[bytes], options: Options) -> Option[Options]:\n    return given(args, options)\n\n" +
+		"fn given(args: List[bytes], options: Options) -> Option[Options]:\n    ensure result == read(args, options)\n    decreases len(args)\n    if len(args) == 0:\n        return Some(options.clone())\n")
+	code.WriteString(strings.NewReplacer("return read(", "return given(", "options.with", "options.clone().with").Replace(ways.String()) + "    return None\n")
+	r := check(t, map[string]string{"spec.sa": spec.String(), "a.sa": code.String()})
+	for _, d := range r.Diagnostics {
+		t.Errorf("%s", d)
+	}
+	for _, c := range r.Costliest {
+		if c.Function == "read" && c.Steps > 20000 {
+			t.Errorf("the proof of %s takes %d steps", c.Function, c.Steps)
+		}
+	}
+}
