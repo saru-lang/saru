@@ -47,6 +47,7 @@ type machine struct {
 	env   *Env
 	left  int
 	depth int
+	bits  map[*Def]atOnce // of the definitions that were called
 }
 
 // Value computes a term that has no variables, and gives the fact that says
@@ -57,7 +58,7 @@ func Value(env *Env, t *Term, steps int) (*Term, int, error) {
 	if len(t.Free()) > 0 {
 		return nil, 0, errOpen
 	}
-	m := &machine{env: env, left: steps}
+	m := &machine{env: env, left: steps, bits: map[*Def]atOnce{}}
 	v, err := m.value(t, &frame{})
 	took := steps - m.left
 	if err != nil {
@@ -326,6 +327,20 @@ func (m *machine) call(t *Term, at *frame) (any, error) {
 			return nil, err
 		}
 		in[def.Params[i].Name] = x
+	}
+	compute, met := m.bits[def]
+	if !met {
+		compute = bitwise(def)
+		m.bits[def] = compute
+	}
+	if compute != nil {
+		x, known := in[def.Params[0].Name].(*big.Int)
+		y, both := in[def.Params[len(in)-1].Name].(*big.Int)
+		if known && both {
+			if v := compute(x, y); v != nil {
+				return v, m.spend((v.BitLen() + x.BitLen() + y.BitLen()) / 64)
+			}
+		}
 	}
 	return m.value(def.Body, &frame{vars: in})
 }
