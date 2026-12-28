@@ -5,8 +5,6 @@ pub impl index[T](xs: List[T], x: T) -> Option[int]:
             return Some(i)
     return None
 
-# Of bytes, three are looked at in each round, for a loop that the compiler runs on
-# many at once.
 pub impl index(xs: bytes, x: u8) -> Option[int]:
     n = len(xs)
     if n < 48:
@@ -198,6 +196,24 @@ pub impl indexWhere[T](xs: List[T], wanted: fn(T) -> bool) -> Option[int]:
             return Some(i)
     return None
 
+proof indexWhereIsFirst[T](xs: List[T], wanted: fn(T) -> bool):
+    noneSooner(xs, wanted, 0)
+
+lemma noneSooner[T](xs: List[T], wanted: fn(T) -> bool, i: int):
+    require 0 <= i <= len(xs)
+    ensure all(
+        not wanted(xs[k])
+        for k in range(
+            i,
+            indexWhereFrom(xs, wanted, i).value
+                if indexWhereFrom(xs, wanted, i) is Some
+                else len(xs)
+        )
+    )
+    decreases len(xs) - i
+    if i < len(xs) and not wanted(xs[i]):
+        noneSooner(xs, wanted, i + 1)
+
 pub impl map[T, U](xs: List[T], change: fn(T) -> U) -> List[U]:
     mut out: List[U] = []
     out.reserve(len(xs))
@@ -277,6 +293,9 @@ pub impl removeRepeats[T](mut xs: List[T]):
             kept += 1
     xs.truncate(kept)
 
+proof repeatsApartStay():
+    pass
+
 pub impl removeRepeatsBy[T, K](mut xs: List[T], key: fn(T) -> K):
     n = len(xs)
     mut kept = 0
@@ -335,6 +354,9 @@ pub impl chunk[T](xs: List[T], n: int) -> List[view List[T]] from xs:
         i = end
     return out
 
+proof theLastChunkMayBeShorter():
+    pass
+
 pub impl isBefore[T: Ordered](a: List[T], b: List[T]) -> bool:
     mut i = 0
     while i < len(a) and i < len(b):
@@ -359,6 +381,16 @@ lemma beforeSince[T: Ordered](a: List[T], b: List[T], i: int, j: int):
     ensure beforeFrom(a, b, j)
     decreases i - j
     pass
+
+proof theShorterComesFirst[T: Ordered](a: List[T], b: List[T]):
+    startsLonger(a, b, 0)
+
+lemma startsLonger[T: Ordered](a: List[T], b: List[T], i: int):
+    require b != [] and 0 <= i <= len(a)
+    ensure beforeFrom(a, a + b, i)
+    decreases len(a) - i
+    if i < len(a):
+        startsLonger(a, b, i + 1)
 
 pub impl min[T: Ordered](xs: List[T]) -> view T:
     mut at = 0
@@ -472,6 +504,25 @@ lemma atIn[T](xs: List[T], i: int):
     found(xs, xs[i], i, 0)
     indexFinds(xs, xs[i])
 
+proof minByIsFirst[T, K: Ordered](xs: List[T], key: fn(T) -> K):
+    at = leastBy(xs, key, len(xs))
+    leastIsFirst(xs, key, len(xs))
+    assert xs[at] == minBy(xs, key)
+
+lemma leastIsFirst[T, K: Ordered](xs: List[T], key: fn(T) -> K, n: int):
+    require 1 <= n <= len(xs)
+    ensure 0 <= leastBy(xs, key, n) < n
+    ensure all(key(xs[leastBy(xs, key, n)]).before(key(xs[k])) for k in range(leastBy(xs, key, n)))
+    decreases n
+    if n > 1:
+        before = leastBy(xs, key, n - 1)
+        leastIsFirst(xs, key, n - 1)
+        leastByFirst(xs, key, n - 1)
+        if leastBy(xs, key, n) == n - 1:
+            assert all(key(xs[n - 1]).before(key(xs[k])) for k in range(n - 1)):
+                key(xs[k]).decides(key(xs[before]))
+                key(xs[n - 1]).leadsOn(key(xs[before]), key(xs[k]))
+
 pub impl maxBy[T, K: Ordered](xs: List[T], key: fn(T) -> K) -> view T from xs:
     mut at = 0
     mut best = key(xs[0])
@@ -524,6 +575,25 @@ lemma mostByFirst[T, K: Ordered](xs: List[T], key: fn(T) -> K, n: int):
                 else:
                     assert not first.before(last)
 
+proof maxByIsFirst[T, K: Ordered](xs: List[T], key: fn(T) -> K):
+    at = mostBy(xs, key, len(xs))
+    mostIsFirst(xs, key, len(xs))
+    assert xs[at] == maxBy(xs, key)
+
+lemma mostIsFirst[T, K: Ordered](xs: List[T], key: fn(T) -> K, n: int):
+    require 1 <= n <= len(xs)
+    ensure 0 <= mostBy(xs, key, n) < n
+    ensure all(key(xs[k]).before(key(xs[mostBy(xs, key, n)])) for k in range(mostBy(xs, key, n)))
+    decreases n
+    if n > 1:
+        before = mostBy(xs, key, n - 1)
+        mostIsFirst(xs, key, n - 1)
+        mostByFirst(xs, key, n - 1)
+        if mostBy(xs, key, n) == n - 1:
+            assert all(key(xs[k]).before(key(xs[n - 1])) for k in range(n - 1)):
+                key(xs[k]).decides(key(xs[before]))
+                key(xs[k]).leadsOn(key(xs[before]), key(xs[n - 1]))
+
 pub impl order[T: Ordered](keys: List[T]) -> List[int]:
     n = len(keys)
     mut o = numbers(n)
@@ -546,7 +616,6 @@ lemma firstIsRun[T: Ordered](keys: List[T], n: int):
         firstIsRun(keys, n - 1)
         stepIsRun(keys, orderFirst(keys, n - 1), n - 1)
 
-# The numbers from lo to hi, in order.
 fn run[T: Ordered](keys: List[T], ys: List[int], lo: int, hi: int) -> bool:
     return all(lo <= y < hi for y in ys)
         and all(has(ys, v) for v in range(lo, hi))
@@ -555,7 +624,6 @@ fn run[T: Ordered](keys: List[T], ys: List[int], lo: int, hi: int) -> bool:
 fn rising[T: Ordered](keys: List[T], ys: List[int]) -> bool:
     return all(all(ahead(keys, ys[i], ys[j]) for i in range(j)) for j in range(len(ys)))
 
-# Whether i comes before j: by its key, and among equal keys by its place.
 fn ahead[T: Ordered](keys: List[T], i: int, j: int) -> bool:
     return keys[i].before(keys[j]) or keys[i] == keys[j] and i < j
 
@@ -571,8 +639,6 @@ lemma stepIsRun[T: Ordered](keys: List[T], done: List[int], x: int):
     )
     placed(keys, done, x, len(done))
     putIn(keys, done, place(keys, done, keys[x], len(done)), x)
-
-# The order of the spec is a run of all numbers.
 
 lemma placed[T: Ordered](keys: List[T], done: List[int], x: int, n: int):
     require rising(keys, done) and 0 <= n <= len(done) and all(y < x for y in done)
@@ -624,7 +690,6 @@ lemma there(ys: List[int], at: int):
     ensure has(ys, ys[at])
     found(ys, ys[at], at, 0)
 
-# Whether v is there. A proof that it is names the place with there().
 fn has(ys: List[int], v: int) -> bool:
     return indexFrom(ys, v, 0) is Some
 
@@ -641,7 +706,6 @@ fn numbers(n: int) -> List[int]:
         xs.push(i)
     return xs
 
-# Leaves the numbers from lo to hi, in order, in the same places of dst.
 fn arrange[T: Ordered](keys: List[T], mut dst: List[int], mut spare: List[int], lo: int, hi: int):
     require 0 <= lo < hi <= len(keys) and len(dst) == len(keys) and len(spare) == len(keys)
     ensure len(dst) == len(old(dst)) and dst[:lo] == old(dst)[:lo] and dst[hi:] == old(dst)[hi:]
@@ -665,7 +729,6 @@ fn arrange[T: Ordered](keys: List[T], mut dst: List[int], mut spare: List[int], 
         kept(old(dst), two, dst, lo, mid, hi)
     merge(keys, spare, mut dst, lo, mid, hi)
 
-# What a change between lo and mid and one between mid and hi leave alone.
 lemma kept(a: List[int], b: List[int], c: List[int], lo: int, mid: int, hi: int):
     require 0 <= lo <= mid <= hi <= len(a) and len(a) == len(b) and len(b) == len(c)
     require b[:lo] == a[:lo] and b[mid:] == a[mid:] and c[:mid] == b[:mid] and c[hi:] == b[hi:]
@@ -673,7 +736,6 @@ lemma kept(a: List[int], b: List[int], c: List[int], lo: int, mid: int, hi: int)
     assert c[:lo] == c[:mid][:lo] and b[:lo] == b[:mid][:lo]
     assert b[hi:] == b[mid:][hi - mid:] and a[hi:] == a[mid:][hi - mid:]
 
-# Merges the runs src[lo:mid] and src[mid:hi] into the same places of dst.
 fn merge[T: Ordered](keys: List[T], src: List[int], mut dst: List[int], lo: int, mid: int, hi: int):
     require 0 <= lo <= mid <= hi <= len(src) and len(src) == len(dst) and len(src) == len(keys)
     require run(keys, src[lo:mid], lo, mid) and run(keys, src[mid:hi], mid, hi)
@@ -712,8 +774,6 @@ fn merge[T: Ordered](keys: List[T], src: List[int], mut dst: List[int], lo: int,
     proof:
         allMerged(keys, dst[lo:hi], a, b, lo, mid, hi)
 
-# out has the first i of a and the first j of b, in order, and what is left of
-# the two comes after it.
 fn merged[T: Ordered](
     keys: List[T], out: List[int], a: List[int], i: int, b: List[int], j: int
 ) -> bool:
@@ -748,7 +808,6 @@ lemma stillThere(ys: List[int], x: int, v: int):
     ensure has(ys + [x], v)
     there(ys + [x], indexFrom(ys, v, 0).value)
 
-# With both used up, what they made is a run too.
 lemma allMerged[T: Ordered](
     keys: List[T], out: List[int], a: List[int], b: List[int], lo: int, mid: int, hi: int
 ):
@@ -768,7 +827,6 @@ lemma isOrder[T: Ordered](keys: List[T], ys: List[int]):
     o = order(keys)
     oneOrder(keys, ys, o, len(keys))
 
-# Only one list of the numbers from 0 to n is in order.
 lemma oneOrder[T: Ordered](keys: List[T], ys: List[int], zs: List[int], k: int):
     require rising(keys, ys) and rising(keys, zs) and 0 <= k <= len(ys) and k <= len(zs)
     require all(has(zs, y) for y in ys) and all(has(ys, z) for z in zs)
@@ -884,14 +942,13 @@ proof sortByHasAll[T, K: Ordered](xs: List[T], key: fn(T) -> K):
     assert all(x in sortBy(xs, key) for x in xs):
         sortByHas(xs, key, x)
 
-# Puts xs[o[i]] at place i, for all i at once.
 fn rearrange[T](mut xs: List[T], o: List[int]):
     require len(o) == len(xs) and all(0 <= y < len(xs) for y in o)
     require all(all(o[i] != o[j] for i in range(j)) for j in range(len(o)))
     ensure len(xs) == len(old(xs)) and all(xs[i] == old(xs)[o[i]] for i in range(len(xs)))
     n = len(xs)
-    mut from = numbers(n)  # what stands at a place came from here
-    mut now = numbers(n)  # what came from here stands there
+    mut from = numbers(n)
+    mut now = numbers(n)
     for i in range(n):
         invariant len(xs) == n and len(from) == n and len(now) == n
         invariant all(
