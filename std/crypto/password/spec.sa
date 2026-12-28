@@ -1,0 +1,67 @@
+use std::crypto::pbkdf2
+use std::crypto::sha256
+use std::encoding::base64
+
+pub const rounds = 600000
+pub const mostRounds = 10000000
+
+const start: bytes = "$pbkdf2-sha256$"
+
+pub type Entry(rounds: int, salt: bytes, sum: bytes)
+
+# What cannot be promised yet: whoever gets hold of what is kept takes long to find the password.
+# The rounds are those that OWASP names for PBKDF2 with SHA-256, and the text is that of passlib.
+fn newHash(password: bytes) -> string:
+    ensure len(effects) == 1
+        and effects[0] is effects.RandomRead
+        and len(effects[0].data) == 16
+        and result.bytes == textOf(password, effects[0].data, rounds)
+    ensure verify(password, result.bytes)
+
+# What cannot be promised yet: how long this takes says nothing of the password but its length.
+fn verify(password: bytes, kept: bytes) -> bool:
+    match read(kept):
+        case None:
+            return false
+        case Some(entry):
+            return pbkdf2.deriveKey(sha256.new(), password, entry.salt, entry.rounds, 32)
+                == entry.sum
+
+pub law readsWhatPasslibWrites():
+    ensure verify(
+        "sample",
+        "$pbkdf2-sha256$1$....MDEyMzQ1Njc4OWFiYw$1omLqHfgBbOvEZzb80ZG59FH34oL8lwxrsMtOPZmunw"
+    )
+
+fn textOf(password: bytes, salt: bytes, n: int) -> bytes:
+    require 1 <= n
+    return start
+        + n.decimal()
+        + "$"
+        + encoded(salt)
+        + "$"
+        + encoded(pbkdf2.deriveKey(sha256.new(), password, salt, n, 32))
+
+pub law isVerified(password: bytes, salt: bytes, n: int):
+    require 1 <= len(salt) <= 1024 and all(0 <= b < 256 for b in salt) and 1 <= n <= mostRounds
+    ensure verify(password, textOf(password, salt, n))
+
+fn read(kept: bytes) -> Option[Entry]:
+    ensure result is None or 1 <= result.value.rounds <= mostRounds and len(result.value.sum) == 32
+    if not kept.startsWith(start):
+        return None
+    parts = kept[len(start):].split("$")
+    if len(parts) != 3:
+        return None
+    n = int.parse(parts[0])
+    if n is Err or not 1 <= n.value <= mostRounds:
+        return None
+    salt = try decoded(parts[1])
+    sum = try decoded(parts[2])
+    return Some(Entry(n.value, salt, sum)) if len(sum) == 32 else None
+
+fn encoded(data: bytes) -> bytes:
+    return ['.' if c == '+' else c for c in base64.encode(data, base64.Standard, false).bytes]
+
+fn decoded(text: bytes) -> Option[bytes]:
+    return base64.decode(['+' if c == '.' else c for c in text], base64.Standard)

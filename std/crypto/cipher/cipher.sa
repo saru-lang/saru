@@ -1,45 +1,86 @@
 use std::crypto::aes
-use std::crypto::hmac
-use std::encoding::binary
-use std::internal::ghash
-use std::math::bits
+use std::crypto::cipher::protocols
+use std::random
 
-pub impl encryptGcm(key: aes.Key, nonce: bytes, open: bytes, data: bytes) -> bytes:
-    mut out = key.applyCtr(nonce, 2, data)
-    tag = tagFor(key, nonce, open, out)
-    out.append(tag)
+pub impl Key:
+    secret: bytes
+    ready: aes.Key
+    mask: bytes
+
+    represents Key(self.secret)
+    invariant len(self.secret) == 32 and self.ready == aes.Key(self.secret)
+    invariant self.mask == doubled(aes.block(self.secret, [0 for i in range(16)]))
+
+    pub impl toBytes(self) -> bytes:
+        return self.secret.clone()
+
+    pub impl encrypt(self, data: bytes, open: bytes) -> bytes:
+        mut message = random.generateBytes(24)
+        inner = self.innerKey(message)
+        hidden = protocols.encryptGcm(inner, message[12:], open, data)
+        message.append(hidden)
+        return message
+
+    pub impl decrypt(self, message: bytes, open: bytes) -> Option[bytes]:
+        if len(message) < 40 or len(message) > largest + 40:
+            return None
+        nonce = message[:24]
+        return protocols.decryptGcm(self.innerKey(nonce), nonce[12:], open, message[24:])
+
+    fn innerKey(self, nonce: bytes) -> aes.Key:
+        require len(nonce) == 24
+        ensure result == aes.Key(derived(self.secret, nonce))
+        mut raw = self.half(nonce, 1)
+        rest = self.half(nonce, 2)
+        raw.append(rest)
+        return aes.newKey(raw)
+
+    fn half(self, nonce: bytes, number: int) -> bytes:
+        require len(nonce) == 24 and 1 <= number <= 2
+        ensure result == aes.block(self.secret, mixed([0, number, 0x58, 0] + nonce[:12], self.mask))
+        ensure len(result) == 16
+        mut block: bytes = [0, number, 0x58, 0]
+        block.append(nonce[:12])
+        return self.ready.encrypt(mixed(block, self.mask))
+
+    fn made(move secret: bytes) -> Key:
+        require len(secret) == 32
+        ensure result == Key(secret)
+        ready = aes.newKey(secret.clone())
+        mask = doubled(ready.hashKey())
+        return Key(secret, ready, mask)
+
+proof comesBack(key: Key, nonce: bytes, data: bytes, open: bytes):
+    inner = aes.Key(derived(key.secret, nonce))
+    protocols.comesBack(inner, nonce[12:], open, data)
+    message = encryptedWith(key.secret, nonce, data, open)
+    assert message[:24] == nonce
+    assert message[24:] == protocols.encryptGcm(inner, nonce[12:], open, data)
+
+proof givesTheExamplesOfXaes256Gcm():
+    pass
+
+pub impl newKey() -> Key:
+    return Key.made(random.generateBytes(32))
+
+pub impl key(move kept: bytes) -> Option[Key]:
+    if len(kept) != 32:
+        return None
+    return Some(Key.made(kept))
+
+impl doubled(block: bytes) -> bytes:
+    mut out: bytes = []
+    out.reserve(16)
+    for i in range(15):
+        invariant out == [block[j] * 2 % 256 + block[j + 1] // 128 for j in range(i)]
+        out.push(block[i] * 2 % 256 + block[i + 1] // 128)
+    out.push(block[15] * 2 % 256 ^ (0x87 if block[0] >= 128 else 0))
     return out
 
-proof givesTheExampleOfGcm():
-    pass
-
-fn tagFor(key: aes.Key, nonce: bytes, open: bytes, hidden: bytes) -> bytes:
-    require len(nonce) == 12 and len(open) < 0x100000000 and len(hidden) < 0x100000000
-    ensure result == tagOf(key.raw, nonce, open, hidden)
-    return key.applyCtr(nonce, 1, ghash.ghash(key.hashKey(), open, hidden))
-
-pub impl decryptGcm(key: aes.Key, nonce: bytes, open: bytes, s: bytes) -> Option[bytes]:
-    if len(s) < 16:
-        return None
-    hidden = s[:len(s) - 16]
-    last = s[len(hidden):]
-    tag = tagFor(key, nonce, open, hidden)
-    proof:
-        assert hmac.isSame(tag, last) == (tag == last)
-        assert tag == tagOf(key.raw, nonce, open, hidden)
-    if not hmac.isSame(tag, last):
-        return None
-    return Some(key.applyCtr(nonce, 2, hidden))
-
-proof comesBack(key: aes.Key, nonce: bytes, open: bytes, data: bytes):
-    hidden = aes.stream(key.raw, nonce, 2, data)
-    tag = tagOf(key.raw, nonce, open, hidden)
-    whole = encryptGcm(key, nonce, open, data)
-    assert whole == hidden + tag
-    assert len(hidden) == len(data) and len(tag) == 16
-    assert whole[:len(whole) - 16] == hidden
-    assert whole[len(hidden):] == tag
-    aes.crossesBack(key.raw, nonce, 2, data)
-
-proof givesTheExamplesOfSp800Part38a():
-    pass
+impl mixed(block: bytes, mask: bytes) -> bytes:
+    mut out: bytes = []
+    out.reserve(16)
+    for i in range(16):
+        invariant out == mixed(block, mask)[:i]
+        out.push(block[i] ^ mask[i])
+    return out
