@@ -62,6 +62,33 @@ fn eatList(move x: List[bytes]) -> int:
 fn eatRec(move x: Rec) -> int:
     y = x.with(note = text(5), n = min(x.n, 1000))
     return len(y.note) + len(y.sub.b) + y.n
+fn tookBytes(move x: bytes) -> int:
+    return len(x)
+fn tookSub(move x: Sub) -> int:
+    return tookBytes(x.a) + len(x.b) + x.k
+fn tookChain(move x: Chain) -> int:
+    match move x:
+        case End: return 1
+        case Link(part, n): return tookSub(part.sub) + len(part.note) + n
+fn tookMore(move x: Option[bytes]) -> int:
+    return len(x.value) if x is Some else 9
+fn tookList(move x: List[bytes]) -> int:
+    return len(x)
+fn tookRec(move x: Rec) -> int:
+    return tookSub(x.sub) + len(x.note)
+fn given[T](move x: T, by: fn(move T) -> int) -> int:
+    return by(x)
+fn givenLate[T](move x: T, by: fn(move T) -> int, n: int) -> int:
+    mut before = text(n)
+    if n % 5 == 0:
+        return len(before)
+    got = by(x)
+    before.append(text(n))
+    return got + len(before)
+fn givenTwo[T](move x: T, move y: Rec, by: fn(move T, move Rec) -> int) -> int:
+    mut before = text(3)
+    before.push('a')
+    return by(x, y) + len(before)
 fn grow(mut xs: List[bytes], n: int):
     xs.push(text(n))
     xs.push(text(n + 1))
@@ -380,7 +407,7 @@ func (p *parting) statement(depth int) {
 	path := have[p.Intn(len(have))]
 	root, part := splitPart(path)
 	kind, text := kindOfPart[part], strings.ReplaceAll(path, "/", ".")
-	switch k := p.Intn(13); {
+	switch k := p.Intn(16); {
 	case k < 4:
 		p.line(depth, "out.push(eat%s(%s))", kind, text)
 		p.take(path)
@@ -424,6 +451,21 @@ func (p *parting) statement(depth int) {
 		p.line(depth, "if len(xs) > %d:", p.Intn(9))
 		p.line(depth+1, []string{"break", "continue"}[p.Intn(2)])
 	case k == 12:
+		by := []string{"took" + kind, "fn(v) = took" + kind + "(v)", fmt.Sprintf("fn(v) = %d", p.Intn(9)), "fn(v) = took" + kind + "(v.clone())"}[p.Intn(4)]
+		if p.Intn(2) == 0 {
+			p.line(depth, "out.push(given(%s, %s))", text, by)
+		} else {
+			p.line(depth, "out.push(givenLate(%s, %s, %d))", text, by, p.Intn(9))
+		}
+		p.take(path)
+	case k == 13:
+		by := []string{"tookRec(w)", "took" + kind + "(v)", "took" + kind + "(v) + tookRec(w)", "given(v, fn(u) = 1) + w.n", "given(w, fn(u) = tookRec(u))"}[p.Intn(5)]
+		p.line(depth, "out.push(givenTwo(%s, rec(%d), fn(v, w) = %s))", text, p.Intn(9), by)
+		p.take(path)
+	case k == 14:
+		p.line(depth, "out.push(given(%s, fn(v) = given(v, took%s)))", text, kind)
+		p.take(path)
+	case k == 15:
 		p.line(depth, "if len(xs) == %d:", p.Intn(9))
 		p.line(depth+1, "return out")
 	default:

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -904,35 +905,47 @@ func (c *checker) definable(mods []*module) {
 			return a.Result != nil && !plain(m, in, a.Result) || a.Guard != nil && !plain(m, in, a.Guard)
 		})
 	}
-	for again := true; again; {
-		again = false
-		opaque = map[string][]*module{}
-		for _, m := range mods {
-			for _, f := range m.fns {
-				if f.Self != "" && !is[f] && !f.Proof && c.defs[m.full(f.Name)] == nil {
-					name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
-					opaque[name] = append(opaque[name], m)
+	settle := func() {
+		for again := true; again; {
+			again = false
+			opaque = map[string][]*module{}
+			for _, m := range mods {
+				for _, f := range m.fns {
+					if f.Self != "" && !is[f] && !f.Proof && c.defs[m.full(f.Name)] == nil {
+						name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+						opaque[name] = append(opaque[name], m)
+					}
 				}
 			}
-		}
-		for _, m := range mods {
-			for _, d := range m.interfaces {
-				for _, f := range d.defs {
-					delete(opaque, f.Name)
+			for _, m := range mods {
+				for _, d := range m.interfaces {
+					for _, f := range d.defs {
+						delete(opaque, f.Name)
+					}
 				}
 			}
-		}
-		for _, m := range mods {
-			for _, f := range m.fns {
-				if !is[f] || f.spec {
-					continue
-				}
-				if asked = asks(m, f); !plain(m, receiversOf(m, f), f.pure) {
-					is[f], again = false, true
+			for _, m := range mods {
+				for _, f := range m.fns {
+					if !is[f] || f.spec {
+						continue
+					}
+					if asked = asks(m, f); !plain(m, receiversOf(m, f), f.pure) {
+						is[f], again = false, true
+					}
 				}
 			}
 		}
 	}
+	// Whether one may own what it is given shows in its code alone, as does whether what
+	// calls it owns that. So both are checked as code, also where nothing uses them.
+	all := maps.Clone(is)
+	maps.DeleteFunc(is, func(f *fnDecl, _ bool) bool {
+		return !f.spec && slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Mode == core.Own })
+	})
+	settle()
+	before := is
+	is = all
+	settle()
 	for _, m := range mods {
 		for _, f := range m.fns {
 			if !is[f] {
@@ -943,7 +956,7 @@ func (c *checker) definable(mods []*module) {
 			// Its code is made when other code calls it, and then known by its
 			// whole value and by what it ensures. An opaque one is known by the
 			// latter alone, and so is one of which promises could not speak.
-			f.lazy = f.lazy || !f.stored() && (f.Self == "" || len(f.Ensures) == 0)
+			f.lazy = f.lazy || before[f] && !f.stored() && (f.Self == "" || len(f.Ensures) == 0)
 			switch {
 			case len(f.Ensures) == 0 || f.spec:
 				f.Ensures = []*core.Expr{f.equals()}

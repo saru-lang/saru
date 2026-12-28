@@ -66,7 +66,7 @@ asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
 claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME [ ":" type ] "=" expr
 path       = NAME [ "." NAME ]
 type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "string" | "char" | "List" "[" type "]"
-           | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" gives
+           | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( [ "move" ] type ) ")" "->" gives
 gives      = type | "(" gives { "," gives } ")"
 ```
 

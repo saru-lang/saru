@@ -79,6 +79,9 @@ func (o *Obligation) changed() map[string]bool {
 // untypedAll leaves out all type arguments in the name of a function, those of the type that
 // it is a method of too.
 func untypedAll(name string) string {
+	if param, _, ok := strings.Cut(name, ": fn("); ok { // a function that is a parameter
+		return param
+	}
 	var b strings.Builder
 	depth := 0
 	for _, c := range core.PlainName(name) {

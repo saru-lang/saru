@@ -438,7 +438,9 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	if of.Returns != nil && c.sparing(of.mod) {
 		c.def(c.defs[of.mod.full(of.Name)], args) // with the laws for it, which checkAll asks for otherwise
 	}
-	if !f.Missing && slices.ContainsFunc(of.params, func(q typeParam) bool { return q.sig != nil && c.mixes[solved[q.name].Name] != nil }) {
+	if !f.Missing && slices.ContainsFunc(of.params, func(q typeParam) bool {
+		return q.sig != nil && (c.mixes[solved[q.name].Name] != nil || slices.Contains(c.function(solved[q.name]).moves, true))
+	}) {
 		// Any function can be a value, so this is an impl for any.
 		c.spec(of, c.anyTypes(of.params, sp)).Met = true
 	}
