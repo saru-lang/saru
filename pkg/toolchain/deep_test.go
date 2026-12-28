@@ -44,8 +44,8 @@ func TestDeepRecursion(t *testing.T) {
 		{small, "1000000000", native.ExitNoStack, "", without},
 	}
 	refused := []run{
-		{"ulimit -v 700000; ", "1000000", 0, "1000000\n", ""},
-		{"ulimit -v 700000; ", "1000000000", native.ExitNoStack, "", "the stack of 512 MB ran out in depth\n"},
+		{"ulimit -v 400000; ", "1000000", 0, "1000000\n", ""},
+		{"ulimit -v 400000; ", "1000000000", native.ExitNoStack, "", "the stack of 256 MB ran out in depth\n"},
 		{"ulimit -v 2000; ", "1", native.ExitNoMemory, "", "the memory ran out\n"},
 	}
 	for name, c := range map[string]struct {
