@@ -26,14 +26,14 @@ pub type Address(ip: Option[ip.Address], port: int):
 type Listener(id: int, path: bytes):
     fn accept(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == effects.plain("") if result is Ok else result.why.isPossible()
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("accept")]
 
     fn receive(self) -> Option[Connection]:
         ensure result is None or result.value.to == effects.plain("")
-        ensure all(a is effects.Other for a in effects)
+        ensure all(a is effects.Unspecified for a in effects)
 
     fn stop(self):
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("stop")]
 
     fn address(self) -> Address:
         ensure result.isValid()
@@ -44,8 +44,8 @@ pub interface Stream:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
-        ensure effects.received() == into[len(old(into)):] and effects.delivered() == ""
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
+        ensure effects.receivedBytes() == into[len(old(into)):] and effects.sentBytes() == ""
         ensure result is Err or 0 < result.value or effects.hasEnded()
 
     # What cannot be promised yet: it fails with Closed once the listener is stopped.
@@ -56,19 +56,21 @@ pub interface Stream:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
-        ensure effects.received() == into[len(old(into)):] and effects.delivered() == ""
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
+        ensure effects.receivedBytes() == into[len(old(into)):] and effects.sentBytes() == ""
         ensure result is Err or 0 < result.value or effects.hasEnded()
 
     fn readAvailable(mut self, mut into: bytes) -> bool:
         ensure into[:len(old(into))] == old(into)
         ensure result or effects.hasLost()
-        ensure effects.connects() == 0 and effects.sent() == []
+        ensure effects.connectCount() == 0 and effects.sent() == []
 
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects.connects() == 0 and effects.sent() == [data] and effects.areNoFiles()
-        ensure effects.delivered() == data and effects.received() == ""
+        ensure effects.connectCount() == 0
+            and effects.sent() == [data]
+            and effects.hasNoFileAccesses()
+        ensure effects.sentBytes() == data and effects.receivedBytes() == ""
 
     # What cannot be promised yet: it does what setDeadline does, for a moment that is so far away,
     # and stays so when somebody sets the time.
@@ -77,10 +79,10 @@ pub interface Stream:
 
     fn closeWriting(mut self) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
 
     fn closeNotify(mut self):
-        ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
+        ensure effects.connectCount() == 0 and effects.sent() == [] and effects.hasNoFileAccesses()
 
     fn underlying(self) -> Result[Connection, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
@@ -92,30 +94,30 @@ pub interface Stream:
 
 # What cannot be promised yet: one coroutine can read from a connection while another one writes.
 type Connection(
-    id: int, readBy: int, writeBy: int, ghost to: effects.Line
+    id: int, readBy: int, writeBy: int, ghost to: effects.Peer
 ) implements io.Reader, io.Writer, Stream:
     pub fn hasGiven(self, was: Connection, did: List[effects.Effect], got: bytes) -> bool:
         return self.to == was.to
-            and did.isOn(self.to)
-            and did.received() == got
-            and did.delivered() == ""
+            and did.isOnlyWith(self.to)
+            and did.receivedBytes() == got
+            and did.sentBytes() == ""
 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return did.hasEnded()
 
     pub fn hasTaken(self, was: Connection, did: List[effects.Effect], data: bytes) -> bool:
         return self.to == was.to
-            and did.isOn(self.to)
-            and did.delivered() == data
-            and did.received() == ""
+            and did.isOnlyWith(self.to)
+            and did.sentBytes() == data
+            and did.receivedBytes() == ""
 
     fn read(self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
-        ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
+        ensure effects == effects.receiving(self.to, into[len(old(into)):], result is Err)
 
     fn readUnlessStopped(
         self, mut into: bytes, most: int, listener: Listener
     ) -> Result[int, errors.Problem]:
-        ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
+        ensure effects == effects.receiving(self.to, into[len(old(into)):], result is Err)
 
     # What cannot be promised yet: it does not wait, and the result says whether more can come. So
     # who has kept a connection learns whether it is still good for something.
@@ -124,16 +126,17 @@ type Connection(
         ensure result or effects.hasLost()
         ensure into == old(into) or effects.hasReceived()
         ensure into != old(into) or not result or effects == []
-        ensure all(a is Came or a is Ended or a is Failed for a in effects)
-        ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.to)
+        ensure all(a is Received or a is ReceiveEnded or a is ConnectionFailed for a in effects)
+        ensure effects.connectCount() == 0 and not effects.hasSent() and effects.isOnlyWith(self.to)
 
     fn receive(self) -> Option[bytes]:
-        ensure effects == [effects.Came(self.to, result.value)] and result.value != ""
+        ensure effects == [effects.Received(self.to, result.value)] and result.value != ""
             if result is Some
-            else effects == [effects.Failed(self.to)] or effects == [effects.Ended(self.to)]
+            else effects == [effects.ConnectionFailed(self.to)]
+                or effects == [effects.ReceiveEnded(self.to)]
 
     fn write(self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure effects == effects.said(self.to, data, result is Err)
+        ensure effects == effects.sending(self.to, data, result is Err)
 
     # What cannot be promised yet: reads and writes fail with TimedOut from this moment on. With
     # time.last they never do.
@@ -161,7 +164,7 @@ type Connection(
         ensure result == Ok(true) and into == old(into) + came and effects == []
 
     fn closeWriting(self) -> Result[Void, errors.Problem]:
-        ensure effects == [effects.Quit(self.to)]
+        ensure effects == [effects.SendEnded(self.to)]
 
     fn closeNotify(self)
 
@@ -178,7 +181,7 @@ type Connection(
         ensure result.value.to == effects.secret(self.to.address, "", result.value.state.protocol)
             if result is Ok
             else result.why.isPossible()
-        ensure effects == effects.greeted(self.to.address, "", true, result is Err)
+        ensure effects == effects.startingTls(self.to.address, "", true, result is Err)
 
     # What cannot be promised yet: it waits as long as the timeout of this connection allows. The
     # protocol is one of those in by.protocols, or "" if the host chose none.
@@ -190,32 +193,33 @@ type Connection(
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol)
             if result is Ok
             else result.why.isPossible()
-        ensure effects == effects.greeted(self.to.address, host, by.identity is Some, result is Err)
+        ensure effects
+            == effects.startingTls(self.to.address, host, by.identity is Some, result is Err)
 
     fn startTls(self, host: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
         require tls.areNames(protocols)
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol)
             if result is Ok
             else result.why.isPossible()
-        ensure effects == effects.greeted(self.to.address, host, false, result is Err)
+        ensure effects == effects.startingTls(self.to.address, host, false, result is Err)
 
 type TlsConnection(
-    line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Line
+    line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Peer
 ) implements io.Reader, io.Writer, Stream:
     pub fn hasGiven(self, was: TlsConnection, did: List[effects.Effect], got: bytes) -> bool:
         return self.to == was.to
-            and did.isOn(self.to)
-            and did.received() == got
-            and did.delivered() == ""
+            and did.isOnlyWith(self.to)
+            and did.receivedBytes() == got
+            and did.sentBytes() == ""
 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return did.hasEnded()
 
     pub fn hasTaken(self, was: TlsConnection, did: List[effects.Effect], data: bytes) -> bool:
         return self.to == was.to
-            and did.isOn(self.to)
-            and did.delivered() == data
-            and did.received() == ""
+            and did.isOnlyWith(self.to)
+            and did.sentBytes() == data
+            and did.receivedBytes() == ""
 
     pub fn canSend(self) -> bool:
         return self.state.stage is Open and not self.state.ours.isClosed
@@ -229,7 +233,7 @@ type TlsConnection(
         ensure result == Ok(0) implies self.hasHeardEnd()
         ensure result is Err and self.state.stage is Broken
             implies result.why == toProblem(self.state.stage.why)
-        ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
+        ensure effects == effects.receiving(self.to, into[len(old(into)):], result is Err)
 
     fn readUnlessStopped(
         mut self, mut into: bytes, most: int, listener: Listener
@@ -239,21 +243,21 @@ type TlsConnection(
         ensure result == Ok(0) implies self.hasHeardEnd()
         ensure result is Err and self.state.stage is Broken
             implies result.why == toProblem(self.state.stage.why)
-        ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
+        ensure effects == effects.receiving(self.to, into[len(old(into)):], result is Err)
 
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure self.to == old(self).to and self.state.theirs == old(self).state.theirs
         ensure result is Ok implies self.canSend() == old(self).canSend()
         ensure data == "" or old(self).canSend() or result == Err(errors.Closed)
-        ensure effects == effects.said(self.to, data, result is Err)
+        ensure effects == effects.sending(self.to, data, result is Err)
 
     fn readAvailable(mut self, mut into: bytes) -> bool:
         ensure into[:len(old(into))] == old(into) and self.to == old(self).to
         ensure result or effects.hasLost()
         ensure into == old(into) or effects.hasReceived()
         ensure into != old(into) or not result or effects == []
-        ensure all(a is Came or a is Ended or a is Failed for a in effects)
-        ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.to)
+        ensure all(a is Received or a is ReceiveEnded or a is ConnectionFailed for a in effects)
+        ensure effects.connectCount() == 0 and not effects.hasSent() and effects.isOnlyWith(self.to)
 
     fn setDeadline(mut self, at: time.Time):
         ensure self.to == old(self).to and self.state == old(self).state
@@ -280,14 +284,16 @@ type TlsConnection(
             implies self.canSend() == old(self).canSend() and result.value != self.hasHeardEnd()
         ensure effects
             == (
-                [effects.Came(self.to, into[len(old(into)):])] if len(into) > len(old(into)) else []
+                [effects.Received(self.to, into[len(old(into)):])]
+                    if len(into) > len(old(into))
+                    else []
             )
                 + (
-                    [effects.Failed(self.to)]
+                    [effects.ConnectionFailed(self.to)]
                         if result is Err
                         else []
                         if result.value
-                        else [effects.Ended(self.to)]
+                        else [effects.ReceiveEnded(self.to)]
                 )
 
     fn protocol(self) -> Option[bytes]:
@@ -303,26 +309,31 @@ type TlsConnection(
 
     fn closeWriting(mut self) -> Result[Void, errors.Problem]:
         ensure not self.canSend() and self.state.theirs == old(self).state.theirs
-        ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
+        ensure self.to == old(self).to and effects == [effects.SendEnded(self.to)]
 
     fn closeNotify(mut self):
         ensure not self.canSend() and self.state.theirs == old(self).state.theirs
-        ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
+        ensure self.to == old(self).to and effects == [effects.SendEnded(self.to)]
 
 # Taken for granted: of a datagram that into has no room for, the rest is lost.
 type DatagramSocket(id: int, readBy: int):
     fn receive(self, mut into: bytes) -> Result[Address, errors.Problem]:
         ensure into[:len(old(into))] == old(into)
             and (result.value.isValid() if result is Ok else result.why.isPossible())
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("receive datagram")]
 
     fn sendTo(self, data: bytes, to: Address) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects == ([effects.Other] if to.ip is Some and 0 <= to.port < 65536 else [])
+        ensure effects
+            == (
+                [effects.Unspecified("send datagram")]
+                    if to.ip is Some and 0 <= to.port < 65536
+                    else []
+            )
 
     fn send(self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("send datagram")]
 
     fn setReadDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id
@@ -333,11 +344,11 @@ type DatagramSocket(id: int, readBy: int):
     # group needs none of this, and reaches the computers next to it.
     fn joinGroup(self, group: ip.Address) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("join group")]
 
     fn leaveGroup(self, group: ip.Address) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure effects == [effects.Other]
+        ensure effects == [effects.Unspecified("leave group")]
 
     fn localAddress(self) -> Address:
         ensure result.isValid()
@@ -369,7 +380,7 @@ fn toProblem(why: tls.Problem) -> errors.Problem:
 fn listen(address: bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure hasHost(address) or result == Err(errors.NoHost)
-    ensure effects == ([effects.Other] if hasHost(address) else [])
+    ensure effects == ([effects.Unspecified("listen")] if hasHost(address) else [])
 
 fn hasHost(address: bytes) -> bool:
     match address.findLast(":"):
@@ -384,13 +395,13 @@ pub law whoCanReachItIsSaid():
 
 fn connect(address: bytes) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
-    ensure effects == effects.connected(effects.plain(address), result is Err)
+    ensure effects == effects.connecting(effects.plain(address), result is Err)
 
 # What cannot be promised yet: it fails with TimedOut if there is no connection after so much time.
 # The addresses of a name share it, and to look the name up does not count.
 fn connectWithin(address: bytes, limit: time.Duration) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
-    ensure effects == effects.connected(effects.plain(address), result is Err)
+    ensure effects == effects.connecting(effects.plain(address), result is Err)
 
 # Taken for granted: it comes from the address local of this computer, such as "192.168.1.5:0",
 # where port 0 leaves the choice to the system.
@@ -398,14 +409,14 @@ fn connectFrom(
     local: bytes, address: bytes, limit: time.Duration
 ) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
-    ensure effects == effects.connected(effects.plain(address), result is Err)
+    ensure effects == effects.connecting(effects.plain(address), result is Err)
 
 # What cannot be promised yet: the certificates of the system are those that stand for the host.
 fn connectTls(address: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
     require tls.areNames(protocols)
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or isTlsTo(result.value, address, protocols)
-    ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
+    ensure effects.connectCount() == 1 and (result is Ok or effects.hasLost())
 
 pub fn isTlsTo(connection: TlsConnection, address: bytes, protocols: List[bytes]) -> bool:
     chosen = connection.state.protocol
@@ -424,27 +435,27 @@ fn connectTlsWith(
     require by.isValid()
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or isTlsTo(result.value, address, by.protocols)
-    ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
+    ensure effects.connectCount() == 1 and (result is Ok or effects.hasLost())
 
 fn openDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure hasHost(address) or result == Err(errors.NoHost)
-    ensure effects == ([effects.Other] if hasHost(address) else [])
+    ensure effects == ([effects.Unspecified("listen")] if hasHost(address) else [])
 
 # Taken for granted: only datagrams from this address come here.
 fn connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Other]
+    ensure effects == [effects.Unspecified("open datagram socket")]
 
 fn connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Other]
+    ensure effects == [effects.Unspecified("open datagram socket")]
 
 # What cannot be promised yet: the file goes away with the Listener.
 fn listenUnix(path: bytes) -> Result[Listener, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == [effects.Other]
+    ensure effects == [effects.Unspecified("listen")]
 
 fn connectUnix(path: bytes) -> Result[Connection, errors.Problem]:
     ensure result.value.to == effects.plain(path) if result is Ok else result.why.isPossible()
-    ensure effects == effects.connected(effects.plain(path), result is Err)
+    ensure effects == effects.connecting(effects.plain(path), result is Err)

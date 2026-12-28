@@ -62,7 +62,7 @@ fn openConnection(
     return opened
 
 fn isDialing(done: List[effects.Effect]) -> bool:
-    return len(done) > 0 and done[0] is effects.Connected and done.connects() == 1
+    return len(done) > 0 and done[0] is effects.ConnectStarted and done.connectCount() == 1
 
 fn openThrough(
     server: url.Url, site: Site, tls: net.ClientTls, timeout: time.Duration
@@ -120,8 +120,8 @@ fn connectThroughSocks(
     stream: net.Connection, host: bytes, port: int, user: bytes
 ) -> Result[Void, errors.Problem]:
     require 0 <= port < 65536
-    ensure effects.greetings() == 0
-    ensure effects.connects() == 0
+    ensure effects.tlsCount() == 0
+    ensure effects.connectCount() == 0
         and (
             result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
         )
@@ -136,11 +136,11 @@ fn connectThroughSocks(
     request = encodeSocksConnect(host, port)
     wrote = stream.write(request)
     proof:
-        effects.aboutSaid(stream.to, request, wrote is Err)
-        effects.talkingGreetsNobody(stream.to, request, wrote is Err)
+        effects.aboutSending(stream.to, request, wrote is Err)
+        effects.talkingStartsNoTls(stream.to, request, wrote is Err)
         effects.joinedSent(greeted, effects[len(greeted):])
         effects.joined(greeted, effects[len(greeted):])
-        effects.greetingsJoined(greeted, effects[len(greeted):])
+        effects.tlsCountJoined(greeted, effects[len(greeted):])
         asked = effects
         assert request in asked.sent()
     try wrote
@@ -148,11 +148,11 @@ fn connectThroughSocks(
     proof:
         effects.joinedSent(asked, effects[len(asked):])
         effects.joined(asked, effects[len(asked):])
-        effects.greetingsJoined(asked, effects[len(asked):])
+        effects.tlsCountJoined(asked, effects[len(asked):])
     return connected
 
 fn greetSocks(stream: net.Connection, user: bytes) -> Result[Void, errors.Problem]:
-    ensure effects.greetings() == 0 and effects.connects() == 0
+    ensure effects.tlsCount() == 0 and effects.connectCount() == 0
     ensure effects.hasReceived()
         if result is Ok
         else result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
@@ -169,23 +169,25 @@ fn greetSocks(stream: net.Connection, user: bytes) -> Result[Void, errors.Proble
         accepted = logIntoSocks(stream, user)
         proof:
             effects.joined(before, effects[len(before):])
-            effects.greetingsJoined(before, effects[len(before):])
+            effects.tlsCountJoined(before, effects[len(before):])
         return accepted
     return Ok if choice[1] == 0 else Err(errors.Refused)
 
 fn readExactly(stream: net.Connection, n: int) -> Result[bytes, errors.Problem]:
     require 0 < n
-    ensure effects.greetings() == 0
-    ensure effects.connects() == 0
-    ensure len(result.value) == n and effects.hasReceived() and result.value == effects.received()
+    ensure effects.tlsCount() == 0
+    ensure effects.connectCount() == 0
+    ensure len(result.value) == n
+            and effects.hasReceived()
+            and result.value == effects.receivedBytes()
         if result is Ok
-        else result.why.isPossible() and effects.hasLost() and len(effects.received()) < n
+        else result.why.isPossible() and effects.hasLost() and len(effects.receivedBytes()) < n
     mut received: bytes = []
     while len(received) < n:
-        invariant effects.greetings() == 0
+        invariant effects.tlsCount() == 0
         invariant len(received) <= n
-            and effects.connects() == 0
-            and received == effects.received()
+            and effects.connectCount() == 0
+            and received == effects.receivedBytes()
             and (received == "" or effects.hasReceived())
         decreases n - len(received)
         proof:
@@ -193,10 +195,10 @@ fn readExactly(stream: net.Connection, n: int) -> Result[bytes, errors.Problem]:
             already = received
         got = stream.read(mut received, n - len(received))
         proof:
-            effects.aboutHeard(stream.to, received[len(already):], got is Err)
-            effects.talkingGreetsNobody(stream.to, received[len(already):], got is Err)
+            effects.aboutReceiving(stream.to, received[len(already):], got is Err)
+            effects.talkingStartsNoTls(stream.to, received[len(already):], got is Err)
             effects.joined(before, effects[len(before):])
-            effects.greetingsJoined(before, effects[len(before):])
+            effects.tlsCountJoined(before, effects[len(before):])
             effects.joinedBytes(before, effects[len(before):])
         count = try got
         if count == 0:
@@ -204,8 +206,8 @@ fn readExactly(stream: net.Connection, n: int) -> Result[bytes, errors.Problem]:
     return Ok(received)
 
 fn logIntoSocks(stream: net.Connection, user: bytes) -> Result[Void, errors.Problem]:
-    ensure effects.greetings() == 0
-    ensure effects.connects() == 0 and (result is Ok or result.why.isPossible())
+    ensure effects.tlsCount() == 0
+    ensure effects.connectCount() == 0 and (result is Ok or result.why.isPossible())
     mut name = url.decode(user, false)
     mut password: bytes = ""
     if name.find(":") is Some:
@@ -223,7 +225,7 @@ fn logIntoSocks(stream: net.Connection, user: bytes) -> Result[Void, errors.Prob
     return Ok if response[0] == 1 and response[1] == 0 else Err(errors.Refused)
 
 fn readSocksResponse(stream: net.Connection) -> Result[Void, errors.Problem]:
-    ensure effects.greetings() == 0 and effects.connects() == 0
+    ensure effects.tlsCount() == 0 and effects.connectCount() == 0
     ensure result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
     response = try readExactly(stream, 4)
     if response[0] != 5 or response[1] != 0:
@@ -244,7 +246,7 @@ fn readSocksResponse(stream: net.Connection) -> Result[Void, errors.Problem]:
     rest = readExactly(stream, addressLength + 2)
     proof:
         effects.joined(before, effects[len(before):])
-        effects.greetingsJoined(before, effects[len(before):])
+        effects.tlsCountJoined(before, effects[len(before):])
     _ = try rest
     return Ok
 
@@ -261,23 +263,23 @@ fn connectThroughHttp(
     stream: net.Connection, site: Site, proxy: url.Url
 ) -> Result[Void, errors.Problem]:
     require 0 <= site.port < 65536
-    ensure effects.greetings() == 0
-    ensure effects.connects() == 0
+    ensure effects.tlsCount() == 0
+    ensure effects.connectCount() == 0
         and (
             result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
         )
-    ensure (result is Ok) == opensTunnel(effects.received())
+    ensure (result is Ok) == opensTunnel(effects.receivedBytes())
     request = encodeConnect(site.host, site.port, proxy)
     wrote = stream.write(request)
     proof:
-        effects.aboutSaid(stream.to, request, wrote is Err)
-        effects.talkingGreetsNobody(stream.to, request, wrote is Err)
+        effects.aboutSending(stream.to, request, wrote is Err)
+        effects.talkingStartsNoTls(stream.to, request, wrote is Err)
     try wrote
     mut head: bytes = []
     while len(head) < connectLimit and not head.endsWith("\r\n\r\n"):
-        invariant effects.greetings() == 0
-        invariant effects.connects() == 0
-            and head == effects.received()
+        invariant effects.tlsCount() == 0
+        invariant effects.connectCount() == 0
+            and head == effects.receivedBytes()
             and (head == "" or effects.hasReceived())
         decreases connectLimit - len(head)
         proof:
@@ -285,17 +287,17 @@ fn connectThroughHttp(
         next = readExactly(stream, 1)
         proof:
             effects.joined(before, effects[len(before):])
-            effects.greetingsJoined(before, effects[len(before):])
+            effects.tlsCountJoined(before, effects[len(before):])
             effects.joinedBytes(before, effects[len(before):])
             assert head + "" == head and not opensTunnel(head)
-            assert next is Err implies effects.received() == head
+            assert next is Err implies effects.receivedBytes() == head
         head.append(try next)
     if not head.endsWith("\r\n\r\n"):
         return Err(errors.Malformed)
     return Ok if opensTunnel(head) else Err(errors.Refused)
 
 fn dial(site: Site, timeout: time.Duration) -> Result[net.Connection, errors.Problem]:
-    ensure effects.greetings() == 0
+    ensure effects.tlsCount() == 0
     ensure isDialing(effects)
         and requestsIn(effects) == []
         and not effects.hasReceived()
@@ -312,9 +314,9 @@ fn dial(site: Site, timeout: time.Duration) -> Result[net.Connection, errors.Pro
     return opened
 
 lemma connectsTo(site: Site, hasFailed: bool):
-    ensure effects.connected(effects.plain(site.address()), hasFailed).greetings() == 0
-    ensure areAt(site, effects.connected(effects.plain(site.address()), hasFailed))
-    ensure isDialing(effects.connected(effects.plain(site.address()), hasFailed))
+    ensure effects.connecting(effects.plain(site.address()), hasFailed).tlsCount() == 0
+    ensure areAt(site, effects.connecting(effects.plain(site.address()), hasFailed))
+    ensure isDialing(effects.connecting(effects.plain(site.address()), hasFailed))
 
 fn secureLink(
     move stream: net.Connection, site: Site, tls: net.ClientTls, timeout: time.Duration
@@ -326,7 +328,7 @@ fn secureLink(
             and not result.value.hasWaited
             and result.value.site == site
     ensure hasIdentityOnlyFor(site, effects)
-    ensure effects.connects() == 0 and requestsIn(effects) == [] and not effects.hasReceived()
+    ensure effects.connectCount() == 0 and requestsIn(effects) == [] and not effects.hasReceived()
     ensure stream.to == effects.plain(site.address()) and site.scheme in ["http", "https"]
         implies areAt(site, effects) and (result is Err or result.value.isDirect())
     ensure result is Ok or result.why.isPossible() and effects.hasLost()

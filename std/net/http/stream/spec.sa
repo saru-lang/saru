@@ -33,8 +33,8 @@ type Talk(
 ) implements io.Reader, io.Writer:
     pub fn hasGiven(self, was: Talk, did: List[effects.Effect], got: bytes) -> bool:
         return self == was.with(received = self.received, bodyRead = was.bodyRead + got)
-            and did.connects() == 0
-            and (self.overH2 or self.received == was.received + did.received())
+            and did.connectCount() == 0
+            and (self.overH2 or self.received == was.received + did.receivedBytes())
 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.overH2
@@ -43,8 +43,8 @@ type Talk(
 
     pub fn hasTaken(self, was: Talk, did: List[effects.Effect], data: bytes) -> bool:
         return self == was
-            and did.connects() == 0
-            and (self.overH2 or isCarried(did.delivered(), data, self.chunks, self.bare))
+            and did.connectCount() == 0
+            and (self.overH2 or isCarried(did.sentBytes(), data, self.chunks, self.bare))
 
     fn status(self) -> Option[int]:
         match self.state:
@@ -67,9 +67,9 @@ type Talk(
             or self.overH2
             or result.why is errors.Closed
             or not bodies.after(self.kind, self.received) is bodies.Over
-        ensure effects.connects() == 0
+        ensure effects.connectCount() == 0
             and (effects.sent() == [] or effects.sent() == [http.continueResponse])
-            and effects.areNoFiles()
+            and effects.hasNoFileAccesses()
 
     fn respond(mut self, response: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe()
@@ -83,8 +83,10 @@ type Talk(
         ensure self.keepsOpen implies old(self).keepsOpen
         ensure result is Err
             or self.overH2
-            or effects.delivered() == response.encode(self.keepsOpen, self.bare)
-        ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
+            or effects.sentBytes() == response.encode(self.keepsOpen, self.bare)
+        ensure effects.connectCount() == 0
+            and len(effects.sent()) <= 1
+            and effects.hasNoFileAccesses()
 
     fn begin(mut self, response: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe()
@@ -101,8 +103,10 @@ type Talk(
         ensure self.keepsOpen implies old(self).keepsOpen
         ensure result is Err
             or self.overH2
-            or isStart(effects.delivered(), response.encodeStart(self.keepsOpen, self.chunks))
-        ensure effects.connects() == 0 and len(effects.sent()) <= 2 and effects.areNoFiles()
+            or isStart(effects.sentBytes(), response.encodeStart(self.keepsOpen, self.chunks))
+        ensure effects.connectCount() == 0
+            and len(effects.sent()) <= 2
+            and effects.hasNoFileAccesses()
 
     # What cannot be promised yet: if less has followed when the handler returns, the connection
     # ends, or the request in HTTP/2, and the client knows that something is missing.
@@ -122,8 +126,10 @@ type Talk(
         ensure self.keepsOpen implies old(self).keepsOpen
         ensure result is Err
             or self.overH2
-            or effects.delivered() == response.encodeSizedStart(length, self.keepsOpen)
-        ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
+            or effects.sentBytes() == response.encodeSizedStart(length, self.keepsOpen)
+        ensure effects.connectCount() == 0
+            and len(effects.sent()) <= 1
+            and effects.hasNoFileAccesses()
 
     fn switch(
         mut self, protocol: string, headers: List[header.Header]
@@ -138,8 +144,10 @@ type Talk(
         ensure result is Ok or result.why.isPossible()
         ensure result is Err
             or self.overH2
-            or effects.delivered() == http.encodeSwitch(protocol, headers)
-        ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
+            or effects.sentBytes() == http.encodeSwitch(protocol, headers)
+        ensure effects.connectCount() == 0
+            and len(effects.sent()) <= 1
+            and effects.hasNoFileAccesses()
 
     # What cannot be promised yet: it fails with TooLong if data has 4 GiB or more, or more than
     # beginSized has said.
@@ -151,7 +159,9 @@ type Talk(
             or self.state is not Responding
             or self.isGone and not self.keepsOpen
         ensure old(self).isGone implies result is Err and effects.sent() == []
-        ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
+        ensure effects.connectCount() == 0
+            and len(effects.sent()) <= 1
+            and effects.hasNoFileAccesses()
 
     fn finish(mut self, served: Result[Void, errors.Problem]) -> bool:
         ensure result
@@ -174,23 +184,23 @@ pub type Switched(line: net.Stream, early: bytes)
 # What cannot be promised yet: it does what the serve of std::net::http does. limits.read is for a
 # whole head, and for each piece of a body, as limits.write is.
 fn serve[H: Handler](listener: net.Listener, handler: H):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn serveWith[H: Handler](listener: net.Listener, handler: H, limits: http.Limits):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn serveAt[H: Handler](address: bytes, handler: H) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure (result is Ok or result.why.isPossible()) and effects.hasOnlyBackground()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
 fn serveTls[H: Handler](
     listener: net.Listener, by: Atomic[http.ServerTls], handler: H, limits: http.Limits
 ):
-    ensure effects.areLeft()
+    ensure effects.hasOnlyBackground()
 
 fn serveTlsAt[H: Handler](
     address: bytes, by: tls.Config, handler: H
 ) -> Result[Void, errors.Problem]:
     require by.isValid()
-    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
+    ensure (result is Ok or result.why.isPossible()) and effects.hasOnlyBackground()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []

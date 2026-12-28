@@ -13,7 +13,7 @@ import (
 // takes one away or adds one elsewhere.
 //
 // To proofs, it is a List[effects.Effect]. The word is that of a home as well (homes.go),
-// so effects.connects() is a method of the value, and effects.Sent is what the home has. The
+// so effects.connectCount() is a method of the value, and effects.Sent is what the home has. The
 // name behind the dot decides which it is: what takes such a list first is a method.
 
 const (

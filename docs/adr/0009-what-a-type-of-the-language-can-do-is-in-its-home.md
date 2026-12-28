@@ -58,7 +58,7 @@ The methods are phrases, as `a.plus(b)` and `a.dividedBy(b)`, because `a.divide(
 
 ## What a call did outside
 
-`effects`, the list of what a call did over the network and with files, is a word of promises, so what one can ask of it needs no `use` line either: `ensure effects.connects() == 1`. All of it is in `std/builtin/effects`, and nobody but the library adds to the list.
+`effects`, the list of what a call did over the network and with files, is a word of promises, so what one can ask of it needs no `use` line either: `ensure effects.connectCount() == 1`. All of it is in `std/builtin/effects`, and nobody but the library adds to the list.
 
 To proofs it is a `List[effects.Effect]`. A type of its own for the list would need laws that a list has already, such as that `a + b` is longer than `a`, and each proof of `std::net` and `std::os` rests on those. Its methods are found as those of `bytes`, which is a list too. No method of lists may have a name of theirs, so a name still means the same for each `T`.
 

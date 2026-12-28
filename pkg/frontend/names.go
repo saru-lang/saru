@@ -296,7 +296,8 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		return c.atomic(pos, t, machine)
 	}
 	if e == nil {
-		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name]+languageNow(t.Name))
+		of, short, _ := strings.Cut(t.Name, ".")
+		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name]+languageNow(t.Name)+c.nowIn(of, short))
 	}
 	args := make([]*core.Type, len(t.Args))
 	for i, a := range t.Args {

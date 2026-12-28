@@ -33,10 +33,10 @@ pub impl Directory:
                     place = tree.join(self.from.path, way)
                     placeIsInside(self.from.path, way)
                     if len(effects) > 0:
-                        assert len(effects) == 1 and effects[0] is Filed
+                        assert len(effects) == 1 and effects[0] is FileAccessed
                         step = effects[0].step
-                        assert step is disk.Looked and step.asked == place
-                            or step is disk.Refused and step.what == place
+                        assert step is disk.InfoRead and step.path == place
+                            or step is disk.Failed and step.path == place
                         placeIsBelow(self.from.path, step, place, effects)
                         assert areBelow(self.from.path, effects, effects)
                     before = effects
@@ -74,7 +74,7 @@ pub impl Directory:
             and areBelow(self.from.path, seen, seen)
         ensure (result is Ok or result.why.isPossible())
             and areBelow(self.from.path, seen + effects, seen + effects)
-        ensure talk.status() == Some(response.status) and effects.areNoFiles()
+        ensure talk.status() == Some(response.status) and effects.hasNoFileAccesses()
         told = talk.respond(response)
         proof:
             noneIsBelow(self.from.path, effects, seen + effects)
@@ -100,10 +100,14 @@ pub impl Directory:
                     did = effects
                     if did != []:
                         assert did
-                            == [effects.Filed(disk.Refused(tree.join(self.from.path, way), why))]
+                            == [
+                                effects.FileAccessed(
+                                    disk.Failed(tree.join(self.from.path, way), why)
+                                )
+                            ]
                     assert all(
-                        a is Filed
-                            implies a.step == disk.Refused(tree.join(self.from.path, way), why)
+                        a is FileAccessed
+                            implies a.step == disk.Failed(tree.join(self.from.path, way), why)
                         for a in did
                     )
                 told = talk.respond(failure(why))
@@ -202,7 +206,7 @@ lemma placeIsInside(root: bytes, way: bytes):
 
 lemma placeIsBelow(root: bytes, s: disk.Step, place: bytes, done: List[effects.Effect]):
     require isInside(root, place)
-    require s is disk.Looked and s.asked == place or s is disk.Refused and s.what == place
+    require s is disk.InfoRead and s.path == place or s is disk.Failed and s.path == place
     ensure isBelow(root, s, done)
     pass
 
@@ -212,13 +216,13 @@ fn failure(why: errors.Problem) -> http.Response:
 
 lemma refusedOnly(place: bytes, why: errors.Problem):
     require place != ""
-    ensure saysWhy(Some(statusOf(why)), [effects.Filed(disk.Refused(place, why))])
-    did = [effects.Filed(disk.Refused(place, why))]
+    ensure saysWhy(Some(statusOf(why)), [effects.FileAccessed(disk.Failed(place, why))])
+    did = [effects.FileAccessed(disk.Failed(place, why))]
     if statusOf(why) == 500:
-        assert did[0] is Filed and did[0].step is disk.Refused
+        assert did[0] is FileAccessed and did[0].step is disk.Failed
 
 lemma saysMore(status: Option[int], did: List[effects.Effect], more: List[effects.Effect]):
-    require saysWhy(status, did) and more.areNoFiles()
+    require saysWhy(status, did) and more.hasNoFileAccesses()
     ensure saysWhy(status, did + more)
     faultStays(did, more)
     assert all(not isRefusal(a) for a in more)
@@ -242,7 +246,7 @@ fn lastName(place: bytes) -> view bytes:
     return place[from:]
 
 lemma saysNothing(status: Option[int], did: List[effects.Effect], more: List[effects.Effect]):
-    require status != Some(500) and all(not isRefusal(a) for a in did) and more.areNoFiles()
+    require status != Some(500) and all(not isRefusal(a) for a in did) and more.hasNoFileAccesses()
     ensure saysWhy(status, did + more)
     assert all(not isRefusal(a) for a in more)
 
@@ -258,18 +262,19 @@ lemma grows(
     require areBelow(root, did, done)
     ensure areBelow(root, did, done + more)
     assert all(
-        did[k] is Filed implies isBelow(root, did[k].step, done + more) for k in range(len(did))
+        did[k] is FileAccessed implies isBelow(root, did[k].step, done + more)
+        for k in range(len(did))
     ):
-        if did[k] is Filed:
+        if did[k] is FileAccessed:
             stepStays(root, did[k].step, done, more)
 
 lemma stepStays(root: bytes, s: disk.Step, done: List[effects.Effect], more: List[effects.Effect]):
     require isBelow(root, s, done)
     ensure isBelow(root, s, done + more)
     match s:
-        case GotAt(at, _, _, _):
+        case ReadAt(at, _, _, _):
             openedStays(at, done, more)
-        case Measured(measured, _):
+        case LengthRead(measured, _):
             openedStays(measured, done, more)
         case _:
             pass
@@ -279,7 +284,7 @@ lemma openedStays(file: int, done: List[effects.Effect], more: List[effects.Effe
     ensure hasOpened(file, done + more)
     assert any(
         (done + more)[k] == done[k]
-            and done[k] is Filed
+            and done[k] is FileAccessed
             and done[k].step is disk.Opened
             and done[k].step.file == file
         for k in range(len(done))
@@ -291,7 +296,7 @@ lemma saysAfter(status: Option[int], seen: List[effects.Effect], did: List[effec
     faultStays(seen, did)
 
 lemma noneIsBelow(root: bytes, did: List[effects.Effect], done: List[effects.Effect]):
-    require did.areNoFiles()
+    require did.hasNoFileAccesses()
     ensure areBelow(root, did, done)
     pass
 
@@ -311,7 +316,8 @@ lemma openIsBelow(
     more: List[effects.Effect]
 ):
     require isShown(way) and onlyReads(file, more)
-    require did == [effects.Filed(disk.Opened(tree.join(root, way), disk.Ready, file))]
+    require did
+        == [effects.FileAccessed(disk.Opened(tree.join(root, way), disk.ReadWithoutWaiting, file))]
     ensure areBelow(root, did + more, seen + (did + more))
     done = seen + (did + more)
     placeIsInside(root, way)
@@ -325,34 +331,36 @@ lemma openIsBelow(
 lemma readsAreBelow(root: bytes, file: int, did: List[effects.Effect], done: List[effects.Effect]):
     require onlyReads(file, did) and hasOpened(file, done)
     ensure areBelow(root, did, done)
-    assert all(did[k] is Filed implies isBelow(root, did[k].step, done) for k in range(len(did))):
-        if did[k] is Filed:
+    assert all(
+        did[k] is FileAccessed implies isBelow(root, did[k].step, done) for k in range(len(did))
+    ):
+        if did[k] is FileAccessed:
             readIsBelow(root, file, did[k].step, done)
 
 lemma readIsBelow(root: bytes, file: int, s: disk.Step, done: List[effects.Effect]):
     require isRead(file, s) and hasOpened(file, done)
     ensure isBelow(root, s, done)
     match s:
-        case GotAt(_, _, _, _):
+        case ReadAt(_, _, _, _):
             pass
-        case Measured(_, _):
+        case LengthRead(_, _):
             pass
         case _:
             pass
 
 fn isRead(file: int, s: disk.Step) -> bool:
     match s:
-        case GotAt(at, _, _, _):
+        case ReadAt(at, _, _, _):
             return at == file
-        case Measured(measured, _):
+        case LengthRead(measured, _):
             return measured == file
-        case Refused(what, _):
+        case Failed(what, _):
             return what == ""
         case _:
             return false
 
 fn onlyReads(file: int, did: List[effects.Effect]) -> bool:
-    return all(a is Filed implies isRead(file, a.step) for a in did)
+    return all(a is FileAccessed implies isRead(file, a.step) for a in did)
 
 fn about(f: fs.File, way: bytes) -> Result[About, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
@@ -418,7 +426,7 @@ lemma digitsAreText(n: int):
     pass
 
 lemma readsJoin(file: int, a: List[effects.Effect], b: List[effects.Effect]):
-    ensure onlyReads(file, a) and (onlyReads(file, b) or b.areNoFiles())
+    ensure onlyReads(file, a) and (onlyReads(file, b) or b.hasNoFileAccesses())
         implies onlyReads(file, a + b)
     pass
 
@@ -426,7 +434,7 @@ lemma readsSay(file: int, status: Option[int], did: List[effects.Effect]):
     require onlyReads(file, did)
     ensure all(not isRefusal(a) for a in did)
     assert all(not isRefusal(did[k]) for k in range(len(did))):
-        if did[k] is Filed:
+        if did[k] is FileAccessed:
             assert isRead(file, did[k].step)
 
 lemma faultStays(a: List[effects.Effect], b: List[effects.Effect]):
@@ -544,7 +552,7 @@ fn copied(f: fs.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.
         proof:
             readsJoined(f.id, read, effects[len(read):])
             assert effects == read + effects[len(read):]
-            assert effects[len(read):].areNoFiles()
+            assert effects[len(read):].hasNoFileAccesses()
             assert onlyReads(f.id, effects[len(read):])
             assert onlyReads(f.id, effects)
         try written

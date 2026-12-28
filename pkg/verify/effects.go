@@ -52,7 +52,7 @@ func (g *gen) maybeDid(st *state, when *kernel.Term, side *state) {
 // act of the function that started it, as nobody knows how far it is.
 func (g *gen) began() *kernel.Term {
 	s := g.sortOf(g.prog.Effects.Elem)
-	i := slices.IndexFunc(g.prog.Type(g.prog.Effects.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
+	i := slices.IndexFunc(g.prog.Type(g.prog.Effects.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "CoroutineStarted") })
 	if i < 0 {
 		panic("std::builtin::effects has none for a coroutine that begins")
 	}

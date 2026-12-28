@@ -75,7 +75,7 @@ fn isReady(
         and (
             connection.hasWaited
                 implies mayReuse
-                    and done.connects() == 0
+                    and done.connectCount() == 0
                     and requestsIn(done) == []
                     and (done.hasSent() implies done.hasReceived())
         )
@@ -91,8 +91,8 @@ fn isExchange(
     done: List[effects.Effect],
     outcome: Attempt
 ) -> bool:
-    return done.connects() == 0
-        and done.isOn(connection.line)
+    return done.connectCount() == 0
+        and done.isOnlyWith(connection.line)
         and hasSentRequest(connection, message, hasProxy, requestsIn(done))
         and (outcome is Received implies done.hasReceived())
         and (outcome is Retry implies isUseless(connection, message, done))
@@ -154,14 +154,14 @@ fn isTry(
                 implies outcome.why.isPossible() and isCaused(proxy, message, done, outcome.why)
         )
 
-lemma receivesOver(line: effects.Line, done: List[effects.Effect]):
-    require done.isOn(line)
+lemma receivesOver(line: effects.Peer, done: List[effects.Effect]):
+    require done.isOnlyWith(line)
     ensure hasReceivedHttp2(done) == (line.protocol == "h2" and done.hasReceived())
     if line.protocol == "h2":
         receivesOnlyHttp2(line, done)
 
 fn opensAtMostOne(done: List[effects.Effect], hasWaiting: bool) -> bool:
-    return done.connects() <= 1
+    return done.connectCount() <= 1
         and not isRepeated(done)
         and (not hasNeedlessConnection(done) if hasWaiting else isDialing(done))
 
@@ -184,7 +184,7 @@ fn canTryAgain(
         and (
             hasReceivedHttp2(done)
                 or mayReuse
-                    and done.connects() == 0
+                    and done.connectCount() == 0
                     and (requestsIn(done) == [] or receivedIn(done) == "")
         )
 
@@ -230,7 +230,7 @@ lemma triesOnce(
     ensure isDone(proxy, message, site, hasWaiting, done, endOf(outcome))
     final = endOf(outcome)
     sharingNeedsTwo(done)
-    assert done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    assert done.connectCount() <= (2 if hasReceivedHttp2(done) else 1)
     assert beginsWell(done, hasWaiting)
     assert proxy is Direct implies isDoneDirectly(message, site, done, final is Ok)
     assert final is Ok implies final.value.body == "" and done.hasReceived()
@@ -244,7 +244,7 @@ fn isDone(
     done: List[effects.Effect],
     final: Result[ClientResponse, errors.Problem]
 ) -> bool:
-    return done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    return done.connectCount() <= (2 if hasReceivedHttp2(done) else 1)
         and hasIdentityOnlyFor(site, done)
         and (isSafeMethod(message.method) or not isRepeated(done))
         and beginsWell(done, hasWaiting)
@@ -267,7 +267,7 @@ fn endOf(outcome: Attempt) -> Result[ClientResponse, errors.Problem]:
 fn beginsWell(done: List[effects.Effect], hasWaiting: bool) -> bool:
     if hasWaiting:
         return not hasNeedlessConnection(done)
-    return len(done) > 0 and done[0] is effects.Connected
+    return len(done) > 0 and done[0] is effects.ConnectStarted
 
 fn isDoneDirectly(
     message: RequestMessage, site: Site, done: List[effects.Effect], hasResponse: bool
@@ -310,7 +310,7 @@ lemma triesTwice(
                 and done.hasReceived()
                 and isCaused(proxy, message, done, errors.Closed)
     final = endOf(outcome)
-    assert done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    assert done.connectCount() <= (2 if hasReceivedHttp2(done) else 1)
     assert isSafeMethod(message.method) or not isRepeated(done)
     assert beginsWell(done, hasWaiting)
     assert proxy is Direct implies isDoneDirectly(message, site, done, final is Ok)
@@ -335,13 +335,13 @@ lemma triesAgain(site: Site, first: List[effects.Effect], second: List[effects.E
     ensure hasFoundStale(first) and not hasNeedlessConnection(first)
         implies not hasNeedlessConnection(first + second)
     ensure isDialing(first)
-        implies (first + second)[0] is effects.Connected and len(first + second) > 0
+        implies (first + second)[0] is effects.ConnectStarted and len(first + second) > 0
     ensure areAt(site, first) and areAt(site, second) implies areAt(site, first + second)
     ensure hasIdentityOnlyFor(site, first + second)
         == (hasIdentityOnlyFor(site, first) and hasIdentityOnlyFor(site, second))
     ensure len(requestsIn(first)) <= 1 and len(requestsIn(second)) <= 1
         implies not hasSharedConnection(first + second)
-    ensure (first + second).connects() == first.connects() + second.connects()
+    ensure (first + second).connectCount() == first.connectCount() + second.connectCount()
     ensure (first + second).hasLost() == (first.hasLost() or second.hasLost())
         and (first + second).hasReceived() == (first.hasReceived() or second.hasReceived())
     ensure hasReceivedHttp2(first + second) == (hasReceivedHttp2(first) or hasReceivedHttp2(second))

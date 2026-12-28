@@ -4,40 +4,38 @@ use std::fs::disk
 # of files as far as std::fs has done it. It leaves out other programs and what they are told,
 # signals, the clock, what is given to the log, and what the library reads of the system for itself,
 # such as the certificates that it trusts.
-pub type Line(address: bytes, isSecure: bool, host: bytes, protocol: bytes)
+pub type Peer(address: bytes, isSecure: bool, host: bytes, protocol: bytes)
 
-# What cannot be promised yet: how much of the data of Sent went out if Failed comes next, and what
-# a coroutine does that Began tells of.
-pub type Effect = Connected(place: Line)
-    | Greeted(address: bytes, host: bytes, hasIdentity: bool)
-    | Sent(to: Line, data: bytes)
-    | Came(by: Line, received: bytes)
-    | Ended(line: Line)
-    | Failed(at: Line)
-    | Quit(left: Line)
-    | Began
-    | Other
-    | Filed(step: disk.Step)
+# What cannot be promised yet: how much of the data of Sent went out if ConnectionFailed comes next,
+# and what a coroutine does that CoroutineStarted tells of.
+pub type Effect = ConnectStarted(peer: Peer)
+    | TlsStarted(address: bytes, host: bytes, hasIdentity: bool)
+    | Sent(peer: Peer, data: bytes)
+    | Received(peer: Peer, data: bytes)
+    | ReceiveEnded(peer: Peer)
+    | ConnectionFailed(peer: Peer)
+    | SendEnded(peer: Peer)
+    | CoroutineStarted
+    | Unspecified(action: string)
+    | FileAccessed(step: disk.Step)
 
-pub fn plain(address: bytes) -> Line:
-    return Line(address, false, "", "")
+pub fn plain(address: bytes) -> Peer:
+    return Peer(address, false, "", "")
 
-pub fn secret(address: bytes, host: bytes, protocol: bytes) -> Line:
-    return Line(address, true, host, protocol)
+pub fn secret(address: bytes, host: bytes, protocol: bytes) -> Peer:
+    return Peer(address, true, host, protocol)
 
-pub fn connects(effects: List[Effect]) -> int:
-    return sum(1 for a in effects if a is Connected)
+pub fn connectCount(effects: List[Effect]) -> int:
+    return sum(1 for a in effects if a is ConnectStarted)
 
-pub law connectsOne(a: Effect):
-    ensure connects([a]) == (1 if a is Connected else 0)
+pub law connectCountOfOne(a: Effect):
+    ensure connectCount([a]) == (1 if a is ConnectStarted else 0)
 
-pub fn greetings(effects: List[Effect]) -> int:
-    return sum(1 for a in effects if a is Greeted)
+pub fn tlsCount(effects: List[Effect]) -> int:
+    return sum(1 for a in effects if a is TlsStarted)
 
-pub law greetingsJoined(a: List[Effect], b: List[Effect]):
-    ensure greetings(a + b) == greetings(a) + greetings(b)
-        and 0 <= greetings(a)
-        and 0 <= greetings(b)
+pub law tlsCountJoined(a: List[Effect], b: List[Effect]):
+    ensure tlsCount(a + b) == tlsCount(a) + tlsCount(b) and 0 <= tlsCount(a) and 0 <= tlsCount(b)
 
 pub fn sends(effects: List[Effect], data: bytes) -> int:
     return sum(1 for a in effects if a is Sent and a.data == data)
@@ -46,134 +44,145 @@ pub fn sent(effects: List[Effect]) -> List[bytes]:
     return [a.data for a in effects if a is Sent]
 
 pub fn isSecret(effects: List[Effect]) -> bool:
-    return all(a is Sent implies a.to.isSecure for a in effects)
+    return all(a is Sent implies a.peer.isSecure for a in effects)
 
 pub law joinedSent(a: List[Effect], b: List[Effect]):
     ensure sent(a + b) == sent(a) + sent(b) and isSecret(a + b) == (isSecret(a) and isSecret(b))
 
-pub fn received(effects: List[Effect]) -> bytes:
+pub fn receivedBytes(effects: List[Effect]) -> bytes:
     decreases len(effects)
     if len(effects) == 0:
         return ""
     last = effects[len(effects) - 1]
-    return received(effects[:len(effects) - 1]) + (last.received if last is Came else "")
+    return receivedBytes(effects[:len(effects) - 1]) + (last.data if last is Received else "")
 
-pub fn delivered(effects: List[Effect]) -> bytes:
+pub fn sentBytes(effects: List[Effect]) -> bytes:
     decreases len(effects)
     if len(effects) == 0:
         return ""
     last = effects[len(effects) - 1]
-    return delivered(effects[:len(effects) - 1]) + (last.data if last is Sent else "")
+    return sentBytes(effects[:len(effects) - 1]) + (last.data if last is Sent else "")
 
 pub fn hasEnded(effects: List[Effect]) -> bool:
-    return any(a is Ended for a in effects)
+    return any(a is ReceiveEnded for a in effects)
 
 pub law joinedBytes(a: List[Effect], b: List[Effect]):
-    ensure received(a + b) == received(a) + received(b)
-        and delivered(a + b) == delivered(a) + delivered(b)
+    ensure receivedBytes(a + b) == receivedBytes(a) + receivedBytes(b)
+        and sentBytes(a + b) == sentBytes(a) + sentBytes(b)
     ensure hasEnded(a + b) == (hasEnded(a) or hasEnded(b))
 
 pub fn hasLost(effects: List[Effect]) -> bool:
-    return any(a is Failed or a is Ended for a in effects)
+    return any(a is ConnectionFailed or a is ReceiveEnded for a in effects)
 
 pub fn hasReceived(effects: List[Effect]) -> bool:
-    return any(a is Came for a in effects)
+    return any(a is Received for a in effects)
 
 pub fn hasSent(effects: List[Effect]) -> bool:
     return any(a is Sent for a in effects)
 
 pub law joined(a: List[Effect], b: List[Effect]):
-    ensure connects(a + b) == connects(a) + connects(b) and 0 <= connects(a) and 0 <= connects(b)
+    ensure connectCount(a + b) == connectCount(a) + connectCount(b)
+        and 0 <= connectCount(a)
+        and 0 <= connectCount(b)
     ensure hasLost(a + b) == (hasLost(a) or hasLost(b))
     ensure hasSent(a + b) == (hasSent(a) or hasSent(b))
     ensure hasReceived(a + b) == (hasReceived(a) or hasReceived(b))
 
-pub fn isOn(effects: List[Effect], line: Line) -> bool:
-    return all(isWith(line, a) for a in effects)
+pub fn isOnlyWith(effects: List[Effect], peer: Peer) -> bool:
+    return all(isWith(peer, a) for a in effects)
 
-pub law joinedOn(line: Line, a: List[Effect], b: List[Effect]):
-    ensure isOn(a + b, line) == (isOn(a, line) and isOn(b, line))
+pub law joinedOn(peer: Peer, a: List[Effect], b: List[Effect]):
+    ensure isOnlyWith(a + b, peer) == (isOnlyWith(a, peer) and isOnlyWith(b, peer))
 
-fn isWith(line: Line, effect: Effect) -> bool:
+fn isWith(peer: Peer, effect: Effect) -> bool:
     match effect:
-        case Sent(to, _):
-            return to == line
-        case Came(by, _):
-            return by == line
-        case Ended(at):
-            return at == line
-        case Failed(at):
-            return at == line
-        case Quit(left):
-            return left == line
+        case Sent(other, _):
+            return other == peer
+        case Received(other, _):
+            return other == peer
+        case ReceiveEnded(other):
+            return other == peer
+        case ConnectionFailed(other):
+            return other == peer
+        case SendEnded(other):
+            return other == peer
         case _:
             return false
 
-pub fn areLeft(effects: List[Effect]) -> bool:
-    return all(a is Other or a is Began for a in effects)
+pub fn hasOnlyBackground(effects: List[Effect]) -> bool:
+    return all(a is Unspecified or a is CoroutineStarted for a in effects)
 
-pub fn heard(by: Line, came: bytes, failed: bool) -> List[Effect]:
-    return ([Came(by, came)] if came != "" else [])
-        + ([Failed(by)] if failed else [Ended(by)] if came == "" else [])
+pub fn receiving(peer: Peer, data: bytes, failed: bool) -> List[Effect]:
+    return ([Received(peer, data)] if data != "" else [])
+        + ([ConnectionFailed(peer)] if failed else [ReceiveEnded(peer)] if data == "" else [])
 
-pub law aboutHeard(by: Line, came: bytes, failed: bool):
-    ensure connects(heard(by, came, failed)) == 0 and not hasSent(heard(by, came, failed))
-    ensure hasReceived(heard(by, came, failed)) == (came != "")
-    ensure hasLost(heard(by, came, failed)) == (failed or came == "")
-    ensure isOn(heard(by, came, failed), by)
-        and sent(heard(by, came, failed)) == []
-        and isSecret(heard(by, came, failed))
-    ensure received(heard(by, came, failed)) == came and delivered(heard(by, came, failed)) == ""
-    ensure hasEnded(heard(by, came, failed)) == (came == "" and not failed)
+pub law aboutReceiving(peer: Peer, data: bytes, failed: bool):
+    ensure connectCount(receiving(peer, data, failed)) == 0
+        and not hasSent(receiving(peer, data, failed))
+    ensure hasReceived(receiving(peer, data, failed)) == (data != "")
+    ensure hasLost(receiving(peer, data, failed)) == (failed or data == "")
+    ensure isOnlyWith(receiving(peer, data, failed), peer)
+        and sent(receiving(peer, data, failed)) == []
+        and isSecret(receiving(peer, data, failed))
+    ensure receivedBytes(receiving(peer, data, failed)) == data
+        and sentBytes(receiving(peer, data, failed)) == ""
+    ensure hasEnded(receiving(peer, data, failed)) == (data == "" and not failed)
 
-pub fn said(to: Line, data: bytes, failed: bool) -> List[Effect]:
-    return [Sent(to, data)] + ([Failed(to)] if failed else [])
+pub fn sending(peer: Peer, data: bytes, failed: bool) -> List[Effect]:
+    return [Sent(peer, data)] + ([ConnectionFailed(peer)] if failed else [])
 
-pub law aboutSaid(to: Line, data: bytes, failed: bool):
-    ensure connects(said(to, data, failed)) == 0 and hasSent(said(to, data, failed))
-    ensure not hasReceived(said(to, data, failed)) and hasLost(said(to, data, failed)) == failed
-    ensure isOn(said(to, data, failed), to) and sent(said(to, data, failed)) == [data]
-    ensure isSecret(said(to, data, failed)) == to.isSecure
-    ensure received(said(to, data, failed)) == "" and delivered(said(to, data, failed)) == data
+pub law aboutSending(peer: Peer, data: bytes, failed: bool):
+    ensure connectCount(sending(peer, data, failed)) == 0 and hasSent(sending(peer, data, failed))
+    ensure not hasReceived(sending(peer, data, failed))
+        and hasLost(sending(peer, data, failed)) == failed
+    ensure isOnlyWith(sending(peer, data, failed), peer)
+        and sent(sending(peer, data, failed)) == [data]
+    ensure isSecret(sending(peer, data, failed)) == peer.isSecure
+    ensure receivedBytes(sending(peer, data, failed)) == ""
+        and sentBytes(sending(peer, data, failed)) == data
 
-pub law talkingGreetsNobody(line: Line, data: bytes, failed: bool):
-    ensure greetings(heard(line, data, failed)) == 0 and greetings(said(line, data, failed)) == 0
+pub law talkingStartsNoTls(peer: Peer, data: bytes, failed: bool):
+    ensure tlsCount(receiving(peer, data, failed)) == 0
+        and tlsCount(sending(peer, data, failed)) == 0
 
-pub fn greeted(address: bytes, host: bytes, hasIdentity: bool, failed: bool) -> List[Effect]:
-    return [Greeted(address, host, hasIdentity)]
-        + ([Failed(secret(address, host, ""))] if failed else [])
+pub fn startingTls(address: bytes, host: bytes, hasIdentity: bool, failed: bool) -> List[Effect]:
+    return [TlsStarted(address, host, hasIdentity)]
+        + ([ConnectionFailed(secret(address, host, ""))] if failed else [])
 
-pub fn connected(place: Line, failed: bool) -> List[Effect]:
-    return [Connected(place)] + ([Failed(place)] if failed else [])
+pub fn connecting(peer: Peer, failed: bool) -> List[Effect]:
+    return [ConnectStarted(peer)] + ([ConnectionFailed(peer)] if failed else [])
 
 pub fn steps(effects: List[Effect]) -> List[disk.Step]:
-    return [a.step for a in effects if a is Filed]
+    return [a.step for a in effects if a is FileAccessed]
 
-pub law filedOne(s: disk.Step):
-    ensure steps([Filed(s)]) == [s]
+pub law stepsOfOne(s: disk.Step):
+    ensure steps([FileAccessed(s)]) == [s]
 
-pub fn filed(steps: List[disk.Step]) -> List[Effect]:
-    return [Filed(s) for s in steps]
+pub fn fileAccesses(steps: List[disk.Step]) -> List[Effect]:
+    return [FileAccessed(s) for s in steps]
 
-pub fn areFiled(effects: List[Effect]) -> bool:
-    return all(a is Filed for a in effects)
+pub fn areFileAccesses(effects: List[Effect]) -> bool:
+    return all(a is FileAccessed for a in effects)
 
-pub law onlyFiled(effects: List[Effect]):
-    ensure areFiled(effects) implies filed(steps(effects)) == effects
+pub law onlyFileAccesses(effects: List[Effect]):
+    ensure areFileAccesses(effects) implies fileAccesses(steps(effects)) == effects
 
 pub law stepsJoined(a: List[Effect], b: List[Effect]):
-    ensure steps(a + b) == steps(a) + steps(b) and areFiled(a + b) == (areFiled(a) and areFiled(b))
+    ensure steps(a + b) == steps(a) + steps(b)
+        and areFileAccesses(a + b) == (areFileAccesses(a) and areFileAccesses(b))
 
-pub law aboutFiled(done: List[disk.Step]):
-    ensure steps(filed(done)) == done and areFiled(filed(done))
-    ensure connects(filed(done)) == 0 and not hasLost(filed(done)) and not hasSent(filed(done))
-    ensure sent(filed(done)) == [] and isSecret(filed(done))
+pub law aboutFileAccesses(done: List[disk.Step]):
+    ensure steps(fileAccesses(done)) == done and areFileAccesses(fileAccesses(done))
+    ensure connectCount(fileAccesses(done)) == 0
+        and not hasLost(fileAccesses(done))
+        and not hasSent(fileAccesses(done))
+    ensure sent(fileAccesses(done)) == [] and isSecret(fileAccesses(done))
 
-pub fn areNoFiles(effects: List[Effect]) -> bool:
-    return all(a is not Filed for a in effects)
+pub fn hasNoFileAccesses(effects: List[Effect]) -> bool:
+    return all(a is not FileAccessed for a in effects)
 
-pub law noFilesJoined(a: List[Effect], b: List[Effect]):
-    ensure areNoFiles(a + b) == (areNoFiles(a) and areNoFiles(b))
+pub law noFileAccessesJoined(a: List[Effect], b: List[Effect]):
+    ensure hasNoFileAccesses(a + b) == (hasNoFileAccesses(a) and hasNoFileAccesses(b))
 
 pub fn read(effects: List[Effect], file: int) -> Option[bytes]:
     decreases len(effects)
@@ -189,11 +198,11 @@ pub law readJoined(file: int, a: List[Effect], b: List[Effect]):
         or read(a + b, file) == Some(read(a, file).value + read(b, file).value)
 
 fn cameFrom(file: int, effect: Effect) -> Option[bytes]:
-    if effect is not Filed:
+    if effect is not FileAccessed:
         return None
     match effect.step:
-        case Got(by, came, _):
-            return Some(came) if by == file else None
+        case Read(source, data, _):
+            return Some(data) if source == file else None
         case _:
             return None
 
@@ -211,16 +220,16 @@ pub law writtenJoined(file: int, a: List[Effect], b: List[Effect]):
         or written(a + b, file) == Some(written(a, file).value + written(b, file).value)
 
 fn wentTo(file: int, effect: Effect) -> Option[bytes]:
-    if effect is not Filed:
+    if effect is not FileAccessed:
         return None
     match effect.step:
-        case Put(to, data):
+        case Written(to, data):
             return Some(data) if to == file else None
         case _:
             return None
 
 pub fn hasRead(effects: List[Effect]) -> bool:
-    return any(a is Filed and a.step is disk.Got and a.step.ended for a in effects)
+    return any(a is FileAccessed and a.step is disk.Read and a.step.isAtEnd for a in effects)
 
 pub law hasReadJoined(a: List[Effect], b: List[Effect]):
     ensure hasRead(a + b) == (hasRead(a) or hasRead(b))

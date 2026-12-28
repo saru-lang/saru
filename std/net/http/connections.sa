@@ -8,12 +8,12 @@ use std::time
 const mostIdle = 8
 
 type SiteConnection(
-    site: Site, link: Link, http2: Option[h2.Caller], hasWaited: bool, ghost line: effects.Line
+    site: Site, link: Link, http2: Option[h2.Caller], hasWaited: bool, ghost line: effects.Peer
 ):
     invariant isLinked(self.link, self.line)
         and (self.http2 is Some) == (self.line.protocol == "h2")
 
-fn isLinked(link: Link, line: effects.Line) -> bool:
+fn isLinked(link: Link, line: effects.Peer) -> bool:
     match link:
         case Closed:
             return true
@@ -57,8 +57,8 @@ impl SiteConnection:
 
     fn isAfter(self, before: SiteConnection, done: List[effects.Effect]) -> bool:
         return self.isSame(before)
-            and done.isOn(self.line)
-            and done.connects() == 0
+            and done.isOnlyWith(self.line)
+            and done.connectCount() == 0
             and requestsIn(done) == []
             and (before.isOpen() or done == [] and not self.isOpen())
 
@@ -82,7 +82,7 @@ impl SiteConnection:
         ensure result is Err or 0 <= result.value <= most
         ensure self.isSame(old(self)) and self.http2 == old(self).http2
         ensure self.isOpen() == (result is Ok and result.value > 0)
-        ensure effects == effects.heard(self.line, into[len(old(into)):], result is Err)
+        ensure effects == effects.receiving(self.line, into[len(old(into)):], result is Err)
             if old(self).isOpen()
             else effects == [] and result is Err
         match move self.link.replace(Closed):
@@ -108,7 +108,7 @@ impl SiteConnection:
         ensure self.isSame(old(self))
             and self.http2 == old(self).http2
             and self.isOpen() == (result is Ok)
-        ensure effects == effects.said(self.line, data, result is Err)
+        ensure effects == effects.sending(self.line, data, result is Err)
             if old(self).isOpen()
             else effects == [] and result is Err
         match move self.link.replace(Closed):
@@ -131,7 +131,9 @@ impl SiteConnection:
         ensure self.isSame(old(self))
             and self.http2 == old(self).http2
             and (self.isOpen() implies old(self).isOpen())
-        ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.line)
+        ensure effects.connectCount() == 0
+            and not effects.hasSent()
+            and effects.isOnlyWith(self.line)
         ensure effects == [] and into == old(into) and self.isOpen() == old(self).isOpen()
             or hasFoundStale(effects)
         ensure into == old(into) or effects.hasReceived()
@@ -198,7 +200,9 @@ impl SiteConnection:
         got = self.read(timeout, mut received, http2Piece)
         proof:
             aboutReading(self.line, received[0:], got is Err)
-            assert effects.isOn(self.line) and requestsIn(effects) == [] and effects.connects() == 0
+            assert effects.isOnlyWith(self.line)
+                and requestsIn(effects) == []
+                and effects.connectCount() == 0
         n = try got
         if n > 0:
             self.takeFrames(received, mut response, mut frames)
@@ -219,7 +223,9 @@ impl SiteConnection:
             aboutWriting(self.line, frames, false)
             aboutWriting(self.line, frames, true)
         wrote = self.write(timeout, frames)
-        assert effects.isOn(self.line) and requestsIn(effects) == [] and effects.connects() == 0
+        assert effects.isOnlyWith(self.line)
+            and requestsIn(effects) == []
+            and effects.connectCount() == 0
         return wrote
 
     fn makeRoom(mut self, timeout: time.Duration, stream: int, n: int) -> bool:
@@ -258,12 +264,16 @@ impl SiteConnection:
 
 lemma comesUnrequested(done: List[effects.Effect]):
     require all(
-        effect is effects.Came or effect is effects.Ended or effect is effects.Failed
+        effect is effects.Received
+            or effect is effects.ReceiveEnded
+            or effect is effects.ConnectionFailed
         for effect in done
     )
     ensure done == [] or hasFoundStale(done)
     if done != []:
-        assert done[0] is effects.Came or done[0] is effects.Ended or done[0] is effects.Failed
+        assert done[0] is effects.Received
+            or done[0] is effects.ReceiveEnded
+            or done[0] is effects.ConnectionFailed
 
 type Settings(
     mostRedirects: int,
@@ -347,7 +357,7 @@ impl Pool:
             implies result.site == site
                 and result.isUsable()
                 and (self.settings.proxy is Direct implies result.isDirect())
-        ensure effects.connects() == 0
+        ensure effects.connectCount() == 0
             and (effects.hasSent() implies effects.hasReceived())
             and requestsIn(effects) == []
         ensure site in old(self).sites() or effects == [] and not result.isOpen()
@@ -359,7 +369,7 @@ impl Pool:
             invariant 0 <= i <= len(self.idle)
                 and self.settings == old(self).settings
                 and self.isSound()
-            invariant effects.connects() == 0
+            invariant effects.connectCount() == 0
                 and (effects.hasSent() implies effects.hasReceived())
                 and requestsIn(effects) == []
             invariant self.settings.proxy is Direct implies areAt(site, effects)

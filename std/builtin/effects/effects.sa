@@ -1,17 +1,17 @@
 use std::fs::disk
 
-proof connectsOne(a: Effect):
+proof connectCountOfOne(a: Effect):
     none: List[Effect] = []
     assert none + [a] == [a]
-    assert connects(none) == 0
-    assert connects(none + [a]) == connects(none) + (1 if a is Connected else 0)
+    assert connectCount(none) == 0
+    assert connectCount(none + [a]) == connectCount(none) + (1 if a is ConnectStarted else 0)
 
-proof greetingsJoined(a: List[Effect], b: List[Effect]):
+proof tlsCountJoined(a: List[Effect], b: List[Effect]):
     greetingsCount(a)
     greetingsCount(b)
 
 lemma greetingsCount(effects: List[Effect]):
-    ensure 0 <= greetings(effects)
+    ensure 0 <= tlsCount(effects)
     decreases len(effects)
     pass
 
@@ -31,23 +31,24 @@ proof joinedBytes(a: List[Effect], b: List[Effect]):
         assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
     if len(b) == 0:
         assert whole == a
-        assert received(b) == "" and delivered(b) == ""
+        assert receivedBytes(b) == "" and sentBytes(b) == ""
     else:
         n = len(b) - 1
         joinedBytes(a, b[:n])
         assert whole[:len(whole) - 1] == a + b[:n] and whole[len(whole) - 1] == b[n]
-        came: bytes = b[n].received if b[n] is Came else ""
+        data: bytes = b[n].data if b[n] is Received else ""
         went: bytes = b[n].data if b[n] is Sent else ""
-        assert received(b) == received(b[:n]) + came
-            and received(whole) == received(a + b[:n]) + came
-        assert delivered(b) == delivered(b[:n]) + went
-            and delivered(whole) == delivered(a + b[:n]) + went
-        assert (received(a) + received(b[:n])) + came == received(a) + (received(b[:n]) + came)
-        assert (delivered(a) + delivered(b[:n])) + went == delivered(a) + (delivered(b[:n]) + went)
+        assert receivedBytes(b) == receivedBytes(b[:n]) + data
+            and receivedBytes(whole) == receivedBytes(a + b[:n]) + data
+        assert sentBytes(b) == sentBytes(b[:n]) + went
+            and sentBytes(whole) == sentBytes(a + b[:n]) + went
+        assert (receivedBytes(a) + receivedBytes(b[:n])) + data
+            == receivedBytes(a) + (receivedBytes(b[:n]) + data)
+        assert (sentBytes(a) + sentBytes(b[:n])) + went == sentBytes(a) + (sentBytes(b[:n]) + went)
 
 proof joined(a: List[Effect], b: List[Effect]):
-    dialsNone(a)
-    dialsNone(b)
+    connectsNone(a)
+    connectsNone(b)
     whole = a + b
     assert hasLost(a) implies hasLost(whole):
         assert all(whole[i] == a[i] for i in range(len(a)))
@@ -56,36 +57,37 @@ proof joined(a: List[Effect], b: List[Effect]):
     assert hasReceived(a) implies hasReceived(whole):
         assert all(whole[i] == a[i] for i in range(len(a)))
 
-lemma dialsNone(effects: List[Effect]):
-    ensure 0 <= connects(effects)
+lemma connectsNone(effects: List[Effect]):
+    ensure 0 <= connectCount(effects)
     decreases len(effects)
     pass
 
-proof joinedOn(line: Line, a: List[Effect], b: List[Effect]):
+proof joinedOn(peer: Peer, a: List[Effect], b: List[Effect]):
     whole = a + b
-    assert isOn(whole, line) implies isOn(a, line):
+    assert isOnlyWith(whole, peer) implies isOnlyWith(a, peer):
         assert all(whole[i] == a[i] for i in range(len(a)))
-    assert isOn(whole, line) implies isOn(b, line):
+    assert isOnlyWith(whole, peer) implies isOnlyWith(b, peer):
         assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
 
-proof aboutHeard(by: Line, came: bytes, failed: bool):
-    effects = heard(by, came, failed)
-    sentOne(Came(by, came))
-    sentOne(Failed(by))
-    sentOne(Ended(by))
-    joinedSent([Came(by, came)], [Failed(by)])
-    if came != "":
-        assert effects[0] is Came
+proof aboutReceiving(peer: Peer, data: bytes, failed: bool):
+    effects = receiving(peer, data, failed)
+    sentOne(Received(peer, data))
+    sentOne(ConnectionFailed(peer))
+    sentOne(ReceiveEnded(peer))
+    joinedSent([Received(peer, data)], [ConnectionFailed(peer)])
+    if data != "":
+        assert effects[0] is Received
         if failed:
-            assert effects == [Came(by, came), Failed(by)]
-            assert effects[1] is Failed
+            assert effects == [Received(peer, data), ConnectionFailed(peer)]
+            assert effects[1] is ConnectionFailed
         else:
-            assert effects == [Came(by, came)]
+            assert effects == [Received(peer, data)]
     elif failed:
-        assert effects == [Failed(by)]
+        assert effects == [ConnectionFailed(peer)]
     else:
-        assert effects == [Ended(by)]
-    bytesHeard(by, came, failed)
+        assert effects == [ReceiveEnded(peer)]
+    bytesReceived(peer, data, failed)
+    onlyReceived(peer, data, failed)
 
 lemma sentOne(a: Effect):
     ensure sent([a]) == ([a.data] if a is Sent else [])
@@ -93,87 +95,98 @@ lemma sentOne(a: Effect):
     assert none + [a] == [a] and sent(none) == []
     joinedSent(none, [a])
 
-lemma bytesHeard(by: Line, came: bytes, failed: bool):
-    ensure received(heard(by, came, failed)) == came and delivered(heard(by, came, failed)) == ""
-    ensure hasEnded(heard(by, came, failed)) == (came == "" and not failed)
-    bytesOne(Came(by, came))
-    bytesOne(Failed(by))
-    bytesOne(Ended(by))
-    joinedBytes([Came(by, came)], [Failed(by)])
-    if came != "":
+lemma bytesReceived(peer: Peer, data: bytes, failed: bool):
+    ensure receivedBytes(receiving(peer, data, failed)) == data
+        and sentBytes(receiving(peer, data, failed)) == ""
+    ensure hasEnded(receiving(peer, data, failed)) == (data == "" and not failed)
+    bytesOne(Received(peer, data))
+    bytesOne(ConnectionFailed(peer))
+    bytesOne(ReceiveEnded(peer))
+    joinedBytes([Received(peer, data)], [ConnectionFailed(peer)])
+    if data != "":
         if failed:
-            assert heard(by, came, failed) == [Came(by, came)] + [Failed(by)]
+            assert receiving(peer, data, failed)
+                == [Received(peer, data)] + [ConnectionFailed(peer)]
         else:
-            assert heard(by, came, failed) == [Came(by, came)]
+            assert receiving(peer, data, failed) == [Received(peer, data)]
     elif failed:
-        assert heard(by, came, failed) == [Failed(by)]
+        assert receiving(peer, data, failed) == [ConnectionFailed(peer)]
     else:
-        assert heard(by, came, failed) == [Ended(by)]
+        assert receiving(peer, data, failed) == [ReceiveEnded(peer)]
 
 lemma bytesOne(a: Effect):
-    ensure received([a]) == (a.received if a is Came else "")
-    ensure delivered([a]) == (a.data if a is Sent else "")
-    ensure hasEnded([a]) == (a is Ended)
+    ensure receivedBytes([a]) == (a.data if a is Received else "")
+    ensure sentBytes([a]) == (a.data if a is Sent else "")
+    ensure hasEnded([a]) == (a is ReceiveEnded)
     none: List[Effect] = []
-    assert [a][:0] == none and received(none) == "" and delivered(none) == ""
+    assert [a][:0] == none and receivedBytes(none) == "" and sentBytes(none) == ""
 
-proof aboutSaid(to: Line, data: bytes, failed: bool):
-    effects = said(to, data, failed)
-    sentOne(Sent(to, data))
-    sentOne(Failed(to))
-    joinedSent([Sent(to, data)], [Failed(to)])
+lemma onlyReceived(peer: Peer, data: bytes, failed: bool):
+    ensure connectCount(receiving(peer, data, failed)) == 0
+    ensure not hasSent(receiving(peer, data, failed))
+    connectCountOfOne(Received(peer, data))
+    connectCountOfOne(ConnectionFailed(peer))
+    connectCountOfOne(ReceiveEnded(peer))
+    joined([Received(peer, data)], [ConnectionFailed(peer)])
+
+proof aboutSending(peer: Peer, data: bytes, failed: bool):
+    effects = sending(peer, data, failed)
+    sentOne(Sent(peer, data))
+    sentOne(ConnectionFailed(peer))
+    joinedSent([Sent(peer, data)], [ConnectionFailed(peer)])
     assert effects[0] is Sent
     if failed:
-        assert effects == [Sent(to, data), Failed(to)]
-        assert effects[1] is Failed
+        assert effects == [Sent(peer, data), ConnectionFailed(peer)]
+        assert effects[1] is ConnectionFailed
     else:
-        assert effects == [Sent(to, data)]
-    bytesSaid(to, data, failed)
+        assert effects == [Sent(peer, data)]
+    bytesSent(peer, data, failed)
 
-lemma bytesSaid(to: Line, data: bytes, failed: bool):
-    ensure received(said(to, data, failed)) == "" and delivered(said(to, data, failed)) == data
-    bytesOne(Sent(to, data))
-    bytesOne(Failed(to))
-    joinedBytes([Sent(to, data)], [Failed(to)])
+lemma bytesSent(peer: Peer, data: bytes, failed: bool):
+    ensure receivedBytes(sending(peer, data, failed)) == ""
+        and sentBytes(sending(peer, data, failed)) == data
+    bytesOne(Sent(peer, data))
+    bytesOne(ConnectionFailed(peer))
+    joinedBytes([Sent(peer, data)], [ConnectionFailed(peer)])
 
-proof talkingGreetsNobody(line: Line, data: bytes, failed: bool):
+proof talkingStartsNoTls(peer: Peer, data: bytes, failed: bool):
     pass
 
-proof filedOne(s: disk.Step):
+proof stepsOfOne(s: disk.Step):
     pass
 
-proof onlyFiled(effects: List[Effect]):
+proof onlyFileAccesses(effects: List[Effect]):
     decreases len(effects)
     n = len(effects) - 1
-    if n >= 0 and areFiled(effects):
-        onlyFiled(effects[:n])
+    if n >= 0 and areFileAccesses(effects):
+        onlyFileAccesses(effects[:n])
         one = [effects[n]]
         assert effects == effects[:n] + one
         stepsJoined(effects[:n], one)
-        assert steps(one) == [effects[n].step] and filed([effects[n].step]) == one
+        assert steps(one) == [effects[n].step] and fileAccesses([effects[n].step]) == one
 
 proof stepsJoined(a: List[Effect], b: List[Effect]):
     whole = a + b
-    if areFiled(whole):
+    if areFileAccesses(whole):
         assert all(whole[i] == a[i] for i in range(len(a)))
         assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
 
-proof aboutFiled(done: List[disk.Step]):
+proof aboutFileAccesses(done: List[disk.Step]):
     decreases len(done)
-    effects = filed(done)
+    effects = fileAccesses(done)
     if len(done) > 0:
         n = len(done) - 1
-        aboutFiled(done[:n])
-        one: Effect = Filed(done[n])
-        assert effects == filed(done[:n]) + [one]
+        aboutFileAccesses(done[:n])
+        one: Effect = FileAccessed(done[n])
+        assert effects == fileAccesses(done[:n]) + [one]
         assert steps([one]) == [done[n]]
-        stepsJoined(filed(done[:n]), [one])
-        joined(filed(done[:n]), [one])
-        connectsOne(one)
+        stepsJoined(fileAccesses(done[:n]), [one])
+        joined(fileAccesses(done[:n]), [one])
+        connectCountOfOne(one)
         sentOne(one)
-        joinedSent(filed(done[:n]), [one])
+        joinedSent(fileAccesses(done[:n]), [one])
 
-proof noFilesJoined(a: List[Effect], b: List[Effect]):
+proof noFileAccessesJoined(a: List[Effect], b: List[Effect]):
     pass
 
 proof readJoined(file: int, a: List[Effect], b: List[Effect]):
