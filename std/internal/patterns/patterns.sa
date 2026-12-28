@@ -103,9 +103,9 @@ lemma flagsEndWithin(s: bytes, i: int, f: Flags, on: bool, some: bool):
     if changed is Some:
         flagsEndWithin(s, i + 1, changed.value, on, true)
 
-fn enteredState(s: bytes, i: int, f: Flags, names: List[bytes]) -> State:
-    require 0 <= i < len(s) and opening(s, i + 1, f) is Some
-    name = opening(s, i + 1, f).value.name
+fn enteredState(s: bytes, i: int, flags: Flags, names: List[bytes]) -> State:
+    require 0 <= i < len(s) and opening(s, i + 1, flags) is Some
+    name = opening(s, i + 1, flags).value.name
     return State([], [], names + [name.value] if name is Some else names)
 
 lemma stepBadGroup(
@@ -329,55 +329,55 @@ proof namesAreText(s: bytes):
         string.asciiIsText(name)
 
 fn readGroup(
-    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State
+    s: bytes, i: int, given: Flags, depth: int, canRepeat: bool, mut st: State
 ) -> r: Result[int, int]:
     decreases len(s) - i
     require 0 <= i and 0 <= depth <= deepest + 1
-    ensure r is Err or readFrom(s, i, f, depth, canRepeat, old(st)) == Ok(Read(st, r.value))
-    ensure r is Ok or readFrom(s, i, f, depth, canRepeat, old(st)) == Err(r.why)
+    ensure r is Err or readFrom(s, i, given, depth, canRepeat, old(st)) == Ok(Read(st, r.value))
+    ensure r is Ok or readFrom(s, i, given, depth, canRepeat, old(st)) == Err(r.why)
     if depth > deepest:
         return Err(i)
     mut at = i
-    mut flags = f
+    mut flags = given
     mut more = canRepeat
     proof:
-        goal = readFrom(s, i, f, depth, canRepeat, st)
+        goal = readFrom(s, i, given, depth, canRepeat, st)
     while at < len(s):
         invariant i <= at and readFrom(s, at, flags, depth, more, st) == goal
         decreases len(s) - at
         proof:
             before = st
-        c = s[at]
-        if c == ')':
+        close = s[at]
+        if close == ')':
             proof:
                 stepClose(s, at, flags, depth, more, st)
             if depth > 0:
                 return Ok(at + 1)
             return Err(at)
-        if c == '|':
+        if close == '|':
             proof:
                 stepBar(s, at, flags, depth, more, st)
             done = st.nodes.replace([])
             st.ways.push(Way(done))
             at += 1
             more = false
-        elif c == '(':
-            o = opening(s, at + 1, flags)
-            if o is None or o.value.at <= at:
+        elif close == '(':
+            opened = opening(s, at + 1, flags)
+            if opened is None or opened.value.at <= at:
                 proof:
                     stepNoGroup(s, at, flags, depth, more, st)
                 return Err(at)
-            if not o.value.isGroup:
+            if not opened.value.isGroup:
                 proof:
                     stepFlags(s, at, flags, depth, more, st)
-                at = o.value.at
-                flags = o.value.flags
+                at = opened.value.at
+                flags = opened.value.flags
                 more = true
             else:
                 number = len(st.names)
-                named = o.value.name is Some
+                named = opened.value.name is Some
                 mut names = st.names.replace([])
-                match o.value.name:
+                match opened.value.name:
                     case Some(name):
                         names.push(name.clone())
                     case None:
@@ -385,7 +385,7 @@ fn readGroup(
                 mut inner = State([], [], names)
                 proof:
                     entered = inner
-                end = readGroup(s, o.value.at, o.value.flags, depth + 1, false, mut inner)
+                end = readGroup(s, opened.value.at, opened.value.flags, depth + 1, false, mut inner)
                 if end is Err:
                     proof:
                         stepBadGroup(s, at, flags, depth, more, before, entered, Err(end.why))
@@ -465,23 +465,23 @@ fn groupNode(number: int, named: bool, move nodes: List[Node]) -> r: Node:
     return Either([Way(rest)])
 
 fn atomStep(
-    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State
+    s: bytes, i: int, flags: Flags, depth: int, canRepeat: bool, mut st: State
 ) -> r: Option[Read[bool]]:
     require 0 <= i < len(s) and 0 <= depth <= deepest
     require s[i] != ')' and s[i] != '|' and s[i] != '('
-    ensure r is Some or readFrom(s, i, f, depth, canRepeat, old(st)) == Err(i)
+    ensure r is Some or readFrom(s, i, flags, depth, canRepeat, old(st)) == Err(i)
     ensure r is None or i < r.value.at
     ensure r is None
-        or readFrom(s, i, f, depth, canRepeat, old(st))
-            == readFrom(s, r.value.at, f, depth, r.value.value, st)
+        or readFrom(s, i, flags, depth, canRepeat, old(st))
+            == readFrom(s, r.value.at, flags, depth, r.value.value, st)
     proof:
         before = st
     if s[i] == '\\' and isAt(s, i + 1, 'Q'):
         end = quoteEnd(s, i + 2)
         nodes = st.nodes.replace([])
-        quoted = quotedFrom(s, i + 2, end, f, nodes)
+        quoted = quotedFrom(s, i + 2, end, flags, nodes)
         proof:
-            stepQuote(s, i, f, depth, canRepeat, before)
+            stepQuote(s, i, flags, depth, canRepeat, before)
         if quoted is None:
             return None
         proof:
@@ -493,31 +493,31 @@ fn atomStep(
                 pass
         proof:
             stop = quoteEnd(s, i + 2)
-            found = quotedFrom(s, i + 2, stop, f, before.nodes)
+            found = quotedFrom(s, i + 2, stop, flags, before.nodes)
             assert stop == end and found == said
             sameRead(
-                s, stop + 2, end + 2, f, depth, true, true, before.with(nodes = found.value), st
+                s, stop + 2, end + 2, flags, depth, true, true, before.with(nodes = found.value), st
             )
         return Some(Read(true, end + 2))
     t = times(s, i)
     if t is Some:
         if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value.value) or t.value.at <= i:
             proof:
-                stepNoRepeat(s, i, f, depth, canRepeat, st)
+                stepNoRepeat(s, i, flags, depth, canRepeat, st)
             return None
         lazy = isAt(s, t.value.at, '?')
         inner = st.nodes.pop()
-        node = Repeat([inner], t.value.value.least, t.value.value.most, lazy != f.lazy)
+        node = Repeat([inner], t.value.value.least, t.value.value.most, lazy != flags.lazy)
         proof:
             assert [inner] == [before.nodes[len(before.nodes) - 1]]
-            stepRepeat(s, i, f, depth, canRepeat, before, t.value, node)
+            stepRepeat(s, i, flags, depth, canRepeat, before, t.value, node)
         if copiesCapped(node) > mostTimes:
             return None
         st.nodes.push(node)
         return Some(Read(false, t.value.at + 1 if lazy else t.value.at))
-    one = simple(s, i, f)
+    one = simple(s, i, flags)
     proof:
-        stepSimple(s, i, f, depth, canRepeat, st, one)
+        stepSimple(s, i, flags, depth, canRepeat, st, one)
     if one is None or one.value.at <= i:
         return None
     st.nodes.push(one.value.value.clone())
@@ -553,10 +553,14 @@ fn copiesCapped(n: Node) -> r: int:
             return mostCapped(inner)
         case Either(ways):
             mut most = 1
-            for k, way in ways:
-                invariant 1 <= copiesIn(ways, k)
+            for place, way in ways:
+                invariant 1 <= copiesIn(ways, place)
                     and most
-                        == (copiesIn(ways, k) if copiesIn(ways, k) <= mostTimes else mostTimes + 1)
+                        == (
+                            copiesIn(ways, place)
+                                if copiesIn(ways, place) <= mostTimes
+                                else mostTimes + 1
+                        )
                 c = mostCapped(way.nodes)
                 if c > most:
                     most = c
@@ -584,12 +588,15 @@ fn mostCapped(nodes: List[Node]) -> r: int:
         )
     ensure 1 <= copiesOf(nodes, len(nodes))
     mut most = 1
-    for k, node in nodes:
-        invariant 1 <= copiesOf(nodes, k)
-            and most == (copiesOf(nodes, k) if copiesOf(nodes, k) <= mostTimes else mostTimes + 1)
-        c = copiesCapped(node)
-        if c > most:
-            most = c
+    for place, node in nodes:
+        invariant 1 <= copiesOf(nodes, place)
+            and most
+                == (
+                    copiesOf(nodes, place) if copiesOf(nodes, place) <= mostTimes else mostTimes + 1
+                )
+        copies = copiesCapped(node)
+        if copies > most:
+            most = copies
     return most
 
 lemma atLeastBoth(a: int, b: int):
@@ -699,11 +706,11 @@ impl quotedFrom(
     while at < end:
         invariant quotedFrom(s, at, end, flags, out) == goal
         decreases end - at
-        c = readChar(s, at)
-        if c is None or c.value.at <= at:
+        read = readChar(s, at)
+        if read is None or read.value.at <= at:
             return None
-        out.push(oneChar(c.value.value, flags))
-        at = c.value.at
+        out.push(oneChar(read.value.value, flags))
+        at = read.value.at
     return Some(out)
 
 impl counted(s: bytes, i: int) -> Option[Read[Times]]:
@@ -739,45 +746,45 @@ fn numberFrom(s: bytes, i: int) -> r: Read[int]:
 impl simple(s: bytes, i: int, flags: Flags) -> Option[Read[Node]]:
     if i < 0 or i >= len(s):
         return None
-    c = s[i]
-    if c == '.':
+    byte = s[i]
+    if byte == '.':
         mut newline: List[Class] = []
         if not flags.everything:
             newline.push(Class([Span(10, 10)], false))
         return Some(Read(OneOf(newline, true, false), i + 1))
-    if c == '^':
+    if byte == '^':
         mut start = TextStart
         if flags.lines:
             start = LineStart
         return Some(Read(At(start), i + 1))
-    if c == '$':
+    if byte == '$':
         mut stop = TextEnd
         if flags.lines:
             stop = LineEnd
         return Some(Read(At(stop), i + 1))
-    if c == '[':
+    if byte == '[':
         others = isAt(s, i + 1, '^')
         classes = classFrom(s, i + 2 if others else i + 1, true, [])
         if classes is None:
             return None
         return Some(Read(OneOf(classes.value.value.clone(), others, flags.folds), classes.value.at))
-    if c != '\\':
+    if byte != '\\':
         one = readChar(s, i)
         if one is None:
             return None
         return Some(Read(oneChar(one.value.value, flags), one.value.at))
     if i + 1 >= len(s):
         return None
-    e = s[i + 1]
-    if e == 'A':
+    escape = s[i + 1]
+    if escape == 'A':
         return Some(Read(At(TextStart), i + 2))
-    if e == 'z':
+    if escape == 'z':
         return Some(Read(At(TextEnd), i + 2))
-    if e == 'b':
+    if escape == 'b':
         return Some(Read(At(Boundary), i + 2))
-    if e == 'B':
+    if escape == 'B':
         return Some(Read(At(NoBoundary), i + 2))
-    letter = letterClass(e)
+    letter = letterClass(escape)
     if letter is Some:
         mut only: List[Class] = []
         only.push(letter.value.clone())
@@ -908,10 +915,10 @@ impl unicodeClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
         return None
     others = s[i + 1] == 'P'
     if not isAt(s, i + 2, '{'):
-        c = readChar(s, i + 2)
-        if c is None:
+        read = readChar(s, i + 2)
+        if read is None:
             return Some(Read(None, i))
-        return Some(Read(unicodeNamed(s[i + 2:c.value.at], others), c.value.at))
+        return Some(Read(unicodeNamed(s[i + 2:read.value.at], others), read.value.at))
     stop = braceEnd(s, i + 3)
     if stop is None:
         return Some(Read(None, i))
@@ -959,14 +966,14 @@ impl letterClass(code: int) -> Option[Class]:
 impl escaped(s: bytes, i: int) -> Option[Read[int]]:
     if i < 0 or i >= len(s):
         return None
-    c = s[i]
-    if c == '0' or '1' <= c <= '7' and i + 1 < len(s) and '0' <= s[i + 1] <= '7':
+    byte = s[i]
+    if byte == '0' or '1' <= byte <= '7' and i + 1 < len(s) and '0' <= s[i + 1] <= '7':
         return Some(octalFrom(s, i))
-    if c == 'x' and isAt(s, i + 1, '{'):
+    if byte == 'x' and isAt(s, i + 1, '{'):
         if isAt(s, i + 2, '}'):
             return None
         return bracedFrom(s, i + 2)
-    if c == 'x':
+    if byte == 'x':
         if i + 2 >= len(s):
             return None
         high = hex.value(s[i + 1])
@@ -975,23 +982,23 @@ impl escaped(s: bytes, i: int) -> Option[Read[int]]:
             return None
         return Some(Read(16 * high.value + low.value, i + 3))
     special = 7
-        if c == 'a'
+        if byte == 'a'
         else 12
-        if c == 'f'
+        if byte == 'f'
         else 10
-        if c == 'n'
+        if byte == 'n'
         else 13
-        if c == 'r'
+        if byte == 'r'
         else 9
-        if c == 't'
+        if byte == 't'
         else 11
-        if c == 'v'
+        if byte == 'v'
         else 0
     if special > 0:
         return Some(Read(special, i + 1))
-    if c >= 128 or '0' <= c <= '9' or 'a' <= c <= 'z' or 'A' <= c <= 'Z':
+    if byte >= 128 or '0' <= byte <= '9' or 'a' <= byte <= 'z' or 'A' <= byte <= 'Z':
         return None
-    return Some(Read(c, i + 1))
+    return Some(Read(byte, i + 1))
 
 fn octalFrom(s: bytes, i: int) -> r: Read[int]:
     require 0 <= i < len(s)

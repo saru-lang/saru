@@ -65,16 +65,16 @@ pub impl Caller:
         settings.push(0)
         settings.push(6)
         put4(mut settings, limits.head)
-        mut w: bytes = greeting
-        put(mut w, settingsKind, 0, 0, settings)
-        out.append(w)
+        mut sent: bytes = greeting
+        put(mut sent, settingsKind, 0, 0, settings)
+        out.append(sent)
         proof:
-            assert out[start:] == w
-            assert out == old(out) + w
-            assert w[:len(greeting)] == greeting
+            assert out[start:] == sent
+            assert out == old(out) + sent
+            assert sent[:len(greeting)] == greeting
         return Caller(
             limits,
-            w,
+            sent,
             65535,
             16384,
             0,
@@ -98,7 +98,7 @@ pub impl Caller:
 
     pub impl receive(mut self, s: bytes, mut events: List[Event], mut out: bytes):
         start = len(out)
-        mut w: bytes = ""
+        mut sent: bytes = ""
         if not self.dead:
             self.buf.append(s)
             data = self.buf.replace("")
@@ -129,7 +129,7 @@ pub impl Caller:
                 decreases len(data) - at
                 size = data[at] * 65536 + data[at + 1] * 256 + data[at + 2]
                 if size > chunk:
-                    self.fail(sizeError, mut w)
+                    self.fail(sizeError, mut sent)
                 else:
                     kind = data[at + 3]
                     flags = data[at + 4]
@@ -137,7 +137,7 @@ pub impl Caller:
                     proof:
                         before = events
                     self.takeFrame(
-                        kind, flags, stream, data[at + 9:at + 9 + size], mut events, mut w
+                        kind, flags, stream, data[at + 9:at + 9 + size], mut events, mut sent
                     )
                     proof:
                         assert all(
@@ -151,7 +151,7 @@ pub impl Caller:
                 at = at + 9 + size
             if not self.dead and at <= len(data) - 3:
                 if data[at] * 65536 + data[at + 1] * 256 + data[at + 2] > chunk:
-                    self.fail(sizeError, mut w)
+                    self.fail(sizeError, mut sent)
             if self.dead or at >= len(data):
                 self.used = 0
             elif at > len(data) // 2:
@@ -160,7 +160,7 @@ pub impl Caller:
             else:
                 self.buf = data
                 self.used = at
-        out.append(w)
+        out.append(sent)
         proof:
             mid = out
             assert mid[:start] == old(out)
@@ -176,10 +176,10 @@ pub impl Caller:
 
     pub impl isReady(self) -> bool:
         mut busy = 0
-        for i, x in self.open:
+        for i, call in self.open:
             invariant 0 <= busy <= i
             invariant busy == sum(1 for o in self.open[:i] if not o.gotEnd)
-            if not x.gotEnd:
+            if not call.gotEnd:
                 busy += 1
         assert self.open[:len(self.open)] == self.open
         return not self.dead
@@ -307,10 +307,10 @@ pub impl Caller:
     pub impl permits(self, stream: int, n: int) -> bool:
         return 0 < stream and stream <= self.called and 0 <= n and n <= self.limits.body
 
-    fn fail(mut self, code: int, mut w: bytes):
+    fn fail(mut self, code: int, mut sent: bytes):
         require 0 <= code < 256
         ensure self.limits == old(self).limits and self.called == old(self).called and self.dead
-        goaway(mut w, 0, code)
+        goaway(mut sent, 0, code)
         self.dead = true
         self.blockStream = 0
         self.open.clear()
@@ -338,7 +338,7 @@ pub impl Caller:
         stream: int,
         body: bytes,
         mut events: List[Event],
-        mut w: bytes
+        mut sent: bytes
     ):
         require 0 <= kind < 256 and 0 <= flags < 256 and 0 <= stream < 0x80000000
         require len(body) <= 16384
@@ -347,60 +347,60 @@ pub impl Caller:
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if not self.settled:
             if kind != settingsKind or flags % 2 == 1:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
                 return
             self.settled = true
         if self.blockStream != 0 and (kind != continuationKind or stream != self.blockStream):
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         if kind == dataKind:
-            self.takeData(flags, stream, body, mut events, mut w)
+            self.takeData(flags, stream, body, mut events, mut sent)
         elif kind == headersKind:
-            self.takeHeaders(flags, stream, body, mut events, mut w)
+            self.takeHeaders(flags, stream, body, mut events, mut sent)
         elif kind == continuationKind:
-            self.takeContinuation(flags, stream, body, mut events, mut w)
+            self.takeContinuation(flags, stream, body, mut events, mut sent)
         elif kind == resetKind:
-            self.takeReset(stream, body, mut events, mut w)
+            self.takeReset(stream, body, mut events, mut sent)
         elif kind == windowKind:
-            self.takeWindow(stream, body, mut events, mut w)
+            self.takeWindow(stream, body, mut events, mut sent)
         elif kind == settingsKind:
-            self.takeSettings(flags, stream, body, mut w)
+            self.takeSettings(flags, stream, body, mut sent)
         elif kind == pingKind:
             if stream != 0:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
             elif len(body) != 8:
-                self.fail(sizeError, mut w)
+                self.fail(sizeError, mut sent)
             elif flags % 2 == 0:
-                put(mut w, pingKind, 1, 0, body)
+                put(mut sent, pingKind, 1, 0, body)
         elif kind == goawayKind:
-            self.takeGoaway(stream, body, mut events, mut w)
+            self.takeGoaway(stream, body, mut events, mut sent)
         elif kind == priorityKind:
             if stream == 0:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
             elif len(body) != 5:
-                self.fail(sizeError, mut w)
+                self.fail(sizeError, mut sent)
         elif kind == promiseKind:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
 
     fn isIdle(self, stream: int) -> bool:
         require 0 <= stream
         return stream == 0 or stream % 2 == 0 or stream > self.called
 
     fn takeData(
-        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut sent: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if self.isIdle(stream):
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         mut from = 0
         mut to = len(body)
         if flags // 8 % 2 == 1:
             if len(body) == 0 or body[0] >= len(body):
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
                 return
             from = 1
             to = len(body) - body[0]
@@ -409,14 +409,14 @@ pub impl Caller:
             return
         i = found.value
         if self.open[i].gotEnd:
-            putNumber4(mut w, resetKind, stream, streamClosed)
+            putNumber4(mut sent, resetKind, stream, streamClosed)
             return
         pad = len(body) - (to - from)
         if pad > 0:
-            putNumber4(mut w, windowKind, stream, pad)
-            putNumber4(mut w, windowKind, 0, pad)
+            putNumber4(mut sent, windowKind, stream, pad)
+            putNumber4(mut sent, windowKind, 0, pad)
         if to - from > self.limits.body - self.open[i].held:
-            putNumber4(mut w, resetKind, stream, flowError)
+            putNumber4(mut sent, resetKind, stream, flowError)
             self.dropOpen(i)
             return
         self.open[i].held += to - from
@@ -435,27 +435,27 @@ pub impl Caller:
             )
 
     fn takeHeaders(
-        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut sent: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if stream == 0 or stream % 2 == 0:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         mut from = 0
         mut to = len(body)
         if flags // 8 % 2 == 1:
             if len(body) == 0:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
                 return
             from = 1
             to = len(body) - body[0]
         if flags // 32 % 2 == 1:
             from += 5
         if from > to:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         self.block.clear()
         self.block.append(body[from:to])
@@ -463,27 +463,27 @@ pub impl Caller:
         self.blockEnds = flags % 2 == 1
         self.blockParts = 0
         if flags // 4 % 2 == 1:
-            self.takeBlock(mut events, mut w)
+            self.takeBlock(mut events, mut sent)
 
     fn takeContinuation(
-        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut sent: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if self.blockStream == 0 or stream != self.blockStream:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         if self.blockParts >= 2048 or len(self.block) > 2 * self.limits.head + 16384:
-            self.fail(tooCalm, mut w)
+            self.fail(tooCalm, mut sent)
             return
         self.blockParts += 1
         self.block.append(body)
         if flags // 4 % 2 == 1:
-            self.takeBlock(mut events, mut w)
+            self.takeBlock(mut events, mut sent)
 
-    fn takeBlock(mut self, mut events: List[Event], mut w: bytes):
+    fn takeBlock(mut self, mut events: List[Event], mut sent: bytes):
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
@@ -497,16 +497,16 @@ pub impl Caller:
         block = self.block.replace("")
         got = self.reader.read(block, most)
         if got is None:
-            self.fail(compressionError, mut w)
+            self.fail(compressionError, mut sent)
             return
         found = self.openAt(stream)
         if found is None:
-            putNumber4(mut w, resetKind, stream, streamClosed)
+            putNumber4(mut sent, resetKind, stream, streamClosed)
             return
         i = found.value
         if self.open[i].gotHeaders:
             if not self.blockEnds:
-                putNumber4(mut w, resetKind, stream, protocolError)
+                putNumber4(mut sent, resetKind, stream, protocolError)
                 return
             self.open[i].gotEnd = true
             events.push(Ended(stream))
@@ -515,15 +515,15 @@ pub impl Caller:
             return
         parsed = responseOf(got.value)
         if parsed is None:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         status = parsed.value.status
         if status < 200:
             if self.blockEnds:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
             return
         if status >= 600:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         self.open[i].gotHeaders = true
         events.push(Replied(stream, status, parsed.value.headers.clone()))
@@ -546,23 +546,23 @@ pub impl Caller:
                 for k in range(len(old(events)), len(events))
             )
 
-    fn takeReset(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
+    fn takeReset(mut self, stream: int, body: bytes, mut events: List[Event], mut sent: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if len(body) != 4:
-            self.fail(sizeError, mut w)
+            self.fail(sizeError, mut sent)
             return
         if self.isIdle(stream):
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         found = self.openAt(stream)
         if found is Some:
             i = found.value
             id = self.open[i].id
             if self.open[i].held > 0:
-                putNumber4(mut w, windowKind, 0, self.open[i].held)
+                putNumber4(mut sent, windowKind, 0, self.open[i].held)
             code = number4(body, 0)
             self.dropOpen(i)
             if code == refused:
@@ -575,40 +575,40 @@ pub impl Caller:
                 for k in range(len(old(events)), len(events))
             )
 
-    fn takeWindow(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
+    fn takeWindow(mut self, stream: int, body: bytes, mut events: List[Event], mut sent: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if len(body) != 4:
-            self.fail(sizeError, mut w)
+            self.fail(sizeError, mut sent)
             return
         more = number4(body, 0) % 0x80000000
         if stream == 0:
             if more == 0:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
             elif more > 0x7fffffff - self.room:
-                self.fail(flowError, mut w)
+                self.fail(flowError, mut sent)
             else:
                 self.room += more
             return
         if self.isIdle(stream):
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         found = self.openAt(stream)
         if found is Some:
             i = found.value
             id = self.open[i].id
             if more == 0:
-                putNumber4(mut w, resetKind, stream, protocolError)
+                putNumber4(mut sent, resetKind, stream, protocolError)
                 if self.open[i].held > 0:
-                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                    putNumber4(mut sent, windowKind, 0, self.open[i].held)
                 self.dropOpen(i)
                 events.push(GivenUp(id))
             elif more > 0x7fffffff - self.peer - self.open[i].delta:
-                putNumber4(mut w, resetKind, stream, flowError)
+                putNumber4(mut sent, resetKind, stream, flowError)
                 if self.open[i].held > 0:
-                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                    putNumber4(mut sent, windowKind, 0, self.open[i].held)
                 self.dropOpen(i)
                 events.push(GivenUp(id))
             else:
@@ -619,18 +619,18 @@ pub impl Caller:
                 for k in range(len(old(events)), len(events))
             )
 
-    fn takeSettings(mut self, flags: int, stream: int, body: bytes, mut w: bytes):
+    fn takeSettings(mut self, flags: int, stream: int, body: bytes, mut sent: bytes):
         require 0 <= flags < 256 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         if stream != 0:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         if flags % 2 == 1:
             if len(body) != 0:
-                self.fail(sizeError, mut w)
+                self.fail(sizeError, mut sent)
             return
         if len(body) % 6 != 0:
-            self.fail(sizeError, mut w)
+            self.fail(sizeError, mut sent)
             return
         mut at = 0
         while at <= len(body) - 6:
@@ -655,41 +655,41 @@ pub impl Caller:
             if name == 1:
                 self.writer.resize(value if value < hpack.largest else hpack.largest - 1)
             elif name == 2:
-                self.fail(protocolError, mut w)
+                self.fail(protocolError, mut sent)
                 return
             elif name == 3:
                 self.peerStreams = value if value < 0x80000000 else 0x7fffffff
             elif name == 4:
                 if value > 0x7fffffff:
-                    self.fail(flowError, mut w)
+                    self.fail(flowError, mut sent)
                     return
                 self.peer = value
             elif name == 5:
                 if value < 16384 or value >= 0x1000000:
-                    self.fail(protocolError, mut w)
+                    self.fail(protocolError, mut sent)
                     return
                 self.largest = value
         if self.overflows():
-            self.fail(flowError, mut w)
+            self.fail(flowError, mut sent)
             return
-        put(mut w, settingsKind, 1, 0, "")
+        put(mut sent, settingsKind, 1, 0, "")
 
     fn overflows(self) -> bool:
-        for x in self.open:
-            if x.delta > 0x7fffffff - self.peer:
+        for call in self.open:
+            if call.delta > 0x7fffffff - self.peer:
                 return true
         return false
 
-    fn takeGoaway(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
+    fn takeGoaway(mut self, stream: int, body: bytes, mut events: List[Event], mut sent: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
         ensure all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
         if stream != 0:
-            self.fail(protocolError, mut w)
+            self.fail(protocolError, mut sent)
             return
         if len(body) < 8:
-            self.fail(sizeError, mut w)
+            self.fail(sizeError, mut sent)
             return
         last = number4(body, 0) % 0x80000000
         self.goneAway = true
@@ -717,7 +717,7 @@ pub impl Caller:
             if self.open[i].id > last:
                 id = self.open[i].id
                 if self.open[i].held > 0:
-                    putNumber4(mut w, windowKind, 0, self.open[i].held)
+                    putNumber4(mut sent, windowKind, 0, self.open[i].held)
                 proof:
                     beforePush = events
                 events.push(Untouched(id))
@@ -816,27 +816,27 @@ fn responseOf(hs: List[hpack.Field]) -> r: Option[ReplyHead]:
     mut status = -1
     mut regular = false
     mut rest: List[header.Header] = []
-    for x in hs:
+    for field in hs:
         invariant all(header.isName(h.name) and header.isText(h.value) for h in rest)
         invariant status == -1 or 100 <= status < 1000
-        if not header.isText(x.value):
+        if not header.isText(field.value):
             return None
-        if len(x.name) > 0 and x.name[0] == ':':
+        if len(field.name) > 0 and field.name[0] == ':':
             if regular:
                 return None
-            if x.name == ":status" and status < 0:
-                status = statusOf(x.value)
+            if field.name == ":status" and status < 0:
+                status = statusOf(field.value)
                 if status < 0:
                     return None
             else:
                 return None
         else:
             regular = true
-            if not header.isName(x.name) or not isLower(x.name):
+            if not header.isName(field.name) or not isLower(field.name):
                 return None
             proof:
-                header.nameIsText(x.name)
-            rest.push(header.Header(string.fromValid(x.name.clone()), x.value.clone()))
+                header.nameIsText(field.name)
+            rest.push(header.Header(string.fromValid(field.name.clone()), field.value.clone()))
     if status < 0:
         return None
     proof:

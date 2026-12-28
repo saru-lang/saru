@@ -88,17 +88,17 @@ pub impl start(coroutine: int):
     push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, coroutine)
     call(shared)
 
-fn push(worker: int, t: int):
-    machine.put(t, nextAt, 0)
-    machine.put(t, homeAt, worker)
+fn push(worker: int, task: int):
+    machine.put(task, nextAt, 0)
+    machine.put(task, homeAt, worker)
     hold(worker)
     last = machine.get(worker, tailAt)
-    machine.put(t, previousAt, last)
+    machine.put(task, previousAt, last)
     if last == 0:
-        machine.put(worker, headAt, t)
+        machine.put(worker, headAt, task)
     else:
-        machine.put(last, nextAt, t)
-    machine.put(worker, tailAt, t)
+        machine.put(last, nextAt, task)
+    machine.put(worker, tailAt, task)
     machine.count(worker, lengthAt, 1)
     machine.count(worker, addedAt, 1)
     release(worker)
@@ -197,24 +197,24 @@ pub impl wait(coroutine: int) -> int:
             break
     return machine.get(coroutine, sizeAt)
 
-fn leave(t: int, begin: int):
+fn leave(task: int, begin: int):
     worker = machine.self()
-    machine.put(worker, awaitedAt, t)
+    machine.put(worker, awaitedAt, task)
     machine.put(worker, childAt, begin)
     machine.leave()
 
-fn claim(t: int) -> bool:
-    worker = machine.observe(t, homeAt)
+fn claim(task: int) -> bool:
+    worker = machine.observe(task, homeAt)
     hold(worker)
-    mine = machine.get(t, stateAt) == queued and machine.get(t, homeAt) == worker
+    mine = machine.get(task, stateAt) == queued and machine.get(task, homeAt) == worker
     if mine:
-        unlink(worker, t)
+        unlink(worker, task)
     release(worker)
     return mine
 
-fn unlink(worker: int, t: int):
-    after = machine.get(t, nextAt)
-    before = machine.get(t, previousAt)
+fn unlink(worker: int, task: int):
+    after = machine.get(task, nextAt)
+    before = machine.get(task, previousAt)
     if before == 0:
         machine.put(worker, headAt, after)
     else:
@@ -224,8 +224,8 @@ fn unlink(worker: int, t: int):
     else:
         machine.put(after, previousAt, before)
     machine.count(worker, lengthAt, -1)
-    if machine.get(t, codeAt) != 0:
-        machine.put(t, stateAt, begun)
+    if machine.get(task, codeAt) != 0:
+        machine.put(task, stateAt, begun)
 
 fn alone(coroutine: int):
     shared = machine.get(machine.self(), allAt)
@@ -253,8 +253,8 @@ fn knock(worker: int):
     if machine.swap(worker, asleepAt, 0) == 1:
         machine.wake(worker, asleepAt)
 
-fn fits(t: int) -> bool:
-    need = machine.get(machine.get(t, codeAt), -1)
+fn fits(task: int) -> bool:
+    need = machine.get(machine.get(task, codeAt), -1)
     if need <= 0 or need > stackSpare:
         return machine.end() % 2 == 0 and machine.room() > stackSpare
     return machine.room() >= need
@@ -300,20 +300,20 @@ pub impl begin(main: int, count: int, words: int):
 
 fn serve(shared: int, worker: int):
     ensure false
-    mut t = 0
+    mut task = 0
     while true:
-        if t == 0:
-            t = machine.swap(worker, giftAt, 0)
-        if t == 0:
-            t = oldest(worker)
-        if t != 0:
-            t = work(shared, worker, t)
-            if t == 0 and machine.get(worker, runningAt) == 0:
+        if task == 0:
+            task = machine.swap(worker, giftAt, 0)
+        if task == 0:
+            task = oldest(worker)
+        if task != 0:
+            task = work(shared, worker, task)
+            if task == 0 and machine.get(worker, runningAt) == 0:
                 hold(shared)
                 machine.put(worker, belowAt, machine.get(shared, alonesAt))
                 machine.put(shared, alonesAt, worker)
                 release(shared)
-            if channels and t == 0:
+            if channels and task == 0:
                 _ = machine.add(shared, engagedAt, -1)
                 hold(shared)
                 despair(shared)
@@ -328,19 +328,19 @@ fn oldest(worker: int) -> int:
     if machine.observe(worker, lengthAt) == 0:
         return 0
     hold(worker)
-    t = machine.get(worker, headAt)
-    if t != 0:
-        unlink(worker, t)
+    task = machine.get(worker, headAt)
+    if task != 0:
+        unlink(worker, task)
     release(worker)
-    return t
+    return task
 
-fn work(shared: int, worker: int, t: int) -> int:
+fn work(shared: int, worker: int, task: int) -> int:
     mut place = 0
-    if machine.get(t, codeAt) == 0:
-        machine.put(worker, runningAt, t)
-        place = machine.resume(machine.get(t, placeAt))
+    if machine.get(task, codeAt) == 0:
+        machine.put(worker, runningAt, task)
+        place = machine.resume(machine.get(task, placeAt))
     else:
-        place = launch(shared, worker, t)
+        place = launch(shared, worker, task)
     if guards:
         for _ in range(ever):
             if place != machine.failed:
@@ -370,34 +370,38 @@ fn work(shared: int, worker: int, t: int) -> int:
         return 0
     return record
 
-fn launch(shared: int, worker: int, t: int) -> int:
-    main = machine.get(t, codeAt)
+fn launch(shared: int, worker: int, task: int) -> int:
+    main = machine.get(task, codeAt)
     need = machine.get(main, -1)
-    also = failsAlone if guards and machine.get(t, sizeAt) != 0 else 0
+    also = failsAlone if guards and machine.get(task, sizeAt) != 0 else 0
     if need <= 0 or need > stackSpare:
-        size = machine.mainSize() if isMain(shared, t) else 0
+        size = machine.mainSize() if isMain(shared, task) else 0
         if size > 0:
             own = machine.mainStack()
-            return enter(worker, t, main, own, 0, own + size - recordSize, own + stackSpare + also)
+            return enter(
+                worker, task, main, own, 0, own + size - recordSize, own + stackSpare + also
+            )
         block = large(shared, worker)
         return enter(
-            worker, t, main, block, 0, block + stackSize - recordSize, block + stackSpare + also
+            worker, task, main, block, 0, block + stackSize - recordSize, block + stackSpare + also
         )
     length = (need + recordSize + 15) // 16 * 16
     block = machine.alloc(length)
-    return enter(worker, t, main, block, length, block + length - recordSize, block - 15 + also)
+    return enter(worker, task, main, block, length, block + length - recordSize, block - 15 + also)
 
 fn isMain(shared: int, coroutine: int) -> bool:
     return 0 <= shared < machine.limit and coroutine == shared + 8 * mainAt
 
-fn enter(worker: int, t: int, main: int, block: int, length: int, record: int, bottom: int) -> int:
+fn enter(
+    worker: int, task: int, main: int, block: int, length: int, record: int, bottom: int
+) -> int:
     machine.put(record, codeAt, 0)
     machine.put(record, blockAt, block)
     machine.put(record, bytesAt, length)
-    machine.put(record, coroutineAt, t)
+    machine.put(record, coroutineAt, task)
     machine.put(record, pinAt, worker if machine.get(worker, aloneAt) != 0 else 0)
     machine.put(worker, runningAt, record)
-    return machine.enter(main, t, record, bottom)
+    return machine.enter(main, task, record, bottom)
 
 fn large(shared: int, worker: int) -> int:
     ensure -machine.limit < result < machine.limit
@@ -432,17 +436,17 @@ fn dismiss(shared: int, worker: int, record: int):
     machine.put(shared, stacksAt, block)
     release(shared)
 
-fn hand(shared: int, worker: int, t: int) -> int:
-    pin = machine.get(t, pinAt)
+fn hand(shared: int, worker: int, task: int) -> int:
+    pin = machine.get(task, pinAt)
     if pin == worker or pin == 0 and machine.get(worker, aloneAt) == 0:
-        return t
+        return task
     if pin == 0:
-        push(machine.get(shared, sharedAt), t)
+        push(machine.get(shared, sharedAt), task)
         call(shared)
     else:
         if channels:
             _ = machine.add(shared, engagedAt, 1)
-        push(pin, t)
+        push(pin, task)
         knock(pin)
     return 0
 
@@ -466,20 +470,20 @@ fn doze(worker: int):
         machine.sleep(worker, asleepAt, 1)
 
 fn loop(shared: int, worker: int, begin: int):
-    mut t = begin
+    mut task = begin
     for n in range(ever):
-        t = work(shared, worker, t)
+        task = work(shared, worker, task)
         if n % 64 == 63:
-            t = lookAround(shared, worker, t)
-        if t == 0 and machine.observe(shared, seatsAt) < 0:
-            t = seek(shared, worker, false, true)
-        if t == 0:
-            t = oldest(worker)
-        if t == 0:
-            t = seek(shared, worker, false, false)
+            task = lookAround(shared, worker, task)
+        if task == 0 and machine.observe(shared, seatsAt) < 0:
+            task = seek(shared, worker, false, true)
+        if task == 0:
+            task = oldest(worker)
+        if task == 0:
+            task = seek(shared, worker, false, false)
 
-fn lookAround(shared: int, worker: int, t: int) -> int:
-    mut out = t
+fn lookAround(shared: int, worker: int, task: int) -> int:
+    mut out = task
     if machine.observe(shared, watchedAt) > 0:
         ready = ask(shared, worker)
         if ready != 0:
@@ -519,11 +523,11 @@ fn steal(victim: int) -> int:
             return 0
     if machine.observe(victim, lockAt) != 0 or machine.swap(victim, lockAt, 1) != 0:
         return 0
-    t = machine.get(victim, headAt)
-    if t != 0:
-        unlink(victim, t)
+    task = machine.get(victim, headAt)
+    if task != 0:
+        unlink(victim, task)
     release(victim)
-    return t
+    return task
 
 fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
     mut seeking = counted
@@ -532,10 +536,10 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
             if not seeking and machine.observe(shared, seekingAt) == 0:
                 seekers(shared, 1)
                 seeking = true
-            t = search(shared, worker, seeking and not unasked(shared))
-            if t != 0:
+            task = search(shared, worker, seeking and not unasked(shared))
+            if task != 0:
                 found(shared, seeking)
-                return t
+                return task
         hold(shared)
         polls = unasked(shared) and machine.swap(shared, pollingAt, 1) == 0
         if polls:
@@ -552,7 +556,7 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
             seekers(shared, -1)
         offer(shared)
         if polls:
-            t = poll(shared, worker, remaining(shared))
+            task = poll(shared, worker, remaining(shared))
             hold(shared)
             seeking = machine.get(shared, pollerAt) != worker
             if not seeking:
@@ -562,12 +566,12 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
             machine.release(shared, pollingAt, 0)
             if unasked(shared):
                 alert(shared)
-            if t != 0:
+            if task != 0:
                 if seeking:
                     seekers(shared, -1)
                 if waiting(shared):
                     call(shared)
-                return t
+                return task
         else:
             doze(worker)
             seeking = true
@@ -576,9 +580,9 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
 fn search(shared: int, worker: int, patient: bool) -> int:
     until = machine.clock() + patience
     while true:
-        t = rob(shared, worker)
-        if t != 0 or not patient or machine.clock() > until:
-            return t
+        task = rob(shared, worker)
+        if task != 0 or not patient or machine.clock() > until:
+            return task
         for _ in range(30):
             machine.pause()
 
@@ -589,9 +593,9 @@ fn rob(shared: int, worker: int) -> int:
             victim = machine.observe(shared, firstAt)
         if victim == worker:
             return 0
-        t = steal(victim)
-        if t != 0:
-            return t
+        task = steal(victim)
+        if task != 0:
+            return task
         victim = machine.get(victim, peerAt)
 
 fn found(shared: int, seeking: bool):
@@ -647,11 +651,11 @@ fn cutLong(shared: int):
     while true:
         if worker == 0:
             return
-        t = machine.observe(worker, runningAt)
+        task = machine.observe(worker, runningAt)
         busy = machine.observe(worker, asleepAt) == 0
             and machine.observe(worker, awayAt) == 0
             and machine.observe(shared, pollerAt) != worker
-        if t != 0 and busy and t == machine.get(worker, seenAt):
+        if task != 0 and busy and task == machine.get(worker, seenAt):
             machine.nudge(worker)
-        machine.put(worker, seenAt, t)
+        machine.put(worker, seenAt, task)
         worker = machine.get(worker, peerAt)
