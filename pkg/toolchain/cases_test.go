@@ -101,6 +101,38 @@ fn sizes(acts: List[Act]) -> int:
     now = other.clone()
     return len(now.data)
 `, several},
+		"a require": {`fn dataOf(act: Act) -> bytes:
+    require act is Sent
+    return act.data
+
+fn amount(act: Act, step: Step) -> int:
+    require act is Sent and step is Read
+    require act.data == step.data
+    ensure result == len(act.data) + step.file % 2
+    return len(step.data) + step.file % 2
+
+lemma isTheSame(act: Act):
+    require act is Sent
+    ensure dataOf(act) == act.data
+    assert act.data == dataOf(act)
+`, ""},
+		"an assert": {`lemma isShort(acts: List[Act]):
+    require len(acts) == 1 and acts[0] == Sent(1, "")
+    ensure true
+    assert acts[0] is Sent
+    assert len(acts[0].data) == 0
+`, ""},
+		"an assert of something else": {`lemma isShort(acts: List[Act]):
+    require len(acts) == 2 and acts[0] == Sent(1, "")
+    ensure true
+    assert acts[0] is Sent
+    assert len(acts[1].data) >= 0
+`, "acts[1] is Sent and ahead of acts[1].data"},
+		"a require of what changes": {`fn turn(mut act: Act):
+    require act is Sent
+    ensure act.data == ""
+    act = Received(1, "")
+`, several},
 		"or":            {"fn has(act: Act) -> bool:\n    return act is Sent or act.data == \"\"\n", several},
 		"or of two":     {"fn has(act: Act) -> bool:\n    return (act is Sent or act is Received) and act.data == \"\"\n", several},
 		"not":           {"fn has(act: Act) -> bool:\n    return act is not Sent and act.data == \"\"\n", several},

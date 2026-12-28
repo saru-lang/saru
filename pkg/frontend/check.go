@@ -107,7 +107,9 @@ type checker struct {
 	scope map[string]*binding
 	// facts has the cases that values are known to be.
 	facts []*fact
-	taken map[string]int
+	// requires has what is required ahead of the body at hand, and is checked elsewhere.
+	requires []*core.Expr
+	taken    map[string]int
 	// sought has the defs that proofs or promises speak of, but for code that only
 	// says that it gives what its def does. The checks of the others wait in
 	// unmade. leads has what the body of a def speaks of, making is the def whose
@@ -171,7 +173,7 @@ func (c *checker) begin(ps []core.Param, pos core.Pos) {
 	c.scope, c.taken, c.called = map[string]*binding{}, map[string]int{}, nil
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = false, false, false, nil, nil, nil, ""
 	c.live, c.declared, c.done, c.top = map[string]bool{}, nil, false, false
-	c.hoisted, c.loops, c.facts = nil, nil, nil
+	c.hoisted, c.loops, c.facts, c.requires = nil, nil, nil, nil
 	for _, p := range ps {
 		if c.scope[p.Name] != nil {
 			core.Fail(pos, "duplicate", "%s is declared twice", p.Name)
@@ -188,7 +190,7 @@ func (c *checker) aside(run func()) {
 	c.scope, c.taken, c.called = was.scope, was.taken, was.called
 	c.before, c.judged, c.proof, c.fnc, c.result, c.returns, c.owner = was.before, was.judged, was.proof, was.fnc, was.result, was.returns, was.owner
 	c.live, c.declared, c.done, c.top = was.live, was.declared, was.done, was.top
-	c.hoisted, c.loops, c.facts, c.inner, c.here, c.looks = was.hoisted, was.loops, was.facts, was.inner, was.here, was.looks
+	c.hoisted, c.loops, c.facts, c.requires, c.inner, c.here, c.looks = was.hoisted, was.loops, was.facts, was.requires, was.inner, was.here, was.looks
 }
 
 func (c *checker) measure(es []*core.Expr) {
@@ -270,7 +272,13 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			if t.nameless {
 				owner = t.owner
 			}
-			c.derived(t, func() { c.body(f, owner) })
+			var requires []*core.Expr
+			if t.implements != nil {
+				if of := c.specs[c.absolute(t.implements.text)]; of != nil {
+					requires = of.Requires
+				}
+			}
+			c.derived(t, func() { c.body(f, owner, requires) })
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -962,7 +970,10 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 func (c *checker) clauses(f *core.Fn) {
 	c.before = true
 	for i, e := range f.Requires {
-		c.tried(func() { f.Requires[i] = c.ghost(e, boolean) })
+		c.tried(func() {
+			f.Requires[i] = c.ghost(e, boolean)
+			c.learns(c.granted(f.Requires[i]))
+		})
 	}
 	c.tried(func() { c.measure(f.Decreases) })
 	c.before = false
@@ -975,8 +986,9 @@ func (c *checker) clauses(f *core.Fn) {
 	c.result = nil
 }
 
-func (c *checker) body(f *core.Fn, owner string) {
+func (c *checker) body(f *core.Fn, owner string, requires []*core.Expr) {
 	c.begin(f.Params, f.Pos)
+	c.requires = requires
 	c.fnc, c.proof, c.owner = f, f.Proof, owner
 	f.Locals = map[string]core.Param{}
 	c.clauses(f)
@@ -1297,6 +1309,7 @@ func (c *checker) stmt(s *core.Stmt) {
 		if s.Then != nil {
 			c.steps(s, name)
 		}
+		c.learns(factsOf(s.Expr, true))
 	case core.Block:
 		s.Then = c.block(s.Then)
 	case core.If:
@@ -1312,7 +1325,7 @@ func (c *checker) stmt(s *core.Stmt) {
 				after = factsOf(s.Expr, i == 1)
 			}
 		})
-		c.facts = slices.Concat(c.facts, after)
+		c.learns(after)
 	case core.While:
 		c.while(s)
 	case core.For:

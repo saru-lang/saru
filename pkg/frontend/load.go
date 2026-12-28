@@ -624,7 +624,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		c.prog.AddDef(d)
 		check := func() {
 			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
-			c.judged = !d.Ghost && !t.nameless
+			c.judged, c.requires = !d.Ghost && !t.nameless, t.requires
 			c.told = true
 			for _, e := range t.Checks {
 				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
@@ -652,14 +652,16 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			c.measure(d.Decreases)
 			c.judged = !d.Ghost && !t.nameless
 			if t.Body != nil {
+				c.requires = t.requires // which are checked below
 				c.making = d.Name
 				d.Body = c.ghost(duplicate(t.Body), d.Result)
-				c.making = ""
+				c.making, c.requires = "", nil
 			}
 			c.calls[d.Name], c.called = c.called, nil
 			c.making = d.Name
 			for _, e := range t.requires {
 				d.Requires = append(d.Requires, c.ghost(duplicate(e), boolean))
+				c.learns(c.granted(d.Requires[len(d.Requires)-1]))
 			}
 			c.making = ""
 			d.Partial = len(t.requires) > 0 && len(t.Checks) > 0
@@ -736,6 +738,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 			c.judged = true
 			for _, e := range t.Requires {
 				s.Requires = append(s.Requires, c.ghost(duplicate(e), boolean))
+				c.learns(c.granted(s.Requires[len(s.Requires)-1]))
 			}
 			if t.Returns != nil {
 				c.returns = s.Result.Type
@@ -743,8 +746,9 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 				return
 			}
 			if !s.Law {
+				known := c.facts
 				c.begin(append(append([]core.Param{}, s.Params...), s.Result), s.Pos)
-				c.judged = true
+				c.judged, c.facts = true, known
 			}
 			for _, e := range t.Checks {
 				s.Checks = append(s.Checks, c.ghost(duplicate(e), boolean))
