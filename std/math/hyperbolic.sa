@@ -1,8 +1,7 @@
 # Hyperbolic functions.
 #
-# sinh, cosh and tanh follow musl's sinh.c, cosh.c and __expo2.c; asinh, acosh
-# and atanh follow FreeBSD's s_asinh.c, e_acosh.c and e_atanh.c as in Go's
-# math package.
+# tanh follows Go's math package; asinh, acosh and atanh follow FreeBSD's
+# s_asinh.c, e_acosh.c and e_atanh.c as in that.
 #
 # ====================================================
 # Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -16,49 +15,46 @@
 # Copyright 2009-2010 The Go Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license.
 
-const expoScale = 2.247116418577895e307
-const expoKln2 = 1416.0996898839683
+const sinhBy3 = 0.16666666666666666
+const sinhBy5 = 0.008333333333333333
+const sinhBy7 = 0.0001984126984126984
+const sinhBy9 = 2.7557319223985893e-06
+const sinhBy11 = 2.505210838544172e-08
+const sinhBy13 = 1.6059043836821613e-10
 
 pub impl sinh(number: f64) -> f64:
-    u = f64.bits(number)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field == 2047:
-        return number + number
-    a = f64.abs(number)
-    w = f64.bits(a) >> 32
-    mut h = 0.5
-    if u >= 0x8000000000000000:
-        h = -0.5
-    if w < 0x40862e42:
-        t = expm1(a)
-        if w < 0x3ff00000:
-            if w < 0x3e500000:
-                return number
-            return h * f64.fma(-t, t / (t + 1.0), 2.0 * t)
-        return h * f64.fma(t, 1.0 / (t + 1.0), t)
-    return expo2(a, 2.0 * h)
+    size = f64.abs(number)
+    if size < 0.3:
+        square = number * number
+        mut sum = f64.fma(square, sinhBy13, sinhBy11)
+        sum = f64.fma(square, sum, sinhBy9)
+        sum = f64.fma(square, sum, sinhBy7)
+        sum = f64.fma(square, sum, sinhBy5)
+        sum = f64.fma(square, sum, sinhBy3)
+        return number + number * (square * sum)
+    if not size < 711.0:
+        return number + number if f64.isNan(number) or isInf(number) else number * inf()
+    half = halfOfBoth(size, -1.0)
+    return -half if number < 0.0 else half
 
-fn expo2(x: f64, sign: f64) -> f64:
-    return exp(x - expoKln2) * (sign * expoScale) * expoScale
+fn halfOfBoth(size: f64, sign: f64) -> f64:
+    up = powerOfE(size)
+    if size > 22.0:
+        return scaleE(up.high + up.low, up.twos - 1)
+    down = powerOfE(-size)
+    by = scaleE(1.0, up.twos - 1)
+    under = sign * scaleE(1.0, down.twos - 1)
+    most = up.high * by
+    least = down.high * under
+    sum = most + least
+    lost = (most - sum) + least
+    return sum + (lost + f64.fma(up.low, by, down.low * under))
 
 pub impl cosh(number: f64) -> f64:
-    u = f64.bits(number)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field == 2047:
-        return number * number
-    a = f64.abs(number)
-    w = f64.bits(a) >> 32
-    if w < 0x3fe62e42:
-        if w < 0x3e500000:
-            return 1.0
-        t = expm1(a)
-        return f64.fma(0.5 * t, t / (1.0 + t), 1.0)
-    if w < 0x40862e42:
-        t = exp(a)
-        return 0.5 * (t + 1.0 / t)
-    return expo2(a, 1.0)
+    size = f64.abs(number)
+    if not size < 711.0:
+        return size * inf()
+    return halfOfBoth(size, 1.0)
 
 pub impl tanh(number: f64) -> f64:
     u = f64.bits(number)

@@ -72,106 +72,71 @@ const ivln2Low = 1.92596299112661746887e-08
 const dpH1 = 5.84962487220764160156e-01
 const dpL1 = 1.35003920212974897128e-08
 
-pub impl exp(number: f64) -> f64:
-    u = f64.bits(number)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field >= 1032:
-        return expBig(number)
-    a = f64.abs(number)
-    if a < 3.725290298461914e-9:
-        return 1.0 + number
-    half = f64.ofBits((u & 0x8000000000000000) | 0x3fe0000000000000)
-    k = f64.trunc(log2e * number + half)
-    hi = number - f64(k) * ln2Hi
-    lo = f64(k) * ln2Lo
-    rr = hi - lo
-    tt = rr * rr
-    mut pp = f64.fma(tt, expP5, expP4)
-    pp = f64.fma(tt, pp, expP3)
-    pp = f64.fma(tt, pp, expP2)
-    pp = f64.fma(tt, pp, expP1)
-    cc = f64.fma(-tt, pp, rr)
-    yy = 1.0 - ((lo - (rr * cc) / (2.0 - cc)) - hi)
-    return scaleE(yy, k)
+const roots: List[f64] = [
+    1.0, 1.0218971486541166, 1.0442737824274138, 1.0671404006768237,
+    1.0905077326652577, 1.1143867425958924, 1.1387886347566916, 1.1637248587775775,
+    1.189207115002721, 1.215247359980469, 1.241857812073484, 1.2690509571917332,
+    1.2968395546510096, 1.3252366431597413, 1.3542555469368927, 1.383909881963832,
+    1.4142135623730951, 1.4451808069770467, 1.4768261459394993, 1.5091644275934228,
+    1.5422108254079407, 1.5759808451078865, 1.6104903319492543, 1.645755478153965,
+    1.681792830507429, 1.718619298122478, 1.7562521603732995, 1.7947090750031072,
+    1.8340080864093424, 1.8741676341103, 1.9152065613971474, 1.9571441241754002
+]
+const rootRests: List[f64] = [
+    0.0, 5.109225028973444e-17, 8.551889705537965e-17, -7.899853966841582e-17,
+    -3.046782079812471e-17, 1.0410278456845571e-16, 8.912812676025408e-17, 3.8292048369240935e-17,
+    3.982015231465646e-17, -7.712630692681488e-17, 4.658027591836937e-17, 2.667932131342186e-18,
+    2.5382502794888315e-17, -2.8587312100388614e-17, 7.70094837980299e-17, -6.770511658794786e-17,
+    -9.667293313452913e-17, -3.0237581349939873e-17, -3.483994556892796e-17, -1.016455327754295e-16,
+    7.949834809697621e-17, -1.0136916471278304e-17, 2.4707192569797888e-17, -1.0125679913674773e-16,
+    8.199010020581497e-17, -1.851380418263111e-17, 2.960140695448873e-17, 1.8227458427912087e-17,
+    3.283107224245627e-17, -6.122763413004143e-17, -1.0619946056195963e-16, 8.960767791036668e-17
+]
+const rootsIn1 = 46.16624130844683
+const rootHi = 0.02166084938653512
+const rootLo = 5.9631716539705866e-12
 
-fn expBig(x: f64) -> f64:
-    u = f64.bits(x)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field == 2047:
-        if (u & 0x000fffffffffffff) != 0:
-            return x
-        if u >= 0x8000000000000000:
-            return 0.0
+type Power(high: f64, low: f64, twos: int):
+    invariant -0x400000000000000 <= self.twos <= 0x400000000000000
+
+pub impl exp(number: f64) -> f64:
+    if f64.isNan(number):
+        return number
+    if number > 709.782712893384:
         return inf()
-    if x > 7.09782712893383973096e2:
-        return inf()
-    if x < -7.45133219101941108420e2:
+    if number < -745.1332191019411:
         return 0.0
-    half = f64.ofBits((u & 0x8000000000000000) | 0x3fe0000000000000)
-    k = f64.trunc(log2e * x + half)
-    hi = x - f64(k) * ln2Hi
-    lo = f64(k) * ln2Lo
-    rr = hi - lo
-    tt = rr * rr
-    mut pp = f64.fma(tt, expP5, expP4)
-    pp = f64.fma(tt, pp, expP3)
-    pp = f64.fma(tt, pp, expP2)
-    pp = f64.fma(tt, pp, expP1)
-    cc = f64.fma(-tt, pp, rr)
-    yy = 1.0 - ((lo - (rr * cc) / (2.0 - cc)) - hi)
-    return scaleE(yy, k)
+    if f64.abs(number) < 3.725290298461914e-9:
+        return 1.0 + number
+    power = powerOfE(number)
+    return scaleE(power.high + power.low, power.twos)
+
+fn powerOfE(x: f64) -> Power:
+    n = nearestInt(rootsIn1 * x)
+    return powerOfRoot(n, (x - f64(n) * rootHi) - f64(n) * rootLo)
+
+fn nearestInt(x: f64) -> int:
+    return f64.trunc(x + f64.ofBits((f64.bits(x) & 0x8000000000000000) | 0x3fe0000000000000))
+
+fn powerOfRoot(n: int, rest: f64) -> Power:
+    square = rest * rest
+    first = f64.fma(rest, 0.16666666666666666, 0.5)
+    second = f64.fma(rest, 0.008333333333333333, 0.041666666666666664)
+    third = f64.fma(square, 0.001388888888888889, second)
+    more = f64.fma(square, f64.fma(square, third, first), rest)
+    high = roots[n & 31]
+    return Power(high, f64.fma(high, more, rootRests[n & 31]), n // 32)
 
 pub impl exp2(number: f64) -> f64:
-    u = f64.bits(number)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field >= 1032:
-        return exp2Big(number)
-    half = f64.ofBits((u & 0x8000000000000000) | 0x3fe0000000000000)
-    k = f64.trunc(number + half)
-    t = number - f64(k)
-    hi = t * ln2Hi
-    lo = -t * ln2Lo
-    rr = hi - lo
-    tt = rr * rr
-    mut pp = f64.fma(tt, expP5, expP4)
-    pp = f64.fma(tt, pp, expP3)
-    pp = f64.fma(tt, pp, expP2)
-    pp = f64.fma(tt, pp, expP1)
-    cc = f64.fma(-tt, pp, rr)
-    yy = 1.0 - ((lo - (rr * cc) / (2.0 - cc)) - hi)
-    return scaleE(yy, k)
-
-fn exp2Big(x: f64) -> f64:
-    u = f64.bits(x)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    if field == 2047:
-        if (u & 0x000fffffffffffff) != 0:
-            return x
-        if u >= 0x8000000000000000:
-            return 0.0
+    if f64.isNan(number):
+        return number
+    if number >= 1024.0:
         return inf()
-    if x > 1.0239999999999999e03:
-        return inf()
-    if x < -1.0740e03:
+    if number < -1075.0:
         return 0.0
-    half = f64.ofBits((u & 0x8000000000000000) | 0x3fe0000000000000)
-    k = f64.trunc(x + half)
-    t = x - f64(k)
-    hi = t * ln2Hi
-    lo = -t * ln2Lo
-    rr = hi - lo
-    tt = rr * rr
-    mut pp = f64.fma(tt, expP5, expP4)
-    pp = f64.fma(tt, pp, expP3)
-    pp = f64.fma(tt, pp, expP2)
-    pp = f64.fma(tt, pp, expP1)
-    cc = f64.fma(-tt, pp, rr)
-    yy = 1.0 - ((lo - (rr * cc) / (2.0 - cc)) - hi)
-    return scaleE(yy, k)
+    n = nearestInt(32.0 * number)
+    power = powerOfRoot(n, (number - f64(n) * 0.03125) * ln2HiGo)
+    return scaleE(power.high + power.low, power.twos)
 
 pub impl expm1(number: f64) -> f64:
     u = f64.bits(number)
