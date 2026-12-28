@@ -55,11 +55,13 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		if m.fixed {
 			fail(e.Pos, "a hash is another number in each run")
 		}
-		return pure(e, []*Value{m.look(e.Args[0], at)})
+		return pure(e, []*Value{m.told(m.look(e.Args[0], at), e.Args[0].Type)})
 	case core.Eq, core.Ne, core.Len, core.Is:
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {
-			args[i] = m.look(a, at)
+			if args[i] = m.look(a, at); e.Kind == core.Eq || e.Kind == core.Ne {
+				args[i] = m.told(args[i], a.Type)
+			}
 		}
 		return pure(e, args)
 	case core.SliceOf:
@@ -351,4 +353,56 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 		}
 	}
 	return &Value{}, onward
+}
+
+// told gives what the program looks at to compare or hash a value of type t: of one that has
+// fields beside those that say what it stands for, only these.
+func (m *machine) told(v *Value, t *core.Type) *Value {
+	for t.Kind == core.Lent {
+		t = t.Elem
+	}
+	if v == nil || !m.prog.Tells(t) {
+		return v
+	}
+	m.tick()
+	out := *v
+	out.Parts = make([]*Value, len(v.Parts))
+	if t.IsSeq() {
+		for i, p := range v.Parts {
+			out.Parts[i] = m.told(p, t.Elem)
+		}
+		return &out
+	}
+	d := m.prog.Type(t.Name)
+	if parts, how := m.prog.Telling(d); how == core.ByParts {
+		out.Parts = nil
+		for _, x := range parts {
+			p, of := follow(m.prog, v, t, x.Path)
+			if x.Each == nil {
+				out.Parts = append(out.Parts, m.told(p, of))
+				continue
+			}
+			list := &Value{Kind: core.List}
+			for _, q := range p.Parts {
+				q, of := follow(m.prog, q, of.Elem, x.Each)
+				list.Parts = append(list.Parts, m.told(q, of))
+			}
+			out.Parts = append(out.Parts, list)
+		}
+		return &out
+	}
+	if d.Machine == nil {
+		return v
+	}
+	for i, p := range v.Parts {
+		out.Parts[i] = m.told(p, d.Machine[v.Variant].Fields[i].Type)
+	}
+	return &out
+}
+
+func follow(prog *core.Program, v *Value, t *core.Type, path []int) (*Value, *core.Type) {
+	for _, i := range path {
+		v, t = v.Parts[i], prog.Type(t.Name).Machine[0].Fields[i].Type
+	}
+	return v, t
 }

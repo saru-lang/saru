@@ -463,6 +463,8 @@ type TypeDecl struct {
 	// Lends names, for nameless functions that are only lent, the one that computes them,
 	// if it is Lent.
 	Lends string
+	// told has the fields that tell what a value stands for, once somebody asked.
+	told *told
 }
 
 // Def is a total function of the specification language. Checks hold for each
