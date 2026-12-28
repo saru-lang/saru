@@ -410,14 +410,14 @@ fn slashed(parts: List[bytes]) -> bytes:
         return parts[0]
     return parts[0] + "/" + slashed(parts[1:])
 
-fn stackOf(path: bytes, r: int, rooted: bool) -> List[bytes]:
-    require 0 <= r <= len(path)
-    parts = partsOf(path, r)
+fn stackOf(path: bytes, end: int, rooted: bool) -> List[bytes]:
+    require 0 <= end <= len(path)
+    parts = partsOf(path, end)
     return walked(parts, rooted, len(parts))
 
-fn partsOf(path: bytes, r: int) -> List[bytes]:
-    require 0 <= r <= len(path)
-    return path[:r].split("/")
+fn partsOf(path: bytes, end: int) -> List[bytes]:
+    require 0 <= end <= len(path)
+    return path[:end].split("/")
 
 lemma splitSlash(s: bytes):
     ensure (s + "/").split("/") == s.split("/") + [""]
@@ -852,15 +852,15 @@ proof relLeadsThere(base: bytes, path: bytes, way: bytes):
         rooted = isAbsolute(base)
         ahead = base.split("/")
         aim = path.split("/")
-        from_ = placeOf(base)
+        start = placeOf(base)
         to = placeOf(path)
-        n = alike(from_, to, 0)
+        n = alike(start, to, 0)
         assert rooted == isAbsolute(path)
-        assert not (".." in from_[n:])
-        alikeSame(from_, to, 0)
-        assert n <= len(from_) and n <= len(to)
-        assert from_[:n] == to[:n]
-        ups: List[bytes] = [".." for i in range(len(from_) - n)]
+        assert not (".." in start[n:])
+        alikeSame(start, to, 0)
+        assert n <= len(start) and n <= len(to)
+        assert start[:n] == to[:n]
+        ups: List[bytes] = [".." for i in range(len(start) - n)]
         down = to[n:]
         parts = ups + down
         assert way == ("." if parts == [] else bytes.join(parts, "/"))
@@ -870,7 +870,7 @@ proof relLeadsThere(base: bytes, path: bytes, way: bytes):
         walkedSame(aim, path.split("/"), rooted, isAbsolute(path), len(aim))
         assert to == walked(aim, rooted, len(aim))
         walkedSame(ahead, base.split("/"), rooted, isAbsolute(base), len(ahead))
-        assert from_ == walked(ahead, rooted, len(ahead))
+        assert start == walked(ahead, rooted, len(ahead))
         assert all(to[k] != "" and to[k] != "." and not ('/' in to[k]) for k in range(len(to)))
         assert rooted implies all(to[k] != ".." for k in range(len(to)))
         assert all(to[k] != ".." or all(to[j] == ".." for j in range(k)) for k in range(len(to)))
@@ -892,18 +892,18 @@ proof relLeadsThere(base: bytes, path: bytes, way: bytes):
         assert len(whole) > 0 and whole[0] == base[0]
         assert isAbsolute(whole) == rooted
         walkedAhead(ahead, rest, rooted, len(ahead))
-        assert walked(every, rooted, len(ahead)) == from_
+        assert walked(every, rooted, len(ahead)) == start
         if parts == []:
             assert every[len(ahead)] == "."
-            assert walked(every, rooted, len(every)) == from_
-            assert from_ == to
+            assert walked(every, rooted, len(every)) == start
+            assert start == to
         else:
-            back = len(from_) - n
-            assert all(from_[k] != ".." for k in range(n, len(from_))):
-                assert from_[n:][k - n] == from_[k]
+            back = len(start) - n
+            assert all(start[k] != ".." for k in range(n, len(start))):
+                assert start[n:][k - n] == start[k]
             assert all(every[len(ahead) + i] == ".." for i in range(back))
-            walkedBack(every, rooted, len(ahead), from_, n, back)
-            assert from_[:len(from_) - back] == to[:n]
+            walkedBack(every, rooted, len(ahead), start, n, back)
+            assert start[:len(start) - back] == to[:n]
             rise = len(to) - n
             assert all(every[len(ahead) + back + i] == to[n + i] for i in range(rise))
             walkedOn(every, rooted, len(ahead) + back, to, n, rise)
@@ -975,9 +975,9 @@ fn place(path: bytes) -> List[view bytes]:
     rooted = isAbsolute(path)
     parts = path.split("/")
     mut stack: List[view bytes] = []
-    for i, x in parts:
+    for i, name in parts:
         invariant stack == walked(parts, rooted, i)
-        part = x
+        part = name
         if part == "" or part == ".":
             pass
         else:
@@ -1012,12 +1012,12 @@ impl partsFrom(s: bytes, i: int) -> Option[List[Part]]:
     if i < len(s):
         out.reserve(len(s) - i)
     proof:
-        all_ = partsFrom(s, i)
-        if all_ is Some:
-            assert out + all_.value == all_.value
-        assert joinedParts(out, all_) == all_
+        whole = partsFrom(s, i)
+        if whole is Some:
+            assert out + whole.value == whole.value
+        assert joinedParts(out, whole) == whole
     while at < len(s):
-        invariant i <= at and joinedParts(out, partsFrom(s, at)) == all_
+        invariant i <= at and joinedParts(out, partsFrom(s, at)) == whole
         decreases len(s) - at
         proof:
             before = out
@@ -1059,11 +1059,11 @@ fn joinedParts(done: List[Part], rest: Option[List[Part]]) -> Option[List[Part]]
 impl spansFrom(s: bytes, i: int, move done: List[Span]) -> Option[Spans]:
     ensure result is None or i < result.value.end <= len(s)
     proof:
-        all_ = spansFrom(s, i, done)
+        whole = spansFrom(s, i, done)
     mut at = i
     mut found = done
     while true:
-        invariant i <= at and spansFrom(s, at, found) == all_
+        invariant i <= at and spansFrom(s, at, found) == whole
         decreases len(s) - at
         if at < len(s) and s[at] == ']' and len(found) > 0:
             return Some(Spans(found, at + 1))
@@ -1104,11 +1104,11 @@ proof patternsStandForNames():
 fn isHard(s: bytes) -> bool:
     ensure not result implies all(s[k] != '[' and s[k] != '\\' for k in range(len(s)))
     mut stars = 0
-    for i, c in s:
+    for i, byte in s:
         invariant all(s[k] != '[' and s[k] != '\\' for k in range(i)) and 0 <= stars <= 1
-        if c == '[' or c == '\\':
+        if byte == '[' or byte == '\\':
             return true
-        if c == '*':
+        if byte == '*':
             if stars == 1:
                 return true
             stars = 1
@@ -1288,16 +1288,16 @@ fn fitsPlain(pattern: bytes, p: int, name: bytes, i: int) -> bool:
     decreases len(pattern) - p, len(name) - i
     if p >= len(pattern):
         return i >= len(name)
-    c = pattern[p]
-    if c == '*':
+    byte = pattern[p]
+    if byte == '*':
         return fitsPlain(pattern, p + 1, name, i)
             or i < len(name) and name[i] != '/' and fitsPlain(pattern, p, name, i + 1)
-    if c == '?':
+    if byte == '?':
         if i >= len(name) or name[i] == '/':
             return false
         c2 = name.charAt(i)
         return fitsPlain(pattern, p + 1, name, i + c2.size)
-    if i >= len(name) or name[i] != c:
+    if i >= len(name) or name[i] != byte:
         return false
     return fitsPlain(pattern, p + 1, name, i + 1)
 
@@ -1343,26 +1343,26 @@ impl taken(part: Part, name: bytes, i: int) -> int:
     ensure result == 0 or i + result <= len(name)
     if i >= len(name):
         return 0
-    c = name.charAt(i)
-    assert i + c.size <= len(name)
+    character = name.charAt(i)
+    assert i + character.size <= len(name)
     match part:
         case Any:
             return 0
         case One:
-            return 0 if name[i] == '/' else c.size
+            return 0 if name[i] == '/' else character.size
         case Exactly(byte):
             return 1 if name[i] == byte else 0
         case OneOf(spans, others):
             mut within = false
-            for k, span in spans:
-                invariant within == any(s.first <= c.value <= s.last for s in spans[:k])
-                if span.first <= c.value and c.value <= span.last:
+            for j, span in spans:
+                invariant within == any(s.first <= character.value <= s.last for s in spans[:j])
+                if span.first <= character.value and character.value <= span.last:
                     within = true
                 proof:
-                    assert spans[:k + 1] == spans[:k] + [spans[k]]
+                    assert spans[:j + 1] == spans[:j] + [spans[j]]
             proof:
                 assert spans[:len(spans)] == spans
-            return c.size if within != others else 0
+            return character.size if within != others else 0
 
 lemma fitsSame(a: List[Part], b: List[Part], k: int, name: bytes, i: int):
     require a == b and 0 <= k and 0 <= i
