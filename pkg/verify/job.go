@@ -265,10 +265,12 @@ func (j *job) do() error {
 	for i, c := range first {
 		first[i] = j.fresh(c, prover.Limit)
 	}
-	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, claims: first, faults: j.faults}
+	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, claims: first}
 	if err := j.within(FunctionLimit); err != nil || len(j.failures) == 0 {
 		return err
 	}
+	// The limits are not enough, which is no failure, but a fault in finding that out is one.
+	long.failures = j.faults
 	*j = long
 	return nil
 }
