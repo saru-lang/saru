@@ -139,7 +139,7 @@ func changeServer(t *testing.T, words ...string) {
 
 // A place with an address is taken as it is, and idle connections end.
 func TestServicePlacesAndIdleConnections(t *testing.T) {
-	changeServer(t, "const idle = time.minute ", "const idle = 600 * time.millisecond ", "const pause = 5 * time.second ", "const pause = 100 * time.millisecond ")
+	changeServer(t, "const idle = time.minute\n", "const idle = 600 * time.millisecond\n", "const pause = 5 * time.second\n", "const pause = 100 * time.millisecond\n")
 	s := serveShop(t)
 	c, err := net.Dial("tcp", s.address())
 	if err != nil {

@@ -1,15 +1,3 @@
-# WebSocket, after RFC 6455: messages in both directions over a connection that began with
-# a request of HTTP, for as long as both sides like.
-#
-#     type Echo() implements websocket.Handler
-#
-#     impl Echo:
-#         fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
-#             for m in socket:
-#                 _ = socket.send(m)
-#
-#     routes.Route("GET", "/live", websocket.newUpgrade(Echo()))
-
 use std::crypto::sha1
 use std::encoding::base64
 use std::encoding::binary
@@ -22,7 +10,6 @@ use std::net::url
 use std::time
 
 pub type Message = Text(text: string) | Binary(data: bytes):
-    # The bytes of a message, of whichever kind.
     fn toBytes(self) -> bytes:
         match self:
             case Text(text):
@@ -30,34 +17,31 @@ pub type Message = Text(text: string) | Binary(data: bytes):
             case Binary(data):
                 return data
 
-# What a program does with a connection. Each has a coroutine of its own that calls talk, and
-# all only read the handler. r is the request with which it began, whose path, cookies and
-# Origin tell who that is. The connection ends when talk returns.
+# What cannot be promised yet: each connection has a coroutine of its own that calls talk, and all
+# only read the Handler. request is the one with which it began, whose path, cookies and Origin tell
+# who that is. The connection ends when talk returns.
 pub interface Handler:
     fn talk(self, request: http.Request, client: net.Address, socket: Socket)
 
-# One connection, for the coroutine that talks over it.
 type Socket(protocol: string):
-    # What comes next, so that a loop `for m in socket:` goes over all messages. It is None
-    # when the other side has ended the connection, or is gone, or broke the rules. Pings
-    # are answered without a word here.
+    # What cannot be promised yet: it is None when the other side has ended the connection, or is
+    # gone, or broke the rules. Pings are answered without a word here.
     fn receive(self) -> Option[Message]:
         ensure true
 
-    # Ok says that a message is on its way, and not that somebody has it. It waits while many
-    # are ahead of it, and fails with Closed when the connection has ended.
+    # What cannot be promised yet: Ok says that a message is on its way, and not that somebody has
+    # it. It waits while many are ahead of it, and fails with Closed when the connection has ended.
     fn send(self, message: Message) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
-    # The protocol that both sides chose of those that they offered, or "".
+    # What cannot be promised yet: it is "" if the two sides did not choose one.
     fn protocol(self) -> string:
         return self.protocol
 
     fn sender(self) -> MessageSender:
         ensure result == MessageSender()
 
-    # Ends the connection with a code from 1000 on, or from 3000 on for one of the program's
-    # own, and a reason of up to 123 bytes. Nothing can be sent after it.
+    # What cannot be promised yet: nothing can be sent after it.
     fn close(self, code: int, reason: string):
         require isCloseCode(code) and len(reason.bytes) <= 123
 
@@ -65,55 +49,34 @@ type MessageSender():
     fn send(self, message: Message) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
-    # Fails with TimedOut if the other side is so slow that the message has to wait for longer
-    # than so much time, and it does not wait at all with time.zero. Whoever tells many the same uses
-    # this, so that a slow one does not hold up the others.
+    # What cannot be promised yet: it fails with TimedOut if the other side is so slow that the
+    # message has to wait for longer than limit, and does not wait at all with time.zero. Whoever
+    # tells many the same uses this, so that a slow one does not hold up the others.
     fn sendWithin(self, message: Message, limit: time.Duration) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
-    # The same for one more coroutine.
     fn share(self) -> MessageSender:
         ensure result == self
 
-# Servers
-
-# Takes over the connections of requests that ask for WebSocket, over HTTP/1.1 with TLS or
-# without, which is how browsers ask. Others get a status that says what is wrong.
-#
-# A page of another site gets 403, because its requests come with the cookies of the user
-# and it could read all that is said. origins are the other sites that may, such as
-# "https://example.com". protocols are names of what this side can talk, the best first. No
-# message may have more than most bytes. A side that says nothing for as long as idle is
-# asked whether it is there, and is gone if it says nothing for as long again.
+# What cannot be promised yet: a side that says nothing for as long as idle is asked whether it is
+# there, and is gone if it says nothing for as long again. Browsers ask over HTTP/1.1, with TLS or
+# without. No message has more than most bytes.
 type Upgrade(
     to: Handler, origins: List[string], protocols: List[string], most: int, idle: time.Duration
 ) implements stream.Handler:
     invariant 0 <= self.most < 0x1000000000000 and time.second <= self.idle
     invariant all(header.isName(p) for p in self.protocols)
 
-# Frames, in which messages travel
-
-# last says that no frame of the same message follows. kind is 1 for a text and 2 for other
-# data, 0 for what goes on with a message, 8 for the end, 9 for a ping and 10 for its answer.
 type Frame(last: bool, kind: int, data: bytes)
 
-# What some bytes begin with: a whole frame, which takes so many of them, a part of one, or
-# what is none. code is what the other side is told then.
 type Read = Got(frame: Frame, length: int) | More | Wrong(code: int)
 
-# What came, joined to messages
-
-# input is what has come and was not looked at. kind is that of the message of which frames
-# have come, with parts as their data, or 0 if there is none. No message may have more than
-# most bytes.
 type Intake(input: bytes, masked: bool, most: int, kind: int, parts: bytes):
     invariant 0 <= self.most and len(self.parts) <= self.most and self.kind in [0, 1, 2]
 
     fn add(mut self, data: bytes):
         ensure self == old(self).with(input = old(self).input + data)
 
-    # Takes the next frame. Each one makes the input shorter, so whoever goes on until
-    # nothing is there comes to an end.
     fn next(mut self) -> Event:
         ensure result is Nothing and self == old(self)
             or result is Broken
@@ -121,23 +84,19 @@ type Intake(input: bytes, masked: bool, most: int, kind: int, parts: bytes):
         ensure result is Whole implies len(result.message.toBytes()) <= self.most
         ensure result is Asked implies len(result.data) <= 125
 
-type Event = Nothing  # no whole frame is there
-    | Part  # a frame that says nothing by itself
+type Event = Nothing
+    | Part
     | Whole(message: Message)
-    | Asked(data: bytes)  # a ping, which is answered with the same data
-    | Ended(code: int)  # the other side is done, and gave this code, or 1005 for none
-    | Broken(code: int)  # it broke the rules, and is told this code
+    | Asked(data: bytes)
+    | Ended(code: int)
+    | Broken(code: int)
 
-# Whether a side may give this code for the end. The others are for programs to tell
-# themselves what has happened.
 fn isCloseCode(code: int) -> bool:
     return 1000 <= code <= 1003 or 1007 <= code <= 1014 or 3000 <= code < 5000
 
-# With no other sites, messages of up to 1 MiB, and 30 seconds.
 fn newUpgrade(to: Handler) -> Upgrade:
     return Upgrade(to, [], [], 1048576, 30 * time.second)
 
-# What is wrong with a request, as a status, or None if it can become a WebSocket.
 fn refusal(request: http.Request, origins: List[string]) -> Option[int]:
     if request.method != "GET"
             or not hasWord(request.header("connection"), "upgrade")
@@ -157,34 +116,26 @@ fn isKey(key: bytes) -> bool:
     data = base64.decode(key, base64.Standard)
     return data is Some and len(data.value) == 16
 
-# What shows a client that the server knows WebSocket and has read its request.
 fn acceptOf(key: bytes) -> bytes:
     return base64.encode(
         sha1.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), base64.Standard, true
     )
 
-# The first of the own protocols that the client offers too.
 fn chosen(own: List[string], offered: Option[bytes]) -> string:
     decreases len(own)
     if len(own) == 0:
         return ""
     return own[0] if hasWord(offered, own[0]) else chosen(own[1:], offered)
 
-# Clients
-
-# Connects to an address such as "wss://example.com/live", talks as the handler does, and
-# returns when that is done. The handler gets the request that was sent. It fails if there is
-# no connection within so much time, and with Refused if the server does not know
-# WebSocket or does not want to.
+# What cannot be promised yet: it returns when the handler is done, which gets the request that was
+# sent. It fails if there is no connection within limit, and with Refused if the server does not
+# know WebSocket or does not want to.
 fn connect(
     address: url.Url, handler: Handler, limit: time.Duration
 ) -> Result[Void, errors.Problem]:
     require address.isValid()
     ensure result is Ok or result.why.isPossible()
 
-# masked says that the frame has to hide its data with a key, as those of clients do and
-# those of servers must not. No frame may have more than most bytes of data. That it has is
-# seen by its first bytes, so nobody makes this side keep what is too much.
 fn readFrame(s: bytes, masked: bool, most: int) -> r: Read:
     ensure r is Got
         implies 2 <= r.length <= len(s) and len(r.frame.data) <= most and isFrame(r.frame)
@@ -220,7 +171,6 @@ fn isFrame(frame: Frame) -> bool:
 fn isKind(n: int) -> bool:
     return n in [0, 1, 2, 8, 9, 10]
 
-# Doing it twice gives back what was there.
 fn hidden(data: bytes, key: bytes) -> bytes:
     require len(key) == 4
     ensure len(result) == len(data)
@@ -237,6 +187,12 @@ law framesComeBack(frame: Frame, key: bytes, more: bytes, most: int):
         and all(0 <= c < 256 for c in frame.data)
     ensure readFrame(written(frame, key) + more, key != "", most)
         == Got(frame, len(written(frame, key)))
+
+pub law talksAsInRfc6455():
+    ensure acceptOf("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    ensure readFrame("\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", true, 5)
+        == Got(Frame(true, 1, "Hello"), 11)
+    ensure written(Frame(true, 1, "Hello"), "") == "\x81\x05Hello"
 
 fn headOf(frame: Frame, masked: bool) -> bytes:
     require isFrame(frame)

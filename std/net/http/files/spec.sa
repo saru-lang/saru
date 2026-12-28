@@ -1,12 +1,3 @@
-# Files for a browser, from a directory or from a tree such as an archive that is a part of
-# the program:
-#
-#     routes.below("/static", try files.openDirectory("public"))
-#     routes.below("/static", files.newTree(archive))
-#
-# A client that has a file already is told so, one that asks for a part of it gets that, and
-# a large file of a directory is read piece by piece.
-
 use std::errors
 use std::fs
 use std::fs::disk
@@ -20,38 +11,26 @@ use std::net::url
 use std::path
 use std::time
 
-# What is below a directory. The path of a request is that of a file, which begins at the
-# directory, and routes.below takes away what stands ahead of it. For a directory, it is that of
-# its file index.html, and the answer is 404 if there is none: nobody is shown what a directory
-# has.
-#
-# Names that begin with "." are kept from everybody, except ".well-known". A link below the
-# directory is never followed, wherever it leads, which fs.Root sees to at the moment of
-# opening. The directory itself may be reached through links.
-#
-# What needs a password belongs in a directory of its own, and not below one that is open to
-# all: where "a" and "A" are the same file, as on most disks of macOS, another spelling goes
-# around the route that asks for it.
-#
-# maxAge is for how long a client need not ask again. Below a second it asks each time, and
-# mostly learns that nothing has changed.
+# What cannot be promised yet: a link below the directory is never followed, which fs.Root sees to
+# at the moment of opening, while the directory itself may be reached through links. Where "a" and
+# "A" are the same file, as on most disks of macOS, another spelling goes around the route that asks
+# for a password. So what needs one belongs in a directory of its own, and not below one that is
+# open to all.
 type Directory(from: fs.Root, maxAge: time.Duration) implements stream.Handler:
-    # No request leads out of the directory: whatever a call looks at or reads is below it.
     fn serve(
         self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         ensure staysBelow(self.from.path, effects)
         ensure self.from.path == "" or saysWhy(talk.status(), effects)
 
-# Whether all that was done with files is about what is below a directory, and only reads.
 fn staysBelow(root: bytes, did: List[effects.Effect]) -> bool:
     return areBelow(root, did, did)
 
 fn areBelow(root: bytes, did: List[effects.Effect], done: List[effects.Effect]) -> bool:
     return all(a is Filed implies isBelow(root, a.step, done) for a in did)
 
-fn isBelow(root: bytes, s: disk.Step, done: List[effects.Effect]) -> bool:
-    match s:
+fn isBelow(root: bytes, step: disk.Step, done: List[effects.Effect]) -> bool:
+    match step:
         case Opened(path, how, _):
             return how is disk.Ready and isInside(root, path)
         case Looked(asked, _, _, _, _):
@@ -73,17 +52,13 @@ fn isInside(root: bytes, path: bytes) -> bool:
 fn hasOpened(file: int, done: List[effects.Effect]) -> bool:
     return any(a is Filed and a.step is disk.Opened and a.step.file == file for a in done)
 
-# Whether a path that was refused has the status for that, and 500 has a cause.
 fn saysWhy(status: Option[int], did: List[effects.Effect]) -> bool:
     return all(isRefusal(a) implies status == Some(statusOf(a.step.why)) for a in did)
         and (status == Some(500) implies hasFault(did))
 
-# Reading an open file is refused without its path.
-fn isRefusal(a: effects.Effect) -> bool:
-    return a is Filed and a.step is disk.Refused and a.step.what != ""
+fn isRefusal(effect: effects.Effect) -> bool:
+    return effect is Filed and effect.step is disk.Refused and effect.step.what != ""
 
-# The status for a path that gives no file. Whatever stands in the way of the client there is
-# 404 and tells no more, and 500 is for what is wrong with the server.
 fn statusOf(why: errors.Problem) -> int:
     match why:
         case NotFound | Denied | IsDirectory | NotDirectory | NameTooLong | LinkLoop | Invalid:
@@ -98,25 +73,17 @@ fn statusOf(why: errors.Problem) -> int:
 fn hasFault(did: List[effects.Effect]) -> bool:
     return any(a is Filed and a.step is disk.Refused and statusOf(a.step.why) == 500 for a in did)
 
-# The same for any tree. It gives each file as a whole, so that is for files that fit into
-# the memory. They are known by their contents, because those of an archive in a program say
-# nothing of when they were changed.
-#
-# What cannot be promised yet: that it says statusOf for what from refuses, because tree.Files
-# does not tell what it has done.
+# What cannot be promised yet: it says statusOf for what from refuses, because tree.Files does not
+# tell what it has done. It holds each file as a whole.
 type Tree(from: tree.Files, maxAge: time.Duration) implements stream.Handler
 
-# What is known of a file. changed is time.epoch if nobody knows it. tag
-# is another one whenever the file is.
+# What cannot be promised yet: changed is time.epoch if nobody knows it. tag is another one whenever
+# the file is.
 type About(kind: string, length: int, changed: time.Time, tag: bytes):
     invariant 0 <= self.length and header.isText(self.kind) and header.isText(self.tag)
 
-# What a request gets, after RFC 9110: the file, some bytes of it, or that the client has it
-# already. Failed is for a client that wants the file only if it is still the same, and
-# Beyond for one that asks for bytes behind the end.
 type Choice = Whole | Part(from: int, to: int) | Same | Failed | Beyond
 
-# Fails if there is no such directory.
 fn openDirectory(path: bytes) -> Result[Directory, errors.Problem]:
     ensure (result.value.from.path == path and result.value.maxAge == time.zero)
         if result is Ok
@@ -125,18 +92,12 @@ fn openDirectory(path: bytes) -> Result[Directory, errors.Problem]:
 fn newTree(from: tree.Files) -> Tree:
     return Tree(from, time.zero)
 
-# Whether a path in a tree can be asked for: none of its names is empty or "..", has a zero
-# or a "/" in it, or begins with ".".
 fn isShown(way: bytes) -> bool:
     return tree.isPath(way) and all(isOpen(name) for name in way.split("/"))
 
 fn isOpen(name: bytes) -> bool:
     return (name[:1] != "." or name == ".well-known") and len(name) <= 255
 
-# The file that the path of a request stands for. What is written with percent signs means
-# what it does without them, so "%2e%2e" leads nowhere that ".." does not. Only "%2F" is no
-# "/": routes takes it for a part of a name, which no file can have. If it led to a file here,
-# "/a%2Fb" would go around a route for all below "/a".
 fn wayTo(place: bytes) -> Option[bytes]:
     if place[:1] != "/" or place.contains("%2F") or place.contains("%2f"):
         return None
@@ -148,32 +109,35 @@ law staysInTree(place: bytes, way: bytes):
     require wayTo(place) == Some(way)
     ensure isShown(way) and tree.isPath(way) and way != "."
 
-fn choice(request: http.Request, a: About) -> c: Choice:
-    require 0 <= a.length
-    ensure c is Part implies 0 <= c.from < c.to <= a.length
+pub law percentSignsHideNothing():
+    ensure wayTo("/") == Some("index.html") and wayTo("/a%20b") == Some("a b")
+    ensure wayTo("/a/%2e%2e/b") is None and wayTo("/a%2Fb") is None
+    ensure wayTo("/.git/config") is None and wayTo("/.well-known/a") == Some(".well-known/a")
+
+fn choice(request: http.Request, about: About) -> c: Choice:
+    require 0 <= about.length
+    ensure c is Part implies 0 <= c.from < c.to <= about.length
     wanted = request.header("if-match")
-    if wanted is Some and not isAmong(a.tag, wanted.value):
+    if wanted is Some and not isAmong(about.tag, wanted.value):
         return Failed
-    if isKnown(request, a):
+    if isKnown(request, about):
         return Same
     bytes_ = request.header("range")
-    if bytes_ is None or request.method != "GET" or not isStill(request.header("if-range"), a):
+    if bytes_ is None or request.method != "GET" or not isStill(request.header("if-range"), about):
         return Whole
-    return partIn(bytes_.value, a.length)
+    return partIn(bytes_.value, about.length)
 
-# Whether the client has said that it has the file as it is now.
-fn isKnown(request: http.Request, a: About) -> bool:
+fn isKnown(request: http.Request, about: About) -> bool:
     tags = request.header("if-none-match")
     if tags is Some:
-        return isAmong(a.tag, tags.value)
+        return isAmong(about.tag, tags.value)
     since = request.header("if-modified-since")
-    return since is Some and isNotAfter(a.changed, since.value)
+    return since is Some and isNotAfter(about.changed, since.value)
 
 fn isAmong(tag: bytes, list: bytes) -> bool:
     return list.trim(" \t") == "*"
         or any(part.trim(" \t").trimPrefix("W/") == tag for part in list.split(","))
 
-# HTTP counts whole seconds.
 fn isNotAfter(changed: time.Time, text: bytes) -> bool:
     at = time.parse(text, "%a, %d %b %Y %H:%M:%S GMT")
     return isDate(changed) and at is Some and changed.floor(time.second) <= at.value.toTime()
@@ -181,17 +145,15 @@ fn isNotAfter(changed: time.Time, text: bytes) -> bool:
 fn isDate(changed: time.Time) -> bool:
     return time.epoch < changed
 
-fn isStill(condition: Option[bytes], a: About) -> bool:
+fn isStill(condition: Option[bytes], about: About) -> bool:
     return condition is None
-        or condition.value == a.tag
-        or isDate(a.changed) and condition.value == dateText(a.changed)
+        or condition.value == about.tag
+        or isDate(about.changed) and condition.value == dateText(about.changed)
 
 fn dateText(changed: time.Time) -> bytes:
     require isDate(changed)
     return http.formatDate(changed)
 
-# The bytes that "bytes=0-99", "bytes=100-" or "bytes=-100", which is the last 100, mean.
-# Who asks for several parts, or in another way, gets the whole file.
 fn partIn(s: bytes, length: int) -> c: Choice:
     require 0 <= length
     ensure c is Part implies 0 <= c.from < c.to <= length
@@ -215,6 +177,12 @@ fn partIn(s: bytes, length: int) -> c: Choice:
         from, int.fromDigits(last) + 1 if last != "" and int.fromDigits(last) < length else length
     )
 
+pub law partsAreCounted():
+    ensure partIn("bytes=0-99", 1000) == Part(0, 100)
+    ensure partIn("bytes=900-", 1000) == Part(900, 1000)
+    ensure partIn("bytes=-100", 1000) == Part(900, 1000)
+    ensure partIn("bytes=1000-", 1000) == Beyond and partIn("bytes=0-1,4-5", 1000) == Whole
+
 fn lastBytes(count: bytes, length: int) -> c: Choice:
     require 0 <= length
     ensure c is Part implies 0 <= c.from < c.to <= length
@@ -225,8 +193,6 @@ fn lastBytes(count: bytes, length: int) -> c: Choice:
         return Beyond
     return Part(length - n if n < length else 0, length)
 
-# The kind of a file by its name, or else by how it begins. HTML and XML are only what a name
-# says, because nobody has meant a page by a file that merely looks like one.
 fn kindOf(way: bytes, start: bytes) -> string:
     named = mime.typeByEnding(path.extension(way))
     if named is Some:
@@ -234,15 +200,18 @@ fn kindOf(way: bytes, start: bytes) -> string:
     kind = mime.guessType(start)
     return "text/plain; charset=utf-8" if kind.startsWith("text/") else kind
 
-# The headers for a file. nosniff keeps browsers from taking it for another kind.
-fn headersFor(a: About, fresh: time.Duration) -> List[header.Header]:
+fn headersFor(about: About, fresh: time.Duration) -> List[header.Header]:
     return [
-        header.Header("ETag", a.tag),
+        header.Header("ETag", about.tag),
         header.Header("Accept-Ranges", "bytes"),
         header.Header("Cache-Control", caching(fresh)),
         header.Header("X-Content-Type-Options", "nosniff")
     ]
-        + ([header.Header("Last-Modified", dateText(a.changed))] if isDate(a.changed) else [])
+        + (
+            [header.Header("Last-Modified", dateText(about.changed))]
+                if isDate(about.changed)
+                else []
+        )
 
 fn caching(fresh: time.Duration) -> bytes:
     return "max-age=" + (fresh // time.second).decimal() if fresh >= time.second else "no-cache"

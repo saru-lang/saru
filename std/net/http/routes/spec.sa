@@ -1,17 +1,3 @@
-# Which handler gets a request, by its method and path:
-#
-#     site = routes.newTable([
-#         routes.get("/", Home(store)),
-#         routes.get("/notes/{id}", Note(store)),
-#         routes.post("/notes", Add(store)),
-#         routes.below("/static", files.newTree(archive)),
-#     ])
-#     stream.serveAt("127.0.0.1:8080", site)
-#
-# Everything that responds is a stream.Handler, and so is a table. So a handler that does
-# something ahead of another one or after it, such as writing a log, is a type that holds
-# that one and calls it. A table can stand below a path of another one.
-
 use std::errors
 use std::net
 use std::net::header
@@ -20,37 +6,22 @@ use std::net::http::stream
 use std::net::url
 use std::time
 
-# A path is a series of texts with "/" ahead of each. "{id}" stands for any text that is
-# not empty, also ".." or one with a "/", and request.part("id") gives it. "{rest...}" at
-# the end stands for all that follows, also nothing: "/a/{rest...}" is also the way of "/a".
-# It needs no name. The texts of a request are compared without their percent signs, so "%2F"
-# is a part of a text and ends none.
-#
-# A name for the rest takes only what leads down: no "." and "..", nothing empty but at the
-# end, and no text with a "/" or a zero in it. So its value is safe as a path, and tells of one
-# way to write it. Otherwise "a%2Fb" or "./a/b" could go around the route that guards "/a".
-#
-# method is "" for all methods. A route for GET takes HEAD as well, for which the body of
-# the response is left out.
 pub type Route(method: string, path: string, to: stream.Handler)
 
-# To a request that no route takes, the response is 404. If only its method is wrong, it is
-# 405, and Allow has the right ones.
 type Table(routes: List[Route], ways: List[List[Step]]) implements stream.Handler:
     invariant areKept(self.routes, self.ways)
 
     fn find(self, method: bytes, path: bytes) -> Found:
         ensure isFound(self.routes, method, textsOf(path), result)
 
-# Whether ways are those of the routes. Who makes a table need not look into it.
 opaque fn areKept(rs: List[Route], ways: List[List[Step]]) -> bool:
     return areClear(rs) and ways == waysOf(rs)
 
 fn waysOf(rs: List[Route]) -> List[List[Step]]:
     return [wayOf(r.path) for r in rs]
 
-fn isFound(rs: List[Route], method: bytes, texts: List[bytes], f: Found) -> bool:
-    match f:
+fn isFound(rs: List[Route], method: bytes, texts: List[bytes], found: Found) -> bool:
+    match found:
         case Way(i, parts):
             return isChosen(rs, method, texts, i) and parts == partsOf(wayOf(rs[i].path), texts, 0)
         case WrongMethod(allow):
@@ -60,13 +31,12 @@ fn isFound(rs: List[Route], method: bytes, texts: List[bytes], f: Found) -> bool
         case Nowhere:
             return not any(fits(wayOf(r.path), texts, 0) for r in rs)
 
-fn takes(r: Route, method: bytes, texts: List[bytes]) -> bool:
-    return isMethod(r.method, method) and fits(wayOf(r.path), texts, 0)
+fn takes(route: Route, method: bytes, texts: List[bytes]) -> bool:
+    return isMethod(route.method, method) and fits(wayOf(route.path), texts, 0)
 
 fn isMethod(of: bytes, method: bytes) -> bool:
     return of == method or of == "" or of == "GET" and method == "HEAD"
 
-# The methods that a client can use for a path.
 fn methodsFor(rs: List[Route], texts: List[bytes], n: int) -> List[string]:
     decreases n
     if n <= 0 or n > len(rs):
@@ -77,7 +47,6 @@ fn methodsFor(rs: List[Route], texts: List[bytes], n: int) -> List[string]:
         return before
     return before + (["GET", "HEAD"] if r.method == "GET" and not "HEAD" in before else [r.method])
 
-# Whether the steps from the ith on lead along the texts from the ith on.
 fn fits(way: List[Step], texts: List[bytes], i: int) -> bool:
     decreases len(way) - i
     if i < 0 or i >= len(way):
@@ -106,20 +75,15 @@ pub type Found = Way(index: int, parts: List[url.Field])
     | WrongMethod(allow: List[string])
     | Nowhere
 
-# A part of the path of a route.
 pub type Step = Exactly(text: bytes) | Named(name: bytes) | Rest(name: bytes)
 
 type Below(steps: int, to: stream.Handler) implements stream.Handler
 
-# Responds with what a function gives, which only looks at the request. A handler that talks to
-# others, or waits, is a type. If the response is none that Response.isSafe allows, it is 500.
 type Page(respond: fn(http.Request) -> http.Response) implements http.Handler:
     pub fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return response == self.respond(request)
             or not self.respond(request).isSafe() and response == statusResponse(500)
 
-# A handler that gives its response as a whole, for requests of which the body has up to so
-# many bytes. A longer one gets 413.
 type Whole(to: http.Handler, most: int) implements stream.Handler:
     invariant 0 <= self.most
 
@@ -139,40 +103,29 @@ fn statusForBody(why: errors.Problem) -> Option[int]:
         case _:
             return None
 
-# The same, but after so much time the response is 503. Nothing can stop the other
-# handler, and its connection serves no other request before that has come to an end. So
-# what it waits for needs a limit of its own.
+# What cannot be promised yet: after limit the response is 503. Nothing can stop the other handler,
+# and its connection serves no other request before that has come to an end. So what it waits for
+# needs a limit of its own.
 type TimeLimit(limit: time.Duration, to: http.Handler) implements stream.Handler:
     fn serve(
         self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         ensure result is Ok or talk.state is stream.Responded or statusForBody(result.why) is None
 
-# Lets only those in who show one of these. realm is what the browser tells the user of
-# what the password is for.
 type LoginGuard(
     realm: string, logins: List[http.Login], to: stream.Handler
 ) implements stream.Handler:
     invariant isRealm(self.realm)
 
-# Responds with 403 to what a page of another site has made a browser send, as Request.isForged
-# tells. trusted are the sites that may.
 type ForgeryGuard(trusted: List[string], to: stream.Handler) implements stream.Handler
 
-# Several can take a request. Going from the left, a text comes ahead of a name, and a name
-# ahead of all the rest: "/notes/new" of "/notes/{id}", and that of "/notes/{rest...}".
-# Of those with the same path, one with the very method of the request comes first, and
-# last one for all methods. So the order in a list means nothing, and two routes for the
-# same requests are refused.
-#
-# saru check sees by itself that the routes which a program writes down are clear, for about
-# eighty in one table. What is more goes into tables of their own with below, each best
-# made by a function. For routes that come from elsewhere, ask areClear first.
+# What cannot be promised yet: saru check sees by itself that the routes which a program writes down
+# are clear, for about eighty in one table. What is more goes into tables of their own with below,
+# each best made by a function. For routes that come from elsewhere, ask areClear first.
 fn newTable(routes: List[Route]) -> Table:
     require areClear(routes)
     return Table(routes, waysOf(routes))
 
-# Whether the ith route takes a request, and comes ahead of all others that do.
 pub fn isChosen(rs: List[Route], method: bytes, texts: List[bytes], i: int) -> bool:
     return 0 <= i < len(rs)
         and takes(rs[i], method, texts)
@@ -188,15 +141,14 @@ fn goesAhead(a: List[Step], of: bytes, b: List[Step], to: bytes, method: bytes) 
     return isSooner(a, b, 0)
         or not isSooner(b, a, 0) and methodRank(of, method) < methodRank(to, method)
 
-# Whether one way comes ahead of another from the ith step on, along the same texts.
 fn isSooner(a: List[Step], b: List[Step], i: int) -> bool:
     decreases len(a) - i
     if i < 0 or i >= len(a) or i >= len(b):
         return len(a) < len(b)
     return rank(a[i]) < rank(b[i]) if rank(a[i]) != rank(b[i]) else isSooner(a, b, i + 1)
 
-fn rank(s: Step) -> int:
-    return 0 if s is Exactly else 1 if s is Named else 2
+fn rank(step: Step) -> int:
+    return 0 if step is Exactly else 1 if step is Named else 2
 
 fn methodRank(of: bytes, method: bytes) -> int:
     return 0 if of == method else 1 if of != "" else 2
@@ -214,8 +166,8 @@ fn isPath(path: bytes) -> bool:
     way = wayOf(path)
     return path[:1] == "/" and all(isStep(way[i], i == len(way) - 1) for i in range(len(way)))
 
-fn isStep(s: Step, last: bool) -> bool:
-    match s:
+fn isStep(step: Step, last: bool) -> bool:
+    match step:
         case Exactly(text):
             return not '{' in text and not '}' in text
         case Named(name):
@@ -223,11 +175,17 @@ fn isStep(s: Step, last: bool) -> bool:
         case Rest(name):
             return last and not '{' in name and not '}' in name
 
-# The texts in the path of a request.
 pub fn textsOf(path: bytes) -> List[bytes]:
     return [url.decode(text, false) for text in path[1:].split("/")] if path[:1] == "/" else []
 
-# What the names in the path of a route stand for.
+pub law pathsTakeThese():
+    ensure fits(wayOf("/a/{rest...}"), textsOf("/a"), 0)
+        and fits(wayOf("/a/{rest...}"), textsOf("/a/b/c"), 0)
+    ensure not fits(wayOf("/a/{rest...}"), textsOf("/a/../b"), 0)
+        and not fits(wayOf("/a/{rest...}"), textsOf("/a/b%2Fc"), 0)
+    ensure fits(wayOf("/a/{id}"), textsOf("/a/b%2Fc"), 0)
+        and not fits(wayOf("/a/{id}"), textsOf("/a/"), 0)
+
 fn partsOf(way: List[Step], texts: List[bytes], i: int) -> List[url.Field]:
     decreases len(way) - i
     require fits(way, texts, i)
@@ -241,12 +199,13 @@ fn partsOf(way: List[Step], texts: List[bytes], i: int) -> List[url.Field]:
         case Rest(name):
             return [url.Field(name, bytes.join(texts[i:], "/"))] if name != "" else []
 
-# Whether a route for one method and path takes the same requests as another. It asks for
-# no more than these, so that a proof can compute it for the routes that a program writes.
 fn isClash(of: bytes, path: bytes, to: bytes, other: bytes) -> bool:
     return of == to and isAlike(wayOf(path), wayOf(other))
 
-# Whether two ways take the same requests, whatever their names are.
+pub law namesMakeNoOtherRoute():
+    ensure isClash("GET", "/a/{x}", "GET", "/a/{y}")
+    ensure not isClash("GET", "/a/{x}", "GET", "/a/b") and not isClash("GET", "/a", "", "/a")
+
 fn isAlike(a: List[Step], b: List[Step]) -> bool:
     return len(a) == len(b)
         and all(
@@ -254,7 +213,6 @@ fn isAlike(a: List[Step], b: List[Step]) -> bool:
             for i in range(len(a))
         )
 
-# Whether each path makes sense, and no two routes are for the same requests.
 fn areClear(rs: List[Route]) -> bool:
     return all(isRoute(r.method, r.path) for r in rs)
         and all(
@@ -272,8 +230,6 @@ pub law orderMeansNothing(
 fn isRoute(method: bytes, path: bytes) -> bool:
     return isPath(path) and (method == "" or header.isName(method))
 
-# Routes to handlers that give their response as a whole. Their request comes with its body,
-# which has up to 1 MiB. A Route itself takes any stream.Handler.
 fn get(path: string, to: http.Handler) -> Route:
     return Route("GET", path, newWhole(to))
 
@@ -289,14 +245,10 @@ fn patch(path: string, to: http.Handler) -> Route:
 fn delete(path: string, to: http.Handler) -> Route:
     return Route("DELETE", path, newWhole(to))
 
-# All that is below a path, with any method: another table, or files. The handler sees the
-# path of the request without this one. Whoever asks for this path itself is sent on to it
-# with "/" at the end, so that a page there can name others from where it is.
 fn below(path: string, to: stream.Handler) -> Route:
     require path == "" or isPath(path) and path.bytes[len(path.bytes) - 1] != '/'
     return Route("", path + "/{...}", Below(len(path.bytes.split("/")), to))
 
-# The path from its nth "/" on.
 fn afterSteps(path: bytes, n: int) -> Option[bytes]:
     decreases len(path)
     at = url.find(path, '/', 0)
@@ -310,6 +262,5 @@ fn newWhole(to: http.Handler) -> Whole:
 fn isRealm(s: bytes) -> bool:
     return all(' ' <= c <= '~' and c != '"' and c != '\\' for c in s)
 
-# A response that says no more than its status.
 fn statusResponse(status: int) -> http.Response:
     return http.Response(status, http.Plain, [], http.statusText(status).bytes + "\n")

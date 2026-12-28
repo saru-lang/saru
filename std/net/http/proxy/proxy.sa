@@ -6,11 +6,9 @@ use std::net::http::cookie
 use std::net::url
 use std::time
 
-const idleMost = 32  # how many clients wait for the next requests
-const piece = 16384  # how much of a body is read at once
+const idleMost = 32
+const piece = 16384
 
-# A client holds the open connections, and one coroutine has it at a time. Those
-# that nobody uses lie in idle.
 pub impl Proxy:
     to: url.Url
     behind: bool
@@ -115,9 +113,6 @@ pub impl Proxy:
         ensure result == self.secure
         return self.secure
 
-    # The response of the server to a request. A client that failed is not used
-    # again, and any other one forgets its cookies, because the next request may
-    # be somebody else's.
     fn passed(self, request: http.ClientRequest) -> http.Response:
         require request.isValid()
         ensure result.isSafe() and http.isOneRequest(request, effects)
@@ -144,8 +139,6 @@ pub impl Proxy:
             case Err(why):
                 return failed(504 if why is TimedOut else 502)
 
-    # A client that waits, or a new one. It does not follow redirects, which are
-    # for whoever sent it.
     fn taken(self) -> http.Client:
         ensure isPlain(result) and effects == []
         match move self.idle.receive(time.zero):
@@ -180,7 +173,6 @@ fn hasByte(s: bytes, c: int) -> bool:
             return true
     return false
 
-# The path of a target that begins with "/" does so as well, and is as clean.
 lemma pathBegins(target: bytes):
     require target[:1] == "/" and url.isClean(target)
     ensure len(pathOf(target)) > 0 and url.isClean(pathOf(target))
@@ -199,7 +191,6 @@ lemma joinedIsClean(base: bytes, path: bytes):
     else:
         assert joined(base, path) == base + path
 
-# The response to a request with its body as it was sent.
 fn fetched(
     mut c: http.Client, request: http.ClientRequest, most: int
 ) -> Result[http.ClientResponse, errors.Problem]:
@@ -261,7 +252,6 @@ fn fetched(
         case ClientResponse(status, headers, _):
             return Ok(http.ClientResponse(status, headers, body))
 
-# The tour while its last response is read.
 lemma goesOn(
     a: http.History,
     b: http.History,
@@ -276,18 +266,14 @@ lemma goesOn(
     effects.joined(a.reading, did)
     http.requestsJoined(a.reading, did)
 
-# Whether a client sends to the server itself, follows no redirects and has no cookies.
 fn isPlain(c: http.Client) -> bool:
     return c.mostRedirects == 0 and c.proxy is Direct and c.jar.cookies == []
 
-# A client that waits for the next request, which may be somebody else's.
 type Idle(client: http.Client):
     invariant isPlain(self.client)
 
 pub impl isTarget(to: url.Url) -> bool
 
-# This law has no require that p.to is a target, and a law knows nothing of
-# invariants. For any other p it does not hold.
 proof requestIsValid(
     p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest
 ):
@@ -325,24 +311,24 @@ pub impl new(to: url.Url) -> Proxy:
 pub impl newWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
     return Proxy.of(to, behind, secure, limit, most)
 
-impl isOfConnection(h: header.Header) -> bool:
-    return h.name.isSameIgnoringAsciiCase("connection")
-        or h.name.isSameIgnoringAsciiCase("proxy-connection")
-        or h.name.isSameIgnoringAsciiCase("keep-alive")
-        or h.name.isSameIgnoringAsciiCase("proxy-authenticate")
-        or h.name.isSameIgnoringAsciiCase("proxy-authorization")
-        or h.name.isSameIgnoringAsciiCase("te")
-        or h.name.isSameIgnoringAsciiCase("trailer")
-        or h.name.isSameIgnoringAsciiCase("transfer-encoding")
-        or h.name.isSameIgnoringAsciiCase("upgrade")
+impl isOfConnection(field: header.Header) -> bool:
+    return field.name.isSameIgnoringAsciiCase("connection")
+        or field.name.isSameIgnoringAsciiCase("proxy-connection")
+        or field.name.isSameIgnoringAsciiCase("keep-alive")
+        or field.name.isSameIgnoringAsciiCase("proxy-authenticate")
+        or field.name.isSameIgnoringAsciiCase("proxy-authorization")
+        or field.name.isSameIgnoringAsciiCase("te")
+        or field.name.isSameIgnoringAsciiCase("trailer")
+        or field.name.isSameIgnoringAsciiCase("transfer-encoding")
+        or field.name.isSameIgnoringAsciiCase("upgrade")
 
-impl isNamed(h: header.Header, lists: List[bytes]) -> bool:
+impl isNamed(field: header.Header, lists: List[bytes]) -> bool:
     mut found = false
     for i, list in lists:
         invariant found
             == any(
                 any(
-                    h.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
+                    field.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
                     for part in names.split(",")
                 )
                 for names in lists[:i]
@@ -353,49 +339,49 @@ impl isNamed(h: header.Header, lists: List[bytes]) -> bool:
                 == (
                     any(
                         any(
-                            h.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
+                            field.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
                             for part in names.split(",")
                         )
                         for names in lists[:i]
                     )
                         or any(
-                            h.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
+                            field.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t"))
                             for part in parts[:j]
                         )
                 )
-            if h.name.bytes.isSameIgnoringAsciiCase(x.trim(" \t")):
+            if field.name.bytes.isSameIgnoringAsciiCase(x.trim(" \t")):
                 found = true
     return found
 
-impl isPassed(h: header.Header, lists: List[bytes]) -> bool:
-    return http.isAllowedHeader(h) and not isOfConnection(h) and not isNamed(h, lists)
+impl isPassed(field: header.Header, lists: List[bytes]) -> bool:
+    return http.isAllowedHeader(field) and not isOfConnection(field) and not isNamed(field, lists)
 
-impl isForwarded(h: header.Header) -> bool:
-    return h.name.isSameIgnoringAsciiCase("forwarded")
-        or h.name.isSameIgnoringAsciiCase("x-forwarded-for")
-        or h.name.isSameIgnoringAsciiCase("x-forwarded-host")
-        or h.name.isSameIgnoringAsciiCase("x-forwarded-proto")
+impl isForwarded(field: header.Header) -> bool:
+    return field.name.isSameIgnoringAsciiCase("forwarded")
+        or field.name.isSameIgnoringAsciiCase("x-forwarded-for")
+        or field.name.isSameIgnoringAsciiCase("x-forwarded-host")
+        or field.name.isSameIgnoringAsciiCase("x-forwarded-proto")
 
 impl first(values: List[bytes], otherwise: bytes) -> bytes:
     if len(values) > 0:
         return values[0].clone()
     return otherwise.clone()
 
-impl origin(p: Proxy, hs: List[header.Header], client: net.Address) -> List[header.Header]:
+impl origin(proxy: Proxy, hs: List[header.Header], client: net.Address) -> List[header.Header]:
     mut source: bytes = "unknown"
     if client.ip is Some:
         source = client.ip.value.text()
     mut before: List[bytes] = []
-    if p.isBehind():
+    if proxy.isBehind():
         before = header.getAll(hs, "x-forwarded-for")
     before.push(source)
     host = first(header.getAll(hs, "host"), "").clone()
     mut claimedHost = host.clone()
     mut own: bytes = "http"
-    if p.isSecured():
+    if proxy.isSecured():
         own = "https"
     mut way = own.clone()
-    if p.isBehind():
+    if proxy.isBehind():
         claimedHost = first(header.getAll(hs, "x-forwarded-host"), host).clone()
         way = first(header.getAll(hs, "x-forwarded-proto"), own).clone()
     mut parts: List[view bytes] = []
