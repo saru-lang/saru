@@ -89,6 +89,26 @@ impl invitation(got: Received, m: bytes, now: time.Time) -> Received:
 impl isFlowing(stage: Stage) -> bool:
     return stage is Open or stage is Show
 
+impl protocolIn(extensions: bytes, offered: List[bytes]) -> Option[bytes]:
+    match valueOf(extensions, 16, 0):
+        case None:
+            return Some("")
+        case Some(value):
+            if len(value) < 3
+                    or binary.readBig(value, 0, 2) != len(value) - 2
+                    or value[2] != len(value) - 3
+                    or not isAmong(value[3:], offered):
+                return None
+            return Some(value[3:].clone())
+
+fn isAmong(x: bytes, xs: List[bytes]) -> bool:
+    ensure result == (x in xs)
+    for i, y in xs:
+        invariant all(xs[k] != x for k in range(i))
+        if y == x:
+            return true
+    return false
+
 fn takeMessage(
     mut t: Session,
     mut reply: bytes,
@@ -101,17 +121,18 @@ fn takeMessage(
     require isSound(t) and 4 <= len(m) < longest
     ensure Received(t, reply, data)
         == answer(Received(old(t), old(reply), data), m, isLast, trusted, now)
-    if not isLast and (t.stage is Hello or t.stage is Repeat):
-        t.stage = Broken(unfitness(m))
-        return
     if not isLast and (t.stage is Finish or t.stage is Confirm):
         t.stage = Broken(Wrong)
         return
     match t.stage.clone():
-        case Hello:
-            takeHello(mut t, mut reply, m, data)
+        case Hello(_):
+            takeHello(mut t, mut reply, m, isLast, data)
         case Repeat(_, _):
-            takeHello(mut t, mut reply, m, data)
+            takeHello(mut t, mut reply, m, isLast, data)
+        case Older(_, _):
+            next = olderAnswer(t, m, trusted, now)
+            reply.append(next.reply)
+            t = next.state.clone()
         case Extensions:
             takeExtensions(mut t, m, reply, data)
         case Certificates:
@@ -130,6 +151,9 @@ fn takeMessage(
         case Confirm:
             takeConfirmed(mut t, m, reply, data)
         case Open:
+            if t.version() is Tls12:
+                t.stage = Broken(Wrong)
+                return
             if m[0] == 4:
                 takeInvitation(mut t, m, now, reply, data)
                 return
@@ -142,36 +166,23 @@ fn takeMessage(
         case _:
             pass
 
-fn takeExtensions(mut t: Session, m: bytes, reply: bytes, data: bytes):
-    require 4 <= len(m) < longest
-    ensure Received(t, reply, data) == extended(Received(old(t), reply, data), m)
-    if m[0] != 8 or len(m) < 6 or binary.readBig(m, 4, 2) != len(m) - 6:
-        t.stage = Broken(Wrong)
+fn takeExtensions(mut session: Session, message: bytes, reply: bytes, data: bytes):
+    require 4 <= len(message) < longest
+    ensure Received(session, reply, data) == extended(Received(old(session), reply, data), message)
+    if message[0] != 8 or len(message) < 6 or binary.readBig(message, 4, 2) != len(message) - 6:
+        session.stage = Broken(Wrong)
         return
-    more = m[6:]
-    chosen = valueOf(more, 16, 0)
-    if chosen is Some:
-        s = chosen.value
-        if len(s) < 3
-                or binary.readBig(s, 0, 2) != len(s) - 2
-                or s[2] != len(s) - 3
-                or not isAmong(s[3:], t.protocols):
-            t.stage = Broken(Wrong)
+    match protocolIn(message[6:], session.protocols):
+        case None:
+            session.stage = Broken(Wrong)
             return
-        t.protocol = s[3:].clone()
-    t.seen.append(m)
-    if t.key is x509.Other:
-        t.stage = Certificates
+        case Some(protocol):
+            session.protocol = protocol.clone()
+    session.seen.append(message)
+    if session.key is x509.Other:
+        session.stage = Certificates
     else:
-        t.stage = Finish
-
-fn isAmong(x: bytes, xs: List[bytes]) -> bool:
-    ensure result == (x in xs)
-    for i, y in xs:
-        invariant all(xs[k] != x for k in range(i))
-        if y == x:
-            return true
-    return false
+        session.stage = Finish
 
 fn takeRequested(mut t: Session, m: bytes, reply: bytes, data: bytes):
     require 4 <= len(m) < longest and isSound(t)
@@ -308,7 +319,7 @@ fn takeConfirmed(mut t: Session, m: bytes, reply: bytes, data: bytes):
     t.stage = Open
 
 fn takeInvitation(mut t: Session, m: bytes, now: time.Time, reply: bytes, data: bytes):
-    require 4 <= len(m) < longest and isSound(t) and t.stage is Open
+    require 4 <= len(m) < longest and isSound(t) and t.stage is Open and t.version() is Tls13
     ensure Received(t, reply, data) == invitation(Received(old(t), reply, data), m, now)
     got = invitation(Received(t.clone(), reply.clone(), data.clone()), m, now)
     t.stage = got.state.stage.clone()

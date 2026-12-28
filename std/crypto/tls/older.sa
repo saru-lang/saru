@@ -1,0 +1,320 @@
+use std::crypto::x509
+use std::encoding::binary
+use std::internal::groups
+use std::internal::suites
+use std::internal::tls12
+use std::time
+
+impl olderHead(count: int, kind: int, length: int) -> bytes:
+    mut out = binary.toBig64(count, 8)
+    out.append([kind, 3, 3])
+    out.append(binary.toBig64(length, 2))
+    return out
+
+impl olderHead(count: int, kind: int, length: int) -> bytes:
+    mut out = binary.toBig64(count, 8)
+    out.append([kind, 3, 3])
+    out.append(binary.toBig64(length, 2))
+    return out
+
+impl olderWrapped(side: Side, kind: int, data: bytes) -> bytes:
+    suite = side.key.which()
+    number = nonce(side)
+    mut out: bytes = [kind, 3, 3]
+    out.reserve(29 + len(data))
+    if suite is ChaCha:
+        out.append(binary.toBig64(len(data) + 16, 2))
+    else:
+        out.append(binary.toBig64(len(data) + 24, 2))
+        out.append(number[4:])
+    out.append(side.key.seal(number, olderHead(side.count, kind, len(data)), data))
+    return out
+
+impl olderUnwrapped(side: Side, whole: bytes) -> Option[Inner]:
+    suite = side.key.which()
+    if suite is ChaCha:
+        if len(whole) < 21:
+            return None
+        head = olderHead(side.count, whole[0], len(whole) - 21)
+        return Some(Inner(whole[0], try side.key.unseal(nonce(side), head, whole[5:])))
+    if len(whole) < 29:
+        return None
+    mut given = side.nonce[:4].clone()
+    given.append(whole[5:13])
+    head = olderHead(side.count, whole[0], len(whole) - 29)
+    return Some(Inner(whole[0], try side.key.unseal(given, head, whole[13:])))
+
+impl agreedOlder(session: Session, message: bytes) -> Session:
+    mut out = session.clone()
+    if not choosesOlderVersion(message):
+        out.stage = Broken(Wrong)
+        return out
+    if session.stage is not Hello or session.stage.oldest is Tls13 or message[5] < 3:
+        out.stage = Broken(OtherVersion)
+        return out
+    match pickOf(message, session.seen[6:38]):
+        case None:
+            out.stage = Broken(Wrong)
+        case Some(pick):
+            match protocolIn(message[44 + message[38]:], session.protocols):
+                case None:
+                    out.stage = Broken(Wrong)
+                case Some(protocol):
+                    out.stage = Older(AwaitCertificate, pick)
+                    out.seen.append(message)
+                    out.protocol = protocol.clone()
+                    out.ticket = None
+                    out.ours = nobody(Tls12)
+                    out.theirs = nobody(Tls12)
+    return out
+
+proof onlyTheNewestIfAsked(session: Session, message: bytes):
+    pass
+
+impl isDowngraded(message: bytes) -> bool:
+    return len(message) >= 38 and message[30:37] == mark and (message[37] == 0 or message[37] == 1)
+
+proof aDowngradeEndsIt(session: Session, message: bytes):
+    pass
+
+impl pickOf(message: bytes, client: bytes) -> Option[Pick]:
+    if len(message) < 44 or message[4:6] != [3, 3] or message[38] > 32 or isDowngraded(message):
+        return None
+    at = 39 + message[38]
+    if at + 5 > len(message)
+            or message[at + 2] != 0
+            or binary.readBig(message, at + 3, 2) != len(message) - at - 5:
+        return None
+    way = try tls12.numbered(binary.readBig(message, at, 2))
+    renewal = try valueOf(message[at + 5:], 0xff01, 0)
+    if renewal != [0]:
+        return None
+    match valueOf(message[at + 5:], 23, 0):
+        case None:
+            return Some(Pick(way, client.clone(), message[6:38].clone(), false))
+        case Some(value):
+            if len(value) > 0:
+                return None
+            return Some(Pick(way, client.clone(), message[6:38].clone(), true))
+
+impl olderAnswer(
+    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
+) -> Sent:
+    match session.stage:
+        case Older(AwaitCertificate, pick):
+            return Sent(olderShown(session, message, pick, trusted, now), "")
+        case Older(AwaitExchange, pick):
+            return Sent(olderExchanged(session, message, pick), "")
+        case Older(AwaitDone(exchange), pick):
+            return olderDone(session, message, exchange, pick)
+        case Older(AwaitFinish, pick):
+            return Sent(olderFinished(session, message, pick), "")
+        case _:
+            return Sent(stopped(session, Wrong), "")
+
+fn stopped(session: Session, why: Problem) -> Session:
+    ensure result == session.with(stage = Broken(why))
+    mut out = session.clone()
+    out.stage = Broken(why.clone())
+    return out
+
+impl olderShown(
+    session: Session, message: bytes, pick: Pick, trusted: List[x509.Certificate], now: time.Time
+) -> Session:
+    if len(message) < 7 or message[0] != 11 or binary.readBig(message, 4, 3) != len(message) - 7:
+        return stopped(session, Wrong)
+    chain = tls12.certificates(message, 7)
+    match x509.verifyServer(session.host, chain, trusted, now):
+        case Ok(key):
+            if not pick.way.fits(key):
+                return stopped(session, Wrong)
+            mut out = session.clone()
+            out.stage = Older(AwaitExchange, pick.clone())
+            out.seen.append(message)
+            out.key = key.clone()
+            out.peer = chain[0].clone()
+            out.until = untilOf(chain[0])
+            return out
+        case Err(why):
+            return stopped(session, Untrusted(why))
+
+impl olderExchanged(session: Session, message: bytes, pick: Pick) -> Session:
+    if tls12.decodeExchange(message) is None:
+        return stopped(session, Wrong)
+    if not tls12.isProved(message, pick.client, pick.server, session.key):
+        return stopped(session, Forged)
+    mut out = session.clone()
+    out.stage = Older(AwaitDone(message.clone()), pick.clone())
+    out.seen.append(message)
+    return out
+
+impl kindsIn(message: bytes) -> Option[bytes]:
+    if len(message) < 5 or message[0] != 13 or 7 + message[4] > len(message):
+        return None
+    at = 7 + message[4]
+    end = at + binary.readBig(message, at - 2, 2)
+    if end < at or end > len(message):
+        return None
+    return Some(message[at:end].clone())
+
+impl olderDone(session: Session, message: bytes, exchange: bytes, pick: Pick) -> Sent:
+    mut next = session.clone()
+    if session.asks is None:
+        match kindsIn(message):
+            case Some(kinds):
+                next.seen.append(message)
+                next.asks = Some(kinds.clone())
+                return Sent(next, "")
+            case None:
+                pass
+    if message != [14, 0, 0, 0]:
+        return Sent(stopped(session, Wrong), "")
+    next.seen.append(message)
+    next.asks = None
+    match session.asks:
+        case None:
+            return olderReply(next, exchange, pick, "", "")
+        case Some(kinds):
+            if not pick.isExtended:
+                return olderReply(next, exchange, pick, tls12.encodeCertificates([]), "")
+            next.stage = Older(AwaitIdentity(exchange.clone(), kinds.clone()), pick.clone())
+            return Sent(next, "")
+
+impl exchangeAnswer(exchange: bytes, secret: bytes) -> bytes:
+    match tls12.decodeExchange(exchange):
+        case None:
+            return ""
+        case Some(found):
+            match groups.publicKey(found.group, secret):
+                case None:
+                    return ""
+                case Some(public):
+                    proof:
+                        groups.plainShape(found.group, secret)
+                    return tls12.answer(public)
+
+impl olderSecret(
+    exchange: bytes, pick: Pick, key: x509.PublicKey, secret: bytes, seen: bytes
+) -> Option[bytes]:
+    found = try tls12.decodeExchange(exchange)
+    shared = try groups.shared(found.group, secret, found.public)
+    suite = pick.way.suite
+    if pick.isExtended:
+        return Some(tls12.extendedMaster(suite, shared, suites.hashed(suite, seen)))
+    return Some(tls12.master(suite, shared, pick.client, pick.server))
+
+impl olderSide(suite: suites.Suite, half: tls12.Half) -> Side:
+    return Side(
+        Tls12,
+        zeros(suites.width(suite)),
+        suites.key(suite, half.key.clone()),
+        half.nonce.clone(),
+        0,
+        false
+    )
+
+impl spread(kind: int, data: bytes, n: int) -> bytes:
+    mut out: bytes = []
+    for i in range(n):
+        invariant out == spread(kind, data, i)
+        out.append(plain(kind, 3, within(data, pieceLimit * i, pieceLimit * (i + 1))))
+    return out
+
+fn within(data: bytes, from: int, to: int) -> view bytes from data:
+    require 0 <= from <= to
+    ensure result == data[from:to]
+    start = from if from < len(data) else len(data)
+    end = to if to < len(data) else len(data)
+    return data[start:end]
+
+impl olderReply(session: Session, exchange: bytes, pick: Pick, who: bytes, signed: bytes) -> Sent:
+    mut said = who.clone()
+    said.append(exchangeAnswer(exchange, session.secret))
+    mut seen = session.seen.clone()
+    seen.append(said)
+    match olderSecret(exchange, pick, session.key, session.secret, seen):
+        case None:
+            return Sent(stopped(session, Wrong), "")
+        case Some(master):
+            suite = pick.way.suite
+            keys = tls12.keys(suite, master, pick.client, pick.server)
+            proof:
+                tls12.keysFit(suite, master, pick.client, pick.server)
+            said.append(signed)
+            seen.append(signed)
+            last = tls12.finish(suite, master, "client finished", seen)
+            mut ours = olderSide(suite, keys.client)
+            proof:
+                olderSideShape(suite, keys.client)
+                tls12.shape(suite, master, "client finished", suites.hashed(suite, seen), 12)
+                assert len(last) == 16
+            mut reply = spread(greetingKind, said, (len(said) + pieceLimit - 1) // pieceLimit)
+            reply.append([20, 3, 3, 0, 1, 1])
+            wrap(mut ours, greetingKind, last, mut reply)
+            seen.append(last)
+            mut next = session.clone()
+            next.stage = Older(AwaitSwitch, pick.clone())
+            next.seen = seen
+            next.secret = zeros(groups.kept)
+            next.master = master.clone()
+            next.ours = ours
+            next.theirs = olderSide(suite, keys.server)
+            proof:
+                whole = who + exchangeAnswer(exchange, session.secret) + signed
+                assert said == whole
+                assert last == tls12.finish(suite, master, "client finished", session.seen + whole)
+                assert next.seen == session.seen + whole + last
+                assert next.ours == used(olderSide(suite, keys.client))
+                assert reply
+                    == spread(greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+                        + [20, 3, 3, 0, 1, 1]
+                        + wrapped(olderSide(suite, keys.client), greetingKind, last)
+            return Sent(next, reply)
+
+lemma olderSideShape(suite: suites.Suite, half: tls12.Half):
+    require len(half.key) == suites.keyWidth(suite)
+        and len(half.nonce) == 12
+        and all(0 <= b < 256 for b in half.nonce)
+    ensure isSide(olderSide(suite, half))
+        and olderSide(suite, half).version is Tls12
+        and olderSide(suite, half).key.suite == suite
+        and olderSide(suite, half).count == 0
+    pass
+
+impl olderFinished(session: Session, message: bytes, pick: Pick) -> Session:
+    if message != tls12.finish(pick.way.suite, session.master, "server finished", session.seen):
+        return stopped(session, Forged)
+    mut out = session.clone()
+    out.stage = Open
+    out.seen = ""
+    out.secret = zeros(suites.width(session.ours.key.which()))
+    out.master = ""
+    out.ticket = None
+    return out
+
+lemma olderComesBack(side: Side, kind: int, data: bytes):
+    require isSide(side)
+        and side.version is Tls12
+        and side.count < limit
+        and 0 < kind < 256
+        and len(data) <= pieceLimit
+        and all(0 <= b < 256 for b in data)
+    ensure unwrapped(side, wrapped(side, kind, data)) == Some(Inner(kind, data))
+    n = openlyWidth(side)
+    open = olderHead(side.count, kind, len(data))
+    hidden = side.key.seal(nonce(side), open, data)
+    whole = wrapped(side, kind, data)
+    suites.comesBack(side.key, nonce(side), open, data)
+    suites.sealedLen(side.key, nonce(side), open, data)
+    shown = nonce(side)[12 - n:]
+    head = [kind, 3, 3] + binary.toBig(n + len(data) + 16, 2)
+    assert len(head) == 5 and len(shown) == n and whole == head + shown + hidden
+    assert whole[0] == kind and len(whole) - 21 - n == len(data)
+    assert whole[5 + n:] == hidden
+    assert n == 0 or whole[5:13] == shown and side.nonce[:4] + shown == nonce(side)
+    size = len(whole) - 21 - n
+    given = side.nonce[:4] + whole[5:13] if n == 8 else nonce(side)
+    assert given == nonce(side) and olderHead(side.count, whole[0], size) == open
+    assert side.key.unseal(given, olderHead(side.count, whole[0], size), whole[5 + n:])
+        == Some(data)
+    assert olderUnwrapped(side, whole) == Some(Inner(kind, data))

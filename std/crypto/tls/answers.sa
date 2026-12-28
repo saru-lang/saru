@@ -86,13 +86,16 @@ impl claim(words: bytes, suite: suites.Suite, seen: bytes) -> bytes:
     out.append(suites.hashed(suite, seen))
     return out
 
-fn takeHello(mut t: Session, mut reply: bytes, m: bytes, data: bytes):
+fn takeHello(mut t: Session, mut reply: bytes, m: bytes, isLast: bool, data: bytes):
     require isSound(t) and len(m) < longest and (t.stage is Hello or t.stage is Repeat)
-    ensure Received(t, reply, data) == answered(Received(old(t), old(reply), data), m)
+    ensure Received(t, reply, data) == answered(Received(old(t), old(reply), data), m, isLast)
     match suiteOf(m):
         case None:
-            t.stage = Broken(unfitness(m))
+            t = agreedOlder(t, m)
         case Some(s):
+            if not isLast:
+                t.stage = Broken(Wrong)
+                return
             asked = m[6:38] == retry
             match t.stage.clone():
                 case Repeat(suite, group):
@@ -140,7 +143,10 @@ fn encrypt(
             t.stage = Extensions
 
 fn againHello(mut t: Session, mut reply: bytes, m: bytes, s: suites.Suite, data: bytes):
-    require 44 <= len(m) < longest and len(t.secret) == groups.kept and len(t.seen) >= 38
+    require 44 <= len(m) < longest
+        and len(t.secret) == groups.kept
+        and len(t.seen) >= 38
+        and t.stage is Hello
     ensure Received(t, reply, data) == retried(Received(old(t), old(reply), data), m, s)
     more = m[44:]
     wanted = valueOf(more, 51, 0)
@@ -160,7 +166,7 @@ fn againHello(mut t: Session, mut reply: bytes, m: bytes, s: suites.Suite, data:
             mut again: bytes = []
             if cookie is Some:
                 again = cookie.value.clone()
-            second = hello(t.host, t.protocols, t.seen[6:38], mine, again)
+            second = hello(t.host, t.protocols, t.stage.oldest, t.seen[6:38], mine, again)
             mut seen = hashOnly(s, t.seen)
             seen.append(m)
             seen.append(second)

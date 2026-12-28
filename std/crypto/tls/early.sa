@@ -31,6 +31,8 @@ fn isSafe(r: Received) -> bool:
             return false
         case Confirm:
             return false
+        case Older(step, _):
+            return r.data == "" and (step is AwaitCertificate or r.state.key != x509.Other)
         case _:
             return r.data == "" or r.state.stage is Broken and r.state.key != x509.Other
 
@@ -39,24 +41,16 @@ lemma recordSafe(r: Received, whole: bytes, trusted: List[x509.Certificate], now
     ensure isSafe(record(r, whole, trusted, now))
     t = r.state
     assert isSafe(broken(r, Wrong)) and isSafe(broken(r, Worn)) and isSafe(broken(r, Forged))
-    if whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
+    contentSafe(r, whole[0], whole[5:], trusted, now)
+    sealedSafe(r, whole, trusted, now)
+    if t.stage is Older:
+        olderRecordSafe(r, whole, trusted, now)
+    elif whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
         assert record(r, whole, trusted, now) == r
     elif t.stage is Hello or t.stage is Repeat:
         contentSafe(r, whole[0], whole[5:], trusted, now)
-    elif whole[0] != dataKind or len(whole) > pieceLimit + 261:
-        assert record(r, whole, trusted, now) == broken(r, Wrong)
-    elif t.theirs.count >= limit:
-        assert record(r, whole, trusted, now) == broken(r, Worn)
     else:
-        match unwrapped(t.theirs, whole):
-            case None:
-                assert record(r, whole, trusted, now) == broken(r, Forged)
-            case Some(found):
-                next = r.with(state = t.with(theirs = used(t.theirs)))
-                assert isSafe(next) and isSound(next.state)
-                contentSafe(next, found.kind, found.data, trusted, now)
-                assert record(r, whole, trusted, now)
-                    == content(next, found.kind, found.data, trusted, now)
+        sealedSafe(r, whole, trusted, now)
 
 lemma contentSafe(
     r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time
@@ -85,10 +79,12 @@ lemma answerSafe(
     require isSafe(r) and 4 <= len(m) < longest and isSound(r.state)
     ensure isSafe(answer(r, m, isLast, trusted, now))
     match r.state.stage:
-        case Hello:
-            answeredSafe(r, m)
+        case Hello(_):
+            answeredSafe(r, m, isLast)
         case Repeat(_, _):
-            answeredSafe(r, m)
+            answeredSafe(r, m, isLast)
+        case Older(_, _):
+            olderAnswerSafe(r, m, trusted, now)
         case Extensions:
             assert isSafe(extended(r, m))
         case Certificates:
@@ -110,15 +106,16 @@ lemma answerSafe(
         case _:
             pass
 
-lemma answeredSafe(r: Received, m: bytes):
+lemma answeredSafe(r: Received, m: bytes, isLast: bool):
     require isSafe(r)
         and len(m) < longest
         and isSound(r.state)
         and (r.state.stage is Hello or r.state.stage is Repeat)
-    ensure isSafe(answered(r, m))
+    ensure isSafe(answered(r, m, isLast))
+    assert isSafe(broken(r, Wrong)) and isSafe(broken(r, OtherVersion))
     match suiteOf(m):
         case None:
-            pass
+            assert isSafe(r.with(state = agreedOlder(r.state, m)))
         case Some(s):
             match r.state.stage:
                 case Repeat(suite, group):
@@ -129,3 +126,54 @@ lemma answeredSafe(r: Received, m: bytes):
                         assert isSafe(retried(r, m, s))
                     else:
                         assert isSafe(encrypted(r, m, s, None))
+
+lemma olderAnswerSafe(r: Received, m: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSafe(r) and isSound(r.state) and r.state.stage is Older and 4 <= len(m) < longest
+    ensure isSafe(answer(r, m, true, trusted, now)) and isSafe(answer(r, m, false, trusted, now))
+    t = r.state
+    next = olderAnswer(t, m, trusted, now).state
+    match t.stage:
+        case Older(AwaitCertificate, pick):
+            assert next == olderShown(t, m, pick, trusted, now)
+            assert next.stage is Broken or next.stage is Older and next.key != x509.Other
+        case Older(AwaitExchange, pick):
+            assert next.key == t.key and next == olderExchanged(t, m, pick)
+        case Older(AwaitDone(_), _):
+            assert next.key == t.key and next.stage is not Open
+        case Older(AwaitFinish, pick):
+            assert next.key == t.key and next == olderFinished(t, m, pick)
+        case _:
+            assert next == t.with(stage = Broken(Wrong))
+
+lemma sealedSafe(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSafe(r) and isSound(r.state) and 5 <= len(whole) < 65541
+    ensure isSafe(sealedRecord(r, whole, trusted, now))
+    t = r.state
+    assert isSafe(broken(r, Wrong)) and isSafe(broken(r, Worn)) and isSafe(broken(r, Forged))
+    if whole[0] != dataKind and t.theirs.version is Tls13 or len(whole) > pieceLimit + 261:
+        assert sealedRecord(r, whole, trusted, now) == broken(r, Wrong)
+    elif t.theirs.count >= limit:
+        assert sealedRecord(r, whole, trusted, now) == broken(r, Worn)
+    else:
+        match unwrapped(t.theirs, whole):
+            case None:
+                assert sealedRecord(r, whole, trusted, now) == broken(r, Forged)
+            case Some(found):
+                next = r.with(state = t.with(theirs = used(t.theirs)))
+                countedIsSound(t)
+                assert next.state.stage == t.stage and next.state.key == t.key
+                assert isSafe(next)
+                contentSafe(next, found.kind, found.data, trusted, now)
+                assert sealedRecord(r, whole, trusted, now)
+                    == content(next, found.kind, found.data, trusted, now)
+
+lemma olderRecordSafe(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSafe(r) and r.state.stage is Older and 5 <= len(whole) < 65541
+    require isSafe(content(r, whole[0], whole[5:], trusted, now))
+    require isSafe(sealedRecord(r, whole, trusted, now))
+    ensure isSafe(olderRecord(r, whole, trusted, now))
+    match r.state.stage:
+        case Older(AwaitSwitch, pick):
+            assert isSafe(r.with(state = r.state.with(stage = Older(AwaitFinish, pick))))
+        case _:
+            pass

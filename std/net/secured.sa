@@ -97,6 +97,9 @@ pub impl TlsConnection:
             return None
         return Some(self.state.peer.clone())
 
+    pub impl version(self) -> tls.Version:
+        return self.state.version()
+
     pub impl ticket(self) -> Option[tls.Ticket]:
         return self.state.ticket.clone()
 
@@ -296,10 +299,12 @@ impl toProblem(why: tls.Problem) -> errors.Problem:
 pub impl connectTls(
     address: bytes, protocols: List[bytes]
 ) -> Result[TlsConnection, errors.Problem]:
-    return connectTlsWith(address, ClientTls(protocols.clone(), None, None, None), usualConnectTime)
+    return connectTlsWith(
+        address, ClientTls(protocols.clone(), None, None, None, tls.Tls12), usualConnectTime
+    )
 
 pub impl newClientTls(protocols: List[bytes]) -> ClientTls:
-    return ClientTls(protocols.clone(), None, None, None)
+    return ClientTls(protocols.clone(), None, None, None, tls.Tls12)
 
 pub impl connectTlsWith(
     address: bytes, by: ClientTls, limit: time.Duration
@@ -393,7 +398,10 @@ fn agreeServer(
             try c.put(reply)
             reply = []
         if state.stage is Open:
-            if len(keys) > 0 and state.host == "" and not state.ours.isClosed:
+            if len(keys) > 0
+                    and state.host == ""
+                    and state.version() is Tls13
+                    and not state.ours.isClosed:
                 proof:
                     assert len(keys[0]) == 32
                 chance = random.generateBytes(24)
@@ -434,11 +442,13 @@ fn greeting(
     now = time.now()
     proof:
         assert by.isValid()
-    mut first = tls.start(name, by.protocols.clone(), chance, secret)
+    mut first = tls.start(name, by.protocols.clone(), by.oldest, chance, secret)
     match by.ticket:
         case Some(ticket):
             if ticket.host == name and ticket.at <= now and now < ticket.until:
-                first = tls.startWithTicket(ticket, by.protocols.clone(), chance, secret, now)
+                first = tls.startWithTicket(
+                    ticket, by.protocols.clone(), by.oldest, chance, secret, now
+                )
         case None:
             pass
     try c.put(first.reply)
@@ -474,7 +484,7 @@ fn agreeClient(
     while true:
         invariant tls.isSound(state)
         state.receive(came, trusted, now, mut reply, mut data)
-        if state.stage is Show:
+        if state.isAskedForIdentity():
             chance = random.generateBytes(32)
             proof:
                 assert id is None or id.value.isValid()

@@ -3,6 +3,7 @@ use std::encoding::binary
 use std::encoding::pem
 use std::internal::groups
 use std::internal::suites
+use std::internal::tls12
 use std::time
 
 const mostTicket = 8000
@@ -28,11 +29,39 @@ const otherVersion = 70
 const inside = 80
 const noProtocol = 120
 
+const mark = "DOWNGRD"
 const request = "\x0d\x00\x00\x19\x00\x00\x16\x00\x0d\x00\x12\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03"
 
-pub type Side(secret: bytes, key: suites.Key, nonce: bytes, count: int, isClosed: bool)
+pub type Version = Tls12 | Tls13:
+    fn suites(self) -> bytes:
+        return "\x00\x06\x13\x01\x13\x02\x13\x03"
+            if self is Tls13
+            else "\x00\x12\x13\x01\x13\x02\x13\x03\xc0\x2b\xc0\x2f\xc0\x2c\xc0\x30\xcc\xa9\xcc\xa8"
 
-pub type Stage = Hello
+law offersOnlyWhatItKnows():
+    ensure all(
+        tls12.numbered(binary.readBig(Tls12.suites(), 2 * i, 2)) is Some
+            or suites.numbered(binary.readBig(Tls12.suites(), 2 * i, 2)) is Some
+        for i in range(1, 10)
+    )
+    ensure all(
+        suites.numbered(binary.readBig(Tls13.suites(), 2 * i, 2)) is Some for i in range(1, 4)
+    )
+
+pub type Side(
+    version: Version, secret: bytes, key: suites.Key, nonce: bytes, count: int, isClosed: bool
+)
+
+pub type Pick(way: tls12.Way, client: bytes, server: bytes, isExtended: bool)
+
+pub type Step = AwaitCertificate
+    | AwaitExchange
+    | AwaitDone(exchange: bytes)
+    | AwaitIdentity(exchange: bytes, kinds: bytes)
+    | AwaitSwitch
+    | AwaitFinish
+
+pub type Stage = Hello(oldest: Version)
     | Repeat(suite: suites.Suite, group: Option[groups.Group])
     | Extensions
     | Certificates
@@ -43,6 +72,7 @@ pub type Stage = Hello
     | Guest(must: bool)
     | GuestProof
     | Confirm
+    | Older(step: Step, pick: Pick)
     | Broken(why: Problem)
 
 pub type Problem = Refused
@@ -114,7 +144,7 @@ pub type Session(
     # do.
     fn sendIdentity(mut self, id: Option[Identity], chance: bytes, mut reply: bytes) -> bytes:
         require isSound(self)
-            and self.stage is Show
+            and self.isAskedForIdentity()
             and len(chance) == 32
             and (id is None or id.value.isValid())
         ensure isSound(self)
@@ -122,20 +152,14 @@ pub type Session(
             and Sent(self, reply) == old(self).identityMessage(id, result)
         ensure result == ""
             or id is Some
-                and id.value.key.publicKey().verify(
-                    claim(
-                        clientWords,
-                        old(self).ours.key.suite,
-                        old(self).seen + encodeCertificates(id.value.chain)
-                    ),
-                    result
-                )
+                and id.value.key.publicKey().verify(old(self).identityClaim(id.value.chain), result)
 
     fn sendTicket(mut self, key: bytes, chance: bytes, now: time.Time, mut reply: bytes):
         require isSound(self)
             and self.stage is Open
             and not self.ours.isClosed
             and self.host == ""
+            and self.version() is Tls13
             and len(key) == 32
             and len(chance) == 24
         ensure isSound(self) and Sent(self, reply) == old(self).ticketMessage(key, chance, now)
@@ -144,10 +168,49 @@ pub type Session(
         require isSound(self) and self.stage is Open and not self.ours.isClosed
         ensure isSound(self) and Sent(self, reply) == ended(old(self))
 
+    fn version(self) -> Version:
+        return self.ours.version
+
+    fn isAskedForIdentity(self) -> bool:
+        match self.stage:
+            case Show(_): return true
+            case Older(AwaitIdentity(_, _), pick): return pick.isExtended
+            case _: return false
+
+    fn identityClaim(self, chain: List[bytes]) -> bytes:
+        require isSound(self)
+        match self.stage:
+            case Older(AwaitIdentity(exchange, _), _):
+                return self.seen
+                    + tls12.encodeCertificates(chain)
+                    + exchangeAnswer(exchange, self.secret)
+            case _:
+                return claim(
+                    clientWords, self.ours.key.suite, self.seen + encodeCertificates(chain)
+                )
+
     fn isOver(self) -> bool:
         return self.stage is Broken or self.theirs.isClosed
 
     fn identityMessage(self, id: Option[Identity], signature: bytes) -> r: Sent:
+        require isSound(self)
+            and self.isAskedForIdentity()
+            and len(signature) <= 1024
+            and (id is None or id.value.isValid())
+            and (signature == "" or id is Some)
+        match self.stage:
+            case Older(AwaitIdentity(exchange, _), pick):
+                return olderReply(
+                    self,
+                    exchange,
+                    pick,
+                    tls12.encodeCertificates([] if signature == "" else id.value.chain),
+                    "" if signature == "" else proofText(id.value.key, signature)
+                )
+            case _:
+                return self.newestIdentity(id, signature)
+
+    fn newestIdentity(self, id: Option[Identity], signature: bytes) -> Sent:
         require isSound(self)
             and self.stage is Show
             and len(signature) <= 1024
@@ -173,7 +236,11 @@ pub type Session(
         )
 
     fn ticketMessage(self, key: bytes, chance: bytes, now: time.Time) -> r: Sent:
-        require isSound(self) and self.stage is Open and len(key) == 32 and len(chance) == 24
+        require isSound(self)
+            and self.stage is Open
+            and self.version() is Tls13
+            and len(key) == 32
+            and len(chance) == 24
         s = self.ours.key.suite
         end = min(now + longestVisit, self.until) if self.peer != "" else now + longestVisit
         past = Past(
@@ -212,6 +279,8 @@ fn pieces(s: Side, kind: int, data: bytes, n: int) -> bytes:
 
 fn wrapped(s: Side, kind: int, data: bytes) -> bytes:
     require isSide(s) and 0 < kind and kind < 256 and len(data) <= pieceLimit
+    if s.version is Tls12:
+        return olderWrapped(s, kind, data)
     begin = head(len(data) + 17)
     return begin + s.key.seal(nonce(s), begin, data + [kind])
 
@@ -385,6 +454,21 @@ pub type Meeting = More
     | Again(reply: bytes, before: Retry, rest: bytes)
     | Met(first: Received)
 
+fn olderHead(count: int, kind: int, length: int) -> bytes:
+    require 0 <= count and 0 <= kind < 256 and 0 <= length
+    return binary.toBig(count, 8) + [kind, 3, 3] + binary.toBig(length, 2)
+
+fn olderWrapped(side: Side, kind: int, data: bytes) -> bytes:
+    require isSide(side) and 0 < kind < 256 and len(data) <= pieceLimit
+    n = openlyWidth(side)
+    return [kind, 3, 3]
+        + binary.toBig(n + len(data) + 16, 2)
+        + nonce(side)[12 - n:]
+        + side.key.seal(nonce(side), olderHead(side.count, kind, len(data)), data)
+
+fn openlyWidth(side: Side) -> int:
+    return 0 if side.key.suite is ChaCha else 8
+
 fn zeros(n: int) -> bytes:
     require n >= 0
     return [0 for i in range(n)]
@@ -401,6 +485,7 @@ fn derived(suite: suites.Suite, secret: bytes, name: bytes, context: bytes, leng
 
 fn side(suite: suites.Suite, secret: bytes) -> Side:
     return Side(
+        Tls13,
         secret,
         suites.key(suite, derived(suite, secret, "key", "", suites.keyWidth(suite))),
         derived(suite, secret, "iv", "", 12),
@@ -452,6 +537,8 @@ fn unwrapped(side: Side, whole: bytes) -> Option[Inner]:
         and 0 <= side.count
         and 5 <= len(whole)
         and len(whole) < 0x100000000
+    if side.version is Tls12:
+        return olderUnwrapped(side, whole)
     data = try side.key.unseal(nonce(side), whole[:5], whole[5:])
     return inner(data, len(data))
 
@@ -468,6 +555,20 @@ fn inner(s: bytes, n: int) -> Option[Inner]:
     if n <= 0 or n > len(s):
         return None
     return inner(s, n - 1) if s[n - 1] == 0 else Some(Inner(s[n - 1], s[:n - 1]))
+
+fn olderUnwrapped(side: Side, whole: bytes) -> Option[Inner]:
+    require len(side.nonce) == 12 and 0 <= side.count and 5 <= len(whole) < 0x100000000
+    n = openlyWidth(side)
+    size = len(whole) - 21 - n
+    if size < 0:
+        return None
+    given = side.nonce[:4] + whole[5:13] if n == 8 else nonce(side)
+    return Some(
+        Inner(
+            whole[0],
+            try side.key.unseal(given, olderHead(side.count, whole[0], size), whole[5 + n:])
+        )
+    )
 
 fn used(s: Side) -> Side:
     require s.count < limit
@@ -501,11 +602,19 @@ fn shares(asked: Option[groups.Group], secret: bytes) -> Option[bytes]:
                     + share(groups.X25519, try groups.publicKey(groups.X25519, secret))
             )
 
-fn offers(host: bytes, protocols: List[bytes], mine: bytes, cookie: bytes) -> bytes:
+fn olderOffers(oldest: Version) -> bytes:
+    return ""
+        if oldest is Tls13
+        else extension(11, [1, 0]) + extension(23, "") + extension(0xff01, [0])
+
+fn offers(
+    host: bytes, protocols: List[bytes], oldest: Version, mine: bytes, cookie: bytes
+) -> bytes:
     return extension(0, binary.toBig(len(host) + 3, 2) + [0] + binary.toBig(len(host), 2) + host)
         + extension(10, [0, 6, 0x11, 0xec, 0, 0x1d, 0, 0x17])
         + extension(13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
-        + extension(43, [2, 3, 4])
+        + extension(43, [2, 3, 4] if oldest is Tls13 else [4, 3, 4, 3, 3])
+        + olderOffers(oldest)
         + extension(45, [1, 1])
         + extension(51, binary.toBig(len(mine), 2) + mine)
         + (extension(44, cookie) if cookie != "" else "")
@@ -519,13 +628,17 @@ fn offers(host: bytes, protocols: List[bytes], mine: bytes, cookie: bytes) -> by
                 else ""
         )
 
-fn hello(host: bytes, protocols: List[bytes], chance: bytes, mine: bytes, cookie: bytes) -> bytes:
-    return helloWith(chance, offers(host, protocols, mine, cookie))
+fn hello(
+    host: bytes, protocols: List[bytes], oldest: Version, chance: bytes, mine: bytes, cookie: bytes
+) -> bytes:
+    return helloWith(oldest, chance, offers(host, protocols, oldest, mine, cookie))
 
-fn helloWith(chance: bytes, offered: bytes) -> bytes:
+fn helloWith(oldest: Version, chance: bytes, offered: bytes) -> bytes:
     body = [3, 3]
         + chance
-        + [0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0]
+        + [0]
+        + oldest.suites()
+        + [1, 0]
         + binary.toBig(len(offered), 2)
         + offered
     return [1] + binary.toBig(len(body), 3) + body
@@ -539,7 +652,7 @@ fn binder(suite: suites.Suite, secret: bytes, before: bytes) -> bytes:
     )
 
 fn helloAgain(
-    t: Ticket, protocols: List[bytes], chance: bytes, mine: bytes, now: time.Time
+    t: Ticket, protocols: List[bytes], oldest: Version, chance: bytes, mine: bytes, now: time.Time
 ) -> bytes:
     require t.isValid() and t.at <= now < t.until
     n = suites.width(t.suite)
@@ -549,7 +662,9 @@ fn helloAgain(
         + t.ticket
         + binary.toBig(age, 4)
     whole = helloWith(
-        chance, offers(t.host, protocols, mine, "") + extension(41, names + zeros(3 + n))
+        oldest,
+        chance,
+        offers(t.host, protocols, oldest, mine, "") + extension(41, names + zeros(3 + n))
     )
     before = whole[:len(whole) - 3 - n]
     return before + binary.toBig(n + 1, 2) + [n] + binder(t.suite, t.secret, before)
@@ -559,54 +674,128 @@ fn plain(kind: int, version: int, message: bytes) -> bytes:
     return [kind, 3, version] + binary.toBig(len(message), 2) + message
 
 pub fn isSound(session: Session) -> bool:
-    return len(session.host) <= 253
-        and areNames(session.protocols)
-        and isSide(session.ours)
-        and isSide(session.theirs)
-        and session.ours.key.suite == session.theirs.key.suite
-        and (
-            session.stage is Broken
-                or len(session.secret)
-                    == (
-                        groups.kept
-                            if session.stage is Hello or session.stage is Repeat
-                            else suites.width(session.ours.key.suite)
-                    )
+    return areFit(session.host, session.protocols, session.visited, session.input, session.message)
+        and hasNoBadTicket(session.ticket)
+        and arePaired(session.ours, session.theirs)
+        and isInStep(
+            session.ours.version,
+            session.stage,
+            session.ours.key.suite,
+            session.secret,
+            session.master,
+            session.seen,
+            session.ticket,
+            session.key
         )
-        and (session.stage is Hello implies len(session.seen) >= 38)
-        and (session.ticket is None or session.ticket.value.isValid())
-        and len(session.visited) <= 253
-        and len(session.input) < 65540
-        and len(session.message) < longest
 
-fn nobody() -> Side:
-    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
+pub law keysNeedTheirSignature(session: Session, exchange: bytes, pick: Pick):
+    require isSound(session) and session.stage == Older(AwaitDone(exchange), pick)
+    ensure tls12.isProved(exchange, pick.client, pick.server, session.key)
+
+pub law noIdentityWithoutTheExtendedSecret(session: Session):
+    require isSound(session) and session.isAskedForIdentity() and session.version() is Tls12
+    ensure session.stage is Older and session.stage.pick.isExtended
+
+pub law olderKeepsNoSecret(session: Session):
+    require isSound(session) and session.stage is Open and session.version() is Tls12
+    ensure session.secret == zeros(len(session.secret))
+    ensure session.master == "" and session.seen == "" and session.ticket is None
+
+pub fn hasNoBadTicket(ticket: Option[Ticket]) -> bool:
+    return ticket is None or ticket.value.isValid()
+
+pub fn areFit(
+    host: bytes, protocols: List[bytes], visited: bytes, input: bytes, message: bytes
+) -> bool:
+    return len(host) <= 253
+        and areNames(protocols)
+        and len(visited) <= 253
+        and len(input) < 65540
+        and len(message) < longest
+
+pub fn arePaired(ours: Side, theirs: Side) -> bool:
+    return isSide(ours)
+        and isSide(theirs)
+        and ours.key.suite == theirs.key.suite
+        and ours.version == theirs.version
+
+pub fn isInStep(
+    version: Version,
+    stage: Stage,
+    suite: suites.Suite,
+    secret: bytes,
+    master: bytes,
+    seen: bytes,
+    ticket: Option[Ticket],
+    key: x509.PublicKey
+) -> bool:
+    match stage:
+        case Broken(_):
+            return true
+        case Hello(_):
+            return version is Tls13 and len(secret) == groups.kept and len(seen) >= 38
+        case Repeat(_, _):
+            return version is Tls13 and len(secret) == groups.kept
+        case Older(step, pick):
+            return version is Tls12 and len(secret) == groups.kept and isAwaited(step, pick, key)
+        case Open:
+            return len(secret) == suites.width(suite)
+                and (version is Tls13 or hasForgotten(secret, master, seen, ticket))
+        case _:
+            return version is Tls13 and len(secret) == suites.width(suite)
+
+pub fn hasForgotten(secret: bytes, master: bytes, seen: bytes, ticket: Option[Ticket]) -> bool:
+    return secret == zeros(len(secret)) and master == "" and seen == "" and ticket is None
+
+pub fn isAwaited(step: Step, pick: Pick, key: x509.PublicKey) -> bool:
+    match step:
+        case AwaitDone(exchange):
+            return isChecked(exchange, pick, key)
+        case AwaitIdentity(exchange, _):
+            return pick.isExtended and isChecked(exchange, pick, key)
+        case _:
+            return true
+
+pub fn isChecked(exchange: bytes, pick: Pick, key: x509.PublicKey) -> bool:
+    return 8 <= len(exchange) < longest
+        and tls12.decodeExchange(exchange) is Some
+        and tls12.isProved(exchange, pick.client, pick.server, key)
+
+fn nobody(version: Version) -> Side:
+    return Side(version, zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
 
 # What cannot be promised yet: nobody can foresee chance and secret, which never serve again.
-fn start(host: bytes, protocols: List[bytes], chance: bytes, secret: bytes) -> r: Received:
+fn start(
+    host: bytes, protocols: List[bytes], oldest: Version, chance: bytes, secret: bytes
+) -> r: Received:
     require 0 < len(host) <= 253
         and areNames(protocols)
         and len(chance) == 32
         and len(secret) == groups.kept
     ensure isSound(r.state)
-    message = hello(host, protocols, chance, shares(None, secret).value, "")
+    message = hello(host, protocols, oldest, chance, shares(None, secret).value, "")
     return Received(
-        first(host, protocols, message, secret, None), plain(greetingKind, 1, message), ""
+        first(host, protocols, oldest, message, secret, None), plain(greetingKind, 1, message), ""
     )
 
 fn first(
-    host: bytes, protocols: List[bytes], message: bytes, secret: bytes, ticket: Option[Ticket]
+    host: bytes,
+    protocols: List[bytes],
+    oldest: Version,
+    message: bytes,
+    secret: bytes,
+    ticket: Option[Ticket]
 ) -> Session:
     return Session(
-        Hello,
+        Hello(oldest),
         host,
         protocols,
         "",
         message,
         secret,
         x509.Other,
-        nobody(),
-        nobody(),
+        nobody(Tls13),
+        nobody(Tls13),
         "",
         "",
         "",
@@ -618,7 +807,12 @@ fn first(
     )
 
 fn startWithTicket(
-    ticket: Ticket, protocols: List[bytes], chance: bytes, secret: bytes, now: time.Time
+    ticket: Ticket,
+    protocols: List[bytes],
+    oldest: Version,
+    chance: bytes,
+    secret: bytes,
+    now: time.Time
 ) -> r: Received:
     require ticket.isValid()
         and ticket.at <= now < ticket.until
@@ -626,9 +820,9 @@ fn startWithTicket(
         and len(chance) == 32
         and len(secret) == groups.kept
     ensure isSound(r.state)
-    message = helloAgain(ticket, protocols, chance, shares(None, secret).value, now)
+    message = helloAgain(ticket, protocols, oldest, chance, shares(None, secret).value, now)
     return Received(
-        first(ticket.host, protocols, message, secret, Some(ticket)),
+        first(ticket.host, protocols, oldest, message, secret, Some(ticket)),
         plain(greetingKind, 1, message),
         ""
     )
@@ -776,7 +970,7 @@ law closeNotifyEndsOneWay(
         and t.input == ""
         and t.message == ""
     require 5 <= len(whole) <= pieceLimit + 261
-        and whole[0] == dataKind
+        and (whole[0] == dataKind or t.version() is Tls12)
         and binary.readBig(whole, 3, 2) == len(whole) - 5
     require unwrapped(t.theirs, whole) is Some
         and unwrapped(t.theirs, whole).value.kind == alertKind
@@ -803,6 +997,7 @@ pub law noDataTooEarly(t: Session, more: bytes, trusted: List[x509.Certificate],
         and all(0 <= b < 256 for b in more)
     after = received(t, more, trusted, now)
     ensure after.data == "" or after.state.key != x509.Other
+    ensure after.data == "" or after.state.stage is not Older
 
 fn records(
     got: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time
@@ -819,25 +1014,27 @@ fn records(
 
 fn record(got: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
     t = got.state
+    if t.stage is Older:
+        return olderRecord(got, whole, trusted, now)
     if whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
         return got
     if t.stage is Hello or t.stage is Repeat:
         return content(got, whole[0], whole[5:], trusted, now)
-    if whole[0] != dataKind or len(whole) > pieceLimit + 261:
-        return broken(got, Wrong)
-    if t.theirs.count >= limit:
-        return broken(got, Worn)
-    match unwrapped(t.theirs, whole):
-        case None:
-            return broken(got, Forged)
-        case Some(found):
-            return content(
-                got.with(state = t.with(theirs = used(t.theirs))),
-                found.kind,
-                found.data,
-                trusted,
-                now
-            )
+    return sealedRecord(got, whole, trusted, now)
+
+fn olderRecord(
+    got: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time
+) -> Received:
+    t = got.state
+    match t.stage:
+        case Older(AwaitFinish, _):
+            return sealedRecord(got, whole, trusted, now)
+        case Older(AwaitSwitch, pick):
+            return got.with(state = t.with(stage = Older(AwaitFinish, pick)))
+                if whole[0] == 20 and whole[5:] == [1] and t.message == ""
+                else content(got, whole[0], whole[5:], trusted, now)
+        case _:
+            return content(got, whole[0], whole[5:], trusted, now)
 
 fn content(
     r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time
@@ -874,10 +1071,13 @@ fn answer(
     got: Received, message: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time
 ) -> Received:
     match got.state.stage:
-        case Hello:
-            return answered(got, message) if isLast else broken(got, unfitness(message))
+        case Hello(_):
+            return answered(got, message, isLast)
         case Repeat(_, _):
-            return answered(got, message) if isLast else broken(got, unfitness(message))
+            return answered(got, message, isLast)
+        case Older(_, _):
+            next = olderAnswer(got.state, message, trusted, now)
+            return got.with(state = next.state, reply = got.reply + next.reply)
         case Extensions:
             return extended(got, message)
         case Certificates:
@@ -895,6 +1095,8 @@ fn answer(
         case Confirm:
             return confirmed(got, message) if isLast else broken(got, Wrong)
         case Open:
+            if got.state.version() is Tls12:
+                return broken(got, Wrong)
             if message[0] == 4:
                 return invitation(got, message, now)
             return updated(got, message) if message[0] == 24 and isLast else broken(got, Wrong)
@@ -903,14 +1105,16 @@ fn answer(
         case _:
             return got
 
-fn answered(got: Received, message: bytes) -> Received:
+fn answered(got: Received, message: bytes, isLast: bool) -> Received:
     require len(got.state.secret) == groups.kept
         and len(message) < longest
         and (got.state.stage is Hello implies len(got.state.seen) >= 38)
     match suiteOf(message):
         case None:
-            return broken(got, unfitness(message))
+            return got.with(state = agreedOlder(got.state, message))
         case Some(s):
+            if not isLast:
+                return broken(got, Wrong)
             match got.state.stage:
                 case Repeat(suite, asked):
                     return encrypted(got, message, s, asked)
@@ -962,6 +1166,7 @@ fn retried(r: Received, m: bytes, suite: suites.Suite) -> Received:
     require 44 <= len(m) < longest
         and len(r.state.secret) == groups.kept
         and len(r.state.seen) >= 38
+        and r.state.stage is Hello
     t = r.state
     wanted = valueOf(m[44:], 51, 0)
     cookie = valueOf(m[44:], 44, 0)
@@ -975,7 +1180,12 @@ fn retried(r: Received, m: bytes, suite: suites.Suite) -> Received:
             return broken(r, Wrong)
         case Some(mine):
             second = hello(
-                t.host, t.protocols, t.seen[6:38], mine, cookie.value if cookie is Some else ""
+                t.host,
+                t.protocols,
+                t.stage.oldest,
+                t.seen[6:38],
+                mine,
+                cookie.value if cookie is Some else ""
             )
             return r.with(
                 state = t.with(
@@ -986,26 +1196,16 @@ fn retried(r: Received, m: bytes, suite: suites.Suite) -> Received:
                 reply = r.reply + plain(greetingKind, 3, second)
             )
 
-fn unfitness(message: bytes) -> Problem:
-    require len(message) < longest
-    return OtherVersion if choosesOlderVersion(message) else Wrong
-
 fn extended(got: Received, m: bytes) -> Received:
     require 4 <= len(m) < longest
     t = got.state
     if m[0] != 8 or len(m) < 6 or binary.readBig(m, 4, 2) != len(m) - 6:
         return broken(got, Wrong)
     next = t.with(stage = Certificates if t.key is Other else Finish, seen = t.seen + m)
-    match valueOf(m[6:], 16, 0):
-        case None:
-            return got.with(state = next)
-        case Some(s):
-            if len(s) < 3
-                    or binary.readBig(s, 0, 2) != len(s) - 2
-                    or s[2] != len(s) - 3
-                    or not (s[3:] in t.protocols):
-                return broken(got, Wrong)
-            return got.with(state = next.with(protocol = s[3:]))
+    protocol = protocolIn(m[6:], t.protocols)
+    return broken(got, Wrong)
+        if protocol is None
+        else got.with(state = next.with(protocol = protocol.value))
 
 fn judged(r: Received, m: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.readBig(m, 5, 3) != len(m) - 8:
@@ -1115,6 +1315,245 @@ fn updated(r: Received, message: bytes) -> Received:
 
 fn refusalOf(alert: bytes) -> Problem:
     return OtherVersion if len(alert) == 2 and alert[1] == otherVersion else Refused
+
+fn sealedRecord(
+    got: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time
+) -> Received:
+    t = got.state
+    if whole[0] != dataKind and t.theirs.version is Tls13 or len(whole) > pieceLimit + 261:
+        return broken(got, Wrong)
+    if t.theirs.count >= limit:
+        return broken(got, Worn)
+    match unwrapped(t.theirs, whole):
+        case None:
+            return broken(got, Forged)
+        case Some(found):
+            return content(
+                got.with(state = t.with(theirs = used(t.theirs))),
+                found.kind,
+                found.data,
+                trusted,
+                now
+            )
+
+fn agreedOlder(session: Session, message: bytes) -> Session:
+    require len(message) < longest and (session.stage is Hello implies len(session.seen) >= 38)
+    if not choosesOlderVersion(message):
+        return session.with(stage = Broken(Wrong))
+    if session.stage is not Hello or session.stage.oldest is Tls13 or message[5] < 3:
+        return session.with(stage = Broken(OtherVersion))
+    match pickOf(message, session.seen[6:38]):
+        case None:
+            return session.with(stage = Broken(Wrong))
+        case Some(pick):
+            match protocolIn(message[44 + message[38]:], session.protocols):
+                case None:
+                    return session.with(stage = Broken(Wrong))
+                case Some(protocol):
+                    return session.with(
+                        stage = Older(AwaitCertificate, pick),
+                        seen = session.seen + message,
+                        protocol = protocol,
+                        ticket = None,
+                        ours = nobody(Tls12),
+                        theirs = nobody(Tls12)
+                    )
+
+law onlyTheNewestIfAsked(session: Session, message: bytes):
+    require isSound(session) and len(message) < longest
+    require session.stage is Repeat or session.stage == Hello(Tls13)
+    ensure agreedOlder(session, message).stage is Broken
+
+fn isDowngraded(message: bytes) -> bool:
+    return len(message) >= 38 and message[30:37] == mark and (message[37] == 0 or message[37] == 1)
+
+law aDowngradeEndsIt(session: Session, message: bytes):
+    require isSound(session) and len(message) < longest and isDowngraded(message)
+    ensure agreedOlder(session, message).stage is Broken
+
+fn pickOf(message: bytes, client: bytes) -> Option[Pick]:
+    require len(message) < longest
+    if len(message) < 44 or message[4:6] != [3, 3] or message[38] > 32 or isDowngraded(message):
+        return None
+    at = 39 + message[38]
+    if at + 5 > len(message)
+            or message[at + 2] != 0
+            or binary.readBig(message, at + 3, 2) != len(message) - at - 5:
+        return None
+    way = try tls12.numbered(binary.readBig(message, at, 2))
+    extended = valueOf(message[at + 5:], 23, 0)
+    if valueOf(message[at + 5:], 0xff01, 0) != Some([0])
+            or extended is Some and extended.value != "":
+        return None
+    return Some(Pick(way, client, message[6:38], extended is Some))
+
+fn protocolIn(extensions: bytes, offered: List[bytes]) -> Option[bytes]:
+    require len(extensions) < longest
+    match valueOf(extensions, 16, 0):
+        case None:
+            return Some("")
+        case Some(value):
+            isGood = len(value) >= 3
+                and binary.readBig(value, 0, 2) == len(value) - 2
+                and value[2] == len(value) - 3
+                and value[3:] in offered
+            return Some(value[3:]) if isGood else None
+
+fn olderAnswer(
+    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
+) -> Sent:
+    require isSound(session) and 4 <= len(message) < longest
+    match session.stage:
+        case Older(AwaitCertificate, pick):
+            return Sent(olderShown(session, message, pick, trusted, now), "")
+        case Older(AwaitExchange, pick):
+            return Sent(olderExchanged(session, message, pick), "")
+        case Older(AwaitDone(exchange), pick):
+            return olderDone(session, message, exchange, pick)
+        case Older(AwaitFinish, pick):
+            return Sent(olderFinished(session, message, pick), "")
+        case _:
+            return Sent(session.with(stage = Broken(Wrong)), "")
+
+law opensOnlyAfterBothFinished(
+    session: Session, message: bytes, trusted: List[x509.Certificate], now: time.Time
+):
+    require isSound(session) and session.stage is Older and 4 <= len(message) < longest
+    require olderAnswer(session, message, trusted, now).state.stage is Open
+    ensure session.stage.step is AwaitFinish
+        and message
+            == tls12.finish(
+                session.stage.pick.way.suite, session.master, "server finished", session.seen
+            )
+
+fn olderShown(
+    session: Session, message: bytes, pick: Pick, trusted: List[x509.Certificate], now: time.Time
+) -> Session:
+    require len(message) < longest
+    if len(message) < 7 or message[0] != 11 or binary.readBig(message, 4, 3) != len(message) - 7:
+        return session.with(stage = Broken(Wrong))
+    chain = tls12.certificates(message, 7)
+    match x509.verifyServer(session.host, chain, trusted, now):
+        case Ok(key):
+            if not pick.way.fits(key):
+                return session.with(stage = Broken(Wrong))
+            return session.with(
+                stage = Older(AwaitExchange, pick),
+                seen = session.seen + message,
+                key = key,
+                peer = chain[0],
+                until = untilOf(chain[0])
+            )
+        case Err(why):
+            return session.with(stage = Broken(Untrusted(why)))
+
+fn olderExchanged(session: Session, message: bytes, pick: Pick) -> Session:
+    require len(message) < longest
+    if tls12.decodeExchange(message) is None:
+        return session.with(stage = Broken(Wrong))
+    if not tls12.isProved(message, pick.client, pick.server, session.key):
+        return session.with(stage = Broken(Forged))
+    return session.with(stage = Older(AwaitDone(message), pick), seen = session.seen + message)
+
+fn kindsIn(message: bytes) -> Option[bytes]:
+    require len(message) < longest
+    if len(message) < 5 or message[0] != 13 or 7 + message[4] > len(message):
+        return None
+    at = 7 + message[4]
+    end = at + binary.readBig(message, at - 2, 2)
+    return Some(message[at:end]) if at <= end <= len(message) else None
+
+fn olderDone(session: Session, message: bytes, exchange: bytes, pick: Pick) -> Sent:
+    require isSound(session)
+        and session.stage == Older(AwaitDone(exchange), pick)
+        and len(message) < longest
+    kinds = kindsIn(message)
+    if kinds is Some and session.asks is None:
+        return Sent(session.with(seen = session.seen + message, asks = kinds), "")
+    if message != [14, 0, 0, 0]:
+        return Sent(session.with(stage = Broken(Wrong)), "")
+    next = session.with(seen = session.seen + message, asks = None)
+    if session.asks is None:
+        return olderReply(next, exchange, pick, "", "")
+    if not pick.isExtended:
+        return olderReply(next, exchange, pick, tls12.encodeCertificates([]), "")
+    return Sent(next.with(stage = Older(AwaitIdentity(exchange, session.asks.value), pick)), "")
+
+fn exchangeAnswer(exchange: bytes, secret: bytes) -> bytes:
+    require len(exchange) < longest and len(secret) == groups.kept
+    found = tls12.decodeExchange(exchange)
+    if found is None:
+        return ""
+    public = groups.publicKey(found.value.group, secret)
+    return "" if public is None else tls12.answer(public.value)
+
+fn olderSecret(
+    exchange: bytes, pick: Pick, key: x509.PublicKey, secret: bytes, seen: bytes
+) -> Option[bytes]:
+    require 8 <= len(exchange) < longest and len(secret) == groups.kept
+    require tls12.isProved(exchange, pick.client, pick.server, key)
+    found = try tls12.decodeExchange(exchange)
+    shared = try groups.shared(found.group, secret, found.public)
+    suite = pick.way.suite
+    return Some(
+        tls12.extendedMaster(suite, shared, suites.hashed(suite, seen))
+            if pick.isExtended
+            else tls12.master(suite, shared, pick.client, pick.server)
+    )
+
+fn olderSide(suite: suites.Suite, half: tls12.Half) -> Side:
+    require len(half.key) == suites.keyWidth(suite)
+    return Side(
+        Tls12, zeros(suites.width(suite)), suites.key(suite, half.key), half.nonce, 0, false
+    )
+
+law olderSideKeepsNoSecret(suite: suites.Suite, half: tls12.Half):
+    require len(half.key) == suites.keyWidth(suite)
+    ensure olderSide(suite, half).secret == zeros(suites.width(suite))
+
+fn spread(kind: int, data: bytes, n: int) -> bytes:
+    decreases n
+    require 0 <= kind < 256 and 0 <= n and pieceLimit * n < len(data) + pieceLimit
+    if n <= 0:
+        return ""
+    return spread(kind, data, n - 1) + plain(kind, 3, data[pieceLimit * (n - 1):pieceLimit * n])
+
+fn olderReply(session: Session, exchange: bytes, pick: Pick, who: bytes, signed: bytes) -> r: Sent:
+    require isSound(session) and session.stage is Older and len(session.secret) == groups.kept
+    require isChecked(exchange, pick, session.key)
+    said = who + exchangeAnswer(exchange, session.secret)
+    master = olderSecret(exchange, pick, session.key, session.secret, session.seen + said)
+    if master is None:
+        return Sent(session.with(stage = Broken(Wrong)), "")
+    suite = pick.way.suite
+    keys = tls12.keys(suite, master.value, pick.client, pick.server)
+    whole = said + signed
+    last = tls12.finish(suite, master.value, "client finished", session.seen + whole)
+    ours = olderSide(suite, keys.client)
+    return Sent(
+        session.with(
+            stage = Older(AwaitSwitch, pick),
+            seen = session.seen + whole + last,
+            secret = zeros(groups.kept),
+            master = master.value,
+            ours = used(ours),
+            theirs = olderSide(suite, keys.server)
+        ),
+        spread(greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+            + [20, 3, 3, 0, 1, 1]
+            + wrapped(ours, greetingKind, last)
+    )
+
+fn olderFinished(session: Session, message: bytes, pick: Pick) -> Session:
+    if message != tls12.finish(pick.way.suite, session.master, "server finished", session.seen):
+        return session.with(stage = Broken(Forged))
+    return session.with(
+        stage = Open,
+        seen = "",
+        secret = zeros(suites.width(session.ours.key.suite)),
+        master = "",
+        ticket = None
+    )
 
 pub fn sent(t: Session, data: bytes) -> r: Sent:
     require isSound(t) and t.stage is Open and not t.ours.isClosed

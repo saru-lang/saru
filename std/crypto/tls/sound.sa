@@ -22,20 +22,10 @@ lemma recordSound(r: Received, whole: bytes, trusted: List[x509.Certificate], no
     require isSound(r.state) and 5 <= len(whole) < 65541
     ensure isSound(record(r, whole, trusted, now).state)
     t = r.state
-    if t.stage is Hello or t.stage is Repeat:
-        contentSound(r, whole[0], whole[5:], trusted, now)
-    elif t.theirs.count < limit:
-        match unwrapped(t.theirs, whole):
-            case None:
-                pass
-            case Some(found):
-                contentSound(
-                    r.with(state = t.with(theirs = used(t.theirs))),
-                    found.kind,
-                    found.data,
-                    trusted,
-                    now
-                )
+    contentSound(r, whole[0], whole[5:], trusted, now)
+    sealedSound(r, whole, trusted, now)
+    if t.stage is Older:
+        olderRecordSound(r, whole, trusted, now)
 
 lemma contentSound(
     r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time
@@ -43,11 +33,20 @@ lemma contentSound(
     require isSound(r.state)
     ensure isSound(content(r, kind, data, trusted, now).state)
     assert isSide(r.state.theirs.with(isClosed = true))
+    sidesSound(r.state, r.state.ours, r.state.theirs.with(isClosed = true))
     assert isSound(r.state.with(theirs = r.state.theirs.with(isClosed = true)))
     if kind == greetingKind and data != "":
         answersSound(
             r.with(state = r.state.with(message = "")), r.state.message + data, 0, trusted, now
         )
+
+lemma sidesSound(t: Session, ours: Side, theirs: Side):
+    require isSound(t)
+        and arePaired(ours, theirs)
+        and ours.version == t.ours.version
+        and ours.key.suite == t.ours.key.suite
+    ensure isSound(t.with(ours = ours, theirs = theirs))
+    pass
 
 lemma answersSound(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time):
     require isSound(r.state) and 0 <= at <= len(s)
@@ -65,10 +64,12 @@ lemma answerSound(
     require isSound(r.state) and 4 <= len(m) < longest
     ensure isSound(answer(r, m, isLast, trusted, now).state)
     match r.state.stage:
-        case Hello:
-            answeredSound(r, m)
+        case Hello(_):
+            answeredSound(r, m, isLast)
         case Repeat(_, _):
-            answeredSound(r, m)
+            answeredSound(r, m, isLast)
+        case Older(_, _):
+            olderAnswerSound(r.state, m, trusted, now)
         case Extensions:
             extendedSound(r, m)
         case Certificates:
@@ -93,7 +94,9 @@ lemma answerSound(
             else:
                 assert isSound(broken(r, Wrong).state)
         case Open:
-            if m[0] == 4:
+            if r.state.version() is Tls12:
+                assert isSound(broken(r, Wrong).state)
+            elif m[0] == 4:
                 invitationSound(r, m, now)
             elif m[0] == 24 and isLast:
                 updatedSound(r, m)
@@ -102,14 +105,15 @@ lemma answerSound(
         case _:
             pass
 
-lemma answeredSound(r: Received, m: bytes):
+lemma answeredSound(r: Received, m: bytes, isLast: bool):
     require isSound(r.state)
         and len(m) < longest
         and (r.state.stage is Hello or r.state.stage is Repeat)
-    ensure isSound(answered(r, m).state)
+    ensure isSound(answered(r, m, isLast).state)
+    stoppedSound(r.state, Wrong)
     match suiteOf(m):
         case None:
-            pass
+            agreedOlderSound(r.state, m)
         case Some(s):
             match r.state.stage:
                 case Repeat(suite, group):
@@ -122,6 +126,11 @@ lemma answeredSound(r: Received, m: bytes):
                         encryptedSound(r, m, s, None)
                     else:
                         retriedSound(r, m, s)
+
+lemma stoppedSound(t: Session, why: Problem):
+    require isSound(t)
+    ensure isSound(t.with(stage = Broken(why)))
+    pass
 
 lemma encryptedSound(r: Received, m: bytes, s: suites.Suite, group: Option[groups.Group]):
     require isSound(r.state) and 44 <= len(m) < longest and len(r.state.secret) == groups.kept
@@ -239,12 +248,53 @@ lemma confirmedSound(r: Received, m: bytes):
     sideShape(s, t.secret)
 
 lemma invitationSound(r: Received, m: bytes, now: time.Time):
-    require isSound(r.state) and r.state.stage is Open and 4 <= len(m) < longest
+    require isSound(r.state)
+        and r.state.stage is Open
+        and r.state.version() is Tls13
+        and 4 <= len(m) < longest
     ensure isSound(invitation(r, m, now).state)
     pass
 
 lemma updatedSound(r: Received, m: bytes):
-    require isSound(r.state) and r.state.stage is Open
+    require isSound(r.state) and r.state.stage is Open and r.state.version() is Tls13
     ensure isSound(updated(r, m).state)
     renewedShape(r.state.theirs)
     renewedShape(r.state.ours)
+    t = r.state
+    stoppedSound(t, Wrong)
+    stoppedSound(t, Worn)
+    sidesSound(t, t.ours, renewed(t.theirs))
+    sidesSound(t, renewed(t.ours), renewed(t.theirs))
+
+lemma sealedSound(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(r.state) and 5 <= len(whole) < 65541
+    ensure isSound(sealedRecord(r, whole, trusted, now).state)
+    t = r.state
+    if t.theirs.count < limit:
+        match unwrapped(t.theirs, whole):
+            case None:
+                pass
+            case Some(found):
+                contentSound(
+                    r.with(state = t.with(theirs = used(t.theirs))),
+                    found.kind,
+                    found.data,
+                    trusted,
+                    now
+                )
+
+lemma olderRecordSound(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(r.state) and r.state.stage is Older and 5 <= len(whole) < 65541
+    require isSound(content(r, whole[0], whole[5:], trusted, now).state)
+    require isSound(sealedRecord(r, whole, trusted, now).state)
+    ensure isSound(olderRecord(r, whole, trusted, now).state)
+    match r.state.stage:
+        case Older(AwaitSwitch, pick):
+            assert isSound(r.state.with(stage = Older(AwaitFinish, pick)))
+        case _:
+            pass
+
+lemma sealedBefore(t: Session):
+    require isSound(t) and t.stage is not Older and t.stage is not Open and t.stage is not Broken
+    ensure t.ours.version is Tls13 and t.theirs.version is Tls13
+    pass
