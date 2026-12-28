@@ -54,12 +54,17 @@ type sameness struct {
 	// One def is enough for all that do the same now. names has one for each thing that defs
 	// do, and other the one to take in place of another.
 	names, other map[string]string
+	// lifted has the form of each nameless function, by the name of its type, and types the
+	// one that stands for others that are for functions with the same rest.
+	lifted map[string]*lifted
+	types  map[string]string
 }
 
 // sameIn finds these types, or gives nil if a program has none.
 func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
 	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, unlike: map[string]bool{}, veiled: veiledIn(prog, before), always: map[string][]condition{}, lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
 	s.computed = computedBy(prog, s.veiled)
+	s.lifted, s.types, s.other = liftedIn(prog)
 	for name := range s.veiled {
 		s.always[name] = alwaysWithin(prog, prog.Type(name))
 	}
@@ -89,8 +94,20 @@ func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
 			s.model[t.Name] = t.Model.Type
 		}
 	}
-	if len(s.thin)+len(s.model) == 0 {
+	if len(s.thin)+len(s.model)+len(s.lifted) == 0 {
 		return nil
+	}
+	for name := range s.model { // the code of such a function reads what its record holds
+		if l := s.lifted[s.model[name].Name]; l != nil && !l.plain {
+			delete(s.model, name)
+		}
+	}
+	for name := range s.thin {
+		if m := prog.Type(name).Model; m != nil {
+			if l := s.lifted[m.Type.Name]; l != nil && !l.plain {
+				delete(s.thin, name)
+			}
+		}
 	}
 	for name := range measured(prog) {
 		if !s.veiled[name] { // a size that is spoken of is that of what it stands for
@@ -118,7 +135,7 @@ func sameIn(prog *core.Program, before func(*core.TypeDecl) bool) *sameness {
 			s.concerned[kernel.Sort(t.Name)], s.concerned[s.sort(t.Model.Type)] = true, true
 		}
 	}
-	if len(s.thin)+len(s.concerned) == 0 {
+	if len(s.thin)+len(s.concerned)+len(s.lifted) == 0 {
 		return nil
 	}
 	return s
@@ -244,6 +261,9 @@ func (s *sameness) sort(t *core.Type) kernel.Sort {
 	if t.Kind == core.List {
 		return kernel.ListOf(s.sort(t.Elem))
 	}
+	if s != nil && t.Kind == core.Named && s.types[t.Name] != "" {
+		return kernel.Sort(s.types[t.Name])
+	}
 	return sortOf(t)
 }
 
@@ -315,6 +335,12 @@ func (g *gen) part(v *kernel.Term, t *core.Type, variant, index int, of *core.Ty
 	if g.veiled(t) {
 		panic(behindTheVeil{})
 	}
+	if l := g.liftedAs(t); l != nil {
+		if v.Op != kernel.OpVar || !strings.HasPrefix(v.Name, "self") {
+			panic("only the body of a function reads what its record holds")
+		}
+		return kernel.Var(heldName(index), g.sortOf(of)) // for any value
+	}
 	return field(v, variant, index, g.sortOf(of))
 }
 
@@ -325,6 +351,9 @@ func (g *gen) made(t *core.Type, variant int, args []*kernel.Term) *kernel.Term 
 	}
 	if g.veiled(t) {
 		panic(behindTheVeil{})
+	}
+	if l := g.liftedAs(t); l != nil {
+		return g.madeOf(l, args)
 	}
 	return kernel.Con(g.sortOf(t), variant, args...)
 }
@@ -356,8 +385,12 @@ func (g *gen) each(d *core.Def) bool {
 
 // named gives the name of the def that stands for all that do the same.
 func (g *gen) named(def string) string {
-	if g.same != nil && g.same.other[def] != "" {
-		return g.same.other[def]
+	if g.same == nil {
+		return def
+	}
+	// The one that stands for others because of its functions can do what an earlier one does.
+	for of := g.same.other[def]; of != "" && of != def; of = g.same.other[def] {
+		def = of
 	}
 	return def
 }

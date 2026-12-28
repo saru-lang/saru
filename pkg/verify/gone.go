@@ -22,6 +22,10 @@ func (g *gen) left(st *state, names []string) {
 		}
 		for _, i := range fields {
 			f := g.prog.Type(of.Name).Machine[0].Fields[i]
+			if g.liftedAs(of) != nil {
+				v, of = g.partGone(v, of, 0, i, f), f.Type
+				continue
+			}
 			v, of = g.part(v, of, 0, i, f.Type), f.Type
 		}
 		g.gone(st, t, v, nil)
@@ -129,6 +133,9 @@ func (g *gen) asPromised(st *state, f *core.Fn, t *core.Type, v *kernel.Term, wi
 // known. So a field that shows a part of that is this part, and of a list this has as many
 // elements, which is all that is asked of one. Any other field may be whatever its type allows.
 func (g *gen) partGone(v *kernel.Term, t *core.Type, variant, index int, f core.Param) *kernel.Term {
+	if g.liftedAs(t) != nil { // a claim has the parts of its body in place of the fields
+		return g.fresh(f.Name, g.sortOf(f.Type))
+	}
 	if !g.veiled(t) {
 		return g.part(v, t, variant, index, f.Type)
 	}

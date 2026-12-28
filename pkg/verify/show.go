@@ -136,11 +136,11 @@ func (e *writer) show(t *kernel.Term) string {
 		if e.exact {
 			name = core.PlainName(t.Name)
 		}
-		if e.names != nil && strings.HasSuffix(name, ".call") && strings.Contains(name, "fn(") {
-			return s(0) + "(" + join(args[1:], ", ") + ")"
-		}
-		if f, ok := strings.CutSuffix(name, ".call"); ok && strings.HasPrefix(name, "fn") {
-			name, args = "("+f+")", args[1:]
+		if strings.HasSuffix(name, ".call") && strings.Contains(name, "fn(") {
+			name, args = s(0), args[1:]
+			if t.Args[0].Op == kernel.OpCon {
+				name = "(" + name + ")"
+			}
 		}
 		return name + "(" + join(args, ", ") + ")"
 	case kernel.OpVar:
@@ -211,6 +211,11 @@ func (e *writer) show(t *kernel.Term) string {
 				return strconv.Quote(text)
 			}
 		}
+		if len(t.Args) > 0 && strings.HasPrefix(name, "fn(") {
+			if text, ok := e.function(t); ok {
+				return text
+			}
+		}
 		in := join(t.Args, ", ")
 		if len(t.Args) == 0 || in == core.Void { // Ok alone is how programs write it
 			return name
@@ -223,6 +228,43 @@ func (e *writer) show(t *kernel.Term) string {
 		return e.list(t)
 	}
 	return t.String()
+}
+
+// function writes a nameless function with what it holds in the places where its body reads that.
+func (e *writer) function(t *kernel.Term) (string, bool) {
+	for name, d := range e.Defs {
+		if d.Body == nil || len(d.Params) == 0 || d.Params[0].Sort != t.Sort || !strings.HasPrefix(name, "fn") || !strings.Contains(name, ".call") {
+			continue
+		}
+		in, given := map[string]*kernel.Term{}, []string{}
+		for i, a := range t.Args {
+			in[heldName(i)] = a
+		}
+		for _, p := range d.Params[1:] {
+			own := core.PlainName(p.Name)
+			for t.Free()[own] {
+				own += "'"
+			}
+			in[p.Name], given = kernel.Var(own, p.Sort), append(given, own)
+		}
+		return "fn(" + strings.Join(given, ", ") + ") = " + e.alone(inHeld(d.Body, d.Params[0].Name).Subst(in)), true
+	}
+	return "", false
+}
+
+// inHeld puts a variable of its own where t reads a field of the variable with the name.
+func inHeld(t *kernel.Term, name string) *kernel.Term {
+	if t.Op == kernel.OpField && t.Args[0].Op == kernel.OpVar && t.Args[0].Name == name {
+		return kernel.Var(heldName(t.Index), t.Sort)
+	}
+	if !t.Free()[name] {
+		return t
+	}
+	args := make([]*kernel.Term, len(t.Args))
+	for i, a := range t.Args {
+		args[i] = inHeld(a, name)
+	}
+	return &kernel.Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
 }
 
 // readable gives a list of bytes that all can be read.
