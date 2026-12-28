@@ -66,10 +66,6 @@ fn total(seen: Receiver[int], listener: net.Listener) -> int:
         if n < 1000000000:
             n += 1
     return n
-fn nextFile() -> int:
-    file = syscall.openTo("/dev/null\0", 0, 0)
-    _ = syscall.close(file)
-    return file
 fn run(idle: int, read: int, write: int) -> int:
     require idle > 0 and read > 0 and write > 0
     match net.listen("127.0.0.1:0"):
@@ -87,9 +83,9 @@ fn run(idle: int, read: int, write: int) -> int:
         case Err(_):
             return -1
 impl site(idle: int, read: int, write: int, path: bytes) -> int:
-    first = nextFile()
+    before = openFiles()
     n = run(idle, read, write)
-    return n if nextFile() <= first + 3 else -1000
+    return n if openFiles() == before else -1000
 `
 
 const siteSpec = "fn site(idle: int, read: int, write: int, path: bytes) -> int:\n    require idle > 0 and read > 0 and write > 0\n    ensure true\n"
@@ -118,7 +114,7 @@ func ok(body string, more string) string {
 func TestServer(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "site")
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": site, "spec.sa": siteSpec}, Std: true, Shown: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": site + openFiles, "spec.sa": siteSpec}, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
