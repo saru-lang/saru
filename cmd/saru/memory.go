@@ -23,7 +23,7 @@ func thrift() {
 	after = func(*round) {
 		metrics.Read(held)
 		live := int64(held[0].Value.Uint64())
-		debug.SetMemoryLimit(max(plenty, live+live/2))
+		debug.SetMemoryLimit(max(plenty, 2*live))
 		runtime.SetFinalizer(new(round), after) // which the next collection finds
 	}
 	after(nil)
