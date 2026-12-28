@@ -465,6 +465,12 @@ func (a *adviser) constants(file string) map[string]string {
 
 // requires gives what a function of the code itself may ask of whoever calls it.
 func (a *adviser) requires(s *source, in []piece, t trouble) (out []idea) {
+	if x := a.lacks[unit{s.name, in[0].from}]; x != nil {
+		if of := a.source(x.File).around(x.Line - 1); len(of) > 0 {
+			return []idea{{places: ahead(x.File, of[0].body, pad(of[0])+x.Text)}}
+		}
+		return nil
+	}
 	g, ok := signed(in[0].head)
 	if !ok || g.kind != "fn" && g.kind != "lemma" {
 		return nil

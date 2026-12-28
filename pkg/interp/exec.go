@@ -118,6 +118,9 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 				args[i] = m.run(a, at)
 			}
 		}
+		if m.asks && m.depth == 1 && refuses(m.prog, f, args) {
+			fail(e.Pos, "%s requires more", core.PlainName(f.Name))
+		}
 		if m.free != nil && f != m.free.at && m.free.free(f) {
 			if i := changes(f); i >= 0 {
 				return m.free.change(f, args, i, func() *Value { return m.call(f, args) })

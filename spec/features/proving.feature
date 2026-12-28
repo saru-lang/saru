@@ -100,6 +100,14 @@ Feature: Proving a package
     Then this answer is shown
     And it is said that the spec has to say more, which is for whoever writes it
 
+  @proving/lacks-a-require
+  Scenario: A function that allows too much says which require it lacks
+    Given a function of the spec that goes wrong for an input that its require allows
+    When the package is checked
+    Then the first message of it shows this input and where the spec goes wrong
+    And it names the require to add if that is known, which is for whoever owns the spec
+    And nothing of this is said where only the code goes wrong
+
   @proving/laws-of-other-modules
   Scenario: A law that a module offers helps where the module is used
     Given a module with a public law and a package that uses the module

@@ -46,13 +46,14 @@ const maxDepth = 2000
 type purse struct {
 	left int
 	free *answers // what functions may answer, or nil if they give what their code does
+	asks bool     // whether a run ends where the function calls another one that requires more
 }
 
 // machine gives one that may take so many steps, which pay takes from the purse.
 func (p *purse) machine(prog *core.Program, steps int) *machine {
 	m := &machine{prog: prog, steps: steps, given: steps}
 	if p != nil {
-		m.free = p.free
+		m.free, m.asks = p.free, p.asks
 	}
 	return m
 }
@@ -71,10 +72,13 @@ type machine struct {
 	// constants has those that were worked out, by their names in code and in promises.
 	constants map[string]*Value
 	free      *answers
+	asks      bool
 	// under is the call at hand of those in own.
 	own   map[*core.Expr]bool
 	under *core.Expr
-	fixed bool // whether the value of a constant is worked out, which is the same in each run
+	// strict notes what code could not compute the way that a promise says it, or is nil.
+	strict *strict
+	fixed  bool // whether the value of a constant is worked out, which is the same in each run
 }
 
 type scope map[string]*Value
@@ -248,6 +252,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	case core.Set:
 		l, i, v := arg(0).Parts, arg(1).I, arg(2)
 		if i.Sign() < 0 || i.Cmp(big.NewInt(int64(len(l)))) >= 0 {
+			m.strict.lost(e, "sets place %s of a list of length %d", i, len(l))
 			fail(e.Pos, "the spec sets index %s of a list of length %d", i, len(l))
 		}
 		m.steps -= len(l)
@@ -265,7 +270,11 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 			}
 			return int(n.Int64())
 		}
-		from, to := clamp(arg(1).I), clamp(arg(2).I)
+		low, high := arg(1).I, arg(2).I
+		if low.Sign() < 0 || low.Cmp(high) > 0 || high.Cmp(big.NewInt(int64(len(l)))) > 0 {
+			m.strict.note(e, "goes from %s to %s in a list of length %d", low, high, len(l))
+		}
+		from, to := clamp(low), clamp(high)
 		return &Value{Kind: core.List, Parts: l[from:max(from, to)]}
 	case core.Concat:
 		a, b := arg(0).Parts, arg(1).Parts
@@ -291,16 +300,23 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		if d.Constant {
 			return m.constant("def "+d.Name, func() *Value { return m.eval(d.Body, scope{}) })
 		}
+		args, at := make([]*Value, len(d.Params)), scope{}
+		for i, p := range d.Params {
+			args[i] = arg(i)
+			at[p.Name] = args[i]
+		}
+		m.strict.calls(m, e, d, at)
 		body := d.Body
 		if body == nil {
 			body = d.Sense
 		}
 		if body == nil && m.free != nil && d.Steady {
-			args := make([]*Value, len(d.Params))
-			for i := range args {
-				args[i] = arg(i)
-			}
 			if v := m.promised(d, args); v != nil {
+				return v
+			}
+		}
+		if body == nil && m.strict != nil && !d.Steady && len(d.Checks)+len(d.Lemmas) == 0 {
+			if v := m.strict.any(d); v != nil {
 				return v
 			}
 		}
@@ -309,11 +325,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		}
 		if of, ok := strings.CutPrefix(d.Name, m.prog.Bits); ok && operations[of] != 0 {
 			k := operations[of]
-			return pure(&core.Expr{Kind: k, Pos: e.Pos}, []*Value{arg(0), arg(1)})
-		}
-		at := scope{}
-		for i, p := range d.Params {
-			at[p.Name] = arg(i)
+			return pure(&core.Expr{Kind: k, Pos: e.Pos}, args[:2])
 		}
 		return m.eval(body, at)
 	case core.All, core.Any:
@@ -323,7 +335,12 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	for i := range args {
 		args[i] = arg(i)
 	}
-	return pure(e, args)
+	if (e.Kind == core.Div || e.Kind == core.Mod) && args[1].Kind == core.Int && args[1].I.Sign() <= 0 {
+		m.strict.lost(e, "divides by %s", args[1].I)
+	}
+	v := pure(e, args)
+	m.strict.gives(m, e, args, v)
+	return v
 }
 
 // operations are the defs of std::math::bits that need not be worked out bit by bit.

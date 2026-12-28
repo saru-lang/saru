@@ -98,13 +98,20 @@ type adviser struct {
 	looked  map[string]int   // how often steps were looked for, by the claim
 	names   map[value]string // that ideas give to what variables hold
 	laws    bool             // whether those of interfaces are looked at, which is for few
-	known   bool             // whether what is wrong with all others was ever looked for
+	// lacks has what the spec of a declaration has to require, by where that fails.
+	lacks map[unit]*core.Edit
+	known bool // whether what is wrong with all others was ever looked for
 }
 
 // Propose gives what is wrong the lines that repair it, as far as some were found, and says
 // whether the package passes with them. Only lines that it needs are among them.
 func Propose(files map[string]string, wrong []*core.Diagnostic, check Checker) (enough bool) {
-	a := &adviser{files: files, check: check, left: budget, bad: map[string]bool{}, touched: map[unit]bool{}, names: map[value]string{}, looked: map[string]int{}}
+	a := &adviser{files: files, check: check, left: budget, bad: map[string]bool{}, touched: map[unit]bool{}, names: map[value]string{}, looked: map[string]int{}, lacks: map[unit]*core.Edit{}}
+	for _, d := range wrong {
+		if d.Require != nil {
+			a.lacks[a.unit(d.Pos.File, d.Pos.Line-1)] = d.Require
+		}
+	}
 	var kept []idea
 	sure := 0 // how many of them the whole package was loaded with
 	left := a.placed(wrong, nil)

@@ -24,6 +24,11 @@ const (
 // Counterexample looks for an input on which f breaks its contract or fails.
 // It tries small inputs first, so what it finds is easy to read.
 func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
+	return CounterexampleBeside(prog, f, nil)
+}
+
+// CounterexampleBeside leaves out the inputs that go wrong by what the spec lacks.
+func CounterexampleBeside(prog *core.Program, f *core.Fn, lack *Lack) (found string, tried int) {
 	if f.Proof && f.Implements == nil || f.Extern || f.Instance {
 		return "", 0
 	}
@@ -47,7 +52,7 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 		if admitted {
 			tried++
 		}
-		if why != "" {
+		if why != "" && (lack == nil || !lack.explains(p, args)) {
 			shown := make([]string, len(args))
 			for i, a := range args {
 				shown[i] = seen(prog, homeOf(f), a, f.Params[i].Type).String()
@@ -169,6 +174,8 @@ type Sampler struct {
 	numbers []int64
 	heights map[string]int
 	wild    bool
+	// beside has the numbers in what a value belongs to, which one of it may be next to.
+	beside []int64
 }
 
 func NewSampler(prog *core.Program, seed int64) *Sampler {
