@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/std"
@@ -34,6 +36,17 @@ type Profile struct {
 	Samples   int           `json:"samples"`
 	Lines     []Hot         `json:"lines"`
 	Functions []Hot         `json:"functions"`
+	Copies    []Copied      `json:"copies"`
+}
+
+// Copied is a place that changed what a Shared has while others owned it too, so that it made a
+// copy first. Times and Bytes are those of one run.
+type Copied struct {
+	Times    int64    `json:"times"`
+	Bytes    int64    `json:"bytes"`
+	Function string   `json:"function"`
+	Pos      core.Pos `json:"position"`
+	Text     string   `json:"text"`
 }
 
 // Hot is a place that takes time. Share is its part of all samples.
@@ -74,7 +87,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	if err := install(plain, code); err != nil {
 		return nil, nil, err
 	}
-	code, marks, err := image(r.program, f, native.Options{Target: Host(), Profile: true})
+	code, made, err := image(r.program, f, native.Options{Target: Host(), Profile: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -118,7 +131,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &counter{marks: marks, size: uint64(len(code)), root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
+	c := &counter{marks: made.Marks, size: uint64(len(code)), root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
 	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
 		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
 			return nil, nil, err
@@ -134,7 +147,52 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	}
 	p.Samples = c.all
 	p.Lines, p.Functions = c.hot()
+	if len(made.Copies) > 0 {
+		if p.Copies, err = copies(r.program, f, tmp, args, in); err != nil {
+			return nil, nil, err
+		}
+		for i, x := range p.Copies {
+			p.Copies[i].Text = c.text(x.Pos)
+		}
+	}
 	return r, p, nil
+}
+
+// copies runs a program that counts the copies of what a Shared has. That one is made only for
+// this, so the times are those of a program that counts nothing.
+func copies(prog *core.Program, f *core.Fn, tmp string, args []string, in []byte) ([]Copied, error) {
+	code, made, err := image(prog, f, native.Options{Target: Host(), Copies: true})
+	if err != nil {
+		return nil, err
+	}
+	exe := filepath.Join(tmp, "counted")
+	if err := install(exe, code); err != nil {
+		return nil, err
+	}
+	file, err := os.Create(filepath.Join(tmp, "copies"))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if err := file.Truncate(native.CopyBytes); err != nil {
+		return nil, err
+	}
+	if _, _, err := measure(exe, args, in, file); err != nil {
+		return nil, err
+	}
+	b := make([]byte, native.CopyBytes)
+	if _, err := file.ReadAt(b, 0); err != nil {
+		return nil, err
+	}
+	var out []Copied
+	for i, at := range made.Copies[:min(len(made.Copies), ir.MostCopies)] {
+		word := func(k int) int64 { return int64(binary.LittleEndian.Uint64(b[16*i+8*k:])) }
+		if word(0) > 0 {
+			out = append(out, Copied{Times: word(0), Bytes: word(1), Function: at.Fn, Pos: at.Pos})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Copied) int { return cmp.Compare(b.Bytes, a.Bytes) })
+	return out, nil
 }
 
 func measure(exe string, args []string, in []byte, samples *os.File) (time.Duration, *syscall.Rusage, error) {

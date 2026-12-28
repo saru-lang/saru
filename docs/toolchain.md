@@ -12,7 +12,7 @@
 | `saru fmt DIR` | Gives its files the one order and layout that all Saru code has, and changes nothing else. A file that cannot be read stays as it is |
 | `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
 | `saru build -o FILE DIR` | Proves it, then writes an executable |
-| `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
+| `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time, and which made copies because a `Shared` had other owners |
 | `saru add PACKAGE` | Lets the package in the current directory use another one, such as `github.com/owner/name` |
 | `saru remove PACKAGE` | Undoes that |
 | `saru update [PACKAGE]` | Gives one package or all their newest versions |

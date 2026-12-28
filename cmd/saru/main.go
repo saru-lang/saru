@@ -518,5 +518,28 @@ func showProfile(p *toolchain.Profile, asJSON bool) error {
 		}
 		fmt.Println()
 	}
+	if len(p.Copies) > 0 {
+		fmt.Println("\ncopies that a change made, as others own the Shared too")
+	}
+	for i, x := range p.Copies {
+		if i == 15 {
+			break
+		}
+		times := "times"
+		if x.Times == 1 {
+			times = "time"
+		}
+		fmt.Printf("%d %s, %s  %s:%d  %s\n", x.Times, times, size(x.Bytes), x.Pos.File, x.Pos.Line, x.Text)
+	}
 	return nil
+}
+
+func size(bytes int64) string {
+	switch {
+	case bytes < 1<<10:
+		return fmt.Sprintf("%d bytes", bytes)
+	case bytes < 1<<20:
+		return fmt.Sprintf("%.1f KB", float64(bytes)/(1<<10))
+	}
+	return fmt.Sprintf("%.1f MB", float64(bytes)/(1<<20))
 }
