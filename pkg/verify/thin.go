@@ -36,6 +36,8 @@ import (
 type sameness struct {
 	thin  map[string]*core.Type // the type of the only field
 	model map[string]*core.Type // what the types stand for that are the same as that
+	// unlike has those that are thin and whose field stands for a value of another type than it has itself.
+	unlike map[string]bool
 	// lists has the defs that say what each element of a list stands for.
 	lists map[string]bool
 	// concerned has the sorts of all these and of what they stand for.
@@ -47,7 +49,7 @@ type sameness struct {
 
 // sameIn finds these types, or gives nil if a program has none.
 func sameIn(prog *core.Program) *sameness {
-	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
+	s := &sameness{thin: map[string]*core.Type{}, model: map[string]*core.Type{}, unlike: map[string]bool{}, lists: map[string]bool{}, concerned: map[kernel.Sort]bool{}, names: map[string]string{}, other: map[string]string{}}
 	for _, t := range prog.Types {
 		of := &core.Type{Kind: core.Named, Name: t.Name}
 		for { // of a list of these, of a list of such lists, and so on
@@ -91,7 +93,9 @@ func sameIn(prog *core.Program) *sameness {
 		}
 	}
 	for _, t := range prog.Types {
-		if t.Model != nil && s.has(t.Name) {
+		if s.thin[t.Name] != nil && t.Model != nil && s.sort(s.thin[t.Name]) != s.sort(t.Model.Type) {
+			s.unlike[t.Name] = true
+		} else if t.Model != nil && s.has(t.Name) {
 			s.concerned[kernel.Sort(t.Name)], s.concerned[s.sort(t.Model.Type)] = true, true
 		}
 	}
@@ -227,7 +231,7 @@ func (s *sameness) one(t *core.Type) bool {
 		return false
 	}
 	t = held(t)
-	return t.Kind == core.Named && s.has(t.Logic().Name)
+	return t.Kind == core.Named && s.has(t.Logic().Name) && !s.unlike[t.Logic().Name]
 }
 
 // held gives the type of what is in a list, and of what is seen through a view.
