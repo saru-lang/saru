@@ -24,38 +24,63 @@ import (
 // caller, which outlives the call; their root is the name after a caret.
 type source struct{ root, path string }
 
-type sources map[source]bool
+// sources is a set, and most have one or two. None is changed once it is made, so several
+// places can hold the same one.
+type sources []source
+
+// nowhere is what add gives for two that have nothing. It is not nil, as nil is what a
+// variable without coroutines has.
+var nowhere = sources{}
 
 func (s sources) add(t sources) sources {
-	out := maps.Clone(s)
-	if out == nil {
-		out = sources{}
+	out := s[:len(s):len(s)] // so that append makes a new one
+	for _, x := range t {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
 	}
-	maps.Copy(out, t)
+	if out == nil {
+		return nowhere
+	}
 	return out
 }
 
 // into narrows sources to a part. All elements of a sequence count as one.
 func (s sources) into(part string) sources {
-	out := sources{}
-	for x := range s {
+	out := make(sources, 0, len(s))
+	for _, x := range s {
 		if !strings.HasSuffix(x.path, "*") {
 			x.path += "." + part
 		}
-		out[x] = true
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
 	}
 	return out
 }
 
 func (s sources) overlap(t sources) bool {
-	for a := range s {
-		for b := range t {
-			if a.root == b.root && (strings.HasPrefix(a.path+".", b.path+".") || strings.HasPrefix(b.path+".", a.path+".")) {
-				return true
-			}
+	for _, a := range s {
+		if t.meets(a) {
+			return true
 		}
 	}
 	return false
+}
+
+func (s sources) meets(x source) bool {
+	return slices.ContainsFunc(s, x.overlaps)
+}
+
+// overlaps says that one of two is the other or a part of it.
+func (a source) overlaps(b source) bool {
+	if a.root != b.root {
+		return false
+	}
+	if len(a.path) > len(b.path) {
+		a, b = b, a
+	}
+	return strings.HasPrefix(b.path, a.path) && (len(a.path) == len(b.path) || b.path[len(a.path)] == '.')
 }
 
 // looks says where a value looks: at what itself, if it is a view, and where the
@@ -150,9 +175,9 @@ func (c *checker) looksOf(f *core.Fn) map[string][]string {
 		}
 		// A name alone is the memory that the caller lends, and one after a caret
 		// where the views in there look.
-		l := looks{in: sources{{"^" + p.Name, ""}: true}}
+		l := looks{in: sources{{"^" + p.Name, ""}}}
 		if p.Type.IsView() {
-			l.at = sources{{p.Name, ""}: true}
+			l.at = sources{{p.Name, ""}}
 			if !prog.Views(p.Type.Elem) {
 				l.in = nil
 			}
@@ -165,7 +190,7 @@ func (c *checker) looksOf(f *core.Fn) map[string][]string {
 	out := map[string][]string{}
 	for n, s := range t.kept {
 		var roots []string
-		for x := range s {
+		for _, x := range s {
 			roots = append(roots, x.root)
 		}
 		slices.Sort(roots)
@@ -238,7 +263,7 @@ func (t *tracker) storage(e *core.Expr) sources {
 		if b, ok := t.base[e.Name]; ok {
 			return b
 		}
-		return sources{{e.Name, ""}: true}
+		return sources{{e.Name, ""}}
 	case core.Field:
 		return t.storage(e.Args[0]).into(t.part(e))
 	case core.Index:
@@ -264,7 +289,7 @@ func (t *tracker) cell(e *core.Expr) sources {
 			if t.local(e.Name).Mode == core.MutRef {
 				return t.views[e.Name].at
 			}
-			return sources{{e.Name, ""}: true}
+			return sources{{e.Name, ""}}
 		case core.Field:
 			return t.storage(e.Args[0]).into(t.part(e))
 		case core.Index:
@@ -446,7 +471,7 @@ func plain(name string) string {
 
 func shown(s sources) string {
 	var names []string
-	for x := range s {
+	for _, x := range s {
 		names = append(names, plain(x.root))
 	}
 	slices.Sort(names)
@@ -469,9 +494,12 @@ func (t *tracker) present(e *core.Expr) {
 	if n := core.Root(e); n == nil || n.Type.IsView() || t.base[n.Name] != nil {
 		return // walk says when what it looks into has ended
 	}
+	if len(t.gone) == 0 {
+		return
+	}
 	at := t.cell(e)
 	for s, why := range t.gone {
-		if at.overlap(sources{s: true}) {
+		if at.meets(s) {
 			core.Fail(e.Pos, "moved", "%s %s before this reads it", plain(s.root), why)
 		}
 	}
@@ -493,7 +521,7 @@ func (t *tracker) walkIn(e *core.Expr) {
 		t.coroutines[starting] = t.coroutines[starting].add(t.held(e))
 	case e.Kind == core.Var && e.Move:
 		delete(t.coroutines, e.Name)
-		t.leaves(e, sources{{e.Name, ""}: true})
+		t.leaves(e, sources{{e.Name, ""}})
 	case e.Kind == core.Field && e.Move:
 		for in := e.Args[0]; in.Kind == core.Field; in = in.Args[0] {
 			if t.prog.Type(in.Args[0].Type.Name).Machine[in.Variant].Fields[in.Index].Boxed {
@@ -536,7 +564,7 @@ func (t *tracker) leaves(e *core.Expr, s sources) {
 
 func (t *tracker) goes(s sources, pos core.Pos, why string) {
 	t.end(s, pos, why)
-	for x := range s {
+	for _, x := range s {
 		t.gone[x] = fmt.Sprintf("%s at line %d", why, pos.Line)
 	}
 }
@@ -563,6 +591,9 @@ func (t *tracker) walkAll(e *core.Expr) {
 		}
 	}
 	for i, s := range moved {
+		if len(s) == 0 {
+			continue // a table has thousands of parts, and most often none moves
+		}
 		for k, r := range reads {
 			if i != k && s.overlap(r) {
 				core.Fail(e.Args[k].Pos, "moved", "%s is read and moved by one expression; give what this reads or what the move gives a name in a line of its own", shown(s))
@@ -714,7 +745,7 @@ func (t *tracker) stmt(s *core.Stmt) bool {
 			for _, i := range fields {
 				at.path += fmt.Sprintf(".%d", i)
 			}
-			t.goes(sources{at: true}, s.Pos, "was freed")
+			t.goes(sources{at}, s.Pos, "was freed")
 		}
 	}
 	delete(t.coroutines, starting)
@@ -787,7 +818,7 @@ func (t *tracker) stmt(s *core.Stmt) bool {
 		if s.Expr != nil && !t.fn.Constant { // whose value lies in the program and is never freed
 			h := t.held(s.Expr)
 			t.kept[""] = t.kept[""].add(h)
-			for x := range h {
+			for _, x := range h {
 				t.escapes(s.Pos, x)
 			}
 		}
@@ -891,7 +922,7 @@ func (t *tracker) leave(pos core.Pos) {
 			continue
 		}
 		t.kept[p.Name] = t.kept[p.Name].add(t.views[p.Name].all())
-		for x := range t.views[p.Name].all() {
+		for _, x := range t.views[p.Name].all() {
 			name := strings.TrimPrefix(x.root, "^")
 			ok := slices.ContainsFunc(t.fn.Params, func(q core.Param) bool {
 				return q.Name == name && (q.Mode != core.Own || x.root != name || q.Type.IsView())

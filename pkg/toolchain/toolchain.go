@@ -355,7 +355,8 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if wrong {
 		// There is no program, only what is wrong. What has no part in that is proved all the
 		// same, so that one look at the package shows as much as there is to see.
-		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d, part)
+		broken := frontend.Mistakes(root, std.Module, d, part)
+		r.Diagnostics, r.loaded = broken.All, broken.Read
 		r.Took.Loading = time.Since(start)
 		for _, d := range r.Diagnostics {
 			begin(root, d)
@@ -366,7 +367,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		if o.again || o.Entry != "" || o.First {
 			return r, nil
 		}
-		if prog = frontend.Others(root, std.Module, r.Diagnostics, part); prog == nil {
+		if prog = broken.Others(); prog == nil {
 			return r, nil
 		}
 	} else {

@@ -25,37 +25,51 @@ env: # as in ci.yml
   GOMEMLIMIT: 10GiB
 
 jobs:
+  # The kernel checks each proof from here again. But a proof that an older prover found
+  # would hide that the present one no longer finds it, so a change to what searches starts
+  # from nothing, which takes eight machines. With the proofs of a run before, one is enough.
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.earlier.outputs.cache-matched-key && '["0/1"]' || '["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8"]' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for the proofs of earlier runs
+        id: earlier
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: proofs of std 0/1 ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
+          restore-keys: proofs of std 0/1 ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
+          lookup-only: true
+
   std:
+    needs: look
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: ${{ fromJSON(needs.look.outputs.parts) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
-      # The kernel checks each proof from here again. But a proof that an older
-      # prover found would hide that the present one no longer finds it, so a
-      # change to what searches starts from nothing.
+      - uses: ./.github/actions/go
       - name: Take the proofs of earlier runs
         id: earlier
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/saru/proofs/std
-          key: proofs std of 8 ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
-          restore-keys: |
-            proofs std of 8 ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
+          key: proofs of std ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
+          restore-keys: proofs of std ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
       - name: Prove
+        env:
+          PART: ${{ matrix.part }}
         run: |
           # A module stays in its part when others are added, and so near its proofs. The
           # number 30 is one that puts those that take longest into different parts.
           modules=$(cd std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | while read -r m; do
-            if (( $(cksum <<< "$m" | cut -d' ' -f1) / 30 % 8 == ${{ matrix.part }} )); then echo "${m//./::}"; fi
+            if (( $(cksum <<< "$m" | cut -d' ' -f1) / 30 % ${PART#*/} == ${PART%/*} )); then echo "${m//./::}"; fi
           done)
           test -n "$modules"
           go run ./cmd/provestd $modules | tee log
@@ -69,11 +83,36 @@ jobs:
         with:
           path: ~/.cache/saru/proofs/std
           key: ${{ steps.earlier.outputs.cache-primary-key }}${{ job.status != 'success' && format(' {0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Hand the proofs on
+        if: github.event_name == 'push' && matrix.part != '0/1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: proofs ${{ strategy.job-index }}
+          path: ~/.cache/saru/proofs/std
+          retention-days: 1
       - name: Slowest modules
         if: always()
         run: |
           sed -nE 's/^(ok|FAIL) (std[^ ]*) ([0-9.]+)s.*$/\3 \2/p' log | sort -rn | head -20
           sed -nE 's/^ok std.* ([0-9]+) steps$/\1/p' log | awk '{ sum += $1 } END { print sum " steps in this part" }'
+
+  # Puts the proofs of eight machines together, so that one can take them all from then on.
+  join:
+    needs: [look, std]
+    if: github.event_name == 'push' && needs.look.outputs.parts != '["0/1"]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7 # its files are in the name
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: proofs *
+          merge-multiple: true
+          path: ~/.cache/saru/proofs/std
+      - uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: proofs of std 0/1 ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
 
   # Whoever works on the library builds programs with SARU_STD, which proves all that a
   # program uses at once. More is known there than in one module, so a search takes other
@@ -83,10 +122,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: ./.github/actions/go
+      - name: Take the proofs of earlier runs
+        id: earlier
+        uses: actions/cache/restore@v6
         with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
+          path: ~/.cache/saru/proofs
+          key: proofs of a program ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go', 'examples/words/**') }}
+          restore-keys: proofs of a program ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
       - run: go build -o saru ./cmd/saru
       - run: SARU_STD=$PWD/std ./saru build -o words examples/words
+      - name: Keep the proofs
+        if: github.event_name == 'push' && steps.earlier.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/saru/proofs
+          key: ${{ steps.earlier.outputs.cache-primary-key }}

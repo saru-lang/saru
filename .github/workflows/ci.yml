@@ -30,7 +30,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       changed: ${{ steps.plan.outputs.changed }}
-      packages: ${{ steps.plan.outputs.packages }}
       site: ${{ steps.plan.outputs.site }}
       proofs: ${{ steps.plan.outputs.proofs }}
       mutants: ${{ steps.plan.outputs.mutants }}
@@ -44,11 +43,13 @@ jobs:
           say() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
           # programs SYSTEM GROUPS PARTS writes the jobs for some tests.
           programs() { for ((i = 0; i < $3; i++)); do printf '{"system": "%s", "tests": "%s", "part": "%d/%d"},' "$1" "$2" "$i" "$3"; done; }
+          # What the checker, the prover and the compiler say does not depend on the machine,
+          # and the first system makes the programs for all. So the second one has only the
+          # tests that start a program.
           all=language,library,examples,slow
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            say packages '["others", "format"]'
             say site true
-            jobs="$(programs ubuntu-24.04 $all 5)$(programs ubuntu-24.04-arm $all 4)"
+            jobs="$(programs ubuntu-24.04 $all 3)$(programs ubuntu-24.04-arm $all,runs 2)"
             say programs "[${jobs%,}]"
             exit
           fi
@@ -56,54 +57,52 @@ jobs:
           git diff --name-only HEAD^1 HEAD | tee paths
           grep -v '_test\.go$' paths > code || true
           changes() { grep -qE "$1" code; }
-          ci='go\.mod$|\.github/workflows/(ci|proofs)\.yml$'
-          say packages "$(changes "^(pkg/(format|frontend)/|$ci)" && echo '["others", "format"]' || echo '["others"]')"
+          ci='go\.mod$|\.github/(actions/|workflows/(ci|proofs)\.yml$)'
           say site "$(changes "^(site/|std/|cmd/stddocs/|docs/adr/|pkg/(frontend|core)/|$ci)" && echo true || echo false)"
           say proofs "$(changes "^(std/|cmd/provestd/|pkg/(cache|core|frontend|kernel|prover|verify)/|$ci)" && echo true || echo false)"
           say mutants "$(changes "^(pkg/(kernel|prover|verify)/|$ci)" && echo true || echo false)"
-          # The examples and benchmarks that it changes are proved here, and the others on main.
-          # If it changes the library or what proves, that can break any of them, as they do
-          # with the library what no module of it does. What is said of style is about all.
-          if grep -q '^pkg/style/' paths; then echo pkg/toolchain/examples_test.go >> paths; fi
-          { echo 'changed<<END'; grep -E '^(std|examples|bench|pkg/toolchain)/' paths || true; echo END; } >> "$GITHUB_OUTPUT"
-          if changes "^(std/|pkg/(core|frontend|kernel|prover|verify)/|$ci)"; then
-            jobs="$(programs ubuntu-24.04 language 2)$(programs ubuntu-24.04 examples 2)"
-          else
-            jobs="$(programs ubuntu-24.04 "language$(grep -qE '^(examples|bench)/|^pkg/toolchain/examples_test\.go$' paths && echo ,examples)" 2)"
+          # What it does not change runs on main. But the examples and benchmarks are all
+          # proved if it changes the library or what proves, that can break any of them, as they
+          # do with the library what no module of it does. What is said of style is about all.
+          if changes "^(std/|pkg/(core|frontend|kernel|prover|verify)/|$ci)" || grep -q '^pkg/style/' paths; then
+            echo pkg/toolchain/examples_test.go >> paths
           fi
+          tests=language
+          if grep -qE '^(examples|bench)/|^pkg/toolchain/examples_test\.go$' paths; then tests+=,examples; fi
           if changes "^(pkg/(arm64|core|elf|interp|ir|native|x86)/|std/internal/(coroutines|entry|machine|syscall)/|$ci)"; then
             # What runs can be wrong anywhere, on either processor.
-            jobs+="$(programs ubuntu-24.04 library,slow 3)$(programs ubuntu-24.04-arm language,library,slow 4)"
-          elif grep -qE '^(std|examples)/|^pkg/toolchain/' paths; then
-            jobs+="$(programs ubuntu-24.04 library 2)"
+            echo 'changed=' >> "$GITHUB_OUTPUT"
+            jobs="$(programs ubuntu-24.04 $tests,library,slow 3)$(programs ubuntu-24.04-arm language,library,slow,runs 2)"
+          else
+            { echo 'changed<<END'; grep -E '^(std|examples|bench|pkg/toolchain)/' paths || true; echo END; } >> "$GITHUB_OUTPUT"
+            if grep -qE '^(std|examples)/|^pkg/toolchain/' paths; then tests+=,library; fi
+            jobs="$(programs ubuntu-24.04 $tests 2)"
           fi
           say programs "[${jobs%,}]"
 
   packages:
-    needs: plan
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(needs.plan.outputs.packages) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
-      # It writes every file of the library in other ways, which takes as long as all others.
-      - run: go test ./pkg/format
-        if: matrix.part == 'format'
+      - uses: ./.github/actions/go
+        id: go
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
-        if: matrix.part == 'others'
       - run: go vet ./...
-        if: matrix.part == 'others'
       # The limits on instructions in bench need macOS on a real machine: go test ./bench
-      - run: go test $(go list ./... | grep -vE '/pkg/(toolchain|format)$')
-        if: matrix.part == 'others'
+      - run: go test $(go list ./... | grep -v '/pkg/toolchain$')
+      # What no commit of the last hour and a half has used goes. Go notes the use of a file
+      # once an hour.
+      - name: Keep what was compiled
+        if: github.event_name == 'push' && steps.go.outputs.kept != 'true'
+        run: |
+          go test -c -o /dev/null ./pkg/toolchain
+          find "$(go env GOCACHE)" -type f -mmin +90 -delete
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && steps.go.outputs.kept != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.key }}
 
   # What the site is made of: its own files, the promises that its pages show, and
   # what reads them.
@@ -114,11 +113,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
+      - uses: ./.github/actions/go
       - uses: actions/setup-node@v6
         with:
           node-version-file: site/package.json
@@ -151,11 +146,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
+      - uses: ./.github/actions/go
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
@@ -179,28 +170,31 @@ jobs:
     timeout-minutes: 10
     env:
       # Programs for all systems are made on the first one, which runs whenever others do.
-      # A group library by itself is that of a pull request that does not change how code
-      # is made, so main can do that for the other systems.
-      OWN_TARGET: ${{ (matrix.system != 'ubuntu-24.04' || matrix.tests == 'library') && '1' || '' }}
+      OWN_TARGET: ${{ matrix.system != 'ubuntu-24.04' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          check-latest: true
-          cache-dependency-path: go.mod
+      - uses: ./.github/actions/go
+        id: go
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
         env:
           TESTS: ${{ matrix.tests }}
           PART: ${{ matrix.part }}
-          # A group library with others is that of a change to how code is made, which can
-          # break any test of it.
-          CHANGED: ${{ contains(fromJSON('["library", "language,examples"]'), matrix.tests) && needs.plan.outputs.changed || '' }}
+          CHANGED: ${{ needs.plan.outputs.changed }}
         run: ../../toolchain.test -test.v -test.timeout 8m | tee ../../log
       - name: Slowest tests
         if: always()
         run: |
           { sed -nE 's/^ *--- [A-Z]+: (.*) \((.*)s\)$/\2 \1/p' log; sed -nE 's/^(ok|FAIL) (std[^ ]*) ([0-9.]+)s.*$/\3 \2/p' log; } | sort -rn > slowest
           head -20 slowest
+      # As in the job packages, which does it for the first system.
+      - name: Keep what was compiled
+        if: github.event_name == 'push' && matrix.system != 'ubuntu-24.04' && startsWith(matrix.part, '0/') && steps.go.outputs.kept != 'true'
+        run: |
+          find "$(go env GOCACHE)" -type f -mmin +90 -delete
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && matrix.system != 'ubuntu-24.04' && startsWith(matrix.part, '0/') && steps.go.outputs.kept != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.key }}

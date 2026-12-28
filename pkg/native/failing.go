@@ -2,7 +2,6 @@ package native
 
 import (
 	"encoding/binary"
-	"fmt"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/ir"
@@ -112,12 +111,20 @@ func (c *Compiler) enters(f *ir.Func) {
 // describe adds words to info, unless they are there. Some are to be the places
 // of functions or of texts.
 func (l *ledger) describe(info []uint64, calls []call) int {
-	key := fmt.Sprint(info, calls)
-	if at, ok := l.known[key]; ok {
+	key := binary.LittleEndian.AppendUint64(make([]byte, 0, 8*len(info)+8+48*len(calls)), uint64(len(info)))
+	for _, w := range info {
+		key = binary.LittleEndian.AppendUint64(key, w)
+	}
+	for _, k := range calls {
+		key = binary.LittleEndian.AppendUint64(key, uint64(k.word))
+		key = binary.LittleEndian.AppendUint64(key, uint64(len(k.to)))
+		key = append(key, k.to...)
+	}
+	if at, ok := l.known[string(key)]; ok {
 		return at
 	}
 	at := len(l.info)
-	l.known[key] = at
+	l.known[string(key)] = at
 	l.info = append(l.info, info...)
 	for _, k := range calls {
 		l.calls = append(l.calls, call{at + k.word, k.to})
@@ -212,7 +219,7 @@ func (c *Compiler) site(v *ir.Value) {
 				place("fn " + x.Sym)
 				continue
 			}
-			l := c.lives[x]
+			l := c.lives[x.ID]
 			if l != nil {
 				l = l.root()
 			}

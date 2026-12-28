@@ -129,7 +129,7 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 // from what the interpreter gives. It leaves out inputs for which the program does
 // what a proof would have ruled out.
 func differs(dir, code, target string, without []string, inputs [][]int64) (ran int, at []int64, wrong string, err error) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}, Shown: true}, std.Module)
 	if d != nil {
 		return 0, nil, "", fmt.Errorf("%s: %s", d.Pos, d.Message)
 	}

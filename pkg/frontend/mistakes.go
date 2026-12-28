@@ -13,9 +13,8 @@ import (
 // Mistakes gives all mistakes of a package that Load refused, of which first is the one that
 // Load gave. It reads the package once more and goes on past each mistake, so it finds those
 // that do not depend on each other. What it reads is of no use to anybody else and is
-// thrown away: only Load gives a program, and none that has a mistake. read is how many
-// functions that were. among is as for Part.
-func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(core.Pos) bool) (all []*core.Diagnostic, read int) {
+// thrown away: only Load gives a program, and none that has a mistake. among is as for Part.
+func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(core.Pos) bool) *Broken {
 	s := collect(root, lib, nil, among)
 	if len(s.unused) > 0 {
 		// Nobody knows if these are meant for code or for promises, so they are wrong if
@@ -36,8 +35,9 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		}
 		return -1
 	})
+	b := &Broken{Read: s.read, root: root, lib: lib, among: among, found: s}
 	var out []*core.Diagnostic
-	all = append([]*core.Diagnostic{first}, s.left...)
+	all := append([]*core.Diagnostic{first}, s.left...)
 	for _, d := range all {
 		// What is wrong with a promise in any case is no reason to write an impl.
 		if d.Code == unimplemented && slices.ContainsFunc(all, func(o *core.Diagnostic) bool {
@@ -51,12 +51,25 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		}
 	}
 	if len(out) == 0 {
-		return []*core.Diagnostic{first}, s.read
+		b.All = []*core.Diagnostic{first}
+		return b
 	}
 	slices.SortStableFunc(out, func(a, b *core.Diagnostic) int {
 		return cmp.Or(strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
 	})
-	return out, s.read
+	b.All = out
+	return b
+}
+
+// Broken is a package that has mistakes.
+type Broken struct {
+	All  []*core.Diagnostic // its mistakes, by their places
+	Read int                // how many functions were read to find them
+
+	root  *Package
+	lib   Library
+	among func(core.Pos) bool
+	found *mistakes
 }
 
 // collect reads a package and goes on past each mistake.

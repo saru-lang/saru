@@ -294,7 +294,7 @@ func (c *Compiler) function(f *ir.Func) {
 	c.Keep(c.saved, (c.frame+7)/8, false)
 	var in []move
 	for _, v := range f.Blocks[0].Values {
-		if l := c.lives[v]; v.Op == ir.Param && l != nil {
+		if l := c.lives[v.ID]; v.Op == ir.Param && l != nil {
 			in = append(in, move{to: l, from: Reg(v.Imm)})
 		}
 	}

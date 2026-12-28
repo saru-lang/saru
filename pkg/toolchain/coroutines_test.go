@@ -1,6 +1,9 @@
 package toolchain
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -549,20 +552,7 @@ fn listens() -> int:
         pass
     return 1
 `
-	prove := func(body string) bool {
-		p := &frontend.Package{Std: true, Path: "std/odd", Files: map[string]string{"a.sa": head + "fn f(b: bool):\n    " + strings.ReplaceAll(body, "\n", "\n    ") + "\n"}}
-		prog, d := frontend.Load(p, std.Module)
-		if d != nil {
-			t.Fatal(body, d)
-		}
-		for _, o := range verify.Obligations(prog, true) {
-			if o.Fn == "f" && prover.Prove(o.Env, o.Sequent) == nil {
-				return false
-			}
-		}
-		return true
-	}
-	for _, body := range []string{
+	nothing := []string{
 		"_ = spawn stops()\nassert 1 == 2",
 		"_ = spawn rests()\nassert 1 == 2",
 		"_ = spawn never()\nassert 1 == 2",
@@ -587,12 +577,8 @@ fn listens() -> int:
 		"_ = spawn takes(spawn never())\nassert 1 == 2",
 		"mut t = spawn stops()\n_ = t.replace(spawn Real(1).go())\nassert 1 == 2",
 		"t = spawn stops()\nif b:\n    _ = t.wait()\n    assert 1 == 2\nelse:\n    assert 1 == 2",
-	} {
-		if prove(body) {
-			t.Errorf("this proves that 1 == 2:\n%s", body)
-		}
 	}
-	for _, body := range []string{
+	waited := []string{
 		"t = spawn stops()\n_ = t.wait()\nassert 1 == 2",
 		"t = spawn rests()\nt.wait()\nassert 1 == 2",
 		"t = spawn never()\n_ = t.wait()\nassert 1 == 2",
@@ -600,9 +586,41 @@ fn listens() -> int:
 		"mut ts = [spawn never()]\n_ = ts.pop().wait()\nassert 1 == 2",
 		"t = spawn stops()\nmatch t.result():\n    case Ok(_):\n        assert 1 == 2\n    case Err(_):\n        pass",
 		"t = spawn never()\nr = t.result()\nassert r is Err",
-	} {
-		if !prove(body) {
-			t.Errorf("waiting tells nothing here:\n%s", body)
+	}
+	bodies := slices.Concat(nothing, waited)
+	for i, proved := range provedAlone(t, head, bodies) {
+		if proved && i < len(nothing) {
+			t.Errorf("this proves that 1 == 2:\n%s", bodies[i])
+		} else if !proved && i >= len(nothing) {
+			t.Errorf("waiting tells nothing here:\n%s", bodies[i])
 		}
 	}
+}
+
+// provedAlone puts bodies into one program, each as a function of its own that calls none of the
+// others, and says of which all claims are proved. So they share the reading of the library.
+func provedAlone(t *testing.T, head string, bodies []string) []bool {
+	t.Helper()
+	code := head
+	for i, body := range bodies {
+		code += fmt.Sprintf("fn case%d(b: bool):\n    %s\n", i, strings.ReplaceAll(body, "\n", "\n    "))
+	}
+	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: map[string]string{"a.sa": code}}, std.Module)
+	if d != nil {
+		t.Fatal(d, "\n", code)
+	}
+	out, claims := make([]bool, len(bodies)), make([]int, len(bodies))
+	for i := range out {
+		out[i] = true
+	}
+	for _, o := range verify.Obligations(prog, true) {
+		if i, err := strconv.Atoi(strings.TrimPrefix(o.Fn, "case")); err == nil && strings.HasPrefix(o.Fn, "case") {
+			claims[i]++
+			out[i] = out[i] && prover.Prove(o.Env, o.Sequent) != nil
+		}
+	}
+	if i := slices.Index(claims, 0); i >= 0 {
+		t.Fatalf("nothing is claimed in\n%s", bodies[i])
+	}
+	return out
 }

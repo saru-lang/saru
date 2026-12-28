@@ -22,6 +22,8 @@ type life struct {
 	slot   int
 	parent *life
 	value  *ir.Value
+	// density is what the life costs for the room that it takes.
+	density float64
 }
 
 func (l *life) root() *life {
@@ -41,8 +43,12 @@ func (l *life) beside() (out []Reg) {
 	return out
 }
 
+// overlap says that two lists of spans, each in order, have something in common.
 func overlap(a, b []span) bool {
-	for i, j := 0, 0; i < len(a) && j < len(b); {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for i, j := ahead(a, b[0].from), ahead(b, a[0].from); i < len(a) && j < len(b); {
 		switch {
 		case a[i].to <= b[j].from:
 			i++
@@ -55,34 +61,79 @@ func overlap(a, b []span) bool {
 	return false
 }
 
+// ahead gives the first of some spans, which are in order, that ends behind a place.
+func ahead(in []span, at int) int {
+	if len(in) == 0 || in[0].to > at {
+		return 0
+	}
+	i, _ := slices.BinarySearchFunc(in, at, func(s span, at int) int {
+		if s.to > at {
+			return 1
+		}
+		return -1
+	})
+	return i
+}
+
+// merge joins two lists of spans, each in order, and leaves both as they are.
 func merge(a, b []span) []span {
-	out := append(slices.Clone(a), b...)
-	slices.SortFunc(out, func(x, y span) int { return x.from - y.from })
-	n := 0
-	if len(out) == 0 {
+	if len(a)+len(b) == 0 {
 		return nil
 	}
-	for _, s := range out[1:] {
-		if s.from <= out[n].to {
+	out := make([]span, 0, len(a)+len(b))
+	for len(a)+len(b) > 0 {
+		if len(a) == 0 || len(b) > 0 && b[0].from < a[0].from {
+			a, b = b, a
+		}
+		if n := len(out) - 1; n >= 0 && a[0].from <= out[n].to {
+			out[n].to = max(out[n].to, a[0].to)
+		} else {
+			out = append(out, a[0])
+		}
+		a = a[1:]
+	}
+	return out
+}
+
+// inOrder sorts spans and joins those that touch, in the memory that they have.
+func inOrder(all []span) []span {
+	slices.SortFunc(all, func(x, y span) int { return x.from - y.from })
+	out := all[:1]
+	for _, s := range all[1:] {
+		if n := len(out) - 1; s.from <= out[n].to {
 			out[n].to = max(out[n].to, s.to)
 		} else {
-			n++
-			out[n] = s
+			out = append(out, s)
 		}
 	}
-	return out[:n+1]
+	return out
+}
+
+// with adds some spans to a list that nobody else has, which merge would copy each time.
+func with(in, more []span) []span {
+	for _, s := range more {
+		i := ahead(in, s.from-1)
+		k := i
+		for k < len(in) && in[k].from <= s.to {
+			s.from, s.to = min(s.from, in[k].from), max(s.to, in[k].to)
+			k++
+		}
+		in = slices.Replace(in, i, k, s)
+	}
+	return in
 }
 
 // allocation says where the values of a function are.
 type allocation struct {
-	f       *ir.Func
-	lives   map[*ir.Value]*life
-	fused   map[*ir.Value]bool
+	f *ir.Func
+	// lives, fused and floats are by the number of a value.
+	lives   []*life
+	fused   []bool
 	results map[*ir.Value][]*ir.Value
 	slots   int
 	used    Regs
 	leaf    bool
-	floats  map[*ir.Value]bool
+	floats  []bool
 	proc    Processor
 	traits  *Traits
 }
@@ -92,7 +143,7 @@ func (a *allocation) constant(v *ir.Value, at int) bool {
 	return v.Args[at].Op == ir.Const && (passes(v) || v.Op == ir.Phi) || a.proc.Constant(v, at)
 }
 
-func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v] }
+func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v.ID] }
 
 // reads lists the values that must be in place for v to run.
 func (a *allocation) reads(v *ir.Value, visit func(*ir.Value)) { a.some(v, 0, len(v.Args), visit) }
@@ -110,7 +161,7 @@ func (a *allocation) some(v *ir.Value, from, to int, visit func(*ir.Value)) {
 		if v.Op == ir.Result || a.constant(v, i) || v.Held != nil && i >= v.Held.From && lasting(x) {
 			continue
 		}
-		if a.fused[x] {
+		if a.fused[x.ID] {
 			a.reads(x, visit)
 		} else if a.placed(x) {
 			visit(x)
@@ -122,7 +173,7 @@ func (a *allocation) some(v *ir.Value, from, to int, visit func(*ir.Value)) {
 // to the caller or to the phis that follow.
 func (a *allocation) ends(b *ir.Block, visit func(*ir.Value)) {
 	if b.If != nil {
-		if a.fused[b.If] {
+		if a.fused[b.If.ID] {
 			a.reads(b.If, visit)
 		} else {
 			visit(b.If)
@@ -168,7 +219,7 @@ func Small(v *ir.Value) bool {
 }
 
 func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Traits) *allocation {
-	a := &allocation{f: f, lives: map[*ir.Value]*life{}, fused: map[*ir.Value]bool{}, results: map[*ir.Value][]*ir.Value{}, leaf: true, proc: proc, traits: traits}
+	a := &allocation{f: f, lives: make([]*life, f.IDs()+1), fused: make([]bool, f.IDs()+1), results: map[*ir.Value][]*ir.Value{}, leaf: true, proc: proc, traits: traits}
 	a.classify()
 	a.fuse()
 	// The code is walked backwards to find where each value is still needed.
@@ -182,10 +233,10 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 		}
 	}
 	need := func(v *ir.Value) *life {
-		l := a.lives[v]
+		l := a.lives[v.ID]
 		if l == nil {
-			l = &life{value: v, reg: none, float: a.floats[v]}
-			a.lives[v] = l
+			l = &life{value: v, reg: none, float: a.floats[v.ID]}
+			a.lives[v.ID] = l
 		}
 		return l
 	}
@@ -313,7 +364,11 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 		for _, v := range open {
 			if until[v.ID] == int32(i+1) {
 				l := need(v)
-				l.spans = append(l.spans, span{starts[i], end[v.ID]})
+				if n := len(l.spans) - 1; n >= 0 && l.spans[n].to == starts[i] {
+					l.spans[n].to = end[v.ID] // it was needed until the end of the block before
+				} else {
+					l.spans = append(l.spans, span{starts[i], end[v.ID]})
+				}
 				until[v.ID] = 0
 			}
 		}
@@ -358,26 +413,34 @@ func (a *allocation) far() ([]*ir.Value, []int32) {
 // classify finds the values that are best kept in the registers of floats:
 // results of float instructions, and what only those need.
 func (a *allocation) classify() {
-	a.floats = map[*ir.Value]bool{}
+	all := a.f.IDs() + 1
+	a.floats = make([]bool, all)
+	if !slices.ContainsFunc(a.f.Blocks, func(b *ir.Block) bool {
+		return slices.ContainsFunc(b.Values, func(v *ir.Value) bool { return v.Float() || v.TakesFloats() })
+	}) {
+		return
+	}
+	wanted, elsewhere := make([]bool, all), make([]bool, all)
 	for changed := true; changed; {
 		changed = false
-		wanted, elsewhere := map[*ir.Value]bool{}, map[*ir.Value]bool{}
+		clear(wanted)
+		clear(elsewhere)
 		for _, b := range a.f.Blocks {
 			for _, v := range b.Phis {
 				for _, x := range v.Args {
-					if a.floats[v] {
-						wanted[x] = true
+					if a.floats[v.ID] {
+						wanted[x.ID] = true
 					}
 				}
 			}
 			for _, v := range b.Values {
 				for i, x := range v.Given() {
 					switch {
-					case v.TakesFloats() || v.Op == ir.Select && i > 0 && a.floats[v]:
-						wanted[x] = true
+					case v.TakesFloats() || v.Op == ir.Select && i > 0 && a.floats[v.ID]:
+						wanted[x.ID] = true
 					case v.Op == ir.Select && i > 0 || v.Op == ir.Store && i == 0:
 					default:
-						elsewhere[x] = true
+						elsewhere[x.ID] = true
 					}
 				}
 			}
@@ -389,19 +452,19 @@ func (a *allocation) classify() {
 				if v.Op == ir.Select {
 					from = 1
 				}
-				return wanted[v] || slices.ContainsFunc(v.Args[from:], func(x *ir.Value) bool { return a.floats[x] })
+				return wanted[v.ID] || slices.ContainsFunc(v.Args[from:], func(x *ir.Value) bool { return a.floats[x.ID] })
 			case ir.Load:
-				return wanted[v] && !elsewhere[v] && v.Size == 8
+				return wanted[v.ID] && !elsewhere[v.ID] && v.Size == 8
 			case ir.Const, ir.Param, ir.Result:
-				return wanted[v] && !elsewhere[v]
+				return wanted[v.ID] && !elsewhere[v.ID]
 			}
 			return v.Float()
 		}
 		for _, b := range a.f.Blocks {
 			for _, vs := range [][]*ir.Value{b.Phis, b.Values} {
 				for _, v := range vs {
-					if !v.State && !a.floats[v] && is(v) {
-						a.floats[v], changed = true, true
+					if !v.State && !a.floats[v.ID] && is(v) {
+						a.floats[v.ID], changed = true, true
 					}
 				}
 			}
@@ -428,14 +491,14 @@ func (a *allocation) fuse() {
 		for i, v := range b.Values {
 			if v.Op == ir.Over && v.Uses() == 1 && i+1 < len(b.Values) {
 				if w := b.Values[i+1]; w.GoesOn(v) {
-					a.fused[v] = true
+					a.fused[v.ID] = true
 				}
 			}
 		}
 	}
 	for v, n := range uses {
 		if v.Tests() && v.Uses() == n {
-			a.fused[v] = true
+			a.fused[v.ID] = true
 		}
 	}
 }
@@ -445,9 +508,8 @@ func (a *allocation) sorted() []*life {
 	for _, b := range a.f.Blocks {
 		for _, vs := range [][]*ir.Value{b.Phis, b.Values} {
 			for _, v := range vs {
-				if l := a.lives[v]; l != nil && len(l.spans) > 0 {
-					slices.SortFunc(l.spans, func(x, y span) int { return x.from - y.from })
-					l.spans = merge(l.spans, nil)
+				if l := a.lives[v.ID]; l != nil && len(l.spans) > 0 {
+					l.spans = inOrder(l.spans)
 					out = append(out, l)
 				}
 			}
@@ -465,7 +527,7 @@ func (a *allocation) share() {
 	for _, b := range blocks {
 		for _, p := range b.Phis {
 			for _, v := range p.Args {
-				x, y := a.lives[p], a.lives[v]
+				x, y := a.lives[p.ID], a.lives[v.ID]
 				if v.Op == ir.Const {
 					continue // it is made anew where it is needed
 				}
@@ -486,7 +548,7 @@ func (a *allocation) share() {
 // hint notes the registers that would save a move.
 func (a *allocation) hint() {
 	near := func(v *ir.Value, r int) {
-		if l := a.lives[v]; l != nil && r < len(a.traits.Quick) && !l.float {
+		if l := a.lives[v.ID]; l != nil && r < len(a.traits.Quick) && !l.float {
 			l = l.root()
 			l.hints = append(l.hints, Reg(r))
 		}
@@ -511,7 +573,7 @@ func (a *allocation) hint() {
 		}
 		for _, v := range b.Values {
 			for _, x := range a.proc.Beside(v) {
-				if l, m := a.lives[v], a.lives[x]; l != nil && m != nil && l.float == m.float {
+				if l, m := a.lives[v.ID], a.lives[x.ID]; l != nil && m != nil && l.float == m.float {
 					l, m = l.root(), m.root()
 					l.near, m.near = append(l.near, m), append(m.near, l)
 				}
@@ -529,15 +591,15 @@ func (a *allocation) color(fixed map[Reg][]span) {
 			all = append(all, l)
 		}
 	}
-	density := func(l *life) float64 {
+	for _, l := range all {
 		n := 0
 		for _, s := range l.spans {
 			n += s.to - s.from
 		}
-		return l.cost / float64(n+16)
+		l.density = l.cost / float64(n+16)
 	}
 	slices.SortStableFunc(all, func(x, y *life) int {
-		switch dx, dy := density(x), density(y); {
+		switch dx, dy := x.density, y.density; {
 		case dx > dy:
 			return -1
 		case dx < dy:
@@ -545,6 +607,12 @@ func (a *allocation) color(fixed map[Reg][]span) {
 		}
 		return 0
 	})
+	shared := map[*life]bool{} // those that have a place for other lives as well
+	for _, m := range a.lives {
+		if m != nil && m.parent != nil {
+			shared[m.root()] = true
+		}
+	}
 	taken := map[Reg][]span{}
 	free := func(l *life, r Reg) bool { return !overlap(l.spans, fixed[r]) && !overlap(l.spans, taken[r]) }
 	floats := a.proc.Floats()
@@ -566,11 +634,11 @@ func (a *allocation) color(fixed map[Reg][]span) {
 			}
 		}
 		if l.reg != none {
-			taken[l.reg] = merge(taken[l.reg], l.spans)
+			taken[l.reg] = with(taken[l.reg], l.spans)
 			a.used |= Set(l.reg)
 			continue
 		}
-		if op := l.value.Op; (op == ir.Const || op == ir.Data || op == ir.Slot || op == ir.Code) && !a.shared(l) {
+		if op := l.value.Op; (op == ir.Const || op == ir.Data || op == ir.Slot || op == ir.Code) && !shared[l] {
 			l.slot = -1 // it is computed again for each use
 			continue
 		}
@@ -581,17 +649,8 @@ func (a *allocation) color(fixed map[Reg][]span) {
 		if at == len(slots) {
 			slots = append(slots, nil)
 		}
-		slots[at] = merge(slots[at], l.spans)
+		slots[at] = with(slots[at], l.spans)
 		l.slot = at
 	}
 	a.slots = len(slots)
-}
-
-func (a *allocation) shared(l *life) bool {
-	for _, m := range a.lives {
-		if m.parent != nil && m.root() == l {
-			return true
-		}
-	}
-	return false
 }

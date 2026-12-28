@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -144,15 +145,30 @@ func (m *module) needsHomes(lib Library) {
 			if m.is(path) || path == effectsPath { // which the word itself asks for
 				continue
 			}
-			for line := range strings.Lines(lib(path)[path+"/"+specFile]) {
-				for _, name := range declaredIn(line) {
-					if pos, ok := m.asked[name]; ok {
-						m.uses[homeUse+path] = token{text: path, pos: pos}
-					}
+			for _, name := range declaredBy(lib(path)[path+"/"+specFile]) {
+				if pos, ok := m.asked[name]; ok {
+					m.uses[homeUse+path] = token{text: path, pos: pos}
 				}
 			}
 		}
 	}
+}
+
+// everDeclared has what declaredBy found, by the text of a spec.sa. A process asks for that of
+// each home once for each module that it loads.
+var everDeclared sync.Map // of string to []string
+
+// declaredBy gives the names that a spec.sa of a home declares, in the order of the text.
+func declaredBy(spec string) []string {
+	if found, ok := everDeclared.Load(spec); ok {
+		return found.([]string)
+	}
+	var out []string
+	for line := range strings.Lines(spec) {
+		out = append(out, declaredIn(line)...)
+	}
+	found, _ := everDeclared.LoadOrStore(spec, out)
+	return found.([]string)
 }
 
 // declaredIn gives the names that a line of spec.sa declares, with the cases of a type.
