@@ -70,6 +70,8 @@ type search struct {
 	// somebody asks for that.
 	givens int
 	stuck  func()
+	// joinedHere has the lists that only the steps of showForm have written.
+	joinedHere map[int]bool
 	// ranges has what the claim says something of for all, if written is on.
 	ranges []ranged
 	goal   map[int]bool

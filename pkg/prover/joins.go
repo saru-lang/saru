@@ -15,7 +15,8 @@ import (
 //     is cut there. It has to be known where the ends are: an end that may be in one piece or in
 //     the next is two cases, which have to be written.
 //   - A list with another element at i is what is before i, that element, and what comes after.
-//   - An element of a list is the piece from its place to the next.
+//   - An element is the piece of a list from its place to the next, where a piece of that list is
+//     next to it or is compared with it.
 //   - Pieces that go on in one list where the one before ends are one, and those without elements
 //     are none.
 //
@@ -71,10 +72,11 @@ func (j *joiner) of(t *kernel.Term) []form {
 		out = []form{{[]piece{}, []listStep{{law: emptyLaw(root.Sort), of: []*kernel.Term{root}}}}}
 	}
 	for _, m := range s.eq.group(root) {
+		if s.joinedHere[m.Key()] {
+			continue
+		}
 		for _, f := range j.member(m) {
-			if !slices.ContainsFunc(out, func(o form) bool { return s.samePieces(o.pieces, f.pieces) }) {
-				out = append(out, f)
-			}
+			out = j.also(root.Sort, out, f)
 		}
 	}
 	delete(j.busy, k)
@@ -86,6 +88,20 @@ func (j *joiner) of(t *kernel.Term) []form {
 	}
 	j.met = j.met || met
 	return out
+}
+
+// also adds a form, but not if it can be cut into the same pieces as another one. Of the two, the
+// one with fewer pieces stays, since more is known of where that can be cut.
+func (j *joiner) also(sort kernel.Sort, fs []form, f form) []form {
+	for i, o := range fs {
+		if _, _, same := j.alike(sort, o, f); same {
+			if len(f.pieces) < len(o.pieces) {
+				fs[i] = f
+			}
+			return fs
+		}
+	}
+	return append(fs, f)
 }
 
 // member gives the forms that m says of itself.
@@ -104,18 +120,14 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 			return nil
 		}
 		for _, a := range j.of(m.Args[0]) {
-			seconds := []form{}
 			if m.Op == kernel.OpPush {
-				seconds = j.element(m.Args[1])
-			} else {
-				seconds = j.of(m.Args[1])
-			}
-			for _, b := range seconds {
-				f := j.together(m.Sort, a, b)
-				if m.Op == kernel.OpPush {
-					f.todo = append(f.todo, j.pushed(m.Sort, a, m.Args[1]))
-				}
+				f := j.together(m.Sort, a, alone(m.Args[1]))
+				f.todo = append(f.todo, j.pushed(m.Sort, a, m.Args[1]))
 				keep(f, true)
+				continue
+			}
+			for _, b := range j.of(m.Args[1]) {
+				keep(j.together(m.Sort, a, b), true)
 			}
 		}
 	case kernel.OpSet:
@@ -133,11 +145,9 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 			if !ok {
 				continue
 			}
-			for _, one := range j.element(x) {
-				f := j.together(m.Sort, j.together(m.Sort, head, one), tail)
-				f.todo = append(f.todo, listStep{law: setLaw(l.Sort), of: []*kernel.Term{l, i, x}}, j.pushed(m.Sort, head, x))
-				keep(f, true)
-			}
+			f := j.together(m.Sort, j.together(m.Sort, head, alone(x)), tail)
+			f.todo = append(f.todo, listStep{law: setLaw(l.Sort), of: []*kernel.Term{l, i, x}}, j.pushed(m.Sort, head, x))
+			keep(f, true)
 		}
 	case kernel.OpSlice:
 		if s.whole(m) || !s.cutsWell(m) {
@@ -150,30 +160,27 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 	return out
 }
 
-// element gives the forms of the list with only x: the piece of a list that x is known to be an
-// element of, or x itself. Of a list that is made of others the reads say which element of which
-// of these it is, so none has to be looked into here.
-func (j *joiner) element(x *kernel.Term) []form {
-	s, l := j.s, kernel.ListOf(x.Sort)
-	alone := form{pieces: []piece{{one: x}}}
+// alone is the list with only x. It may be a piece of many lists, so which one of these it is is
+// only asked where a piece of a list stands next to it or is compared with it.
+func alone(x *kernel.Term) form { return form{pieces: []piece{{one: x}}} }
+
+// readAt finds where the element of a list at a place is read, if that is known to be x.
+func (s *search) readAt(list, i, x *kernel.Term) *kernel.Term {
 	if x.Sort == kernel.Bool {
-		return []form{alone}
+		return nil
 	}
-	var out []form
-	for _, m := range s.eq.group(s.eq.rootOf(x)) {
-		if m.Op != kernel.OpAt || s.composed(m.Args[0]) || !s.inside(m.Args[1], m.Args[0]) {
-			continue
-		}
-		p := piece{list: s.eq.rootOf(m.Args[0]), from: m.Args[1], to: simplify(kernel.Add(m.Args[1], kernel.Num(1)))}
-		if !slices.ContainsFunc(out, func(o form) bool { return s.samePieces(o.pieces, []piece{p}) }) {
-			// The list with only x is written so, and the law says that it is the piece.
-			out = append(out, form{[]piece{p}, []listStep{link(p), {law: oneLaw(l), of: []*kernel.Term{m.Args[0], m.Args[1]}}}})
+	for _, u := range s.eq.users[s.eq.find(list)] {
+		if u.t.Op == kernel.OpAt && s.eq.find(u.t.Args[0]) == s.eq.find(list) && s.eq.find(u.t) == s.eq.find(x) && s.agreeOn(u.t.Args[1], i) && s.inside(i, list) {
+			return u.t
 		}
 	}
-	if len(out) == 0 {
-		return []form{alone}
-	}
-	return out
+	return nil
+}
+
+// asPart gives the element that is read as the part of its list that it is.
+func (j *joiner) asPart(list, i, read *kernel.Term) (piece, []listStep) {
+	p := piece{list: list, from: i, to: simplify(kernel.Add(i, kernel.Num(1)))}
+	return p, []listStep{link(p), {law: oneLaw(list.Sort), of: read.Args}}
 }
 
 // term writes a piece that is none of one element.
@@ -230,14 +237,20 @@ func (j *joiner) tidy(sort kernel.Sort, f form) form {
 	for i := 0; i < len(f.pieces); i++ {
 		p := f.pieces[i]
 		if p.one != nil {
-			continue
+			part, todo, ok := j.goesOn(f.pieces, i)
+			if !ok {
+				continue
+			}
+			p = part
+			f.pieces = slices.Clone(f.pieces)
+			f.pieces[i], f.todo = p, append(f.todo, todo...)
 		}
 		ts := j.terms(f.pieces)
 		if s.agreeOn(p.from, p.to) {
 			f.pieces = slices.Delete(slices.Clone(f.pieces), i, i+1)
 			ts[i] = kernel.Empty(sort)
 			f.todo = append(f.todo, listStep{law: emptyLaw(sort), of: []*kernel.Term{j.term(p)}}, rule(kernel.Regroup, join(sort, ts), join(sort, j.terms(f.pieces))))
-			i--
+			i = max(i-2, -1)
 			continue
 		}
 		if i == 0 {
@@ -252,10 +265,43 @@ func (j *joiner) tidy(sort kernel.Sort, f form) form {
 			rule(kernel.Adjoin, kernel.Slice(q.list, q.from, q.to), kernel.Slice(q.list, q.to, p.to)),
 			rule(kernel.Regroup, join(sort, ts), join(sort, slices.Concat(ts[:i-1], []*kernel.Term{kernel.Concat(ts[i-1], ts[i])}, ts[i+1:]))))
 		f.pieces = append(append(append([]piece{}, f.pieces[:i-1]...), all), f.pieces[i+1:]...)
-		i -= 2
-		i = max(i, -1)
+		i = max(i-2, -1)
 	}
 	return f
+}
+
+// goesOn gives the element i as a part of the list that the piece before it or behind it is of, if
+// that is where it stands in it.
+func (j *joiner) goesOn(ps []piece, i int) (piece, []listStep, bool) {
+	try := func(list, at *kernel.Term) (piece, []listStep, bool) {
+		read := j.s.readAt(list, at, ps[i].one)
+		if read == nil {
+			return piece{}, nil, false
+		}
+		p, todo := j.asPart(list, at, read)
+		return p, todo, true
+	}
+	if i > 0 && ps[i-1].one == nil {
+		if p, todo, ok := try(ps[i-1].list, ps[i-1].to); ok {
+			return p, todo, true
+		}
+	}
+	if i+1 < len(ps) && ps[i+1].one == nil {
+		return try(ps[i+1].list, simplify(kernel.Sub(ps[i+1].from, kernel.Num(1))))
+	}
+	return piece{}, nil, false
+}
+
+// divide cuts a piece of a list at a place of that list.
+func (j *joiner) divide(sort kernel.Sort, f form, i int, mid *kernel.Term) form {
+	p := f.pieces[i]
+	first, second := piece{list: p.list, from: p.from, to: mid}, piece{list: p.list, from: mid, to: p.to}
+	ts := j.terms(f.pieces)
+	ts[i] = kernel.Concat(j.term(first), j.term(second))
+	out := slices.Concat(f.pieces[:i], []piece{first, second}, f.pieces[i+1:])
+	return f.with(out, link(p), link(first), link(second),
+		rule(kernel.Adjoin, kernel.Slice(p.list, p.from, mid), kernel.Slice(p.list, mid, p.to)),
+		rule(kernel.Regroup, join(sort, ts), join(sort, j.terms(out))))
 }
 
 // cut divides the pieces of a list at a place, and says how many are before it. It says no if it
@@ -272,13 +318,7 @@ func (j *joiner) cut(sort kernel.Sort, f form, at *kernel.Term) (form, int, bool
 				return f, 0, false
 			}
 			mid := simplify(kernel.Add(p.from, kernel.Sub(at, start)))
-			first, second := piece{list: p.list, from: p.from, to: mid}, piece{list: p.list, from: mid, to: p.to}
-			ts := j.terms(f.pieces)
-			ts[i] = kernel.Concat(j.term(first), j.term(second))
-			out := slices.Concat(f.pieces[:i], []piece{first, second}, f.pieces[i+1:])
-			return f.with(out, link(p), link(first), link(second),
-				rule(kernel.Adjoin, kernel.Slice(p.list, p.from, mid), kernel.Slice(p.list, mid, p.to)),
-				rule(kernel.Regroup, join(sort, ts), join(sort, j.terms(out)))), i + 1, true
+			return j.divide(sort, f, i, mid), i + 1, true
 		}
 		start = end
 	}
@@ -353,7 +393,19 @@ func setLaw(sort kernel.Sort) *kernel.Term {
 const lawEffort = 200000
 
 // showForm adds what the steps of a form say.
+//
+// The lists that the steps write are made of others by what is true of any lists. They say nothing
+// new of these, so nothing looks into them for another form.
 func (s *search) showForm(f form, gen int) *result {
+	before := len(s.terms)
+	defer func() {
+		for _, k := range s.terms[min(before, len(s.terms)):] {
+			if key := k.t.Key(); k.t.Sort.Elem() != "" && !s.joinedHere[key] {
+				s.joinedHere[key] = true
+				s.undo = append(s.undo, func() { delete(s.joinedHere, key) })
+			}
+		}
+	}()
 	for _, t := range f.todo {
 		if t.law == nil {
 			name := fmt.Sprintf("joins:%d", t.step.Rule)
@@ -381,12 +433,78 @@ func (s *search) showForm(f form, gen int) *result {
 	return nil
 }
 
-// sameJoined shows that two lists are equal if some way in which the one is joined has the same
-// pieces as one of the other. It says whether it has added something, and whether that is all.
+// alike cuts the pieces of two forms so that each is the same as the one in its place of the other,
+// and says whether that is possible.
+func (j *joiner) alike(sort kernel.Sort, f, g form) (form, form, bool) {
+	s, one := j.s, kernel.Num(1)
+	// first cuts off the element with which a piece begins, where that is known to be x.
+	first := func(f form, i int, x *kernel.Term) (form, bool) {
+		p := f.pieces[i]
+		if p.one != nil {
+			return f, s.eq.find(p.one) == s.eq.find(x)
+		}
+		next := simplify(kernel.Add(p.from, one))
+		read := s.readAt(p.list, p.from, x)
+		if read == nil || !s.atMost(next, p.to) {
+			return f, false
+		}
+		if !s.agreeOn(next, p.to) {
+			f = j.divide(sort, f, i, next)
+		}
+		_, todo := j.asPart(p.list, p.from, read)
+		return f.with(f.pieces, todo...), true
+	}
+	i := 0
+	for ; i < len(f.pieces) && i < len(g.pieces); i++ {
+		p, q := f.pieces[i], g.pieces[i]
+		if p.one == nil && q.one == nil && s.eq.find(p.list) == s.eq.find(q.list) && s.agreeOn(p.from, q.from) {
+			switch {
+			case s.agreeOn(p.to, q.to):
+			case s.atMost(p.to, q.to):
+				g = j.divide(sort, g, i, p.to)
+			case s.atMost(q.to, p.to):
+				f = j.divide(sort, f, i, q.to)
+			default:
+				return f, g, false
+			}
+			continue
+		}
+		both := func(x *kernel.Term) bool {
+			a, ok := first(f, i, x)
+			if !ok {
+				return false
+			}
+			b, ok := first(g, i, x)
+			if ok {
+				f, g = a, b
+			}
+			return ok
+		}
+		switch {
+		case p.one != nil:
+			if !both(p.one) {
+				return f, g, false
+			}
+		case q.one != nil:
+			if !both(q.one) {
+				return f, g, false
+			}
+		case !slices.ContainsFunc(s.eq.users[s.eq.find(p.list)], func(u known) bool {
+			return u.t.Op == kernel.OpAt && s.eq.find(u.t.Args[0]) == s.eq.find(p.list) && s.agreeOn(u.t.Args[1], p.from) && both(u.t)
+		}):
+			return f, g, false
+		}
+	}
+	return f, g, i == len(f.pieces) && i == len(g.pieces)
+}
+
+// sameJoined shows that two lists are equal if some way in which the one is joined can be cut
+// into the same pieces as one of the other. It says whether it has added something, and whether that is all.
 func (s *search) sameJoined(j *joiner, a, b *kernel.Term, gen int) (added, all bool, end *result) {
 	for _, f := range j.of(a) {
 		for _, g := range j.of(b) {
-			if !s.samePieces(f.pieces, g.pieces) {
+			f, g, same := j.alike(a.Sort, f, g)
+			if !same {
 				continue
 			}
 			// The laws come first. What they say is known once the next round has begun.

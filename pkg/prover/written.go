@@ -44,7 +44,7 @@ func prepared(env *kernel.Env, sq kernel.Sequent) *search {
 	for _, h := range sq.Assumptions() {
 		s.speaks(h)
 	}
-	s.claimed, s.truths = map[int]bool{}, map[int]int{}
+	s.claimed, s.truths, s.joinedHere = map[int]bool{}, map[int]int{}, map[int]bool{}
 	s.claims(sq.Goal)
 	return s
 }

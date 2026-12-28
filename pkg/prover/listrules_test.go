@@ -33,6 +33,14 @@ func TestWrittenLists(t *testing.T) {
 	f := func(l *kernel.Term) *kernel.Term { return kernel.App("f", list, l) }
 	eqs := func(a, b *kernel.Term) []*kernel.Term { return []*kernel.Term{eq(a, b)} }
 	is := func(fs ...*kernel.Term) []*kernel.Term { return fs }
+	// Each of ten elements is in three lists, so there are 3^10 ways to say where they are from.
+	var shared []*kernel.Term
+	tenth := kernel.Empty(list)
+	for k := int64(0); k < 10; k++ {
+		shared = append(shared, eq(at(a, num(k)), at(b, num(k))), eq(at(b, num(k)), at(c, plus(num(k), m))))
+		tenth = kernel.Push(tenth, at(b, num(k)))
+	}
+	shared = and(shared, upTo(num(10), size(a)), upTo(num(10), size(b)), upTo(num(0), m), upTo(plus(m, num(10)), size(c)))
 	for name, k := range map[string]struct {
 		known []*kernel.Term
 		goal  *kernel.Term
@@ -64,6 +72,11 @@ func TestWrittenLists(t *testing.T) {
 		"in another call":       {is(eq(f(kernel.Push(a, x)), join(f(a), f(one(x)))), eq(f(one(x)), one(j)), eq(f(kernel.Push(a, x)), join(b, c))), eq(f(kernel.Push(a, x)), kernel.Push(f(a), j)), false},
 		"twice the same":        {and(is(eq(join(a, a), join(b, c))), eqs(size(a), size(b)), within(i, a)), eq(at(b, i), at(c, i)), false},
 		"tail of its own start": {is(eq(a, cut(b, num(0), n)), eq(b, cut(a, num(1), size(a)))), eq(size(cut(a, i, j)), size(cut(b, i, j))), true},
+
+		"in three lists":        {shared, eq(f(tenth), f(cut(c, m, plus(m, num(10))))), false},
+		"parts of two lists":    {shared, eq(join(cut(a, num(0), num(4)), cut(c, plus(m, num(4)), plus(m, num(9)))), cut(b, num(0), num(9))), false},
+		"one more of a list":    {within(n, a), eq(cut(kernel.Push(cut(a, num(0), n), at(a, n)), num(0), n), cut(a, num(0), n)), false},
+		"one of the three less": {shared, eq(f(tenth), f(cut(c, m, plus(m, num(9))))), true},
 
 		"read somewhere":       {within(i, join(a, b)), eq(at(join(a, b), i), at(a, i)), true},
 		"other order":          {nil, eq(join(a, b), join(b, a)), true},
