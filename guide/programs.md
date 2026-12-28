@@ -107,7 +107,7 @@ fn inBerlin(at: time.Time) -> Option[string]:
 
 ## What a call did outside
 
-In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. A line of the log is what was written to its file, the standard error being file 2. For other programs, datagrams and a few more, `effects.Unspecified` says only that something was done. What a value does when it is given up stands where that happens, at the end of a function or on an early way out of it: `disk.Closed` for a file, `effects.ConnectionClosed(address)` for a connection. `saru doc effects` lists what it knows:
+In an `ensure`, `effects` is the list of what the call did outside of the program, in order: over the network, with files, and what it asked for, such as the clock, chance and variables of the environment. A line of the log is what was written to its file, the standard error being file 2. For datagrams, signals and a few more, `effects.Unspecified` says only that something was done. What a value does when it is given up stands where that happens, at the end of a function or on an early way out of it: `disk.Closed` for a file, `effects.ConnectionClosed(address)` for a connection. `saru doc effects` lists what it knows:
 
 ```python spec.sa
 use std::net
@@ -141,8 +141,29 @@ impl ask(place: bytes, data: bytes) -> bool:
 - Of a `List` that may have files or connections in it, a value of any type `T` or one behind an interface, nobody knows what is done when it is given up, so a function that does so can promise nothing about `effects`. An interface can promise it for all that implement it, with `fn drop(self):` and an `ensure` about `effects`; none of them writes a `drop` for that.
 - What a promise does not exclude is allowed: a second connection, data sent twice, or a failure without a try. A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
 - A loop that does something outside needs an invariant about `effects`. A coroutine that a function starts is one effect, `effects.CoroutineStarted`, and what it does is not in the list.
+- `process.Command.run` tells which program it started, with its arguments, directory and environment, and how that ended. `effects.programs()` gives these steps alone: `ensure all(a is effects.ProgramStarted implies a.args == ["--version"] for a in effects)`.
 - A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`.
 - For data that survives a loss of power, `effects.steps()` is what was done with files, and `std::fs::disk` says what a disk has after them, as a `ghost` parameter: `ensure result is Err or isOpen(log, disk.after(before, effects.steps()))`. A new file is sure to be there once its directory is synced too. After a `sync` that failed, a second one proves nothing.
+
+A promise with the line of the log holds to the byte, so this one says that no password gets into it:
+
+<!-- alone -->
+```python spec.sa
+use std::log
+
+type Login(name: string, password: string)
+
+fn enter(login: Login) -> bool:
+    ensure log.isLine(effects, 2, log.Plain, log.Info, "login", [log.field("name", login.name)])
+```
+
+```python enter.sa
+use std::log
+
+impl enter(login: Login) -> bool:
+    log.print("login", [log.field("name", login.name)])
+    return login.password != ""
+```
 
 ## Packages
 
