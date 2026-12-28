@@ -3,20 +3,15 @@ use std::internal::syscall
 use std::net
 use std::time
 
-# The log has at least so many bytes before a new file begins, and as many as what is
-# saved then. So a state is written about as often as its size has gone to the log.
 const longest = 67108864
-const idle = time.minute  # how long a connection may do nothing
-const pause = 5 * time.second  # how often to look for such connections
+const idle = time.minute
+const pause = 5 * time.second
 
 impl Stop:
     pub impl text(self) -> string
 
-# The response to a request, and how much of the input it was.
 type Turn(length: int, keep: bool)
 
-# How much of a log could be done again, and whether what follows is no whole record. If it
-# is one, its request is none that decodeRequest takes.
 type Replayed(length: int, ended: bool)
 
 pub impl serveLogged[S: Server](address: bytes, file: bytes, move first: S) -> Result[Void, Stop]:
@@ -28,7 +23,6 @@ pub impl serveLogged[S: Server](address: bytes, file: bytes, move first: S) -> R
     path.push(0)
     return work(address, path, first)
 
-# path ends with a zero.
 fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, Stop]:
     require len(path) > 0 and path[len(path) - 1] == 0 and first.isAfter("", [])
     proof:
@@ -88,7 +82,6 @@ fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, S
         n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
             try errors.toVoid(n) else why: Err(Lost(why))
-        # The log counts milliseconds, and a request has the time that it finds there.
         came = time.now()
         at = came.floor(time.millisecond)
         proof:
@@ -145,7 +138,6 @@ fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, S
             hangUpIdle(mut allOf, at)
             swept = time.monotonic()
 
-# Does again what the log says, from the state in saved.
 fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replayed:
     require app.isAfter(saved, [])
     ensure 0 <= result.length <= len(log) and isIntact(log[:result.length])
@@ -249,7 +241,6 @@ lemma recordHolds(log: bytes, n: int):
     ensure wholeRecord(log) == Some(n)
     pass
 
-# Records one after the other are the requests one after the other.
 lemma logsJoin(a: bytes, b: bytes):
     require isIntact(a)
     ensure logged(a + b) == logged(a) + logged(b) and (isIntact(b) implies isIntact(a + b))
@@ -337,10 +328,6 @@ fn receiveFrom[S: Server](
     assert all(isSound(allOf[i]) for i in range(len(allOf))):
         assert i == socket or allOf[i] == earlier[i]
 
-# The rest is input and output. Proved of it are the bounds of all it touches,
-# that no response goes out before the disk has the log, and that the state is
-# always the one that the log leads to.
-
 fn save(file: int, log: bytes) -> Result[Void, errors.Problem]:
     try errors.toVoid(syscall.put(file, log))
     return errors.toVoid(syscall.sync(file))
@@ -401,8 +388,6 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, at: tim
     elif c.ends:
         hangUp(socket, mut c)
 
-# Puts a file that begins with what was saved in the place of the one at path. None says
-# that this one stays. The new one is whole on the disk before it takes that place.
 fn begin(path: bytes, saved: bytes, at: time.Time) -> Result[Option[int], errors.Problem]:
     require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(saved) and isStamp(at)
     if len(saved) >= 0x100000000000000:
@@ -419,7 +404,6 @@ fn begin(path: bytes, saved: bytes, at: time.Time) -> Result[Option[int], errors
         _ = syscall.close(file)
         _ = syscall.remove(aside)
         return Ok(None)
-    # The place in the directory has to last as well.
     slash = path.findLast("/")
     mut place: bytes = ".\0"
     if slash is Some:
@@ -437,7 +421,6 @@ fn hangUpIdle(mut allOf: List[Connection], at: time.Time):
     n = len(allOf)
     for i in range(n):
         invariant len(allOf) == n and all(isSound(c) for c in allOf)
-        # The clock may be set back.
         if allOf[i].moved > at:
             allOf[i].moved = at
         if allOf[i].open and at - allOf[i].moved > idle:
@@ -512,7 +495,6 @@ fn endInput(queue: int, socket: int, mut connection: Connection):
     if syscall.watch(queue, socket, 2) < 0:
         hangUp(socket, mut connection)
 
-# Responds to all whole requests in s and returns how much of s they were.
 fn takeTurns[S: Server](
     mut app: S,
     mut log: bytes,
@@ -545,8 +527,6 @@ fn takeTurns[S: Server](
         more = keep and now.length > 0 and used < len(s)
     return Turn(used, keep)
 
-# Responds to the request that s begins with, if there is a whole one. What it may
-# change is in the log before anybody hears of it.
 fn turn[S: Server](
     mut app: S,
     mut log: bytes,
@@ -646,7 +626,6 @@ lemma requestAlone(s: bytes, end: int, lines: List[bytes], first: List[bytes], a
     openingSame(s, n, end, lines, first, at)
     assert withBody(o, s[:n]) == m
 
-# A body that is whole is the same without what follows it.
 lemma takenAlone(at: bodies.Stage, s: bytes):
     require taken(at, s) is All
     ensure 0 <= taken(at, s).end <= len(s) and taken(at, s[:taken(at, s).end]) == taken(at, s)
@@ -663,7 +642,6 @@ lemma takenAlone(at: bodies.Stage, s: bytes):
     assert taken(at, s[:n]) == All(bodies.given(at, s), n)
     assert taken(at, s).end == n
 
-# The head says the same whatever follows it.
 lemma openingSame(
     s: bytes, n: int, end: int, lines: List[bytes], first: List[bytes], at: time.Time
 ):
@@ -673,7 +651,6 @@ lemma openingSame(
         start = len(first[0]) + len(first[1]) + len(first[2]) + 3
         assert s[:n][start:end - 3] == s[start:end - 3]
 
-# A request reads the same without what follows it.
 lemma messageAlone(s: bytes, at: time.Time):
     require decodeRequest(s, at) is Got
     ensure decodeRequest(s[:decodeRequest(s, at).length], at) == decodeRequest(s, at)

@@ -10,30 +10,28 @@ use std::net::header
 use std::net::http
 use std::time
 
-const large = 65536  # how much is read from a connection at once
-const skipped = 262144  # how much of a body that nobody has read is thrown away
+const large = 65536
+const skipped = 262144
 
-# input holds what came from the connection, and used is how much of it was taken.
-# chunks, keep, bare and waits are about the request at hand.
 pub impl Talk:
     origin: Option[Origin]
     input: bytes
     used: int
     body: bodies.Body
     state: State
-    chunks: bool  # whether the client understands a response in chunks
-    keep: bool  # whether the connection may serve for another request
-    bare: bool  # whether no body is sent: the request is HEAD, or the status has none
-    waits: bool  # whether the client still waits for goOn
-    frame: bytes  # where a chunk is put together
+    chunks: bool
+    keep: bool
+    bare: bool
+    waits: bool
+    frame: bytes
     limits: http.Limits
-    left: Option[int]  # how much of the body is still to be written, if beginSized has said it
+    left: Option[int]
     hasHeadTimeout: bool
     hasLostContinue: bool
     ghost overH2: bool
     ghost kind: bodies.Stage
     ghost received: bytes
-    ghost taken: bytes  # what of received was used
+    ghost taken: bytes
     ghost bodyRead: bytes
 
     represents Talk(
@@ -144,8 +142,6 @@ pub impl Talk:
                         if http.hasNoBody(response.status):
                             self.bare = true
                         mut c = conn
-                        # A handler that responds with success before it has read is going to read, as
-                        # one that responds while the body comes. So the client is told to go on.
                         if self.waits and response.status < 300:
                             self.waits = false
                             c.setTimeout(self.limits.write)
@@ -291,7 +287,6 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
                         return got
 
-    # Whether less was written than beginSized has said.
     fn isShort(self) -> bool:
         match self.left:
             case Some(left): return left > 0 and not self.bare
@@ -422,7 +417,6 @@ pub impl Talk:
             return Err(errors.TooLong)
         return l.add(data.clone(), false)
 
-    # Ends a response, or says what went wrong, when the handler returns.
     fn h2Finish(mut self, served: Result[Void, errors.Problem]):
         held = self.origin.replace(None)
         match move held:
@@ -501,12 +495,9 @@ pub impl Talk:
             ""
         )
 
-    # Whether nothing that came is left to look at.
     fn isEmpty(self) -> bool:
         return len(self.input) == 0
 
-    # Reads what comes next of the head of a request. The result is whether
-    # something came.
     fn more(mut self, listener: net.Listener) -> bool:
         held = self.origin.replace(None)
         match move held:
@@ -542,7 +533,6 @@ pub impl Talk:
             self.received = self.taken + self.input[self.used:]
         return received(some) > 0
 
-    # Gives away the input, which begins with the next request.
     fn takeInput(mut self) -> bytes:
         self.used = 0
         proof:
@@ -592,7 +582,6 @@ pub impl Talk:
         _ = c.write(why.encode(false, false))
         self.partOn(mut c)
 
-    # Sets up what a request has said. rest is what came after its head.
     fn expect(
         mut self,
         rest: bytes,
@@ -670,13 +659,11 @@ pub impl Talk:
                     return false
         if not isOver(self.body):
             return false
-        # What is left in the input is the start of the next request.
         rest = self.input[self.used:].clone()
         self.input = rest
         self.used = 0
         return true
 
-    # Ends a connection after its last response.
     fn close(mut self):
         held = self.origin.replace(None)
         match move held:
@@ -698,8 +685,6 @@ pub impl Talk:
         else:
             c.closeNotify()
 
-    # Closing a connection while there is input to read would take back what was
-    # written last. So this reads on for a moment.
     fn part(mut self):
         held = self.origin.replace(None)
         match move held:
@@ -726,7 +711,6 @@ pub impl Talk:
                 return
             rest.clear()
 
-    # As read, and says also where the input stands, which finish needs.
     fn pull(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         held = self.origin.replace(None)
@@ -875,11 +859,9 @@ pub impl Talk:
                 if got == 0:
                     return Err(errors.Truncated)
 
-# Whether a body that began as kind is at stage now, after taken, which held given.
 fn isAlong(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, bodyRead: bytes) -> bool:
     return stage == bodies.after(kind, taken) and bodyRead == bodies.given(kind, taken)
 
-# What follows the end of a body, or what is none, has no part in it.
 lemma endsWell(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, bodyRead: bytes, rest: bytes):
     ensure isAlong(kind, taken, stage, bodyRead)
         implies not bodies.isDone(stage)
@@ -895,7 +877,6 @@ lemma endsWell(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, bodyRead: 
         if rest == "":
             assert taken + rest == taken
 
-# Whether so much more may be written, which counts from then on.
 fn isTaken(mut left: Option[int], count: int) -> bool:
     require 0 <= count
     match left.clone():
@@ -915,7 +896,6 @@ fn received(r: Result[int, errors.Problem]) -> int:
         case Err(_):
             return 0
 
-# bodies does not let code see where a Body is, so it is compared with one.
 fn isOver(b: bodies.Body) -> bool:
     other = bodies.body(bodies.Over)
     return b == other
@@ -924,7 +904,6 @@ fn isWrong(b: bodies.Body) -> bool:
     other = bodies.body(bodies.Wrong)
     return b == other
 
-# No part of a body is longer than what it came in.
 lemma givenShort(at: bodies.Stage, s: bytes):
     ensure len(bodies.given(at, s)) <= len(s)
     decreases len(s)
@@ -941,7 +920,6 @@ lemma goesAlong(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, bodyRead:
     bodies.endsThere(stage, s)
     bodies.pieces(kind, taken, s[:bodies.used(stage, s)])
 
-# Where a Talk's bytes come from: an HTTP/1 connection, or an HTTP/2 request.
 type Origin = Wire(conn: net.Stream) | Remote(line: h2serve.Line)
 
 pub impl serve[H: Handler](listener: net.Listener, handler: H):
@@ -958,7 +936,6 @@ fn meet[H: Handler](
     client = c.remoteAddress()
     converse(c, client, listener, handler, limits)
 
-# Responds to the requests of one connection, one after the other.
 fn converse[H: Handler](
     move bodyRead: net.Stream,
     client: net.Address,
@@ -967,7 +944,7 @@ fn converse[H: Handler](
     limits: http.Limits
 ):
     mut talk = Talk.open(bodyRead, limits)
-    mut short = true  # whether more has to come before the input is a whole head
+    mut short = true
     while true:
         if short or talk.isEmpty():
             more = talk.more(listener)
@@ -1007,7 +984,6 @@ pub impl serveTls[H: Handler](
         invariant effects.areLeft()
         spawn greet(c, listener, by, handler, limits)
 
-# Agrees on keys with a client and then responds to it.
 fn greet[H: Handler](
     move bodyRead: net.Connection,
     listener: net.Listener,

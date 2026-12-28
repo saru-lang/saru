@@ -15,13 +15,10 @@ use std::net::ip
 use std::net::url
 use std::time
 
-const headLimit = 16384  # the most bytes that a head may have
-const bodyLimit = 1048576  # the most bytes that a body may have, with the sizes of its chunks
+const headLimit = 16384
+const bodyLimit = 1048576
 pub const continueResponse = "HTTP/1.1 100 Continue\r\n\r\n"
 
-# When the log has grown long, a new file takes its place. That begins with what the
-# server has saved of its state, as a record behind this mark, with which no record
-# begins, and the log goes on behind it.
 const savedMark = "saved:\n"
 const responseHeadLimit = 262144
 
@@ -34,28 +31,20 @@ const bodyHeaders: List[bytes] = [
 const codingHeaders: List[bytes] = ["accept-encoding", "range"]
 pub const usualTimeout = 30 * time.second
 
-# HTTP/1.1 for programs that respond to requests, after RFC 9112.
-
-# target has the query behind it, such as "/notes?page=2". head holds the header lines, and at is
-# when the request came. parts are what a route of std::net::http::routes has found in the path, and
-# none before that.
 type Request(
     method: string, target: string, head: bytes, body: bytes, at: time.Time, parts: List[url.Field]
 ):
-    # What the part of the path is that a route calls so, or "" if it names none. Only a part
-    # that stands for all the rest of a path can be "" otherwise.
+    # What cannot be promised yet: it is "" if the route names no such part.
     fn part(self, name: bytes) -> bytes:
         found = url.get(self.parts, name)
         return found.value if found is Some else ""
 
-    # The path without the query, as it was sent, and the fields of the query.
     fn path(self) -> string:
         return string.fromValid(self.target.bytes[:url.find(self.target, '?', 0)])
 
     fn query(self) -> List[url.Field]:
         return url.parseQuery(self.target.bytes[url.find(self.target, '?', 0) + 1:])
 
-    # The headers that came with a request.
     fn headers(self) -> List[header.Header]:
         match header.decode(self.head + "\n\r\n" if self.head != "" else "\r\n", 0):
             case Ok(head):
@@ -63,18 +52,13 @@ type Request(
             case Err(_):
                 return []
 
-    # The value of the first header line with a name, whose letters may be large or
-    # small.
     fn header(self, name: bytes) -> Option[bytes]:
         found = values(self.head.split("\n"), name)
         return Some(found[0]) if len(found) > 0 else None
 
-    # The value of a cookie that came with a request.
     fn cookie(self, name: bytes) -> Option[bytes]:
         return cookie.get(try self.header("cookie"), name)
 
-    # The fields of a form that a browser has sent as the body, in order. A form with files
-    # comes in another way, which std::mime::multipart reads.
     fn form(self) -> List[url.Field]:
         kind = self.header("content-type")
         media = mime.parse(kind.value) if kind is Some else None
@@ -82,7 +66,6 @@ type Request(
             if media is Some and media.value.kind == "application/x-www-form-urlencoded"
             else []
 
-    # The first field of the form with a name, or else that of the query.
     fn field(self, name: bytes) -> Option[bytes]:
         sent = url.get(self.form(), name)
         return sent if sent is Some else url.get(self.query(), name)
@@ -94,20 +77,17 @@ type Request(
         pair = try (try base64.decode(trim(said[6:]), base64.Standard)).cut(":")
         return Some(Login(pair.before, pair.after))
 
-    # Whether a request comes with this one. The time that it takes tells nobody how much of a
-    # wrong one was right.
+    # What cannot be promised yet: the time that it takes tells nobody how much of a wrong one was
+    # right.
     fn hasLogin(self, one: Login) -> bool:
         return self.login() == Some(one)
 
-    # Whether a page of another site has made a browser send this, with all the cookies that
-    # the browser has for this one, so that it may change something that the user did not
-    # mean. trusted are the other sites that may, such as "https://example.com". Browsers say it
-    # with Sec-Fetch-Site or Origin. What says neither comes from no browser, and what only
-    # looks changes nothing.
+    # What cannot be promised yet: a browser says with Sec-Fetch-Site or Origin whose page has made
+    # it send a request. What says neither comes from no browser, and what only looks changes
+    # nothing.
     fn isForged(self, trusted: List[string]) -> bool:
         return not self.isReadOnly() and self.method != "OPTIONS" and self.isCrossSite(trusted)
 
-    # The same for any request, also one that only looks.
     fn isCrossSite(self, trusted: List[string]) -> bool:
         origin = self.header("origin")
         if origin is Some and any(site == origin.value for site in trusted):
@@ -117,7 +97,6 @@ type Request(
             return site.value != "same-origin" and site.value != "none"
         return origin is Some and not isOwn(origin.value, self.header("host"))
 
-    # These only look and are never written to the log.
     fn isReadOnly(self) -> bool:
         return self.method == "GET" or self.method == "HEAD"
 
@@ -125,9 +104,7 @@ fn isOwn(origin: bytes, host: Option[bytes]) -> bool:
     parts = origin.cut("://")
     return parts is Some and host is Some and parts.value.after.isSameIgnoringAsciiCase(host.value)
 
-# What the body of a response is. Other is a type as mime.typeByEnding gives it.
 pub type Kind = Plain | Json | Html | Other(name: string):
-    # What the header Content-Type says.
     fn text(self) -> string:
         match self:
             case Plain:
@@ -139,10 +116,7 @@ pub type Kind = Plain | Json | Html | Other(name: string):
             case Other(name):
                 return name
 
-# headers are those that the server does not write itself, such as Location. An
-# response with a status from 100 to 199, 204 or 304 has no body.
 pub type Response(status: int, kind: Kind, headers: List[header.Header], body: bytes):
-    # Whether nothing in a response can be taken for the end of its head.
     fn isSafe(self) -> bool:
         return 100 <= self.status < 1000
             and header.isText(self.kind.text())
@@ -158,17 +132,13 @@ pub type Response(status: int, kind: Kind, headers: List[header.Header], body: b
     fn length(self, bare: bool) -> Option[int]:
         return None if bare and self.body == "" else Some(len(self.body))
 
-    # The start of a response whose body follows in chunks, or up to the end of the
-    # connection if the client does not understand those. Its body is not looked at.
     fn encodeStart(self, keep: bool, chunks: bool) -> bytes:
         return headText(self, "Transfer-Encoding: chunked\r\n" if chunks else "", keep)
 
-    # The same for a body of just so many bytes.
     fn encodeSizedStart(self, length: int, keep: bool) -> bytes:
         require 0 <= length
         return headText(self, "Content-Length: " + length.decimal() + "\r\n", keep)
 
-    # The headers of a response. length is that of its body, or None if nobody knows it yet.
     fn toHeaders(self, length: Option[int]) -> List[header.Header]:
         kind = [header.Header("content-type", self.kind.text())]
             if not hasNoBody(self.status)
@@ -198,7 +168,6 @@ fn headerLines(hs: List[header.Header], n: int) -> bytes:
         return ""
     return headerLines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
 
-# Headers as they go over HTTP/2, with small names.
 fn lowerFields(headers: List[header.Header]) -> List[header.Header]:
     return [
         header.Header(field.name.toLowerAscii(), field.value.clone())
@@ -206,54 +175,39 @@ fn lowerFields(headers: List[header.Header]) -> List[header.Header]:
         if not isAboutConnection(field.name)
     ]
 
-# What a request does to the state of a program, and the response to it.
 pub type Step[S](state: S, response: Response)
 
-# What a connection has sent begins with a whole request, with a part of one,
-# or with something else, which gets status and ends the connection.
 pub type Message = Got(request: Request, length: int, keep: bool) | More | Bad(status: int)
 
-# The body that s begins with, and how much of s that is.
 type Taken = All(body: bytes, end: int) | Short | Wrong
 
-# The start of a request: all but its body, and where that begins and how it comes.
-# chunks tells whether the client understands a response in chunks, and waits
-# whether it sends the body only after continueResponse.
 pub type RequestStart = Opened(
     request: Request, next: int, body: bodies.Stage, keep: bool, chunks: bool, waits: bool
 )
     | Incomplete
     | Refused(status: int)
 
-# Who sends a request, by basic authentication after RFC 7617. A request without it is asked
-# for it with the status 401 and the header WWW-Authenticate, such as Basic realm="notes".
-# Everybody on the way can read it unless the connection has TLS.
+# What cannot be promised yet: everybody on the way can read it unless the connection has TLS.
 pub type Login(user: bytes, password: bytes)
 
-# saved is "" if nothing was.
 pub type Stored(saved: bytes, log: bytes)
 
-# A server where every connection is a coroutine. A handler responds to its
-# requests, and is called from many coroutines at once. It holds what they all
-# read. What changes belongs to one coroutine that the handler talks to through a
-# channel.
+# What cannot be promised yet: serve is called from many coroutines at once, which all only read the
+# Handler. What changes belongs to one coroutine that it talks to through a channel. client is where
+# the request came from.
 pub interface Handler:
-    # Whether this may be the response to a request.
     ghost fn isRight(self, request: Request, response: Response) -> bool
 
-    # client is where the request came from.
     fn serve(self, request: Request, client: net.Address) -> Response:
         ensure self.isRight(request, result) and result.isSafe()
 
-# How long a connection may be open without a request, take to
-# send one, and take to receive the responses.
+# What cannot be promised yet: how long a connection may be open without a request, take to send
+# one, and take to receive the responses.
 pub type Limits(idle: time.Duration, read: time.Duration, write: time.Duration)
 
-# What a server says of itself over TLS.
 pub type ServerTls(config: tls.Config):
     invariant self.config.isValid()
 
-# A request as it was sent, when it came, and its response.
 pub type Exchange(request: bytes, at: time.Time, response: Response)
 
 pub type RequestMessage(
@@ -386,8 +340,8 @@ pub law nextIsValid(request: ClientRequest, response: ClientResponse, next: Clie
     require request.isValid() and request.followRedirect(response) == Some(next)
     ensure next.isValid()
 
-# Not promised yet: that Environment takes the proxy from HTTP_PROXY, HTTPS_PROXY and NO_PROXY,
-# because effects do not tell what is read of the environment.
+# What cannot be promised yet: Environment takes the proxy from HTTP_PROXY, HTTPS_PROXY and
+# NO_PROXY, because effects do not tell what is read of the environment.
 pub type Proxy = Direct | Environment | Through(server: url.Url)
 
 pub type Site(scheme: string, host: string, port: int):
@@ -449,7 +403,7 @@ pub type RoundTrip(
                 return false
         return self.effects.hasLost() or self.effects.hasReceived()
 
-    # Not promised yet: which requests a proxy gets.
+    # What cannot be promised yet: which requests a proxy gets.
     pub fn isFair(self, proxy: Proxy) -> bool:
         return self.effects.connects() <= (2 if hasReceivedHttp2(self.effects) else 1)
             and self.usesWaiting()
@@ -566,7 +520,7 @@ fn effectsOf(roundTrips: List[RoundTrip]) -> List[effects.Effect]:
         return []
     return effectsOf(roundTrips[:len(roundTrips) - 1]) + roundTrips[len(roundTrips) - 1].effects
 
-# Not promised yet: that a request ends after timeout, because promises cannot speak of time.
+# What cannot be promised yet: a request ends after timeout, because promises cannot speak of time.
 type Client(
     jar: cookie.Jar,
     mostRedirects: int,
@@ -667,10 +621,7 @@ fn hasOwnCoding(request: ClientRequest) -> bool:
 fn isOneOf(field: header.Header, names: List[bytes]) -> bool:
     return any(field.name.bytes.isSameIgnoringAsciiCase(name) for name in names)
 
-# What responds to one request after the other and keeps its state over a restart.
 pub interface Server:
-    # Whether this is the state after the requests in log, which are all that have
-    # changed anything since the start, or since the state was the one in saved.
     ghost fn isAfter(self, saved: bytes, log: List[Request]) -> bool
     ghost fn shown(self, request: Request) -> Response
     ghost fn responseTo(self, request: Request) -> Response
@@ -680,7 +631,6 @@ pub interface Server:
         require was.isAfter(saved, log) and self.canFollow(was, request)
         ensure self.isAfter(saved, log + [request])
 
-    # The state in a form that load can read, or None if only the log can keep it.
     fn save(self) -> Option[bytes]:
         ensure result is None or 0 < len(result.value) and self.isAfter(result.value, [])
 
@@ -715,9 +665,9 @@ type Part(socket: int, from: int)
 
 type Next = Respond | Skip | SendRest | HangUp | Wait
 
-# Why serveLogged has returned. In the file, at is the byte where the state or the record
-# begins that it cannot read: load knows no such state, or the record is whole and decodeRequest
-# takes its request no more, as after a new version of this library.
+# What cannot be promised yet: at is the byte of the file where the state or the record begins that
+# it cannot read: load knows no such state, or the record is whole and decodeRequest takes its
+# request no more, as after a new version of this library.
 pub type Stop = Lost(why: errors.Problem) | Unreadable(at: int):
     fn text(self) -> string:
         match self:
@@ -726,9 +676,6 @@ pub type Stop = Lost(why: errors.Problem) | Unreadable(at: int):
             case Unreadable(at):
                 return f"the file of the server cannot be read from byte {at} on, and stays as it is"
 
-# Sends the client to another place, such as "/notes": with 303 after a form was taken, and
-# with 301 or 308 for good. isClean keeps out whatever could begin another line, so a place
-# that holds text from elsewhere needs url.encode for that.
 fn redirect(to: bytes, status: int) -> Response:
     require url.isClean(to) and status in [301, 302, 303, 307, 308]
     return Response(status, Plain, [header.Header("Location", to)], "")
@@ -737,7 +684,6 @@ pub law redirectIsSafe(to: bytes, status: int) for redirect:
     require url.isClean(to) and status in [301, 302, 303, 307, 308]
     ensure redirect(to, status).isSafe()
 
-# A blank line ends the head: how many of the first n bytes that takes.
 fn headEnd(s: bytes, n: int) -> e: Option[int]:
     decreases n
     require 0 <= n <= len(s)
@@ -755,8 +701,8 @@ fn trim(s: bytes) -> bytes:
         return s
     return trim(s[:len(s) - 1]) if isBlank(s[len(s) - 1]) else trimFront(s)
 
-fn isBlank(c: int) -> bool:
-    return c == ' ' or c == '\t'
+fn isBlank(code: int) -> bool:
+    return code == ' ' or code == '\t'
 
 fn trimFront(s: bytes) -> bytes:
     decreases len(s)
@@ -778,7 +724,6 @@ fn value(line: bytes, name: bytes) -> bytes:
     require isNamed(line, name)
     return trim(line[len(name) + 1:len(line) - 1])
 
-# The values that header lines give for a name.
 fn values(lines: List[bytes], name: bytes) -> List[bytes]:
     return [value(line, name) for line in lines if isNamed(line, name)]
 
@@ -832,11 +777,6 @@ pub law requestIsSound(s: bytes, at: time.Time) for decodeRequestStart:
     ensure httptext.isToken(request.method) and httptext.isTarget(request.method, request.target)
     ensure all(isHeader(line) for line in headLines(s)[1:])
 
-# Left out of RFC 9112:
-# - 2.2: an empty line ahead of a request, which gets 400
-# - 3.2.2: overruling a Host that is not that of an absolute target, which gets 400
-# - 3.2.3: tunnels, so CONNECT gets 501
-# - 6.1: codings other than "chunked", which get 501
 fn openingOf(
     s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time
 ) -> RequestStart:
@@ -903,6 +843,12 @@ fn refusalOf(first: List[bytes], lines: List[bytes]) -> int:
             and values(lines, "content-length") == []
         else 400
 
+pub law leavesOutTheseParts(at: time.Time):
+    ensure decodeRequestStart("\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n", at) == Refused(400)
+    ensure decodeRequestStart("CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n", at) == Refused(501)
+    ensure decodeRequestStart("GET http://a/ HTTP/1.1\r\nHost: b\r\n\r\n", at) == Refused(400)
+    ensure refusalOf(["GET", "/", "HTTP/1.1\r"], ["Transfer-Encoding: gzip\r"]) == 501
+
 fn isNewest(version: bytes) -> bool:
     return version == "HTTP/1.1\r"
 
@@ -914,8 +860,8 @@ fn bodyOf(codings: List[bytes], lengths: List[bytes]) -> bodies.Stage:
 fn decodeRequest(s: bytes, at: time.Time) -> Message:
     return withBody(decodeRequestStart(s, at), s)
 
-fn withBody(o: RequestStart, s: bytes) -> Message:
-    match o:
+fn withBody(begun: RequestStart, s: bytes) -> Message:
+    match begun:
         case Incomplete:
             return More
         case Refused(status):
@@ -943,13 +889,10 @@ fn isTooLong(body: bodies.Stage) -> bool:
 fn expectsContinue(line: bytes) -> bool:
     return isNamed(line, "expect") and value(line, "expect").isSameIgnoringAsciiCase("100-continue")
 
-# Whether s is the head of a request that waits for a word before it
-# sends its body. The server then says continueResponse.
 fn isWaiting(s: bytes, at: time.Time) -> bool:
     o = decodeRequestStart(s, at)
     return o is Opened and o.waits and len(s) == o.next and decodeRequest(s, at) is More
 
-# What a status means, in words.
 fn statusText(status: int) -> string:
     if status == 200:
         return "OK"
@@ -1021,20 +964,14 @@ fn statusText(status: int) -> string:
         return "HTTP Version Not Supported"
     return "Other"
 
-# A time as the headers of HTTP have it, which is always that of GMT, as in
-# Wed, 23 Dec 2026 19:04:05 GMT.
-fn formatDate(t: time.Time) -> string:
-    require t.isValid()
-    return t.toMoment(time.zero).format("%a, %d %b %Y %H:%M:%S GMT")
+fn formatDate(moment: time.Time) -> string:
+    require moment.isValid()
+    return moment.toMoment(time.zero).format("%a, %d %b %Y %H:%M:%S GMT")
 
-# So it can stand in a header.
 pub law dateIsPlain(t: time.Time):
     require t.isValid()
     ensure all(' ' <= c <= '~' for c in formatDate(t).bytes)
 
-# Whether a header is one that a program may add. Those that say where a message
-# ends are written here and nowhere else, so that nobody can hide one message in
-# another.
 fn isAllowedHeader(field: header.Header) -> bool:
     return header.isName(field.name)
         and header.isText(field.value)
@@ -1046,8 +983,6 @@ fn isAllowedHeader(field: header.Header) -> bool:
 fn hasNoBody(status: int) -> bool:
     return status < 200 or status == 204 or status == 304
 
-# The response to a request that asked for another protocol. What follows on the connection is
-# in that one.
 fn encodeSwitch(protocol: string, headers: List[header.Header]) -> bytes:
     return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
         + protocol.bytes
@@ -1055,7 +990,6 @@ fn encodeSwitch(protocol: string, headers: List[header.Header]) -> bytes:
         + headerLines(headers, len(headers))
         + "\r\n"
 
-# The log counts milliseconds since 1970, so a server takes the time of a request as that.
 pub fn isStamp(at: time.Time) -> bool:
     return time.epoch <= at and at.nanos % 1000000 == 0 and at.isValid()
 
@@ -1067,11 +1001,6 @@ pub fn record(s: bytes, at: time.Time) -> bytes:
 
 fn recordOf(s: bytes, at: int) -> bytes:
     return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
-
-# The log on disk holds each request that may change something: its size, its
-# time and a checksum as 7 bytes each, then the request as it was sent. A
-# record that is cut off or damaged ends the log. Behind one that is whole and
-# holds something else than a request, more can follow, so no server goes on there.
 
 fn lowBytes(n: int, count: int) -> bytes:
     decreases count
@@ -1085,7 +1014,6 @@ fn checksum(s: bytes, start: int, n: int) -> int:
         return start % 2147483647
     return (checksum(s, start, n - 1) * 16807 + s[n - 1]) % 2147483647
 
-# The size of the record that log begins with.
 fn wholeRecord(log: bytes) -> size: Option[int]:
     ensure size is None or 21 < size.value <= len(log)
     if len(log) < 21:
@@ -1102,7 +1030,6 @@ fn fromBytes(s: bytes, count: int) -> int:
         return 0
     return s[0] + 256 * fromBytes(s[1:], count - 1)
 
-# Whether log consists of whole records only.
 pub fn isIntact(log: bytes) -> bool:
     decreases len(log)
     if log == "":
@@ -1113,7 +1040,6 @@ pub fn isIntact(log: bytes) -> bool:
     n = record.value
     return decodeRequest(log[21:n], stamp(fromBytes(log[7:], 7))) is Got and isIntact(log[n:])
 
-# Where the log begins in a file. None if what was saved is damaged.
 fn logStart(file: bytes) -> at: Option[int]:
     ensure at is None or at.value == 0 or 28 < at.value <= len(file)
     if file[:7] != savedMark:
@@ -1135,28 +1061,22 @@ pub law savedComesBack(saved: bytes, at: time.Time, log: bytes):
     require 0 < len(saved) < 0x100000000000000 and isStamp(at)
     ensure storedIn(opening(saved, at) + log) == Some(Stored(saved, log))
 
-# Responds to the requests of all connections until the listener is shut down. Then
-# those that have begun get their responses, and it returns when all connections are
-# closed. The limits are 60, 30 and 30 seconds.
-#
-# What it sends over a connection is outputOf(exchanges), and what it has read for that
-# is inputOf(exchanges), where isServed(handler, exchanges). To input that is no request it also
-# sends refusalTo that, and ends the connection. Between the responses it sends
-# continueResponse where isWaiting tells of a client that waits for it.
+# What cannot be promised yet: it responds to the requests of all connections until the listener is
+# shut down, those that have begun get their responses, and it returns when all connections are
+# closed. What it sends over a connection is outputOf(exchanges), and what it has read for that is
+# inputOf(exchanges), where isServed(handler, exchanges). To input that is no request it also sends
+# refusalTo that, and ends the connection. Between the responses it sends continueResponse where
+# isWaiting tells of a client that waits for it. The limits are 60, 30 and 30 seconds.
 fn serve[H: Handler](listener: net.Listener, handler: H):
     ensure effects.areLeft()
 
 fn serveWith[H: Handler](listener: net.Listener, handler: H, limits: Limits):
     ensure effects.areLeft()
 
-# The same for a new listener at an address as net.listen takes it, with a host:
-# "127.0.0.1:8080" for this computer only, and "0.0.0.0:8080" for every network.
 fn serveAt[H: Handler](address: bytes, handler: H) -> Result[Void, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
-# by holds what tls.parseIdentity makes of the files with the certificate and its key. If it
-# names no protocols, the server offers HTTP/2 and HTTP/1.1.
 fn newServerTls(by: tls.Config) -> ServerTls:
     require by.isValid()
     return ServerTls(
@@ -1168,22 +1088,21 @@ fn newServerTls(by: tls.Config) -> ServerTls:
         )
     )
 
-# The same with TLS. Each new connection takes what by has at that time, so another
-# certificate put there with by.set(Share(newServerTls(config))) is shown from then on, and the
-# connections that are open stay so.
-#
-# A client that can talk HTTP/2 does so, unless "h2" is not among the protocols. Then
-# many requests of a client go over one connection at a time, each of them a
-# coroutine: the handler gets requestFromHeaders of what came, and its response is sent as
-# its toHeaders and the body, which is left out for a HEAD.
+# What cannot be promised yet: each new connection takes what by has at that time, so another
+# certificate put there with by.set(Share(newServerTls(config))) is shown from then on. A client
+# that can talk HTTP/2 does so, unless "h2" is not among the protocols. Then many requests go over
+# one connection at a time, each of them a coroutine: the handler gets requestFromHeaders of what
+# came, and its response is sent as its toHeaders and the body, which is left out for a HEAD.
 fn serveTls[H: Handler](listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
     ensure effects.areLeft()
 
-fn acceptTls(c: net.Connection, by: Latest[ServerTls]) -> Result[net.TlsConnection, errors.Problem]:
-    ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol)
+fn acceptTls(
+    connection: net.Connection, by: Latest[ServerTls]
+) -> Result[net.TlsConnection, errors.Problem]:
+    ensure result.value.to == effects.secret(connection.to.address, "", result.value.state.protocol)
         if result is Ok
         else result.why.isPossible()
-    ensure effects == effects.greeted(c.to.address, "", true, result is Err)
+    ensure effects == effects.greeted(connection.to.address, "", true, result is Err)
 
 fn serveTlsAt[H: Handler](
     address: bytes, by: tls.Config, handler: H
@@ -1192,9 +1111,6 @@ fn serveTlsAt[H: Handler](
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
-# Requests and responses in HTTP/2, after RFC 9113.
-
-# The value of a cookie may come in parts.
 fn cookiesIn(hs: List[header.Header]) -> bytes:
     return bytes.join([h.value for h in hs if h.name == "cookie"], "; ")
 
@@ -1209,19 +1125,16 @@ fn encodeHead(hs: List[header.Header]) -> bytes:
         else []
     return bytes.join([lineOf(header.Header("host", hs[2].value))] + others + cookies, "\n")
 
-# at is when the request came.
 fn requestFromHeaders(hs: List[header.Header], head: bytes, body: bytes, at: time.Time) -> Request:
     require h2.isReceived(hs) and head == encodeHead(hs)
     return Request(string.fromValid(hs[0].value), string.fromValid(hs[3].value), head, body, at, [])
 
-# These say something about a single connection, for which HTTP/2 has other ways.
 fn isAboutConnection(name: bytes) -> bool:
     return any(
         name.isSameIgnoringAsciiCase(own)
         for own in ["keep-alive", "proxy-connection", "upgrade", "te"]
     )
 
-# Whether each of them is one whole request with a response of the handler to it.
 pub fn isServed[H: Handler](handler: H, exchanges: List[Exchange]) -> bool:
     return all(hasRightResponse(handler, e) for e in exchanges)
 
@@ -1246,15 +1159,15 @@ pub fn outputOf(exchanges: List[Exchange]) -> bytes:
 fn sentFor(exchange: Exchange) -> bytes:
     return encodeResponseTo(decodeRequest(exchange.request, exchange.at), exchange.response)
 
-fn encodeResponseTo(m: Message, response: Response) -> bytes:
-    return response.encode(m.keep, m.request.method == "HEAD") if m is Got else ""
+fn encodeResponseTo(message: Message, response: Response) -> bytes:
+    return response.encode(message.keep, message.request.method == "HEAD") if message is Got else ""
 
 pub fn refusalTo(s: bytes, at: time.Time) -> bytes:
     return refusal(decodeRequest(s, at))
 
-fn refusal(m: Message) -> bytes:
-    return Response(m.status, Plain, [], statusText(m.status)).encode(false, false)
-        if m is Bad
+fn refusal(message: Message) -> bytes:
+    return Response(message.status, Plain, [], statusText(message.status)).encode(false, false)
+        if message is Bad
         else ""
 
 fn withoutHeaders(headers: List[header.Header], names: List[bytes]) -> List[header.Header]:
@@ -1479,7 +1392,7 @@ pub fn hasIdentityOnlyFor(site: Site, done: List[effects.Effect]) -> bool:
 pub fn hasFoundStale(done: List[effects.Effect]) -> bool:
     return done.hasLost() or len(done) > 0 and done[0] is effects.Came or hasReceivedHttp2(done)
 
-# Not promised yet: what came in the frames of HTTP/2. What asks this leaves it open.
+# What cannot be promised yet: what came in the frames of HTTP/2. What asks this leaves it open.
 pub fn hasReceivedHttp2(done: List[effects.Effect]) -> bool:
     return any(effect is effects.Came and effect.by.protocol == "h2" for effect in done)
 
@@ -1690,14 +1603,11 @@ pub law clientRequestIsValid(
     made = newClientRequest(method, address, contentType, body)
     ensure made is None or made.value.isValid()
 
-# Serves the requests that come to an address as net.listen takes it, with a host:
-# "127.0.0.1:8080" for this computer only, and "0.0.0.0:8080" for every network. Without a host
-# it fails before it opens the file. The file has each request that may change
-# something before anybody gets the response, and the server begins with the state that
-# the file leads to, which is first when there is no file yet. A record that was cut off when
-# the last server stopped is dropped. It returns only when the system fails it, or at once and
-# without a change to the file, when it cannot read all of that. A connection that does
-# nothing for a minute is closed.
+# What cannot be promised yet: the file has each request that may change something before anybody
+# gets the response, and the server begins with the state that the file leads to, which is first
+# when there is no file yet. A record that was cut off when the last server stopped is dropped. It
+# returns only when the system fails it, or at once and without a change to the file, when it cannot
+# read all of that. A connection that does nothing for a minute is closed.
 fn serveLogged[S: Server](address: bytes, file: bytes, first: S) -> Result[Void, Stop]:
     require first.isAfter("", [])
     ensure net.hasHost(address) or result == Err(Lost(errors.NoHost)) and effects == []
@@ -1747,7 +1657,6 @@ fn logged(log: bytes) -> List[Request]:
     m = decodeRequest(log[21:n], stamp(fromBytes(log[7:], 7)))
     return [m.request] + logged(log[n:]) if m is Got else []
 
-# Losing power while a record is written loses that record and nothing else.
 pub law cutRecordIsDropped(log: bytes, s: bytes, at: time.Time, cut: int):
     require isIntact(log) and isStamp(at) and len(s) <= headLimit + bodyLimit
     require 0 <= cut < len(record(s, at))
