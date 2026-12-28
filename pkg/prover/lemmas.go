@@ -592,6 +592,7 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 			out = append(out, known{w, gen})
 		}
 	}
+	named := false // that a term has the variable in it
 	var visit func(p *kernel.Term)
 	visit = func(p *kernel.Term) {
 		if !p.Free()[bound] {
@@ -599,6 +600,7 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 		}
 		divides := (p.Op == kernel.OpDiv || p.Op == kernel.OpMod) && p.Args[1].Free()[bound]
 		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice || divides {
+			named = true
 			s.looks += len(terms)
 			for _, k := range terms {
 				offer(s.match(p, k.t, bound), k.gen)
@@ -614,6 +616,83 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 		}
 	}
 	visit(all.Args[1])
+	if !named {
+		s.members(all, terms, offer)
+	}
+	return out
+}
+
+// members finds what to say a claim about all numbers for where these are only compared with
+// the elements of a list, as in all(i in order for i in range(n)): no term has the number in
+// it then. It says it for what another claim compares with the elements of a list, such as k
+// in k in order, and for the elements in play of this list. Of numbers that are equal it takes
+// one. What it says gives a new element for each list, equal to the number, which would go on
+// without an end.
+func (s *search) members(all *kernel.Term, terms []known, offer func(w *kernel.Term, gen int)) {
+	bound, seen := all.Args[0].Name, map[int]bool{}
+	see := func(w *kernel.Term, gen int) {
+		if w != nil && !seen[s.eq.find(w)] {
+			seen[s.eq.find(w)] = true
+			offer(w, gen)
+		}
+	}
+	for _, c := range s.compared(all.Args[1]) {
+		if !c.with.Free()[bound] {
+			continue
+		}
+		s.looks += len(s.alls) + len(terms)
+		for _, id := range s.alls {
+			if f := s.scope[id]; f != all {
+				for _, o := range s.compared(f) {
+					if o.with.Closed() {
+						see(s.solve(c.with, o.with, bound), s.gens[id])
+					}
+				}
+			}
+		}
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && k.t.Sort == kernel.Int && c.list.Closed() && s.eq.find(k.t.Args[0]) == s.eq.find(c.list) {
+				see(s.solve(c.with, k.t, bound), k.gen)
+			}
+		}
+	}
+}
+
+// comparison is of a number with each element of a list.
+type comparison struct{ list, with *kernel.Term }
+
+// compared lists those in a claim.
+func (s *search) compared(t *kernel.Term) (out []comparison) {
+	if of, ok := s.comparisons[t.Key()]; ok {
+		return of
+	}
+	if t.Op == kernel.OpForall {
+		at := t.Args[0].Name
+		var visit func(p *kernel.Term)
+		visit = func(p *kernel.Term) {
+			if p.Op == kernel.OpEq && p.Args[0].Sort == kernel.Int {
+				for i, a := range p.Args {
+					if a.Op == kernel.OpAt && a.Args[1].Op == kernel.OpVar && a.Args[1].Name == at && !p.Args[1-i].Free()[at] {
+						out = append(out, comparison{a.Args[0], p.Args[1-i]})
+					}
+				}
+			}
+			if p.Op == kernel.OpNot || p.Op == kernel.OpOr || p.Op == kernel.OpAnd {
+				for _, a := range p.Args {
+					visit(a)
+				}
+			}
+		}
+		visit(t.Args[1])
+	}
+	if t.Op != kernel.OpForall || len(out) == 0 {
+		for _, a := range t.Args {
+			if a.Sort == kernel.Bool {
+				out = append(out, s.compared(a)...)
+			}
+		}
+	}
+	s.comparisons[t.Key()] = out
 	return out
 }
 

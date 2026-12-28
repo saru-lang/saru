@@ -101,7 +101,9 @@ type search struct {
 	// place as known writes it.
 	reads  map[[2]int]*kernel.Term
 	solved map[solving]*kernel.Term
-	cuts   int
+	// comparisons has the numbers that a claim compares with the elements of lists.
+	comparisons map[int][]comparison
+	cuts        int
 	// apart counts how often two calls that count were not shown to agree.
 	apart map[[2]int]int
 }
@@ -440,7 +442,7 @@ func newSearch(env *kernel.Env, n *notes, t try) *search {
 	return &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, comparisons: map[int][]comparison{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
 }
 
