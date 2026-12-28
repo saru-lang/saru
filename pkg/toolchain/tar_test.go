@@ -41,7 +41,7 @@ impl f(s: bytes) -> bytes:
                             out.push(' ')
                             int.appendTo(mut out, numbers[i])
                         out.push(' ')
-                        out.append(one.header.userName)
+                        out.append(one.header.userName.value if one.header.userName is Some else "")
                         out.push('\n')
                     case None:
                         break

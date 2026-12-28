@@ -67,8 +67,6 @@ pub type PublicKey = Rsa(key: rsa.PublicKey)
 
 pub type Signing = ByRsa(digest: int) | ByEc(digest: int) | ByEd | ByOther
 
-# What cannot be promised yet: id, issuerId and depth are what the certificate says, and "" and None
-# where it does not tell.
 pub type Certificate(
     signed: bytes,
     signing: Signing,
@@ -86,8 +84,8 @@ pub type Certificate(
     canServe: bool,
     hasUnknown: bool,
     number: bytes,
-    id: bytes,
-    issuerId: bytes,
+    id: Option[bytes],
+    issuerId: Option[bytes],
     canAsk: bool,
     canRevoke: bool
 ):
@@ -109,7 +107,7 @@ pub type Certificate(
             and self.canServe
             and self.canAsk
             and self.canRevoke == wanted.isAuthority
-            and self.id == key.id()
+            and self.id == Some(key.id())
             and self.issuerId == by.id
             and self.depth is None
             and not self.hasUnknown
@@ -196,9 +194,11 @@ pub type Description(
                 and decode(result.value).value.isIssued(self, key, by)
                 and decode(result.value).value.number == encodeInteger(number)
 
-pub type Issuer(name: bytes, id: bytes, key: PrivateKey):
+pub type Issuer(name: bytes, id: Option[bytes], key: PrivateKey):
     fn canSign(self) -> bool:
-        return len(self.name) < 0x100000 and len(self.id) < 0x10000 and self.key.isValid()
+        return len(self.name) < 0x100000
+            and (self.id is None or len(self.id.value) < 0x10000)
+            and self.key.isValid()
 
 pub type Revoked(number: bytes, at: time.Time)
 
@@ -375,20 +375,20 @@ fn listed(es: List[Extension], name: bytes) -> List[asn1.Item]:
         case Some(value):
             return parts(value, asn1.rowKind)
 
-fn idIn(es: List[Extension]) -> bytes:
+fn idIn(es: List[Extension]) -> Option[bytes]:
     match valueOf(es, idName, 0):
         case None:
-            return ""
+            return None
         case Some(value):
             match asn1.decode(value):
                 case Some(p):
-                    return p[0].body if len(p) == 1 and p[0].kind == asn1.bytesKind else ""
+                    return Some(p[0].body) if len(p) == 1 and p[0].kind == asn1.bytesKind else None
                 case None:
-                    return ""
+                    return None
 
-fn issuerIdIn(es: List[Extension]) -> bytes:
+fn issuerIdIn(es: List[Extension]) -> Option[bytes]:
     p = listed(es, issuerIdName)
-    return p[0].body if len(p) > 0 and p[0].kind == 0x80 else ""
+    return Some(p[0].body) if len(p) > 0 and p[0].kind == 0x80 else None
 
 fn isUnknown(extension: Extension) -> bool:
     return extension.name == limitsName
@@ -691,7 +691,7 @@ fn keyText(key: PublicKey) -> bytes:
             return ""
 
 fn selfIssuer(name: bytes, owner: PrivateKey) -> Issuer:
-    return Issuer(encodeName(name), owner.publicKey().id(), owner)
+    return Issuer(encodeName(name), Some(owner.publicKey().id()), owner)
 
 fn wrappedWritten(owner: PrivateKey) -> bytes:
     require owner.isValid()

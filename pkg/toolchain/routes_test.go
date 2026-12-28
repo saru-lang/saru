@@ -72,7 +72,10 @@ impl Told:
         return Err(errors.Invalid)
 
 fn page(request: http.Request) -> http.Response:
-    return http.Response(200, http.Html, [], f"<p>{request.part("id")}")
+    id = request.part("id")
+    if id is None:
+        return http.Response(500, http.Html, [], "")
+    return http.Response(200, http.Html, [], f"<p>{id.value}")
 
 fn broken(request: http.Request) -> http.Response:
     return http.Response(99, http.Html, [], "")
@@ -234,7 +237,7 @@ func TestRoutesRefused(t *testing.T) {
 		{`"/a"`, `get("/b/{rest...}/c", routes.Page(page))`, false},
 		{`"/a"`, `get("/b{c}", routes.Page(page))`, false},
 		{`"/a"`, `get("b", routes.Page(page))`, false},
-		{`r.part("id")`, `get("/b", routes.Page(page))`, false},
+		{`r.body`, `get("/b", routes.Page(page))`, false},
 		{`"/a\r\nSet-Cookie: a=b"`, `get("/b", routes.Page(page))`, false},
 	} {
 		t.Run(x.to+" "+x.route, func(t *testing.T) {

@@ -43,7 +43,11 @@ impl Clock:
                 from = origin
             case None:
                 pass
-        _ = socket.send(websocket.Text(f"{request.part("name").quote()} {from.quote()} {socket.protocol()}"))
+        name = request.part("name")
+        chosen = socket.protocol()
+        if name is None or chosen is None:
+            return
+        _ = socket.send(websocket.Text(f"{name.value.quote()} {from.quote()} {chosen.value}"))
         t = spawn tick(socket.sender())
         for m in socket:
             match m:

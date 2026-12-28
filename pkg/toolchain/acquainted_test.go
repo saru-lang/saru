@@ -64,7 +64,9 @@ impl welcoming(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> in
                         mut got: bytes = []
                         _ = line.read(mut got, 100)
                         mut said: bytes = "from ".clone()
-                        said.append(line.peerCertificate())
+                        peer = line.peerCertificate()
+                        if peer is Some:
+                            said.append(peer.value)
                         _ = line.write(said)
                         line.closeNotify()
                     case Err(_):
