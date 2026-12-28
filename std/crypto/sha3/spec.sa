@@ -1,11 +1,8 @@
-# SHA-3 and SHAKE, after FIPS 202.
-
 use std::encoding::binary
 use std::hash
 
 const wordRange = 0x10000000000000000
 
-# The hash of data that comes in pieces, for each size.
 type Hash224(ghost added: bytes) implements hash.Hash:
     pub fn seen(self) -> bytes:
         return self.added
@@ -94,9 +91,6 @@ type Hash512(ghost added: bytes) implements hash.Hash:
     fn new(self) -> Hash512:
         return Hash512("")
 
-# SHAKE of data that comes in pieces, and gives its bytes in pieces as well.
-# After the first of them no more data can follow. block is 168 for SHAKE128 and
-# 136 for SHAKE256.
 type Shake(block: int, ghost added: bytes, given: int):
     invariant (self.block == 168 or self.block == 136) and 0 <= self.given
 
@@ -104,7 +98,6 @@ type Shake(block: int, ghost added: bytes, given: int):
         require self.given == 0
         ensure self == old(self).with(added = old(self).added + data)
 
-    # The next n bytes, behind what into has.
     fn read(mut self, n: int, mut into: bytes):
         require 0 <= n and self.given + n <= 0x1000000000000
         ensure self == old(self).with(given = old(self).given + n)
@@ -117,8 +110,6 @@ fn sponge(data: bytes, block: int, mark: int, n: int) -> d: bytes:
     p = filled(data, block, mark)
     return given(taken(p, block, len(p) // block), block, n // block + 1)[:n]
 
-# What is hashed in full blocks: the data, bits that say what for, zeros, and a
-# last bit.
 fn filled(data: bytes, block: int, mark: int) -> bytes:
     require 8 <= block <= 168
     free = block - len(data) % block
@@ -126,38 +117,36 @@ fn filled(data: bytes, block: int, mark: int) -> bytes:
         return data + [mark ^ 0x80]
     return data + [mark] + [0 for i in range(free - 2)] + [0x80]
 
-# The start of k states, each made from the one before.
-fn given(a: List[int], block: int, k: int) -> b: bytes:
-    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0
+fn given(state: List[int], block: int, k: int) -> b: bytes:
+    require len(state) == 25 and 8 <= block <= 168 and block % 8 == 0
     decreases k
     ensure k < 0 or len(b) == block * k
     if k <= 0:
         return []
-    return wordBytes(a, block // 8) + given(rounds(a, 24), block, k - 1)
+    return wordBytes(state, block // 8) + given(rounds(state, 24), block, k - 1)
 
-fn wordBytes(a: List[int], n: int) -> b: bytes:
-    require n <= len(a)
+fn wordBytes(state: List[int], n: int) -> b: bytes:
+    require n <= len(state)
     decreases n
     ensure n < 0 or len(b) == 8 * n
     if n <= 0:
         return []
-    return wordBytes(a, n - 1) + binary.toLittle(a[n - 1], 8)
+    return wordBytes(state, n - 1) + binary.toLittle(state[n - 1], 8)
 
-fn rounds(a: List[int], n: int) -> b: List[int]:
-    require len(a) == 25 and n <= 24
+fn rounds(state: List[int], n: int) -> b: List[int]:
+    require len(state) == 25 and n <= 24
     decreases n
     ensure len(b) == 25
     if n <= 0:
-        return a
-    return round(rounds(a, n - 1), keys()[n - 1])
+        return state
+    return round(rounds(state, n - 1), keys()[n - 1])
 
-fn round(a: List[int], key: int) -> b: List[int]:
-    require len(a) == 25
+fn round(state: List[int], key: int) -> b: List[int]:
+    require len(state) == 25
     ensure len(b) == 25
-    c = bent(moved(spread(a)))
-    return [c[i] ^ (key if i == 0 else 0) for i in range(25)]
+    mixed = bent(moved(spread(state)))
+    return [mixed[i] ^ (key if i == 0 else 0) for i in range(25)]
 
-# Every word is changed by the two that follow it in its row.
 fn bent(a: List[int]) -> b: List[int]:
     require len(a) == 25
     ensure len(b) == 25
@@ -171,24 +160,20 @@ fn moved(a: List[int]) -> b: List[int]:
     ensure len(b) == 25
     return [turned(a[source(i)] % wordRange, turns()[source(i)]) for i in range(25)]
 
-# x turned n places to the left within 64 bits.
 fn turned(x: int, n: int) -> int:
     require 0 <= x < wordRange and 0 <= n < 64
     return (x << n | x >> 64 - n) % wordRange
 
-# Where the word comes from that place i gets.
 fn source(i: int) -> j: int:
     require 0 <= i < 25
     ensure 0 <= j < 25
     return (i % 5 + 3 * (i // 5)) % 5 + 5 * (i % 5)
 
-# How far each word is turned before it moves to another place.
 fn turns() -> List[int]:
     return [
         0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14
     ]
 
-# Every word takes in two columns next to its own.
 fn spread(a: List[int]) -> b: List[int]:
     require len(a) == 25
     ensure len(b) == 25
@@ -196,8 +181,6 @@ fn spread(a: List[int]) -> b: List[int]:
         a[i] ^ column(a, (i + 4) % 5) ^ turned(column(a, (i + 1) % 5) % wordRange, 1)
         for i in range(25)
     ]
-
-# The state is 5 rows of 5 words. Word x of row y has place x + 5 * y.
 
 fn column(a: List[int], x: int) -> int:
     require len(a) == 25 and 0 <= x < 5
@@ -213,7 +196,6 @@ fn keys() -> List[int]:
         0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
     ]
 
-# The state after the first n blocks of data.
 fn taken(data: bytes, block: int, n: int) -> a: List[int]:
     require 8 <= block <= 168
     decreases n
@@ -246,7 +228,6 @@ fn sum512(data: bytes) -> d: bytes:
     ensure len(d) == 64
     return sponge(data, 72, 0x06, 64)
 
-# As many bytes as wanted. The first ones do not depend on how many.
 fn shake128(data: bytes, n: int) -> d: bytes:
     require n >= 0
     ensure len(d) == n
@@ -256,6 +237,11 @@ fn shake256(data: bytes, n: int) -> d: bytes:
     require n >= 0
     ensure len(d) == n
     return sponge(data, 136, 0x1f, n)
+
+pub law longerStartsAlike(data: bytes, n: int, longer: int):
+    require 0 <= n <= longer
+    ensure shake128(data, longer)[:n] == shake128(data, n)
+    ensure shake256(data, longer)[:n] == shake256(data, n)
 
 fn new224() -> Hash224:
     return Hash224("")
