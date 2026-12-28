@@ -23,10 +23,10 @@ pub impl Proxy:
 
     pub impl serve(self, request: http.Request, client: net.Address) -> http.Response:
         match move self.toClientRequest(request, client):
-            case Some(e):
+            case Some(refusal):
                 proof:
-                    requestIsValid(self, request, client, e)
-                return self.passed(e)
+                    requestIsValid(self, request, client, refusal)
+                return self.passed(refusal)
             case None:
                 return failed(400)
 
@@ -128,16 +128,16 @@ pub impl Proxy:
     fn passedWith(self, move client: http.Client, request: http.ClientRequest) -> http.Response:
         require request.isValid() and isPlain(client)
         ensure result.isSafe() and isAnswer(request, effects, self.most, result)
-        mut c = client
-        got = fetched(mut c, request, self.most)
+        mut lent = client
+        got = fetched(mut lent, request, self.most)
         proof:
             did = effects
             assert isFetched(request, did, self.most, got)
         if got is Ok:
-            c.clearCookies()
-            self.putBack(c)
+            lent.clearCookies()
+            self.putBack(lent)
         else:
-            giveUp(c)
+            giveUp(lent)
         proof:
             http.closingChangesNothing(request, did, effects[len(did):], self.most)
             assert isFetched(request, effects, self.most, got)
@@ -182,11 +182,11 @@ fn failed(status: int) -> http.Response:
     ensure result.isSafe() and result == failure(status)
     return http.Response(status, http.Plain, [], "")
 
-fn hasByte(s: bytes, c: int) -> bool:
-    ensure result == (c in s)
-    for i, x in s:
-        invariant not c in s[:i]
-        if x == c:
+fn hasByte(s: bytes, wanted: int) -> bool:
+    ensure result == (wanted in s)
+    for i, byte in s:
+        invariant not wanted in s[:i]
+        if byte == wanted:
             return true
     return false
 
@@ -223,65 +223,67 @@ fn isAnswer(
                     )
         )
 
-fn isPlain(c: http.Client) -> bool:
-    return c.mostRedirects == 0 and c.proxy is Direct and c.jar.cookies == []
+fn isPlain(client: http.Client) -> bool:
+    return client.mostRedirects == 0 and client.proxy is Direct and client.jar.cookies == []
 
 fn fetched(
-    mut c: http.Client, request: http.ClientRequest, most: int
+    mut client: http.Client, request: http.ClientRequest, most: int
 ) -> Result[http.ClientResponse, errors.Problem]:
-    require request.isValid() and 0 <= most < 0x1000000000000 and isPlain(c)
-    ensure http.isOneRequest(request, effects) and c.mostRedirects == 0 and c.proxy is Direct
+    require request.isValid() and 0 <= most < 0x1000000000000 and isPlain(client)
+    ensure http.isOneRequest(request, effects)
+        and client.mostRedirects == 0
+        and client.proxy is Direct
     ensure http.hasReceivedHttp2(effects)
         or result is Err
         or http.responseIn(request.method, effects) == http.Whole(result.value)
     ensure http.hasReceivedHttp2(effects)
         or result is Ok
         or not http.hasGoodResponse(request, effects, most)
-    opened = c.open(request)
+    opened = client.open(request)
     proof:
-        jar = old(c).jar
-        waits = old(c).openSites
-        first = c.history
+        jar = old(client).jar
+        waits = old(client).openSites
+        first = client.history
         assert first.with(reading = []) == first
         assert first.reading.connectCount() == 0
         assert http.requestsIn(first.reading) == []
-        assert old(c).proxy == http.Direct and c.proxy == http.Direct
+        assert old(client).proxy == http.Direct and client.proxy == http.Direct
         assert first.isFor(request, jar, waits, http.Direct, 0)
         http.sendsOnce(first, request, jar, waits)
         assert effects == first.allEffects()
         if opened is Err and not http.hasReceivedHttp2(effects):
-            http.failsForReason(c, request, jar, waits, most)
+            http.failsForReason(client, request, jar, waits, most)
     response = try opened
     mut body: bytes = []
     while true:
         invariant len(body) <= most
-            and c.bodyRead == body
-            and c.mostRedirects == 0
-            and c.proxy is Direct
-        invariant c.history.isSingle(request, jar, waits)
-            and c.history.roundTrips == first.roundTrips
-        invariant effects == c.history.allEffects()
+            and client.bodyRead == body
+            and client.mostRedirects == 0
+            and client.proxy is Direct
+        invariant client.history.isSingle(request, jar, waits)
+            and client.history.roundTrips == first.roundTrips
+        invariant effects == client.history.allEffects()
         proof:
-            before = c
+            before = client
             did = effects
-        got = c.read(mut body, piece)
+        got = client.read(mut body, piece)
         proof:
             now = effects[len(did):]
             assert effects == did + now
-            goesOn(before.history, c.history, now, request, jar, waits)
-            http.sendsOnce(c.history, request, jar, waits)
+            goesOn(before.history, client.history, now, request, jar, waits)
+            http.sendsOnce(client.history, request, jar, waits)
             if got is Err and not http.hasReceivedHttp2(effects):
-                http.failsForReason(c, request, jar, waits, most)
+                http.failsForReason(client, request, jar, waits, most)
         n = try got
         if n == 0:
             proof:
                 if not http.hasReceivedHttp2(effects):
-                    http.receivesResponse(c, request, jar, waits)
+                    http.receivesResponse(client, request, jar, waits)
             break
         if len(body) > most:
             proof:
                 if not http.hasReceivedHttp2(effects):
-                    http.failsForReason(c, request, jar, waits, most)
+                    http.failsForReason(client, request, jar, waits, most)
             return Err(errors.TooLong)
     match move response:
         case ClientResponse(status, headers, _):
@@ -383,7 +385,7 @@ impl isNamed(field: header.Header, lists: List[bytes]) -> bool:
                 for names in lists[:i]
             )
         parts = list.split(",")
-        for j, x in parts:
+        for j, name in parts:
             invariant found
                 == (
                     any(
@@ -398,7 +400,7 @@ impl isNamed(field: header.Header, lists: List[bytes]) -> bool:
                             for part in parts[:j]
                         )
                 )
-            if field.name.bytes.isSameIgnoringAsciiCase(x.trim(" \t")):
+            if field.name.bytes.isSameIgnoringAsciiCase(name.trim(" \t")):
                 found = true
     return found
 
@@ -434,9 +436,9 @@ impl origin(proxy: Proxy, hs: List[header.Header], client: net.Address) -> List[
         claimedHost = first(header.getAll(hs, "x-forwarded-host"), host).clone()
         way = first(header.getAll(hs, "x-forwarded-proto"), own).clone()
     mut parts: List[view bytes] = []
-    for i, y in before:
+    for i, part in before:
         invariant parts == before[:i]
-        parts.push(y)
+        parts.push(part)
     assert parts == before
     return [
         header.Header("X-Forwarded-For", bytes.join(parts, ", ")),

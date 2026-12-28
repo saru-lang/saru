@@ -48,8 +48,8 @@ pub impl Listener:
         while true:
             invariant all(a is effects.Unspecified for a in effects)
             match self.accept():
-                case Ok(c):
-                    return Some(c)
+                case Ok(connection):
+                    return Some(connection)
                 case Err(why):
                     if why is Closed:
                         return None
@@ -472,15 +472,17 @@ fn serve(address: bytes, datagrams: bool) -> Result[int, errors.Problem]:
     if not datagrams:
         syscall.manyFiles()
     match parted(address):
-        case Some(a):
-            hasBrackets = a.host[0] == '['
-            if a.host.contains(":") != hasBrackets:
+        case Some(target):
+            hasBrackets = target.host[0] == '['
+            if target.host.contains(":") != hasBrackets:
                 return Err(errors.Invalid)
-            places = placesOf(a.host)
+            places = placesOf(target.host)
             mut last = errors.fromNumber(68)
-            for x in places:
+            for place in places:
                 invariant last.isPossible()
-                match errors.toResult(syscall.serveAt(syscall.place(x.octets, a.port), datagrams)):
+                match errors.toResult(
+                    syscall.serveAt(syscall.place(place.octets, target.port), datagrams)
+                ):
                     case Ok(id):
                         return Ok(id)
                     case Err(why):
@@ -495,13 +497,13 @@ fn parted(address: bytes) -> Option[Target]:
     ensure result is None or 0 <= result.value.port < 65536
     ensure result is Some and hasHost(address) implies len(result.value.host) > 0
     match address.cutLast(":"):
-        case Some(c):
-            if not int.areDigits(c.after) or len(c.after) > 5:
+        case Some(halves):
+            if not int.areDigits(halves.after) or len(halves.after) > 5:
                 return None
-            port = int.fromDigits(c.after)
+            port = int.fromDigits(halves.after)
             if port >= 65536:
                 return None
-            return Some(Target(c.before.clone(), port))
+            return Some(Target(halves.before.clone(), port))
         case None:
             return None
 
@@ -510,13 +512,13 @@ fn placesOf(host: bytes) -> List[ip.Address]:
         return [ip.Address([127, 0, 0, 1])]
     if len(host) > 2 and host[0] == '[' and host[len(host) - 1] == ']':
         match ip.parse(host[1:len(host) - 1]):
-            case Some(a):
-                return [a.clone()]
+            case Some(address):
+                return [address.clone()]
             case None:
                 return []
     match ip.parse(host):
-        case Some(a):
-            return [a.clone()]
+        case Some(address):
+            return [address.clone()]
         case None:
             return lookup(host)
 
@@ -533,8 +535,8 @@ fn firstOf(
 ) -> Result[Socket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     match parted(address):
-        case Some(a):
-            places = placesOf(a.host)
+        case Some(target):
+            places = placesOf(target.host)
             began = own.monotonic()
             mut last = errors.fromNumber(68)
             for i in range(len(places)):
@@ -545,7 +547,7 @@ fn firstOf(
                     if left <= time.zero:
                         return Err(errors.TimedOut)
                     share = left // (len(places) - i)
-                place = syscall.place(places[i].octets, a.port)
+                place = syscall.place(places[i].octets, target.port)
                 match reachPlace(from, place, share):
                     case Ok(socket):
                         return Ok(socket)
@@ -594,10 +596,10 @@ pub impl connectFrom(
 fn reachFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Socket, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     match parted(local):
-        case Some(a):
-            places = placesOf(a.host)
+        case Some(target):
+            places = placesOf(target.host)
             if len(places) == 1:
-                return firstOf(syscall.place(places[0].octets, a.port), address, Some(limit))
+                return firstOf(syscall.place(places[0].octets, target.port), address, Some(limit))
             return Err(errors.Invalid)
         case None:
             return Err(errors.Invalid)
@@ -610,12 +612,14 @@ pub impl connectDatagramSocket(address: bytes) -> Result[DatagramSocket, errors.
     proof:
         effects += [effects.Unspecified("open datagram socket")]
     match parted(address):
-        case Some(a):
-            places = placesOf(a.host)
+        case Some(target):
+            places = placesOf(target.host)
             mut last = errors.fromNumber(68)
-            for x in places:
+            for place in places:
                 invariant last.isPossible()
-                match errors.toResult(syscall.dialAt("", syscall.place(x.octets, a.port), true)):
+                match errors.toResult(
+                    syscall.dialAt("", syscall.place(place.octets, target.port), true)
+                ):
                     case Ok(id):
                         return Ok(DatagramSocket.of(id))
                     case Err(why):
@@ -634,8 +638,8 @@ pub impl connectUnixDatagramSocket(path: bytes) -> Result[DatagramSocket, errors
 
 fn isPath(path: bytes) -> bool:
     ensure result implies 0 < len(path) <= 100
-    for x in path:
-        if x == 0:
+    for byte in path:
+        if byte == 0:
             return false
     return 0 < len(path) <= 100
 

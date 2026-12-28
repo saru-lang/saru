@@ -9,30 +9,30 @@ const idle = time.minute
 const slow = 30 * time.second
 
 pub impl serve[H: http.Handler](listener: net.Listener, handler: H):
-    for c in listener:
+    for connection in listener:
         invariant effects.hasOnlyBackground()
-        spawn converse(c, listener, handler)
+        spawn converse(connection, listener, handler)
 
 fn converse[C: net.Stream, H: http.Handler](move given: C, listener: net.Listener, handler: H):
-    mut c = given
+    mut connection = given
     mut input: bytes = []
     mut cs: List[PendingRequest] = []
     while true:
         invariant numbered(cs)
         mut n = 0
         if len(input) == 0 and len(cs) == 0:
-            c.setTimeout(idle)
-            some = c.readUnlessStopped(mut input, large, listener)
+            connection.setTimeout(idle)
+            some = connection.readUnlessStopped(mut input, large, listener)
             n = came(some)
         else:
-            c.setTimeout(slow)
+            connection.setTimeout(slow)
             input.reserve(large)
-            some = c.read(mut input, large)
+            some = connection.read(mut input, large)
             n = came(some)
         if n == 0:
-            c.closeNotify()
+            connection.closeNotify()
             return
-        c.setTimeout(slow)
+        connection.setTimeout(slow)
         mut used = 0
         mut more = true
         while more:
@@ -43,30 +43,30 @@ fn converse[C: net.Stream, H: http.Handler](move given: C, listener: net.Listene
                 case Partial:
                     more = false
                 case Malformed:
-                    c.closeNotify()
+                    connection.closeNotify()
                     return
                 case Whole(record, end):
                     proof:
                         readIsRecord(input, used)
-                    mut a = stepIn(mut cs, record)
+                    mut answer = stepIn(mut cs, record)
                     used = end
-                    if len(a.said) > 0:
-                        match c.write(a.said):
+                    if len(answer.said) > 0:
+                        match connection.write(answer.said):
                             case Ok:
                                 pass
                             case Err(_):
                                 return
-                    match move a.whole.replace(None):
-                        case Some(q):
-                            stays = q.isPersistent
-                            out = respond(handler, q)
-                            match c.write(out):
+                    match move answer.whole.replace(None):
+                        case Some(request):
+                            stays = request.isPersistent
+                            out = respond(handler, request)
+                            match connection.write(out):
                                 case Ok:
                                     pass
                                 case Err(_):
                                     return
                             if not stays:
-                                part(c)
+                                part(connection)
                                 return
                         case None:
                             pass
@@ -75,24 +75,26 @@ fn converse[C: net.Stream, H: http.Handler](move given: C, listener: net.Listene
         elif used > 0:
             input = input[used:].clone()
 
-fn came(r: Result[int, errors.Problem]) -> int:
-    ensure result == (r.value if r is Ok else 0)
-    match r:
+fn came(read: Result[int, errors.Problem]) -> int:
+    ensure result == (read.value if read is Ok else 0)
+    match read:
         case Ok(n):
             return n
         case Err(_):
             return 0
 
-fn respond[H: http.Handler](handler: H, move q: PendingRequest) -> bytes:
-    require 0 <= q.id < 65536
-    variables = q.toVariables()
-    id = q.id
-    mut whole = q
+fn respond[H: http.Handler](handler: H, move request: PendingRequest) -> bytes:
+    require 0 <= request.id < 65536
+    variables = request.toVariables()
+    id = request.id
+    mut whole = request
     body = whole.body.replace("")
     match decodeRequest(variables):
-        case Some(a):
+        case Some(answer):
             told = handler.serve(
-                http.Request(a.method.clone(), a.target.clone(), a.head, body, time.now(), []),
+                http.Request(
+                    answer.method.clone(), answer.target.clone(), answer.head, body, time.now(), []
+                ),
                 clientAddress(variables)
             )
             return encodeResponse(id, told)
@@ -102,12 +104,12 @@ fn respond[H: http.Handler](handler: H, move q: PendingRequest) -> bytes:
             )
 
 fn part[C: net.Stream](move given: C):
-    mut c = given
-    _ = c.closeWriting()
-    c.setTimeout(500 * time.millisecond)
+    mut connection = given
+    _ = connection.closeWriting()
+    connection.setTimeout(500 * time.millisecond)
     mut rest: bytes = []
     for _ in range(256):
-        some = c.read(mut rest, large)
+        some = connection.read(mut rest, large)
         if came(some) == 0:
             return
         rest.clear()
