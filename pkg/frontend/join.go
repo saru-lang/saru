@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -384,7 +385,7 @@ func (m *module) joinFns() {
 				of.lazy = true
 				gone[of] = true
 				if !slices.EqualFunc(of.Params, f.Params, func(p, q core.Param) bool { return p.Name == q.Name }) {
-					core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out", f.Name)
+					core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out%s", f.Name, otherName(f.Params, of.Params))
 				}
 			}
 			// Several impls of one fn are for several types, and one may be for any.
@@ -453,6 +454,19 @@ func (f *fnDecl) adds() {
 	}
 }
 
+// otherName says which parameter goes by another name than the promise gives it.
+func otherName(given, wanted []core.Param) string {
+	if len(given) != len(wanted) {
+		return ""
+	}
+	for i, p := range given {
+		if name := wanted[i].Name; p.Name != name {
+			return fmt.Sprintf(": %s is called %s there", p.Name, name)
+		}
+	}
+	return ""
+}
+
 // carry gives an impl the clauses of its promise.
 func (f *fnDecl) carry(of *fnDecl) {
 	f.adds()
@@ -460,7 +474,7 @@ func (f *fnDecl) carry(of *fnDecl) {
 		!slices.EqualFunc(f.Params, of.Params, func(a, b core.Param) bool {
 			return a.Name == b.Name && a.Ghost == b.Ghost && (a.Mode == core.MutRef) == (b.Mode == core.MutRef)
 		}) {
-		core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out, with the same names", strings.ReplaceAll(f.Name, stored, ""))
+		core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out, with the same names%s", strings.ReplaceAll(f.Name, stored, ""), otherName(f.Params, of.Params))
 	}
 	f.contract, f.Requires, f.Ensures = of, of.Requires, append(slices.Clone(of.Ensures), f.Ensures...)
 }

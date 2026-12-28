@@ -38,8 +38,8 @@ type Port(n: int) implements json.Coded:
     fn toJson(self) -> json.Value:
         return json.Value.fromList([json.Value.fromInt(self.n)])
 
-    fn fromJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
-        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+    fn fromJson(value: json.Value) -> Result[Port, encoding.Mismatch]:
+        items = try value.toList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
         if len(items) != 1:
             return Err(encoding.Mismatch([], encoding.Unlike("a port")))
         n = try items[0].toInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
@@ -209,7 +209,7 @@ pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.from
 
 pub interface Coded by Row:
     fn toRow(self) -> Row
-    fn fromRow(v: Row) -> Result[Self, encoding.Mismatch]
+    fn fromRow(row: Row) -> Result[Self, encoding.Mismatch]
     ghost fn isKeptInRow(self) -> bool
 
     law rowComesBack(self):

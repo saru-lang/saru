@@ -60,8 +60,8 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 }
 
 // collect reads a package and goes on past each mistake.
-func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) *mistakes {
-	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
+func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) (s *mistakes) {
+	s = &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
 	defer func() {
 		// Where a part is missing, the rest may go wrong in ways that nobody foresaw. What
 		// was found until then is still true.

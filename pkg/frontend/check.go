@@ -880,7 +880,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 					return a.Name == b.Name && (a.Mode == b.Mode || leaves) && a.Ghost == b.Ghost && core.Same(a.Type, b.Type)
 				})
 				if !same {
-					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it", t.Name, of.name)
+					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it%s", t.Name, of.name, otherName(f.Params, want.Params))
 				}
 				called := c.called
 				c.contract(want, p)
