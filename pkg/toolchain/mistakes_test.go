@@ -2,7 +2,10 @@ package toolchain
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // Whoever has several mistakes sees all of them at once, and none that only follows from
@@ -95,4 +98,59 @@ fn two(n: int) -> int:
 			}
 		})
 	}
+}
+
+// Who has another name for a parameter than the promise reads which name is wanted.
+func TestOtherNameOfAParameter(t *testing.T) {
+	t.Parallel()
+	for name, files := range map[string]map[string]string{
+		"an interface": {"a.sa": coded("v")},
+		"a promise": {
+			"spec.sa": "type Wallet(cents: int):\n    fn plus(self, value: int) -> int:\n        ensure result == self.cents + value\n",
+			"a.sa":    "impl Wallet:\n    impl plus(self, v: int) -> int:\n        return self.cents + v\n",
+		},
+		"a fn with a body": {
+			"spec.sa": "type Wallet(cents: int):\n    fn plus(self, value: int) -> int:\n        return self.cents + value\n",
+			"a.sa":    "impl Wallet:\n    impl plus(self, v: int) -> int:\n        return v + self.cents\n",
+		},
+	} {
+		if r := check(t, files); !slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool {
+			return strings.HasSuffix(d.Message, ": v is called value there")
+		}) {
+			t.Errorf("%s: %v", name, r.Diagnostics)
+		}
+	}
+}
+
+// What was found before something went wrong in a way that nobody foresaw is still said.
+func TestMistakesUntilThereIsNoGoingOn(t *testing.T) {
+	t.Parallel()
+	if r := check(t, map[string]string{"a.sa": coded("old")}); r.OK || len(r.Diagnostics) == 0 {
+		t.Error(r)
+	}
+}
+
+// coded has a type that a program reads from JSON, with a name for what it reads.
+func coded(name string) string {
+	return `use std::encoding
+use std::encoding::json
+
+type Age(years: int) implements json.Coded:
+    fn toJson(self) -> json.Value:
+        return json.Null
+
+    fn fromJson(` + name + `: json.Value) -> Result[Age, encoding.Mismatch]:
+        mut years = 1
+        years += 1
+        return Ok(Age(years))
+
+    fn hasJson(self) -> bool:
+        return true
+
+    fn isKeptInJson(self) -> bool:
+        return false
+
+    proof jsonComesBack(self):
+        pass
+`
 }
