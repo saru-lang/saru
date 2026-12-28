@@ -92,14 +92,25 @@ func TestWrittenLists(t *testing.T) {
 func TestWrittenProducts(t *testing.T) {
 	v := func(n string) *kernel.Term { return kernel.Var(n, kernel.Int) }
 	a, b, c, one := v("a"), v("b"), v("c"), kernel.Num(1)
+	p, q, r, x, u := v("p"), v("q"), v("r"), v("x"), v("u")
+	eq, mul, add := kernel.Eq, kernel.Mul, kernel.Add
+	parts := eq(q, add(mul(p, b), c))
 	for name, k := range map[string]struct {
 		known []*kernel.Term
 		goal  *kernel.Term
 		no    bool
 	}{
-		"equal factors":  {[]*kernel.Term{kernel.Eq(a, b)}, kernel.Le(kernel.Mul(a, c), kernel.Mul(c, b)), false},
-		"a known factor": {[]*kernel.Term{kernel.Eq(a, kernel.Num(3)), kernel.Le(one, c)}, kernel.Le(kernel.Num(3), kernel.Mul(a, c)), false},
-		"bounds":         {[]*kernel.Term{kernel.Le(one, a), kernel.Le(one, b)}, kernel.Le(one, kernel.Mul(a, b)), true},
+		"equal factors":            {[]*kernel.Term{kernel.Eq(a, b)}, kernel.Le(kernel.Mul(a, c), kernel.Mul(c, b)), false},
+		"a known factor":           {[]*kernel.Term{kernel.Eq(a, kernel.Num(3)), kernel.Le(one, c)}, kernel.Le(kernel.Num(3), kernel.Mul(a, c)), false},
+		"bounds":                   {[]*kernel.Term{kernel.Le(one, a), kernel.Le(one, b)}, kernel.Le(one, kernel.Mul(a, b)), true},
+		"a sum for a factor":       {[]*kernel.Term{parts}, eq(mul(q, a), mul(add(mul(p, b), c), a)), false},
+		"a sum in a longer one":    {[]*kernel.Term{eq(x, add(mul(q, a), r)), parts}, eq(x, add(mul(p, mul(a, b)), add(mul(c, a), r))), false},
+		"a sum of two steps":       {[]*kernel.Term{parts, eq(p, add(u, one))}, eq(mul(q, a), add(add(mul(mul(u, b), a), mul(b, a)), mul(c, a))), true},
+		"a name for two factors":   {[]*kernel.Term{eq(mul(a, b), u)}, eq(mul(mul(a, c), b), mul(c, u)), false},
+		"a square":                 {[]*kernel.Term{eq(a, add(b, one))}, eq(mul(a, a), add(mul(b, b), add(mul(kernel.Num(2), b), one))), false},
+		"two sums":                 {[]*kernel.Term{eq(a, add(b, one)), eq(c, add(p, one))}, eq(mul(a, c), mul(add(b, one), add(p, one))), false},
+		"a factor that grows":      {[]*kernel.Term{eq(a, mul(a, b))}, eq(mul(a, c), mul(b, c)), true},
+		"nothing known of factors": {[]*kernel.Term{eq(mul(a, c), mul(b, c))}, eq(a, b), true},
 	} {
 		env, sq := &kernel.Env{}, kernel.Sequent{Hyps: k.known, Goal: k.goal}
 		p := Written(env, sq)

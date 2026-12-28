@@ -211,7 +211,7 @@ func degree(t *kernel.Term) int {
 
 // products multiplies the bounds of the factors of each product in play.
 func (s *search) products(try maker) *result {
-	if s.written { // it knows of a product what a known factor makes of it, and no more
+	if s.written { // it knows what a known factor makes of a product, and what equals make of it that is there
 		for _, k := range sortedKeys(s.nonlinear) {
 			if r := s.expand(s.nonlinear[k], try); r != nil {
 				return r
@@ -265,6 +265,65 @@ func (s *search) products(try maker) *result {
 	return nil
 }
 
+// inTwo gives the factors as two, the first of those whose bits are set in i.
+func inTwo(fs []*kernel.Term, i int) (f, rest *kernel.Term) {
+	for k, x := range fs {
+		part := &rest
+		if i>>k&1 == 1 {
+			part = &f
+		}
+		if *part == nil {
+			*part = x
+		} else {
+			*part = kernel.Mul(*part, x)
+		}
+	}
+	return f, rest
+}
+
+// equalProducts puts what is known to equal the factors of a product in their place, where that
+// gives only products that something speaks of already. So there are never more of them.
+func (s *search) equalProducts(p known, fs []*kernel.Term, try maker) *result {
+	for i := 1; i < 1<<(len(fs)-1); i++ { // the last factor is always in the second part
+		f, g := inTwo(fs, i)
+		for _, m := range s.eq.group(s.eq.rootOf(f)) {
+			for _, n := range s.eq.group(s.eq.rootOf(g)) {
+				to := kernel.Mul(m, n)
+				if to.Key() == p.t.Key() || !s.inPlay(to) {
+					continue
+				}
+				name := fmt.Sprintf("equal:%d:%d:%d:%d", f.Key(), g.Key(), m.Key(), n.Key())
+				if s.lemmas[name] {
+					continue
+				}
+				step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{-1, -1}, Terms: []*kernel.Term{kernel.Mul(f, g), to}}
+				for k, pair := range [][2]*kernel.Term{{f, m}, {g, n}} {
+					if pair[0].Key() == pair[1].Key() {
+						continue
+					}
+					id, r := s.equate(pair[0], pair[1], p.gen)
+					if r != nil {
+						return r
+					}
+					step.Hyps[k] = id
+				}
+				if r := try(name, p.gen, step); r != nil {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// inPlay says that no part of a sum is a product that nothing speaks of yet.
+func (s *search) inPlay(t *kernel.Term) bool {
+	return !slices.ContainsFunc(t.Poly().Parts, func(x kernel.Part) bool {
+		_, is := s.nonlinear[x.Key]
+		return x.Atom.Op == kernel.OpMul && !is
+	})
+}
+
 // expand puts what is known to equal a part of a product in its place, if
 // that is a sum, a product or the one that stands for all its equals.
 func (s *search) expand(p known, try maker) *result {
@@ -280,25 +339,13 @@ func (s *search) expand(p known, try maker) *result {
 		}
 	}
 	if s.written && known == 0 {
-		return nil
+		return s.equalProducts(p, fs, try)
 	}
 	for i := 1; i < 1<<len(fs)-1; i++ {
 		if known != 0 && i != known {
 			continue
 		}
-		// Bit k of i says that factor k belongs to the part that is replaced.
-		var f, rest *kernel.Term
-		for k, x := range fs {
-			part := &rest
-			if i>>k&1 == 1 {
-				part = &f
-			}
-			if *part == nil {
-				*part = x
-			} else {
-				*part = kernel.Mul(*part, x)
-			}
-		}
+		f, rest := inTwo(fs, i)
 		root := s.eq.rootOf(f)
 		for _, m := range s.eq.group(root) {
 			if root.Op == kernel.OpNum && m.Op != kernel.OpNum {
