@@ -21,6 +21,9 @@ type Def struct {
 	Lemmas  []*Lemma
 	// Shut tells a search that the lemmas say all it needs.
 	Shut bool
+	// Means tells a search that this says what a value stands for, or each of a list, so that
+	// one which is put together there can be taken apart at once.
+	Means bool
 }
 
 // Lemma holds for all values of its parameters. It was proved before it was

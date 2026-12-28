@@ -450,7 +450,11 @@ func TestRandomGuarded(t *testing.T) {
 // nothing that a proof would have ruled out. With tries, a coroutine runs it
 // until one gets to the end. Of one that did not run, it says why.
 func unlike(t *testing.T, exe, code string, xs []int64, tries bool, opts native.Options) (wrong string, ran bool) {
-	files := map[string]string{"a.sa": code, "spec.sa": randomSpec}
+	return unlikeWith(t, exe, randomSpec, code, xs, tries, opts)
+}
+
+func unlikeWith(t *testing.T, exe, spec, code string, xs []int64, tries bool, opts native.Options) (wrong string, ran bool) {
+	files := map[string]string{"a.sa": code, "spec.sa": spec}
 	inner := "f"
 	if tries {
 		inner, files["a.sa"] = "inner", strings.Replace(code, "impl f(", "fn inner(", 1)+failing

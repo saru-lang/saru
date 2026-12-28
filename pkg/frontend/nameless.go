@@ -756,7 +756,62 @@ func (c *checker) said(e *core.Expr, t *core.Type) *core.Expr {
 		return nil
 	}
 	f := c.methodOf(m, e.Name)
-	if f == nil || f.Proof || len(f.Params) != len(e.Args) || f.Params[0].Name != "self" || len(e.Targs) > 0 {
+	if f == nil || len(f.Params) != len(e.Args) || f.Params[0].Name != "self" {
+		return nil
+	}
+	return c.answer(e, f)
+}
+
+// keptAs gives the type that a field is stored with if e, which was checked, reads one of a
+// value that is stored in another way than promises see it, or nil. There the field is but what it stands for,
+// and the code that is spoken of calls the methods of the type that it has.
+func (c *checker) keptAs(e *core.Expr) *core.Type {
+	if e.Kind != core.Field {
+		return nil
+	}
+	by := e.Args[0]
+	if len(by.Args) != 1 || by.Kind != core.Model && (by.Kind != core.Call || !strings.HasPrefix(by.Name, core.Meaning)) {
+		return nil
+	}
+	var is *core.Type
+	for _, v := range c.prog.Type(by.Args[0].Type.Name).Logic {
+		for _, f := range v.Fields {
+			switch {
+			case f.Name != e.Name:
+			case f.Type.Kind != core.Named || is != nil && !core.Same(is, f.Type):
+				return nil // cases have fields of this name that differ
+			default:
+				is = f.Type
+			}
+		}
+	}
+	return is
+}
+
+// saidOfType gives the same for a function of a type that is called on no value, as
+// Items.of(xs) is. A promise in spec.sa does not rest on what an impl ensures.
+func (c *checker) saidOfType(e *core.Expr) *core.Expr {
+	if c.judged {
+		return nil
+	}
+	full := c.full(e)
+	at := strings.LastIndexByte(full, '.')
+	if at < 0 || c.defs[full] != nil || c.types[full[:at]] == nil {
+		return nil
+	}
+	f := c.methodOf(c.types[full[:at]], full[at+1:])
+	if f == nil { // the impl has fields of its own
+		f = c.fns[full[:at]+stored+full[at:]]
+	}
+	if f == nil || len(f.Params) != len(e.Args) || len(f.Params) > 0 && f.Params[0].Name == "self" {
+		return nil
+	}
+	return c.answer(e, f)
+}
+
+// answer puts the arguments of a call into what f ensures that its result equals.
+func (c *checker) answer(e *core.Expr, f *fnDecl) *core.Expr {
+	if f.Proof || len(e.Targs) > 0 {
 		return nil
 	}
 	by := map[string]*core.Expr{}

@@ -278,19 +278,7 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 	if n == 0 {
 		core.Fail(e.Pos, "ghost", "this speaks of all numbers there are, so it belongs in promises and proofs, not in code that runs")
 	}
-	logic := duplicate(e)
-	var means []*core.Expr
-	if n == 1 {
-		list := c.ghost(duplicate(e.Args[0]), nil)
-		if !list.Type.IsSeq() {
-			core.Fail(list.Pos, "type", "expected a list, found %s", list.Type)
-		}
-		means = append(means, list)
-		c.within(e.Name, list.Type.Elem, func(id string) { means = append(means, c.eachMeans(logic, id, bodies)...) })
-	} else {
-		c.within(e.Name, integer, func(id string) { means = append(means, c.eachMeans(logic, id, bodies)...) })
-	}
-	whole := c.ghost(logic, nil)
+	means := c.wholeMeans(e, n, bodies)
 	of := word64
 	if n == 1 {
 		if a := e.Args[0]; a.Kind == core.ListOf {
@@ -340,12 +328,54 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 		if t := e.Args[last].Type; c.prog.Views(t) {
 			core.Fail(e.Args[last].Pos, "type", "the new list would hold views; write a copy of each, as in [x.clone() for x in xs]")
 		}
-		if t := means[len(means)-1].Type; !core.Same(e.Args[last].Type.Logic(), t) {
-			core.Fail(e.Pos, "type", "code makes such a list with a loop, because promises speak of %s by what it stands for", t)
+		if of, t := e.Args[last].Type, means[len(means)-1].Type; !core.Same(c.stands(of), t) && !core.Same(of.Logic(), t) {
+			core.Fail(e.Pos, "type", "code gives %s for each element, and promises that say the same would give %s", of, t)
 		}
 	}
-	e.Means = append([]*core.Expr{whole}, means...)
+	e.Means = means
 	return e
+}
+
+// wholeMeans says of e what a promise would mean by it, and then what it goes over, the name
+// of one element and what is done with that. A promise goes over the list of what the
+// elements stand for, so this does as well, unless what is done takes more than that says,
+// such as a method of the type that code stores.
+func (c *checker) wholeMeans(e *core.Expr, lists, bodies int) (out []*core.Expr) {
+	logic := duplicate(e)
+	if lists != 1 {
+		c.within(e.Name, integer, func(id string) { out = c.eachMeans(logic, id, bodies) })
+		return append([]*core.Expr{c.ghost(logic, nil)}, out...)
+	}
+	list := c.ghost(duplicate(e.Args[0]), nil)
+	if !list.Type.IsSeq() {
+		core.Fail(list.Pos, "type", "expected a list, found %s", list.Type)
+	}
+	over := func(list, named *core.Expr) []*core.Expr {
+		of := duplicate(logic)
+		of.Args[0] = named
+		all := []*core.Expr{c.ghost(of, nil), list}
+		c.within(e.Name, list.Type.Elem, func(id string) { all = append(all, c.eachMeans(logic, id, bodies)...) })
+		return all
+	}
+	if stands := c.abstract(list); stands != list {
+		const all = ".all"
+		meant := func() {
+			c.within(all, stands.Type, func(id string) {
+				out = over(stands, variableAt(e.Pos, all))
+				out[0] = replaced(out[0], map[string]*core.Expr{id: stands})
+			})
+		}
+		says := func() (bad *core.Diagnostic) {
+			defer core.Catch(&bad)
+			c.shadow(meant)
+			return nil
+		}
+		if says() == nil {
+			meant() // so that no name in it is given again
+			return out
+		}
+	}
+	return over(list, logic.Args[0])
 }
 
 // takesInto makes a list from elements that it takes out of another one. The program does so

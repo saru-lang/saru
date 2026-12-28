@@ -328,6 +328,7 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 // it. So the whole is what the promise says of the whole.
 func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 	whole, means := e.Means[0], e.Means[1:]
+	stored := e.Kind == core.Each && sortOf(whole.Type) != sortOf(e.Type) // the promise gives what the elements stand for
 	bodies := len(e.Args) - 1
 	side := st.fork()
 	i := g.fresh(e.Name, kernel.Int)
@@ -350,8 +351,12 @@ func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 	side.env[e.Name], side.env[means[0].Name] = x, meant
 	for k, a := range e.Args[len(e.Args)-bodies:] {
 		does := g.run(side, a)
+		stands := does
+		if stored && k == bodies-1 {
+			stands = g.modelled(does, a.Type)
+		}
 		says := g.meaning(means[k+1], side.env)
-		if same := kernel.Eq(does, says); does.Key() != says.Key() {
+		if same := kernel.Eq(stands, says); stands.Key() != says.Key() {
 			if does.Sort == kernel.Bool {
 				same = kernel.Iff(does, says)
 			}
@@ -366,6 +371,13 @@ func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 	}
 	out := g.meaning(whole, st.env)
 	if e.Kind == core.Each {
+		if stored {
+			// The promise gives the list of what the elements stand for, and that says all there is
+			// to know of those that the program has.
+			made := g.fresh("list", sortOf(e.Type))
+			st.assume(kernel.Eq(g.modelled(made, e.Type), out))
+			out = made
+		}
 		g.learn(st, out, e.Type, g.stored)
 		st.assume(kernel.Le(kernel.Len(out), kernel.Num(maxLen)))
 	}
