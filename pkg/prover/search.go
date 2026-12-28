@@ -129,6 +129,8 @@ type Effort struct {
 	ofTable bool
 	// joins says that lists were found that are put together from the same parts.
 	joins bool
+	// again says that values were found that are put together again, see madeAgain.
+	again bool
 	// Unfolded counts how often the meaning of each def was taken.
 	Unfolded map[string]int
 	// ended has the lowest limit of each mode with which it saw all there is
@@ -189,6 +191,7 @@ var (
 	joinedBy     = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
 	first        = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
 	ofTables     = []try{{withLaws, 2, 34000, 0, false}}
+	madeAgain    = []try{{folded, 1, 4000, 0, false}}
 	helped       = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
@@ -279,6 +282,14 @@ func Briefly(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 
 // Rest searches in the ways that are left after Soon.
 func Rest(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	if e.again && !e.long { // what may take long has its numbers from ways without this
+		n, own := newNotes(), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+		n.again = true
+		p := n.schedule(env, sq, madeAgain, own)
+		if e.Left = own.Left; p != nil {
+			return p
+		}
+	}
 	n := newNotes()
 	p := n.schedule(env, sq, rest, e)
 	if p == nil && e.long {
@@ -364,6 +375,7 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if t.mode >= withHelpers {
 			e.ofTable = e.ofTable || n.ofTable
 		}
+		e.again = e.again || n.sawAgain
 		if e.Left -= used; p != nil || n.quit {
 			return p
 		}
@@ -1060,6 +1072,11 @@ func (s *search) run() *result {
 			} else if added {
 				continue
 			}
+		}
+		if added, end := s.madeAgain(); end != nil {
+			return s.wrap(mark, end)
+		} else if added {
+			continue
 		}
 		if s.splits {
 			if added, end := s.byNothing(); end != nil {

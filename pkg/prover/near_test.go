@@ -161,3 +161,37 @@ func TestWhatTheGoalWasMadeWithComesAlong(t *testing.T) {
 		t.Errorf("twice: %v", got)
 	}
 }
+
+// What a call gives for a value that is put together again from its own fields is what it gives
+// for the value.
+func TestValuesPutTogetherAgain(t *testing.T) {
+	value := Sort("Value")
+	a, r, x, y := Var("a", value), Var("r", Int), Var("x", value), Var("y", Int)
+	env := &Env{Defs: map[string]*Def{"f": {Name: "f", Params: []*Term{x, y}, Sort: Int}},
+		Data: map[Sort]*Data{value: {Name: "Value", Variants: []Variant{{Name: "None"}, {Name: "One", Fields: []Sort{Int}}, {Name: "Two", Fields: []Sort{Int, Int}}}}}}
+	for k, again := range map[int]*Term{1: Con(value, 1, Field(a, 1, 0, Int)), 2: Con(value, 2, Field(a, 2, 0, Int), Field(a, 2, 1, Int))} {
+		facts := []*Term{Eq(Tag(a), Num(int64(k))), Eq(r, App("f", Int, again, y))}
+		good := sq(facts, Eq(r, App("f", Int, a, y)))
+		prove := func(sq Sequent) *Step {
+			e := NewEffort(Limit)
+			if p := Soon(env, sq, e); p != nil || !e.again {
+				return p
+			}
+			e.Left = 2000
+			return Rest(env, sq, e)
+		}
+		if p := prove(good); p == nil {
+			t.Errorf("variant %d is not known to be itself", k)
+		} else if err := Check(env, good, p); err != nil {
+			t.Error(err)
+		}
+		first := Var("first", Int) // as a match names it
+		named := []*Term{facts[0], Eq(first, Field(a, k, 0, Int)), Eq(r, App("f", Int, Con(value, k, append([]*Term{first}, again.Args[1:]...)...), y))}
+		if prove(sq(named, Eq(r, App("f", Int, a, y)))) == nil {
+			t.Errorf("variant %d with a name for a field is not known to be itself", k)
+		}
+		if Prove(env, sq(facts[1:], Eq(r, App("f", Int, a, y)))) != nil {
+			t.Error("a value of any variant is said to be this one")
+		}
+	}
+}
