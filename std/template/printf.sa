@@ -69,41 +69,41 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
     assert vs[0] == first
     match first:
         case json.String(format):
-            f: view bytes = format
+            form: view bytes = format
             proof:
                 calledPrintf(vs, format)
             mut out: bytes = []
             mut i = 0
             mut used = 0
-            assert out + f[0:] == f
-            while i < len(f):
-                invariant 0 <= i <= len(f) and 0 <= used <= len(rest)
-                invariant formatted(f, rest, 0, 0) == ahead(out, formatted(f, rest, i, used))
-                invariant string.isText(out + f[i:])
-                decreases len(f) - i
+            assert out + form[0:] == form
+            while i < len(form):
+                invariant 0 <= i <= len(form) and 0 <= used <= len(rest)
+                invariant formatted(form, rest, 0, 0) == ahead(out, formatted(form, rest, i, used))
+                invariant string.isText(out + form[i:])
+                decreases len(form) - i
                 proof:
-                    left = formatted(f, rest, i, used)
+                    left = formatted(form, rest, i, used)
                     had = out
-                if f[i] != '%':
-                    assert left == ahead([f[i]], formatted(f, rest, i + 1, used))
+                if form[i] != '%':
+                    assert left == ahead([form[i]], formatted(form, rest, i + 1, used))
                     proof:
-                        aheadTwice(out, [f[i]], formatted(f, rest, i + 1, used))
-                    out.push(f[i])
-                    assert out + f[i + 1:] == had + f[i:]
+                        aheadTwice(out, [form[i]], formatted(form, rest, i + 1, used))
+                    out.push(form[i])
+                    assert out + form[i + 1:] == had + form[i:]
                     i += 1
-                elif i + 1 < len(f) and f[i + 1] == '%':
-                    assert f[i:i + 2] == "%%"
-                    assert left == ahead("%", formatted(f, rest, i + 2, used))
+                elif i + 1 < len(form) and form[i + 1] == '%':
+                    assert form[i:i + 2] == "%%"
+                    assert left == ahead("%", formatted(form, rest, i + 2, used))
                     proof:
-                        aheadTwice(out, "%", formatted(f, rest, i + 2, used))
+                        aheadTwice(out, "%", formatted(form, rest, i + 2, used))
                     out.push('%')
                     proof:
-                        placeFilled(had, f, i, i + 2, "%")
+                        placeFilled(had, form, i, i + 2, "%")
                     i += 2
                 else:
-                    assert f[i:i + 2] != "%%"
-                    match holeAt(f, i + 1):
-                        case Some(h):
+                    assert form[i:i + 2] != "%%"
+                    match holeAt(form, i + 1):
+                        case Some(hole):
                             if used >= len(args) - 1:
                                 assert left is None
                                 return None
@@ -111,17 +111,17 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
                             value = at(args[used + 1])
                             proof:
                                 before = out
-                                after = formatted(f, rest, h.next, used + 1)
-                            fits = appendPadded(mut out, h, value)
+                                after = formatted(form, rest, hole.next, used + 1)
+                            fits = appendPadded(mut out, hole, value)
                             if not fits:
                                 assert left is None
                                 return None
                             proof:
-                                piece = padded(h, rest[used]).value
+                                piece = padded(hole, rest[used]).value
                                 assert left == ahead(piece, after)
                                 aheadTwice(before, piece, after)
-                                placeFilled(before, f, i, h.next, piece)
-                            i = h.next
+                                placeFilled(before, form, i, hole.next, piece)
+                            i = hole.next
                             used += 1
                         case None:
                             assert left is None
@@ -129,8 +129,8 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
             if used != len(args) - 1:
                 return None
             proof:
-                assert formatted(f, rest, 0, 0) == Some(out + "")
-                assert out + "" == out and out + f[len(f):] == out
+                assert formatted(form, rest, 0, 0) == Some(out + "")
+                assert out + "" == out and out + form[len(form):] == out
             return Some(json.String(string.fromValid(out)))
         case _:
             assert vs[0].toString() is None
@@ -143,8 +143,8 @@ lemma calledPrintf(vs: List[json.Value], f: string):
 
 fn asValue(text: Option[bytes]) -> Option[json.Value]:
     match text:
-        case Some(t):
-            return Some(json.String(string.fromValid(t)))
+        case Some(known):
+            return Some(json.String(string.fromValid(known)))
         case None:
             return None
 
@@ -174,45 +174,47 @@ lemma placeFilled(done: bytes, f: bytes, a: int, b: int, piece: bytes):
     assert done + f[a:b] + f[b:] == done + f[a:]
     string.swappedIsText(done, f[a:b], f[b:], piece)
 
-fn appendPadded(mut out: bytes, h: Hole, v: json.Value) -> ok: bool:
-    require 0 <= h.width < 1000 and (h.places is None or 0 <= h.places.value < 1000)
-    ensure ok == (padded(h, v) is Some)
-    ensure ok implies out == old(out) + padded(h, v).value and string.isText(padded(h, v).value)
-    ensure ok implies 0 <= h.way < 0x80
-    if h.way == 'v' or h.way == 's':
-        if h.places is Some:
+fn appendPadded(mut out: bytes, hole: Hole, value: json.Value) -> ok: bool:
+    require 0 <= hole.width < 1000 and (hole.places is None or 0 <= hole.places.value < 1000)
+    ensure ok == (padded(hole, value) is Some)
+    ensure ok
+        implies out == old(out) + padded(hole, value).value
+            and string.isText(padded(hole, value).value)
+    ensure ok implies 0 <= hole.way < 0x80
+    if hole.way == 'v' or hole.way == 's':
+        if hole.places is Some:
             return false
-        match v:
+        match value:
             case json.Null:
-                appendFilled(mut out, h, "")
-            case json.String(s):
-                appendFilled(mut out, h, s)
+                appendFilled(mut out, hole, "")
+            case json.String(word):
+                appendFilled(mut out, hole, word)
             case json.Number(digits):
-                appendFilled(mut out, h, digits)
+                appendFilled(mut out, hole, digits)
             case _:
-                text = textOf(v)
-                appendFilled(mut out, h, text)
+                text = textOf(value)
+                appendFilled(mut out, hole, text)
         return true
-    match v:
+    match value:
         case json.Number(digits):
-            if h.way == 'd':
-                if h.places is Some or not isWhole(digits):
+            if hole.way == 'd':
+                if hole.places is Some or not isWhole(digits):
                     return false
-                appendFilled(mut out, h, digits)
+                appendFilled(mut out, hole, digits)
                 return true
-            if h.way != 'f':
+            if hole.way != 'f':
                 return false
             match big.parseFraction(digits):
-                case Some(x):
+                case Some(number):
                     mut places = 6
-                    match h.places:
+                    match hole.places:
                         case Some(n):
                             places = n
                         case None:
                             pass
-                    text = x.format(places)
-                    appendFilled(mut out, h, text)
-                    assert padded(h, v) == Some(filledTo(h, text))
+                    text = number.format(places)
+                    appendFilled(mut out, hole, text)
+                    assert padded(hole, value) == Some(filledTo(hole, text))
                     return true
                 case None:
                     return false
