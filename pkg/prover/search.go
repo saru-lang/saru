@@ -55,6 +55,19 @@ type search struct {
 	// hasty says that no simpler form of a count is worth waiting for.
 	hasty  bool
 	folded bool
+	// written says that only what follows from what is written counts, see Written.
+	written bool
+	// native has the terms that the claim and the facts speak of themselves, if written is on.
+	native map[int]bool
+	// claimed has what the claim is put together from, if written is on: its parts, the two
+	// sides of what is equal, and what calls and conditions there give.
+	claimed map[int]bool
+	// truths groups the truths that are known to be the same, if written is on: each leads to
+	// another one of its group, and the last one to none.
+	truths  map[int]int
+	waiting waiting
+	// ranges has what the claim says something of for all, if written is on.
+	ranges []ranged
 	goal   map[int]bool
 	// ofLists says that the claim itself speaks of an element of a list, or of two lists that are equal.
 	ofLists bool
@@ -99,8 +112,10 @@ type search struct {
 	given  map[[3]int]bool
 	// reads has the first read of each list at each place, by the list and the
 	// place as known writes it.
-	reads  map[[2]int]*kernel.Term
-	solved map[solving]*kernel.Term
+	reads map[[2]int]*kernel.Term
+	// placesRead has the reads of each list that readThrough has been through.
+	placesRead map[int][]*kernel.Term
+	solved     map[solving]*kernel.Term
 	// comparisons has the numbers that a claim compares with the elements of lists.
 	comparisons map[int][]comparison
 	cuts        int
@@ -442,7 +457,7 @@ func newSearch(env *kernel.Env, n *notes, t try) *search {
 	return &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, comparisons: map[int][]comparison{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, placesRead: map[int][]*kernel.Term{}, solved: map[solving]*kernel.Term{}, comparisons: map[int][]comparison{}, apart: map[[2]int]int{}, thorough: m == thorough, splits: m == ofParts, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
 }
 
@@ -575,10 +590,14 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	step.Out = s.next
 	s.next += len(facts)
 	s.steps = append(s.steps, pending{step, len(facts), nil})
-	if s.outward && step.Rule == kernel.Unfold {
+	if s.outward && step.Rule == kernel.Unfold || s.written && step.Rule == kernel.Skolem {
 		for _, f := range facts {
 			s.leadsTo(f)
+			s.speaks(f)
 		}
+	}
+	if s.written && step.Rule == kernel.Unfold && s.claimed[step.Terms[0].Key()] {
+		s.claims(meaning(step.Terms[0], facts[0]))
 	}
 	for i, f := range facts {
 		if r := s.add(step.Out+i, f, gen); r != nil {
@@ -607,6 +626,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if s.outward {
 		s.alsoSaid(f)
 	}
+	if s.written {
+		s.joinTruths(f)
+	}
 	if f.Op == kernel.OpFalse {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
 	}
@@ -632,7 +654,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	}
 	if b := s.bound(f); b != nil {
 		for _, t := range s.multiplied(b, gen) {
-			if s.thorough {
+			if s.thorough || s.written {
 				if r := s.product(t, gen); r != nil {
 					return r
 				}
@@ -663,6 +685,11 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 			}
 		}
 		w := kernel.Var(s.unused("sk"), inner.Args[0].Sort)
+		if s.written && s.claimed[inner.Key()] {
+			was := s.ranges
+			s.ranges = append(was[:len(was):len(was)], ranged{w, inner})
+			s.undo = append(s.undo, func() { s.ranges = was })
+		}
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
 	case s.cases(f) != nil:
 		for _, c := range s.cases(f) {
@@ -894,6 +921,9 @@ func (s *search) contradicts(f *kernel.Term) bool {
 	if _, ok := s.byKey[s.not(f).Key()]; ok {
 		return true
 	}
+	if s.written && f.Op == kernel.OpEq && s.differs(f.Args[0], f.Args[1]) {
+		return true
+	}
 	if b := s.bound(f); b != nil {
 		if s.arith.holds(b) || s.arith.meets(b) {
 			return false
@@ -905,6 +935,9 @@ func (s *search) contradicts(f *kernel.Term) bool {
 		}
 		s.arith.reset(mark)
 		return bad
+	}
+	if s.written && s.sameTruths(f) {
+		return true
 	}
 	if f.Op == kernel.OpAnd {
 		for _, a := range f.Args {
@@ -1283,7 +1316,9 @@ func (s *search) split(id int) *result {
 func (s *search) branch(begin func() *result) *result {
 	mark, arith, steps := len(s.undo), s.arith.mark(), len(s.steps)
 	r := begin()
-	if r == nil {
+	if r == nil && s.written {
+		r = s.decide()
+	} else if r == nil {
 		r = s.run()
 	}
 	if r != nil {

@@ -14,12 +14,14 @@ type classes struct {
 	rep     map[int]*kernel.Term
 	members map[int][]*kernel.Term
 	users   map[int][]known
+	// foes has the facts that say of a member of a class that it differs from something.
+	foes    map[int][]int
 	signed  map[string]*kernel.Term
 	joining map[[2]int]bool
 }
 
 func newClasses() *classes {
-	return &classes{map[int]*kernel.Term{}, map[int][]*kernel.Term{}, map[int][]known{}, map[string]*kernel.Term{}, map[[2]int]bool{}}
+	return &classes{map[int]*kernel.Term{}, map[int][]*kernel.Term{}, map[int][]known{}, map[int][]int{}, map[string]*kernel.Term{}, map[[2]int]bool{}}
 }
 
 func (c *classes) rootOf(t *kernel.Term) *kernel.Term {
@@ -134,6 +136,11 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 	if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpEq {
 		s.differ = append(s.differ, id)
 		s.undo = append(s.undo, func() { s.differ = s.differ[:len(s.differ)-1] })
+		for _, side := range f.Args[0].Args {
+			k := s.eq.find(side)
+			s.eq.foes[k] = append(s.eq.foes[k], id)
+			s.undo = append(s.undo, func() { s.eq.foes[k] = s.eq.foes[k][:len(s.eq.foes[k])-1] })
+		}
 		return s.separate(id, gen)
 	}
 	if f.Op != kernel.OpEq {
@@ -196,17 +203,19 @@ func (s *search) relate(id int, f *kernel.Term, gen int) *result {
 	}
 	usersA, usersB := s.eq.users[ra.Key()], s.eq.users[rb.Key()]
 	s.eq.users[ra.Key()] = append(usersA, usersB...)
+	foesA, foesB := s.eq.foes[ra.Key()], s.eq.foes[rb.Key()]
+	s.eq.foes[ra.Key()] = append(foesA, foesB...)
 	ka, kb := ra.Key(), rb.Key()
 	s.undo = append(s.undo, func() {
 		s.eq.members[ka], s.eq.members[kb] = oldA, oldB
-		s.eq.users[ka] = usersA
+		s.eq.users[ka], s.eq.foes[ka] = usersA, foesA
 	})
 	for _, u := range usersB {
 		if r := s.resign(u.t, u.gen); r != nil {
 			return r
 		}
 	}
-	for _, d := range s.differ[:len(s.differ):len(s.differ)] {
+	for _, d := range foesB[:len(foesB):len(foesB)] {
 		if r := s.separate(d, gen); r != nil {
 			return r
 		}

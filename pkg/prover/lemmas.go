@@ -32,6 +32,9 @@ func (s *search) first(kind, a, b int) bool {
 
 // deep says that a fact is as far from the claim as this attempt goes.
 func (s *search) deep(gen int) bool {
+	if s.written {
+		return false // how far something is depends on the order in which it was found
+	}
 	if gen >= s.limit {
 		s.held = true
 	}
@@ -66,6 +69,9 @@ func (s *search) lemmaRound() (bool, *result) {
 		sort := f.Args[0].Args[0].Sort
 		rule := kernel.DataDiffer
 		if sort.Elem() != "" {
+			if s.written {
+				continue // samePlaces compares what they are joined from
+			}
 			rule = kernel.ListDiffer
 		} else if s.env.Data[sort] == nil {
 			continue
@@ -79,6 +85,11 @@ func (s *search) lemmaRound() (bool, *result) {
 	}
 	if r := s.instances(terms, s.candidates, try); r != nil {
 		return true, r
+	}
+	if s.written {
+		if r := s.instances(terms, s.each, try); r != nil {
+			return true, r
+		}
 	}
 	if added {
 		return true, nil
@@ -116,7 +127,7 @@ func (s *search) instances(terms []known, find func(all *kernel.Term, terms []kn
 	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
 		f := s.scope[id]
 		for _, c := range find(f, terms) {
-			if s.deep(c.gen) {
+			if s.deep(c.gen) || s.written && c.t.Op != kernel.OpNum && !s.native[c.t.Key()] {
 				continue
 			}
 			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
@@ -195,6 +206,14 @@ func degree(t *kernel.Term) int {
 
 // products multiplies the bounds of the factors of each product in play.
 func (s *search) products(try maker) *result {
+	if s.written { // it knows of a product what a known factor makes of it, and no more
+		for _, k := range sortedKeys(s.nonlinear) {
+			if r := s.expand(s.nonlinear[k], try); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
 	pairs := map[[2]int]bool{}
 	bounds := map[int][]int{}
 	ids := sortedKeys(s.scope)
@@ -254,6 +273,9 @@ func (s *search) expand(p known, try maker) *result {
 		if known == 0 && s.eq.rootOf(x).Op == kernel.OpNum {
 			known = 1 << k
 		}
+	}
+	if s.written && known == 0 {
+		return nil
 	}
 	for i := 1; i < 1<<len(fs)-1; i++ {
 		if known != 0 && i != known {
@@ -341,7 +363,8 @@ func (s *search) define(k known, try maker) *result {
 		}
 		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
 	}
-	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.thorough || s.goal[t.Key()] || s.recurs(t.Name)) {
+	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.written || s.thorough || s.goal[t.Key()] || s.recurs(t.Name)) ||
+		s.written && (t.Op == kernel.OpSlice || t.Op == kernel.OpConcat || t.Op == kernel.OpSet || t.Op == kernel.OpPush) {
 		if known, r := s.concrete(k, try); known || r != nil {
 			return r
 		}
@@ -359,6 +382,9 @@ func (s *search) define(k known, try maker) *result {
 			if r := give(kernel.SliceEnds, t, k.gen); r != nil {
 				return r
 			}
+		}
+		if s.written { // what it is a part of is looked into where it matters, see form
+			return give(kernel.Sliced, t, k.gen)
 		}
 		return s.slice(k, try)
 	case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpEmpty:
@@ -403,7 +429,7 @@ func (s *search) define(k known, try maker) *result {
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
-		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) {
+		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) && !s.puts(t) {
 			break
 		}
 		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {
@@ -434,6 +460,9 @@ func (s *search) define(k known, try maker) *result {
 			return give(kernel.Unfold, t, k.gen+1)
 		}
 	case kernel.OpAt:
+		if s.written {
+			return s.readThrough(k, try)
+		}
 		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 			switch l.Op {
 			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:

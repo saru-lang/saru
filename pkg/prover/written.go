@@ -1,0 +1,377 @@
+package prover
+
+import (
+	"fmt"
+	"math/big"
+	"slices"
+
+	"github.com/saru-lang/saru/pkg/kernel"
+)
+
+// Written decides a claim that is a step written out in full, by rules that whoever writes it can
+// know. It never guesses, so it needs no limit, and nothing else that is known can keep it from a
+// proof. It gives nil for a claim that does not follow by these rules:
+//
+//   - Each call that the claim speaks of is taken for what it means once, and so is each known
+//     fact that is a call. The calls that this leads to stay as they are, but for one of a nameless
+//     function, which only puts values into its text.
+//   - What is known to be equal may take each other's place, also within calls and values. Values
+//     are equal if they are made in the same way from equal parts.
+//   - Of an alternative, be it a condition, a case or an or, what is left when all others are ruled
+//     out is known. None is tried but for what the claim itself is put together from: each part of
+//     an and is shown apart, two truths are equal if each leads to the other, and where a side of
+//     the claim is an if or a match, each of its cases is shown apart.
+//   - Linear arithmetic, with a < b for whole numbers as a + 1 <= b.
+//   - Lists are equal if they are joined from the same pieces, as far as the order of the places
+//     where they are cut is known.
+//   - What is known of all is known of the terms that are there from the beginning.
+//   - What has no variables is computed.
+func Written(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	s := newSearch(env, newNotes(), try{mode: folded, limit: 1, effort: boundless})
+	s.written, s.arith.exact = true, true
+	s.goal, s.asked = map[int]bool{}, map[int]bool{sq.Goal.Key(): true}
+	s.leadsTo(sq.Goal)
+	for _, h := range sq.Hyps {
+		s.saysItself(h)
+	}
+	as := sq.Assumptions()
+	s.next = len(as)
+	s.native = map[int]bool{}
+	for _, h := range as {
+		s.speaks(h)
+	}
+	s.claimed, s.truths = map[int]bool{}, map[int]int{}
+	s.claims(sq.Goal)
+	for i, h := range as {
+		if end := s.add(i, h, 0); end != nil {
+			return s.wrap(0, end).step
+		}
+	}
+	if end := s.decide(); end != nil {
+		return s.wrap(0, end).step
+	}
+	return nil
+}
+
+// speaks notes the terms that a fact speaks of.
+func (s *search) speaks(f *kernel.Term) {
+	if !s.written {
+		return
+	}
+	has(f, func(t *kernel.Term) bool {
+		if key := t.Key(); t.Sort != kernel.Bool && t.Closed() && !s.native[key] {
+			s.native[key] = true
+			s.undo = append(s.undo, func() { delete(s.native, key) })
+		}
+		return false
+	})
+}
+
+// boundless is more than any claim takes.
+const boundless = 1 << 40
+
+// writtenEffort is what it may take to show that two lists with the same pieces are equal.
+const writtenEffort = 1 << 20
+
+// saysItself has the calls taken apart that a fact is, or that it is put together from.
+func (s *search) saysItself(f *kernel.Term) {
+	switch f.Op {
+	case kernel.OpApp:
+		s.goal[f.Key()] = true
+	case kernel.OpAnd, kernel.OpOr, kernel.OpNot:
+		for _, a := range f.Args {
+			s.saysItself(a)
+		}
+	}
+}
+
+// puts says that a call only puts values into the text of a function that is known.
+func (s *search) puts(t *kernel.Term) bool {
+	return s.written && s.env.Defs[t.Name].Nameless && t.Args[0].Op == kernel.OpCon && !s.circular(t.Name)
+}
+
+// decide goes on until nothing new follows.
+func (s *search) decide() *result {
+	mark := len(s.steps)
+	for {
+		s.arith.left = boundless
+		if why := s.arith.check(); why != nil {
+			return s.wrap(mark, linearLeaf(why))
+		}
+		if id := s.leftOver(); id >= 0 {
+			return s.wrapOrNil(mark, s.split(id))
+		}
+		added, end := s.lemmaRound()
+		if end == nil && !added {
+			added, end = s.byTag()
+		}
+		if end == nil && !added {
+			added, end = s.samePlaces()
+		}
+		if end != nil {
+			return s.wrap(mark, end)
+		}
+		if added {
+			continue
+		}
+		if id := s.ofClaim(); id >= 0 {
+			return s.wrapOrNil(mark, s.split(id))
+		}
+		step := s.nextPlace()
+		if step == nil {
+			return nil
+		}
+		if r := s.take(step, 0); r != nil {
+			return s.wrap(mark, r)
+		}
+		return s.wrapOrNil(mark, s.split(s.ors[len(s.ors)-1]))
+	}
+}
+
+// ranged is a number that stands for any of which all says something.
+type ranged struct{ any, all *kernel.Term }
+
+// between gives the numbers that all speaks of, from the first to before the last, if they are
+// as few as the elements of a list that is written out, and known.
+func (s *search) between(all *kernel.Term) (int64, int64) {
+	i, says := all.Args[0], all.Args[1]
+	if i.Sort != kernel.Int {
+		return 0, 0
+	}
+	var from, to *big.Int
+	for _, a := range s.either(says) {
+		var p *kernel.Poly // which is not below 0 where a holds
+		switch {
+		case a.Op == kernel.OpLe:
+			p = kernel.Sub(a.Args[1], a.Args[0]).Poly()
+		case a.Op == kernel.OpNot && a.Args[0].Op == kernel.OpLe:
+			p = kernel.Sub(kernel.Sub(a.Args[0].Args[0], a.Args[0].Args[1]), kernel.Num(1)).Poly()
+		default:
+			continue
+		}
+		rest, by := kernel.BigNum(p.Const), int64(0)
+		for _, x := range p.Parts {
+			if x.Atom.Key() == i.Key() && x.By.IsInt64() {
+				by = x.By.Int64()
+			} else {
+				rest = kernel.Add(rest, kernel.Mul(kernel.BigNum(x.By), x.Atom))
+			}
+		}
+		if by != 1 && by != -1 {
+			continue
+		}
+		n := s.amount(rest)
+		if n == nil {
+			continue
+		}
+		if by < 0 { // it holds up to n
+			if first := new(big.Int).Add(n.Num, big.NewInt(1)); from == nil || first.Cmp(from) > 0 {
+				from = first
+			}
+		} else if last := new(big.Int).Neg(n.Num); to == nil || last.Cmp(to) < 0 {
+			to = last
+		}
+	}
+	if from == nil || to == nil || !from.IsInt64() || !to.IsInt64() || new(big.Int).Sub(to, from).Cmp(big.NewInt(longList)) > 0 {
+		return 0, 0
+	}
+	return from.Int64(), to.Int64()
+}
+
+// either gives the truths of which f says that one holds.
+func (s *search) either(f *kernel.Term) (out []*kernel.Term) {
+	switch {
+	case f.Op == kernel.OpOr:
+		for _, a := range f.Args {
+			out = append(out, s.either(a)...)
+		}
+	case f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpAnd:
+		for _, a := range f.Args[0].Args {
+			out = append(out, s.either(s.not(a))...)
+		}
+	default:
+		out = []*kernel.Term{f}
+	}
+	return out
+}
+
+// each gives the numbers that all speaks of, if it is known which they are.
+func (s *search) each(all *kernel.Term, _ []known) (out []known) {
+	from, to := s.between(all)
+	for n := from; n < to; n++ {
+		out = append(out, known{kernel.Num(n), 0})
+	}
+	return out
+}
+
+// nextPlace takes the next number for which the claim has to be shown apart, where it is about
+// each of a few.
+func (s *search) nextPlace() *kernel.Step {
+	for _, r := range s.ranges {
+		from, to := s.between(r.all)
+		for n := from; n < to-1; n++ {
+			at := kernel.Num(n)
+			if s.refuted(kernel.Le(r.any, at)) || s.refuted(kernel.Lt(at, r.any)) || !s.once(fmt.Sprintf("place:%d:%d", r.any.Key(), n)) {
+				continue
+			}
+			return &kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{r.any, at}}
+		}
+	}
+	return nil
+}
+
+// leftOver finds an alternative of which all cases but one are ruled out, or all.
+func (s *search) leftOver() int {
+	// The new ones come first. So a case that is ruled out ends with what rules it out, and does
+	// not go through all else that follows, which for cases within cases would never end. Those
+	// that were asked for are the last to be asked again.
+	was := s.waiting
+	row := make([]int, 0, len(s.ors))
+	for i := len(s.ors) - 1; i >= was.of; i-- {
+		row = append(row, s.ors[i])
+	}
+	row = append(row, was.row...)
+	for i, id := range row {
+		if s.isLeftOver(id) {
+			s.waiting = waiting{append(row[i+1:], row[:i]...), len(s.ors)}
+			s.undo = append(s.undo, func() { s.waiting = was })
+			return id
+		}
+	}
+	return -1
+}
+
+// waiting has the alternatives in the order in which leftOver asks for them, but for those that
+// came after the first of so many.
+type waiting struct {
+	row []int
+	of  int
+}
+
+func (s *search) isLeftOver(id int) bool {
+	if s.closed[id] {
+		return false
+	}
+	cases := s.cases(s.scope[id])
+	if slices.ContainsFunc(cases, func(c *kernel.Term) bool {
+		_, is := s.byKey[c.Key()]
+		return is || c.Op == kernel.OpTrue
+	}) {
+		return false
+	}
+	open := 0
+	for _, c := range cases {
+		if !s.refuted(c) {
+			if open++; open == 2 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// claims notes what a part of the claim is put together from.
+func (s *search) claims(t *kernel.Term) {
+	key := t.Key()
+	if s.claimed[key] {
+		return
+	}
+	s.claimed[key] = true
+	s.undo = append(s.undo, func() { delete(s.claimed, key) })
+	switch t.Op {
+	case kernel.OpAnd, kernel.OpOr, kernel.OpNot, kernel.OpEq:
+		for _, a := range t.Args {
+			s.claims(a)
+		}
+	case kernel.OpIte:
+		s.claims(t.Args[1])
+		s.claims(t.Args[2])
+	}
+}
+
+// meaning gives what a call is, from the fact that says so.
+func meaning(call, f *kernel.Term) *kernel.Term {
+	if a, b, both := bothOrNone(f); both {
+		if a.Key() == call.Key() {
+			return b
+		}
+		return a
+	}
+	if f.Op == kernel.OpEq && f.Args[0].Key() == call.Key() {
+		return f.Args[1]
+	}
+	return f
+}
+
+// isClaimed says that a value is known to be that of a part of the claim.
+func (s *search) isClaimed(t *kernel.Term) bool {
+	return slices.ContainsFunc(s.eq.group(s.eq.rootOf(t)), func(m *kernel.Term) bool { return s.claimed[m.Key()] })
+}
+
+// ofClaim finds an alternative that the claim itself has.
+func (s *search) ofClaim() int {
+	for _, id := range s.ors {
+		if s.closed[id] {
+			continue
+		}
+		f := s.scope[id]
+		if f.Op == kernel.OpNot && f.Args[0].Op == kernel.OpAnd && s.claimed[f.Args[0].Key()] ||
+			twoValues(f) && s.isClaimed(f.Args[0].Args[1].Args[0]) {
+			if !slices.ContainsFunc(s.cases(f), func(c *kernel.Term) bool {
+				_, is := s.byKey[c.Key()]
+				return is || c.Op == kernel.OpTrue
+			}) {
+				return id
+			}
+		}
+	}
+	return -1
+}
+
+// joinTruths learns that two truths are the same. If a fact says that two of one group differ,
+// it is taken for a part of the claim, so that both ways in which they might are looked at.
+func (s *search) joinTruths(f *kernel.Term) {
+	if s.sameTruths(f) {
+		s.claims(f)
+		return
+	}
+	a, b, same := bothOrNone(f)
+	if !same {
+		return
+	}
+	if x, y := s.truth(a), s.truth(b); x != y {
+		s.truths[x] = y
+		s.undo = append(s.undo, func() { delete(s.truths, x) })
+	}
+}
+
+func (s *search) truth(t *kernel.Term) int {
+	k := t.Key()
+	for next, more := s.truths[k]; more; next, more = s.truths[k] {
+		k = next
+	}
+	return k
+}
+
+// sameTruths says that f denies that two truths are the same which are known to be.
+func (s *search) sameTruths(f *kernel.Term) bool {
+	if f.Op != kernel.OpNot {
+		return false
+	}
+	a, b, both := bothOrNone(f.Args[0])
+	return both && (s.truth(a) == s.truth(b) || s.refuted(a) && s.refuted(b) || s.refuted(s.not(a)) && s.refuted(s.not(b)))
+}
+
+// differs says that two values are known not to be equal, by whatever names. Arithmetic does not
+// take in that numbers differ.
+func (s *search) differs(a, b *kernel.Term) bool {
+	x, y := s.eq.find(a), s.eq.find(b)
+	if len(s.eq.foes[y]) < len(s.eq.foes[x]) {
+		x, y = y, x
+	}
+	return slices.ContainsFunc(s.eq.foes[x], func(id int) bool {
+		e := s.scope[id].Args[0]
+		p, q := s.eq.find(e.Args[0]), s.eq.find(e.Args[1])
+		return p == x && q == y || p == y && q == x
+	})
+}

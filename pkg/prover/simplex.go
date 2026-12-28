@@ -2,6 +2,7 @@ package prover
 
 import (
 	"math/big"
+	"math/bits"
 	"slices"
 	"strconv"
 
@@ -61,6 +62,9 @@ type simplex struct {
 	// work counts what was done since the search last charged for it. Once it
 	// is more than left, check stops without an answer.
 	work, left int
+	// exact says that it looks for the cheapest way, for Written, which has no limit. The other
+	// searches count their steps, and these would be others.
+	exact bool
 }
 
 func newSimplex() *simplex {
@@ -253,9 +257,33 @@ func (s *simplex) holds(b *kernel.Bound) bool {
 	return sum.sign() == 0 || !b.Exact && sum.sign() > 0
 }
 
+// sureTurns is how often check takes the cheapest variable before it takes the first one each time.
+// The cheapest may lead back to where it was, and the first one never does. What is found is the
+// same with either.
+const sureTurns = 1000
+
+// cost says how much larger the rows become if they are written with one variable for another.
+type cost struct {
+	bits int // of the number that all are divided by, which is 0 for 1 and -1
+	uses int
+}
+
+func (a cost) below(b cost) bool { return a.bits < b.bits || a.bits == b.bits && a.uses < b.uses }
+
+func (s *simplex) costOf(x int, by num) cost {
+	c := cost{0, len(s.uses[x])}
+	switch {
+	case by.d == 0:
+		c.bits = by.big.Num().BitLen() + by.big.Denom().BitLen()
+	case by.d != 1 || by.n != 1 && by.n != -1:
+		c.bits = bits.Len64(uint64(max(by.n, -by.n))) + bits.Len64(uint64(by.d))
+	}
+	return c
+}
+
 func (s *simplex) check() []kernel.Coef {
 	s.feasible = false
-	for s.work <= s.left {
+	for turns := 0; s.work <= s.left; turns++ {
 		s.work += len(s.val) / 4
 		b, low := -1, false
 		for v := range s.val {
@@ -276,13 +304,17 @@ func (s *simplex) check() []kernel.Coef {
 			return nil
 		}
 		sum := s.rows[b]
-		pivot, factor := -1, num{}
+		pivot, factor, best := -1, num{}, cost{}
 		for i, v := range sum.vars {
 			x := int(v)
 			if up := (sum.by[i].sign() > 0) == low; up && (s.hi[x] == nil || s.val[x].cmp(s.hi[x].at) < 0) ||
 				!up && (s.lo[x] == nil || s.val[x].cmp(s.lo[x].at) > 0) {
-				pivot, factor = x, sum.by[i]
-				break
+				if takes := s.costOf(x, sum.by[i]); pivot < 0 || takes.below(best) {
+					pivot, factor, best = x, sum.by[i], takes
+				}
+				if !s.exact || turns > sureTurns {
+					break // the first one, with which it is known to end
+				}
 			}
 		}
 		target := s.hi[b]

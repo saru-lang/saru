@@ -276,6 +276,7 @@ func (g *gen) defs(ds []*core.Def) {
 					}
 				}
 			}
+			def.Nameless = isNameless(g.prog, d) != nil
 			made[d.Name] = def
 			continue
 		}

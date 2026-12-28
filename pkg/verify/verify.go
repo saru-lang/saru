@@ -27,6 +27,9 @@ type Report struct {
 	// Empty has the promises that say nothing, because no input or no return
 	// ever gets to where they count.
 	Empty []*core.Diagnostic
+	// Searched has the claims whose proof was only found by searching. A step that is written
+	// out in full is not among them, and a change elsewhere can end what a search finds.
+	Searched []Claim
 	// Untried counts the claims left after enough others of their function had
 	// failed.
 	Untried int
@@ -45,6 +48,13 @@ type Report struct {
 	Costliest []Cost
 	// Took has all functions.
 	Took []Cost
+}
+
+// Claim is something that was to be proved.
+type Claim struct {
+	Pos      core.Pos `json:"position"`
+	Function string   `json:"function"`
+	What     string   `json:"what"`
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -96,8 +106,9 @@ const (
 	// cannot be proved takes the longest.
 	patience = 4
 
-	// FunctionLimit is how many steps all claims of a function may take together,
-	// which is about a second on an ordinary processor.
+	// FunctionLimit is what the claims of a function mostly take together at the most, which is
+	// about a second on an ordinary processor. Those that share the ranges of loops or the
+	// ways through the function keep to it, and else each claim has a limit of its own.
 	FunctionLimit = 700000
 )
 
@@ -165,6 +176,11 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		r.Failures = append(r.Failures, j.failures...)
 		if j.over && len(j.failures) == 0 {
 			r.Over[j.fn] = j.spent
+		}
+		for _, c := range j.claims {
+			if c.proved && !c.decided {
+				r.Searched = append(r.Searched, Claim{c.Pos, j.fn, c.What})
+			}
 		}
 		if slices.ContainsFunc(j.claims, func(c *claim) bool { return c.reused || c.noted != nil }) {
 			r.Recalled[j.fn] = true
