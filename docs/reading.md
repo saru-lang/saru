@@ -74,6 +74,8 @@ At its end, `saru check` may list functions as `unsaid`. No promise says anythin
 
 Two more lines are about functions of `spec.sa` that nothing uses yet. `outside` names one that reads an element which a list does not have, with an input for which it does. The promise has no meaning there, so ask for a `require` or a condition that keeps such inputs out. `no impl` counts those that only say what is wanted, while no code computes it. Ask whether that code is still to come.
 
+`not code` names a function in one of the other files that cannot run and that no proof uses either, with the reason. Whoever calls it will be refused.
+
 ## Keeping it that way
 
 Once you have approved a `spec.sa`, a change to it is a change to what the program is. Let the repository ask you. On GitHub, this line in `CODEOWNERS` does so, together with a branch rule that requires a review from code owners:

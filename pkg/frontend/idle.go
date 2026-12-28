@@ -6,13 +6,15 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Idle is a function of spec.sa that has no impl and that nothing uses.
+// Idle is a function that no code computes and that nothing uses: one of spec.sa without an
+// impl, or a helper.
 type Idle struct {
 	Pos  core.Pos
 	Name string
 	// Runs says that code could call it as it is, and Def what it says, with its
 	// require, which a program does not have of a function that is not in it.
 	Runs     bool
+	Why      *core.Diagnostic // why it cannot
 	Def      *core.Def
 	Requires []*core.Expr
 }
@@ -72,6 +74,9 @@ func (c *checker) idleOnes() {
 			c.fn(f, any)
 			c.work()
 		}) && len(c.mistakes.left) == before
+		if len(c.mistakes.left) > before {
+			x.Why = c.mistakes.left[before]
+		}
 	}
 }
 

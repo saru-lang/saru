@@ -476,6 +476,9 @@ func sum(w io.Writer, r *toolchain.Result) error {
 		}
 		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s%s\n", n, have, strings.Join(names, ", "), more)
 	}
+	for _, n := range r.NotCode {
+		fmt.Fprintf(w, "not code: %s cannot run, and no proof uses it: %s:%d:%d: %s\n", n.Function, n.Why.Pos.File, n.Why.Pos.Line, n.Why.Pos.Col, n.Why.Message)
+	}
 	for _, h := range r.Style {
 		fmt.Fprintln(w, h)
 	}

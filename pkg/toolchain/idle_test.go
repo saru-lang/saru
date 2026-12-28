@@ -88,6 +88,37 @@ proof bothKeep(xs: List[int]):
 	}
 }
 
+// A helper that nobody calls may be meant for promises, so one that cannot be code is accepted.
+// A check says so, unless a proof uses it.
+func TestHelpersThatAreNoCode(t *testing.T) {
+	t.Parallel()
+	const code = `type Box(word: string)
+
+fn put(word: string) -> Box:
+    return Box(word)
+
+fn copied(word: string) -> Box:
+    return Box(word.clone())
+
+fn total(xs: List[int]) -> int:
+    return sum(x for x in xs)
+
+fn helped(xs: List[int]) -> int:
+    return total(xs) + 1
+
+lemma helpedByOne(x: int):
+    ensure helped([x]) == x + 1
+    pass
+`
+	r := check(t, map[string]string{"a.sa": code})
+	if len(r.Diagnostics) > 0 {
+		t.Fatal(r.Diagnostics)
+	}
+	if len(r.NotCode) != 1 || r.NotCode[0].Function != "put" || r.NotCode[0].Why.Pos.Line != 4 || !strings.Contains(r.NotCode[0].Why.Message, "word is borrowed") {
+		t.Errorf("%+v", r.NotCode)
+	}
+}
+
 // No impl can be shown to do what a spec says where that reads outside of a list, so the
 // message is about the spec there, and only there.
 func TestAnImplOfWhatReadsOutside(t *testing.T) {
