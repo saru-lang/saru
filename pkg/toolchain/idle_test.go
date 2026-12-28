@@ -137,10 +137,10 @@ func TestAnImplOfWhatReadsOutside(t *testing.T) {
 				t.Fatal("accepted")
 			}
 			says := slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool {
-				return strings.Contains(d.Note, "first reads outside of a list at spec.sa:2:13")
+				return strings.Contains(d.Lacks, "s[at] reads place ") && strings.Contains(d.Lacks, "at spec.sa:2:13. No code can make up for that")
 			})
 			if says != c.says {
-				t.Errorf("got %v with the note %q", r.Diagnostics[0], r.Diagnostics[0].Note)
+				t.Errorf("got %v with the note %q", r.Diagnostics[0], r.Diagnostics[0].Lacks)
 			}
 		})
 	}

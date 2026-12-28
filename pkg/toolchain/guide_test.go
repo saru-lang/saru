@@ -167,7 +167,7 @@ func TestGuideExamples(t *testing.T) {
 				}
 				var said strings.Builder
 				for _, d := range r.Diagnostics {
-					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n  too weak: %s\n", d, d.Goal, d.Note, d.Counterexample, d.Weak)
+					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n  too weak: %s\n  lacks a require: %s\n", d, d.Goal, d.Note, d.Counterexample, d.Weak, d.Lacks)
 				}
 				if r.Enough {
 					said.WriteString("with these lines it passes:\n")

@@ -86,7 +86,7 @@ func TestTheBodyOfASpecThatCodeRuns(t *testing.T) {
 		r := check(t, map[string]string{"spec.sa": spec, "shown.sa": "fn shown(width: int) -> int:\n    require 0 <= width < 1000\n    return " + body + "\n"})
 		said := 0
 		for _, d := range r.Diagnostics {
-			if strings.Contains(d.Note, "code runs "+why) && strings.Contains(d.Note, "an impl of it in another file may compute the same another way") {
+			if strings.Contains(d.Note, "code runs "+why) && strings.Contains(d.Lacks, "No code can make up for that") {
 				said++
 			}
 		}
