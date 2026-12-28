@@ -267,7 +267,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			sameClones(t.Pos, t.Name, t.params, t.defined.params)
 			c.agrees(f, t.defined)
 		}
-		if t.Extern || c.without[t.Pos] > 0 {
+		if t.Extern || c.without[t.Pos] > 0 || standsIn(t.Pos) {
 			f.Extern = true
 			c.passable(f)
 			c.later(func() { c.contract(f, t) })
@@ -315,7 +315,8 @@ func (c *checker) settled(t *fnDecl, args []*core.Type, f *core.Fn) bool {
 // no code can compute that, it is an impl that is missing, and one message says so of all
 // that is wrong with it.
 func (c *checker) derived(t *fnDecl, check func()) {
-	if !t.echoes && (!t.lazy || t.implements == nil || t.implements.pos != t.Pos) {
+	method := t.spec && c.mistakes != nil && c.mistakes.needs != nil
+	if !t.echoes && (!t.lazy || !method && (t.implements == nil || t.implements.pos != t.Pos)) {
 		check()
 		return
 	}
@@ -329,7 +330,11 @@ func (c *checker) derived(t *fnDecl, check func()) {
 	}
 	defer func() {
 		r := recover()
-		if d, ok := r.(*core.Diagnostic); ok {
+		d, bad := r.(*core.Diagnostic)
+		if c.mistakes != nil && c.mistakes.needs != nil && (bad || len(c.mistakes.left) > passed) {
+			c.mistakes.needs.cannotRun(t, append(c.mistakes.left[passed:len(c.mistakes.left):len(c.mistakes.left)], d)[0])
+		}
+		if bad {
 			r = needs(d)
 		}
 		if c.mistakes != nil && len(c.mistakes.left) > passed {
@@ -896,7 +901,9 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 					leaves := a.Mode == core.MutRef && b.Mode == core.Ref
 					return a.Name == b.Name && (a.Mode == b.Mode || leaves) && a.Ghost == b.Ghost && core.Same(a.Type, b.Type)
 				})
-				if !same {
+				if !same && c.mistakes != nil && c.mistakes.needs != nil && t.lazy && t.spec {
+					c.mistakes.needs.marked(t, p, of.name)
+				} else if !same {
 					core.Fail(t.Pos, "signature", "%s needs the parameters and the result that %s gives it%s", t.Name, of.name, otherName(f.Params, want.Params))
 				}
 				called := c.called

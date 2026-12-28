@@ -62,6 +62,11 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 // collect reads a package and goes on past each mistake.
 func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) (s *mistakes) {
 	s = &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
+	s.collect(root, lib, among)
+	return s
+}
+
+func (s *mistakes) collect(root *Package, lib Library, among func(core.Pos) bool) (prog *core.Program) {
 	defer func() {
 		// Where a part is missing, the rest may go wrong in ways that nobody foresaw. What
 		// was found until then is still true.
@@ -76,7 +81,7 @@ func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic
 	if bad != nil {
 		s.passes(bad)
 	}
-	return s
+	return prog
 }
 
 // mistakes takes the mistakes of a package, so that reading it goes on past them.
@@ -99,6 +104,8 @@ type mistakes struct {
 	// without has those of which something is left out, see Others. Then only reading the files
 	// goes on past a mistake.
 	without map[core.Pos]int
+	// needs takes what is still to be written, see StillNeeds.
+	needs *Needs
 	// idle asks about functions instead, see Idle.
 	idle []*Idle
 }

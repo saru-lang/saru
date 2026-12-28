@@ -70,6 +70,17 @@ func (w *watcher) end() {
 
 // tell prints what is wrong at one place.
 func tell(w io.Writer, d *core.Diagnostic) {
+	if !isMissing(d) { // or else toWrite has it, with all else that is missing
+		told(w, d)
+	}
+}
+
+// isMissing says that nothing is wrong but that somebody has yet to write what this asks for.
+func isMissing(d *core.Diagnostic) bool {
+	return d.Write != "" && d.Counterexample == "" && d.Weak == ""
+}
+
+func told(w io.Writer, d *core.Diagnostic) {
 	fmt.Fprintln(w, d)
 	if d.Goal != "" {
 		fmt.Fprintln(w, "  goal:", d.Goal)
@@ -87,6 +98,24 @@ func tell(w io.Writer, d *core.Diagnostic) {
 	if d.Weak != "" {
 		fmt.Fprintln(w, "  too weak:", d.Weak)
 	}
+}
+
+// toWrite prints what spec.sa asks for and nobody has written, and how that begins.
+func toWrite(w io.Writer, r *toolchain.Result) {
+	for _, d := range r.Diagnostics { // a check of a part does not look for the rest
+		if isMissing(d) && !slices.ContainsFunc(r.ToWrite, func(x toolchain.ToWrite) bool { return x.Pos == d.Pos }) {
+			told(w, d)
+		}
+	}
+	if len(r.ToWrite) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "to write, as spec.sa asks for it:")
+	for _, x := range r.ToWrite {
+		fmt.Fprintf(w, "  %s:%d: %s: %s\n", x.Pos.File, x.Pos.Line, x.Name, x.Why)
+	}
+	fmt.Fprintln(w, "it begins so:")
+	indented(w, r.Begins)
 }
 
 // indented prints lines of code.

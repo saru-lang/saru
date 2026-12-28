@@ -70,6 +70,12 @@ type Result struct {
 	// open, so that no proof covers it.
 	Unsaid []Unsaid `json:"unsaid,omitempty"`
 
+	// ToWrite has all that spec.sa asks for and that is not there yet, if anything is not, in the
+	// order of the spec, and Begins the lines that each begins with, as one text. The diagnostics
+	// have only what stands in the way of this check.
+	ToWrite []ToWrite `json:"toWrite,omitempty"`
+	Begins  string    `json:"begins,omitempty"`
+
 	// Unmade names the functions of spec.sa that cannot run as they are and have no
 	// impl, and that nothing uses, which is why no check asks for one.
 	Unmade []string `json:"unmade,omitempty"`
@@ -352,10 +358,23 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	prog, d := frontend.Part(root, std.Module, part)
 	r.declared = root.Declared
 	wrong := d != nil
+	needs := func() error {
+		if own || o.again || fn != "" || o.First || o.Entry != "" || o.among != nil {
+			return nil
+		}
+		var comes []*core.Diagnostic
+		var err error
+		r.ToWrite, r.Begins, comes, err = stillNeeds(root, r.Diagnostics)
+		r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return slices.Contains(comes, d) })
+		return err
+	}
 	if wrong {
 		// There is no program, only what is wrong. What has no part in that is proved all the
 		// same, so that one look at the package shows as much as there is to see.
 		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d, part)
+		if err := needs(); err != nil {
+			return nil, err
+		}
 		r.Took.Loading = time.Since(start)
 		for _, d := range r.Diagnostics {
 			begin(root, d)
@@ -450,6 +469,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 				r.Diagnostics = append(r.Diagnostics, d)
 				tell(d)
 			}
+		}
+		if err := needs(); err != nil {
+			return nil, err
 		}
 	}
 	if len(r.Diagnostics) == 0 {

@@ -40,5 +40,8 @@ func Stub(files map[string]string, at core.Pos) string {
 	if of == nil {
 		return ""
 	}
+	if !aliased.MatchString(in[0].head) {
+		of[1] = "" // whoever uses a type that is stored as it is declared needs no word of its impl
+	}
 	return of[1] + "impl " + of[2] + ":\n" + strings.Join(lines, "\n")
 }

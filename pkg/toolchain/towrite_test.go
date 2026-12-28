@@ -1,0 +1,171 @@
+package toolchain
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// needsOf checks a package of these files and gives what it still needs, as "NAME: WHY".
+func needsOf(t *testing.T, files map[string]string) (*Result, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		at := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, w := range r.ToWrite {
+		out = append(out, w.Name+": "+w.Why)
+	}
+	return r, out
+}
+
+const shelfSpec = `pub type Shelf = Empty | Full(books: Books) implements Clone, Titled:
+    fn titled(self, name: string) -> Shelf:
+        return Full([name]) if self is Empty else self
+
+interface Titled:
+    fn titled(move self, name: string) -> Self
+
+type Books = List[string] implements Clone:
+    fn of(names: List[string]) -> Books:
+        ensure result == names
+
+fn pairs(xs: List[int]) -> List[int]:
+    return xs + mirrored(xs) if areSmall(xs) else []
+
+fn mirrored(xs: List[int]) -> List[int]:
+    decreases len(xs)
+    return [] if len(xs) == 0 else [xs[len(xs) - 1]] + mirrored(xs[:len(xs) - 1])
+
+fn areSmall(xs: List[int]) -> bool:
+    return all(x < 100 for x in xs)
+
+fn tail(xs: bytes, from: int) -> int:
+    require 0 <= from
+    return len(xs[from:])
+
+fn best(xs: List[int]) -> int:
+    require len(xs) > 0
+    ensure isBest(xs, result, [])
+
+fn isBest(xs: List[int], most: int, more: List[int]) -> bool:
+    return most in xs + more and all(x <= most for x in xs)
+
+law nothingHasNoPairs():
+    ensure pairs([]) == []
+`
+
+func TestASpecAloneSaysAllThatItNeeds(t *testing.T) {
+	t.Parallel()
+	r, got := needsOf(t, map[string]string{"spec.sa": shelfSpec})
+	want := []string{
+		"Shelf.titled: line 3 cannot run: expected Books, found a list",
+		"Books: how its values are stored: fields, and a line represents",
+		"Books.of: only its promise is there",
+		`pairs: line 13 cannot run: + joins lists in promises and proofs; code writes xs.append(ys), or f"{a}{b}" for texts`,
+		`mirrored: line 17 cannot run: + joins lists in promises and proofs; code writes xs.append(ys), or f"{a}{b}" for texts`,
+		"tail: line 24 runs only if the bounds are in order and in range",
+		"best: only its promise is there",
+		"nothingHasNoPairs: a law has a proof",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("needed are\n%s\nand not\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	begins := `impl Shelf:
+    impl titled(move self, name: string) -> Shelf:
+pub impl Books:
+    impl of(names: List[string]) -> Books:
+impl pairs(xs: List[int]) -> List[int]:
+impl mirrored(xs: List[int]) -> List[int]:
+impl tail(xs: bytes, from: int) -> int:
+impl best(xs: List[int]) -> int:
+proof nothingHasNoPairs():`
+	if r.Begins != begins {
+		t.Errorf("it begins\n%s\nand not\n%s", r.Begins, begins)
+	}
+	for _, d := range r.Diagnostics {
+		if d.Code != unimplemented {
+			t.Errorf("this is only wrong as long as the rest is not there: %v", d)
+		}
+	}
+}
+
+// What an impl stands for is not needed any more, and what the code beside it does not call either.
+func TestWhatIsWrittenNeedsNothingMore(t *testing.T) {
+	t.Parallel()
+	spec := `fn twice(xs: List[int]) -> List[int]:
+    return joined(xs, xs)
+
+fn joined(xs: List[int], ys: List[int]) -> List[int]:
+    return xs + ys
+
+fn thrice(xs: List[int]) -> List[int]:
+    return joined(joined(xs, xs), xs)
+`
+	twice := `impl twice(xs: List[int]) -> List[int]:
+    mut out = xs.clone()
+    out.append(xs)
+    return out
+`
+	if _, got := needsOf(t, map[string]string{"spec.sa": spec, "a.sa": twice}); len(got) > 0 {
+		t.Errorf("a check that passes asks for %v", got)
+	}
+	_, got := needsOf(t, map[string]string{"spec.sa": spec + "\nlaw nothing():\n    ensure twice([]) == []\n", "a.sa": twice})
+	short := func(ws []string) (out []string) {
+		for _, w := range ws {
+			name, _, _ := strings.Cut(w, ":")
+			out = append(out, name)
+		}
+		return out
+	}
+	if want := []string{"joined", "nothing"}; !slices.Equal(short(got), want) {
+		t.Errorf("needed are %v, not %v", short(got), want)
+	}
+	_, got = needsOf(t, map[string]string{"spec.sa": strings.Split(spec, "\nfn thrice")[0] + "\nlaw nothing():\n    ensure twice([]) == []\n", "a.sa": twice})
+	if want := []string{"nothing"}; !slices.Equal(short(got), want) {
+		t.Errorf("needed are %v, not %v", short(got), want)
+	}
+	_, got = needsOf(t, map[string]string{"spec.sa": "", "a.sa": "use lists\n\nfn f(xs: List[int]) -> int:\n    return lists.longest(xs)\n", "lists/spec.sa": "fn longest(xs: List[int]) -> int:\n    ensure result == len(xs)\n" + spec})
+	if want := []string{"longest", "joined"}; !slices.Equal(short(got), want) {
+		t.Errorf("needed of a module are %v, not %v", short(got), want)
+	}
+}
+
+// Code that calls a method of the spec which is no code yet is no reason to leave it out.
+func TestAMethodThatCodeCallsIsNeeded(t *testing.T) {
+	t.Parallel()
+	_, got := needsOf(t, map[string]string{
+		"spec.sa": "type Row(xs: List[int]) implements Clone:\n    fn twice(self) -> List[int]:\n        return self.xs + self.xs\n\nfn f(r: Row) -> int:\n    ensure result == len(r.twice())\n",
+		"a.sa":    "impl f(r: Row) -> int:\n    return len(r.twice())\n",
+	})
+	if len(got) != 1 || !strings.HasPrefix(got[0], "Row.twice: line 3 cannot run: + joins lists") {
+		t.Errorf("needed are %v", got)
+	}
+}
+
+// A mistake in what a spec says is none that an impl repairs.
+func TestAMistakeInASpecIsNoNeed(t *testing.T) {
+	t.Parallel()
+	r, got := needsOf(t, map[string]string{"spec.sa": "fn f(n: int) -> int:\n    return m + 1\n\nfn g(n: int) -> int:\n    ensure result > n\n"})
+	if want := []string{"g: only its promise is there"}; !slices.Equal(got, want) {
+		t.Errorf("needed are %v, not %v", got, want)
+	}
+	if !slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return d.Pos.Line == 2 && strings.Contains(d.Message, "m") }) {
+		t.Errorf("the mistake is not among %v", r.Diagnostics)
+	}
+}
