@@ -115,6 +115,9 @@ func TestLawsForBuiltInFunctionsAreLoaded(t *testing.T) {
 				args = append(args, p[1])
 			}
 			call := args[0] + "." + about + "(" + strings.Join(args[1:], ", ") + ")"
+			if of := frontend.TypeAt(m); !strings.HasPrefix(params, args[0]+": "+of) { // no method of it
+				call = of + "." + about + "(" + strings.Join(args, ", ") + ")"
+			}
 			text := "lemma asks" + generics + "(" + params + "):\n    ensure " + call + " == " + call + "\n    pass\n"
 			prog, d := frontend.Load(&frontend.Package{Shown: true, Files: map[string]string{"a.sa": text}}, std.Module)
 			if d != nil {
