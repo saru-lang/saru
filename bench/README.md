@@ -67,6 +67,80 @@ These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ri
 - All programs use one thread, but the garbage collector of Go may use more.
 - Some outputs are not equal to the byte. JSON may have its members in another order, leave out those that are `null`, and differ in the last digit of a float, since `serde_json` reads floats faster and not exactly by default. Compressed files and PNG files have to hold the same data. Pictures from JPEG may differ by 1 of 255 in the mean. ripgrep names the files of a directory in another order.
 
+## Small everyday tasks, against Rust, Go and C++
+
+`go run ./bench/basics [TASK...]` runs the small steps that programs are made of, each written as one writes it every day with the library of its language: `Map`, `HashMap`, `map` and `std::unordered_map`, the `sort` of each, numbers to text and back. They are those of [BVR-41](https://github.com/anomalyco/blood), the suite of the language Blood, whose names and checksums they keep. It takes about two minutes, and the count of instructions needs macOS.
+
+| Task | Saru | Rust | Go | C++ | Against the fastest | Million instructions: Saru | Rust | Go | C++ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `map_insert_u64` | 26 ms ± 8% | 153 ms ± 4% | 190 ms ± 5% | 184 ms ± 2% | 5.89x | 381.2 | 1564.3 | 2512.0 | 4198.6 |
+| `bytes_find_any` | 26 ms ± 10% | 116 ms ± 9% | 109 ms ± 6% | 106 ms ± 9% | 4.16x | 226.7 | 478.1 | 562.3 | 474.8 |
+| `hashmap` | 7.5 ms ± 9% | 17 ms ± 13% | 19 ms ± 2% | 38 ms ± 13% | 2.25x | 52.8 | 148.1 | 226.5 | 316.2 |
+| `vec_push` | 2.2 ms ± 5% | 4.4 ms ± 3% | 9.8 ms ± 15% | 4.9 ms ± 4% | 1.96x | 14.9 | 50.1 | 148.0 | 50.6 |
+| `json_parse` | 3.4 ms ± 1% | 13 ms ± 3% | 31 ms ± 7% | 6.0 ms ± 6% | 1.78x | 54.2 | 187.8 | 480.0 | 89.9 |
+| `alloc_churn_mixed` | 25 ms ± 4% | 59 ms ± 4% | 43 ms ± 11% | 68 ms ± 3% | 1.71x | 332.8 | 850.8 | 646.9 | 1002.1 |
+| `nested_map_vec_mut` | 6.5 ms ± 7% | 9.5 ms ± 5% | 16 ms ± 4% | 13 ms ± 3% | 1.47x | 54.0 | 70.1 | 111.3 | 60.4 |
+| `diff_10k` | 1.7 ms ± 2% | 2.9 ms ± 3% | 2.8 ms ± 6% | 2.5 ms ± 2% | 1.44x | 34.7 | 56.3 | 48.6 | 34.2 |
+| `vec_push_pop` | 3.8 ms ± 4% | 7.7 ms ± 10% | 11 ms ± 4% | 5.2 ms ± 2% | 1.39x | 43.0 | 77.3 | 170.6 | 57.1 |
+| `hex_decode` | 2.1 ms ± 6% | 2.8 ms ± 10% | 2.5 ms ± 25% | 2.7 ms ± 9% | 1.19x | 45.0 | 67.6 | 55.6 | 55.0 |
+| `hex_encode` | 1.3 ms ± 3% | 2.4 ms ± 4% | 1.5 ms ± 4% | 2.4 ms ± 3% | 1.15x | 38.2 | 66.6 | 40.7 | 52.2 |
+| `str_join` | 23 ms ± 2% | 26 ms ± 2% | 36 ms ± 3% | 57 ms ± 3% | 1.14x | 239.5 | 231.2 | 300.0 | 595.3 |
+| `fails_propagate` | 2.6 ms ± 2% | 2.9 ms ± 0% | 3.2 ms ± 5% | 3.6 ms ± 0% | 1.12x | 55.7 | 64.2 | 57.0 | 80.2 |
+| `ast_enum_fold` | 3.7 ms ± 9% | 4.1 ms ± 5% | 6.3 ms ± 5% | 4.4 ms ± 2% | 1.10x | 15.7 | 13.3 | 23.3 | 13.8 |
+| `nbody` | 94 ms ± 10% | 100 ms ± 5% | 111 ms ± 7% | 101 ms ± 1% | 1.06x | 1542.1 | 802.2 | 1584.6 | 860.2 |
+| `wire_varint_codec` | 15 ms ± 1% | 15 ms ± 0% | 19 ms ± 0% | 19 ms ± 0% | 1.00x | 86.8 | 63.2 | 99.5 | 94.3 |
+| `service_dispatch` | 8.4 ms ± 0% | 8.4 ms ± 4% | 8.4 ms ± 3% | 8.4 ms ± 4% | 1.00x | 46.0 | 18.0 | 80.2 | 18.1 |
+| `sha256_16mb` | 8.6 ms ± 0% | 64 ms ± 2% | 8.4 ms ± 1% | 62 ms ± 6% | 0.99x | 26.1 | 806.8 | 27.1 | 782.2 |
+| `arena_alloc_20k` | 572 µs ± 5% | 536 µs ± 6% | 580 µs ± 6% | 564 µs ± 5% | 0.94x | 1.6 | 1.1 | 2.1 | 1.0 |
+| `vec_index_write` | 1.6 ms ± 6% | 1.5 ms ± 6% | 1.7 ms ± 5% | 1.4 ms ± 5% | 0.90x | 32.0 | 24.0 | 40.0 | 24.0 |
+| `str_to_u64` | 3.6 ms ± 5% | 3.1 ms ± 6% | 4.5 ms ± 5% | 3.7 ms ± 6% | 0.87x | 31.5 | 23.9 | 63.7 | 45.0 |
+| `f64_parse_and_fmt` | 9.6 ms ± 12% | 11 ms ± 13% | 13 ms ± 5% | 8.1 ms ± 8% | 0.84x | 97.6 | 107.7 | 132.3 | 73.3 |
+| `vec_sort_str` | 3.2 ms ± 6% | 5.7 ms ± 8% | 2.9 ms ± 14% | 2.6 ms ± 9% | 0.81x | 36.9 | 80.3 | 30.5 | 28.0 |
+| `utf8_validate_16mb` | 22 ms ± 5% | 18 ms ± 21% | 19 ms ± 7% | 18 ms ± 17% | 0.81x | 161.3 | 121.2 | 165.9 | 127.3 |
+| `map_count_words` | 25 ms ± 5% | 22 ms ± 6% | 20 ms ± 4% | 27 ms ± 3% | 0.81x | 428.6 | 379.1 | 357.1 | 286.6 |
+| `map_str_insert` | 4.2 ms ± 3% | 3.3 ms ± 4% | 4.2 ms ± 6% | 12 ms ± 3% | 0.79x | 50.5 | 40.3 | 60.0 | 134.6 |
+| `vec_sort_u64` | 4.2 ms ± 3% | 3.1 ms ± 3% | 15 ms ± 5% | 11 ms ± 0% | 0.74x | 46.0 | 30.2 | 63.1 | 25.1 |
+| `str_split_lines` | 3.2 ms ± 11% | 3.2 ms ± 6% | 2.3 ms ± 6% | 2.5 ms ± 6% | 0.72x | 17.7 | 19.7 | 10.5 | 9.1 |
+| `u64_to_str` | 126 ms ± 13% | 175 ms ± 20% | 128 ms ± 26% | 89 ms ± 17% | 0.71x | 1685.9 | 2727.8 | 1697.9 | 962.7 |
+| `bytes_push` | 3.1 ms ± 0% | 2.7 ms ± 1% | 3.3 ms ± 6% | 2.1 ms ± 1% | 0.67x | 44.2 | 37.5 | 62.4 | 28.2 |
+| `heapsort` | 126 ms ± 6% | 92 ms ± 9% | 120 ms ± 4% | 80 ms ± 9% | 0.64x | 424.5 | 530.8 | 562.7 | 378.2 |
+| `particles` | 122 ms ± 6% | 147 ms ± 4% | 102 ms ± 6% | 74 ms ± 5% | 0.61x | 2868.1 | 1311.3 | 2377.4 | 1393.6 |
+| `closure_hof_chain` | 2.1 ms ± 3% | 1.1 ms ± 0% | 1.3 ms ± 2% | 1.1 ms ± 4% | 0.54x | 17.6 | 4.5 | 10.5 | 5.3 |
+| `interner_100k` | 2.9 ms ± 6% | 1.6 ms ± 5% | 2.9 ms ± 12% | 10 ms ± 6% | 0.54x | 35.5 | 17.2 | 46.4 | 112.2 |
+| `bytes_eq` | 548 µs ± 11% | 314 µs ± 17% | 283 µs ± 15% | 302 µs ± 12% | 0.52x | 7.4 | 4.2 | 2.0 | 4.2 |
+| `bitset_and` | 166 µs ± 4% | 79 µs ± 9% | 188 µs ± 21% | 87 µs ± 8% | 0.48x | 2.9 | 0.9 | 3.6 | 0.9 |
+| `str_push` | 1.3 ms ± 0% | 547 µs ± 0% | 716 µs ± 0% | 4.6 ms ± 0% | 0.41x | 19.4 | 12.0 | 16.1 | 68.0 |
+| `vec_sum_i64` | 2.2 ms ± 6% | 603 µs ± 7% | 1.9 ms ± 6% | 602 µs ± 10% | 0.27x | 28.1 | 4.0 | 20.1 | 4.1 |
+| `map_u64_lookup` | 867 µs ± 4% | 1.4 ms ± 2% | 1.6 ms ± 2% | 196 µs ± 0% | 0.23x | 7.5 | 15.6 | 23.0 | 3.8 |
+
+| Saru against | Geometric mean |
+| --- | --- |
+| Rust | 1.21x |
+| Go | 1.38x |
+| C++ | 1.31x |
+| Rust with -C overflow-checks=yes | 1.22x |
+| the fastest for each task | 0.94x |
+
+These are the medians of 5 rounds by turns, in each of which a program runs a task again and again for about 60 ms, at version 0.7.0 of Saru on an Apple M4 that did other work at the same time, so differences of less than a tenth say little and the instructions say more than the times. The compilers are rustc 1.94.1, Go 1.27.5 and Apple clang 17, each at its highest optimisation for this processor.
+
+The suite has two tasks more, `blake3` and `zstd_decompress`, for which the library of Saru has nothing. The program in Rust is the one of Blood, except that `hashmap` has a `HashMap` in place of a table made by hand, and `interner_100k` and `map_count_words` use the `entry` of the map in place of two lookups. All four programs sort by hand in `heapsort` and compare texts by hand in `diff_10k`, because these tasks are about such code.
+
+Some rows compare more than the languages:
+
+- Rust and C++ have no hex, JSON, varints or SHA-256 in their libraries, and C++ does not check UTF-8, so there these are plain code. That code for JSON knows no escapes and notices few errors, while the libraries of Saru and Go read all of JSON. The libraries of both use the instructions of the processor for SHA-256.
+- The hashes of `HashMap` and `map` hold against keys that are chosen to collide. `std::unordered_map` takes a number as its own hash, which makes `map_u64_lookup`, where the keys follow each other, a walk through memory.
+- `nbody` rounds after each multiplication in all languages, which the checksum asks for. C++ gets a flag for it and Go conversions to `float64`.
+
+Where Saru is behind, the profile shows these causes:
+
+- Loops over numbers of 64 bits take them one at a time, where Rust and C++ take several with one instruction: `vec_sum_i64` and `bitset_and`.
+- A record in a list is taken out as a whole and put back, with 35 instructions for each step of a particle, where C++ changes its fields in place with 17: `particles`.
+- `filter` and `map` each make a list, where Rust and C++ pass one element on at a time: `closure_hof_chain`.
+- A text cannot be emptied and keep its memory, so `str_push` starts with a new one each time.
+- `lines` of a text copies each line: `str_split_lines`.
+- A map cannot be told how many entries will come, copies each key that is a text, and searches twice to add to what a key has: `interner_100k`, `map_str_insert` and `map_count_words`.
+- Digits are written into a list that checks its room again and again, and numbers above the largest `int` have no text, so the program joins two: `u64_to_str`.
+
 ## Programs against those in C, C++, Rust and Go
 
 `go run ./bench [PROGRAM or GROUP...]` builds the same programs in all languages, checks that they give the same output, and prints this table. It needs `clang`, `rustc` and Go.

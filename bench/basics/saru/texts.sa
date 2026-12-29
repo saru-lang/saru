@@ -1,0 +1,301 @@
+use std::errors
+
+const needles = [
+    "struct",
+    "enum",
+    "trait",
+    "service",
+    "layer",
+    "impl",
+    "const",
+    "namespace",
+    "match",
+    "while",
+    "return",
+    "break",
+    "continue",
+    "fails",
+    "needs",
+    "provide"
+]
+
+type Lines(text: string) implements Task:
+    fn run(mut self) -> u64:
+        sizes = [line.countBytes() for line in self.text.lines()]
+        mut sum: u64 = len(sizes)
+        for size in sizes:
+            sum = fold(sum, max(size, 0))
+        return sum
+
+type Written(numbers: List[u64]) implements Task:
+    fn run(mut self) -> u64:
+        mut sum: u64 = 0
+        for number in self.numbers:
+            text = textOf(number)
+            sum = fold(sum, text.countBytes())
+            digits = text.bytes
+            if len(digits) > 0:
+                sum = fold(sum, digits[0] + digits[len(digits) - 1])
+        return sum
+
+fn textOf(number: u64) -> string:
+    if number < 0x8000000000000000:
+        return f"{number}"
+    return f"{number // 10}{number % 10}"
+
+type Read(texts: List[string]) implements Task:
+    fn run(mut self) -> u64:
+        mut sum: u64 = 0
+        for text in self.texts:
+            sum = (sum + numberOf(text)) % word
+        return sum
+
+fn numberOf(text: string) -> u64:
+    whole = int.parse(text)
+    if whole is Ok:
+        return whole.value if whole.value >= 0 else 0
+    size = len(text.bytes)
+    if size == 0:
+        return 0
+    front = int.parse(text.bytes[:size - 1])
+    last = text.bytes[size - 1]
+    if front is Err or front.value < 0 or not bytes.isDigit(last):
+        return 0
+    return (front.value * 10 + (last - '0')) % word
+
+type PushText(n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        mut text: string = ""
+        mut sum: u64 = 0
+        for i in range(self.n):
+            text.append("abcdefgh")
+            if text.countBytes() == 4096:
+                sum = (sum + text.bytes[i % 4096]) % word
+                text = ""
+        return sum ^ text.countBytes()
+
+type Joined(n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        parts = makeNumbered("part", 8)
+        gaps = makeNumbered(",", 64)
+        mut sum: u64 = start
+        for i in range(self.n):
+            text = string.join(parts, gaps[i % 64])
+            sum = fold(sum, text.countBytes() ^ i)
+            for byte in text.bytes:
+                sum = fold(sum, byte)
+        return sum
+
+fn makeNumbered(front: string, n: int) -> List[string]:
+    require 0 <= n <= most
+    ensure len(result) == n
+    mut out: List[string] = []
+    for i in range(n):
+        invariant len(out) == i
+        out.push(f"{front}{i}")
+    return out
+
+type Found(text: string) implements Task:
+    fn run(mut self) -> u64:
+        few = places(self.text, 8)
+        many = places(self.text, 16)
+        return fold(fold(fold(fold(start, few.count), few.sum), many.count), many.sum)
+
+fn places(text: string, words: int) -> Places:
+    require 0 <= words <= len(needles)
+    mut count: u64 = 0
+    mut sum: u64 = 0
+    for id in range(words):
+        needle: view bytes = needles[id].bytes
+        mut at = 0
+        while at < len(text.bytes):
+            invariant 0 <= at
+            decreases len(text.bytes) - at
+            found = text.bytes[at:].find(needle)
+            if found is None:
+                break
+            place: u64 = at + found.value
+            count = (count + 1) % word
+            sum = (sum + mix((place * 256) % word | id)) % word
+            at += found.value + max(len(needle), 1)
+    return Places(count, sum)
+
+type Places(count: u64, sum: u64)
+
+type Valid(text: bytes, invalid: List[bytes]) implements Task:
+    fn run(mut self) -> u64:
+        size = len(self.text) if string.isText(self.text) else 0
+        mut found: u64 = 0
+        for i, text in self.invalid:
+            if i < 64 and not string.isText(text):
+                one: u64 = 1
+                found = found | one << i
+        return fold(fold(start, size), found)
+
+type Floats(numbers: List[f64]) implements Task:
+    fn run(mut self) -> u64:
+        mut text: bytes = []
+        mut sum: u64 = start
+        for number in self.numbers:
+            text.clear()
+            f64.appendTo(mut text, number)
+            read = f64.parse(text)
+            sum = fold(sum, f64.bits(read.value if read is Ok else 0.0))
+        return sum
+
+fn runText(name: bytes, times: int) -> Option[Result[Void, errors.Problem]]:
+    match name:
+        case "str_split_lines":
+            return Some(measure(Lines(makeText(4194304)), times))
+        case "u64_to_str":
+            return Some(measure(Written(makeWords(4000000)), times))
+        case "str_to_u64":
+            return Some(measure(Read(makeDecimals(200000)), times))
+        case "str_push":
+            return Some(measure(PushText(1000000), times))
+        case "str_join":
+            return Some(measure(Joined(200000), times))
+        case "bytes_find_any":
+            return Some(measure(Found(makeSource(8388608)), times))
+        case "utf8_validate_16mb":
+            return Some(measure(Valid(makeUtf8(16777216), makeInvalid()), times))
+        case "f64_parse_and_fmt":
+            return Some(measure(Floats(makeFloats(100000)), times))
+        case _:
+            return None
+
+fn makeText(n: int) -> string:
+    require 0 <= n <= most
+    mut out: bytes = []
+    mut state: u64 = 12345
+    mut left = 0
+    for _ in range(n):
+        invariant 0 <= left < 100
+        state = following(state)
+        if left == 0:
+            out.push('\n')
+            left = 20 + (state >> 58)
+        else:
+            out.push('a' + (state >> 60))
+            left -= 1
+    return textFrom(out)
+
+fn textFrom(move text: bytes) -> string:
+    match string.from(text):
+        case Some(whole): return whole
+        case None: return ""
+
+fn makeDecimals(n: int) -> List[string]:
+    require 0 <= n <= most
+    mut powers: List[u64] = [1]
+    for i in range(19):
+        invariant len(powers) == i + 1
+        powers.push(powers[i] * 10 % word)
+    mut out: List[string] = []
+    for i in range(n):
+        size = mix(i ^ 0x9e3779b97f4a7c15) % 19
+        least = powers[size]
+        span = max((powers[size + 1] - least) % word, 1)
+        out.push(textOf((least + mix(i) % span) % word))
+    return out
+
+fn makeSource(n: int) -> string:
+    require 0 <= n <= most
+    mut out: bytes = []
+    mut state: u64 = 0xfeedfacecafebeef
+    mut column = 0
+    while len(out) < n:
+        invariant 0 <= column < 10
+        decreases n - len(out)
+        state = following(state)
+        r = state >> 32
+        kind = r % 128
+        if kind < 16:
+            out.append(needles[kind].bytes)
+        elif kind < 40:
+            out.append("alpha_")
+            out.push('0' + r % 8)
+        elif kind < 64:
+            out.append("value_x")
+            out.push('a' + (r >> 3) % 8)
+        elif kind < 88:
+            out.append("node_id")
+        elif kind < 104:
+            out.append("compute_hash")
+        else:
+            out.append("u64" if kind < 116 else "0x1a2b")
+        column = (column + 1) % 10
+        out.push('\n' if column == 0 else ' ')
+    out.truncate(n)
+    return textFrom(out)
+
+fn makeUtf8(n: int) -> bytes:
+    require 0 <= n <= most
+    mut out: bytes = []
+    mut state: u64 = 0x3141592653589793
+    while len(out) + 16 <= n:
+        decreases n - len(out)
+        state = following(state)
+        r = state >> 32
+        size = len(out)
+        for k in range(12):
+            invariant len(out) == size + k
+            out.push('a' + (r + k * 5) % 26)
+        kind = r % 3
+        if kind == 0:
+            out.append([0xc3, 0xa0 + r % 32, 0xc3, 0xa0 + (r >> 5) % 32])
+        elif kind == 1:
+            out.append([0xe4, 0xb8, 0x80 + r % 32, ' '])
+        else:
+            out.append([0xf0, 0x9f, 0x98, 0x80 + r % 32])
+    while len(out) < n:
+        decreases n - len(out)
+        out.push(' ')
+    return out
+
+fn makeInvalid() -> List[bytes]:
+    tails: List[bytes] = [
+        "\x80",
+        "\xc0\xaf",
+        "\xe0\x80\xaf",
+        "\xed\xa0\x80",
+        "\xf4\x90\x80\x80",
+        "\xc3",
+        "\xf0\x9f\x98",
+        "\xff"
+    ]
+    mut out: List[bytes] = []
+    for tail in tails:
+        mut text: bytes = "ok_prefix_"
+        text.append(tail)
+        out.push(text)
+    return out
+
+fn makeFloats(n: int) -> List[f64]:
+    require 0 <= n <= most
+    mut out: List[f64] = []
+    for i in range(n):
+        out.push(floatAt(i))
+    return out
+
+fn floatAt(i: int) -> f64:
+    require 0 <= i <= most
+    h = mix((i + 0x9e3779b97f4a7c15) % word)
+    sign: u64 = h >> 63 << 63
+    parts = h % 0x10000000000000
+    match i % 4:
+        case 0:
+            size = f64(h % 1000001)
+            return size if sign == 0 else -size
+        case 1:
+            scales = [10.0, 100.0, 1000.0, 10000.0]
+            size = f64(h % 100000000) / scales[(h >> 28) % 4]
+            return size if sign == 0 else -size
+        case 2:
+            return f64.ofBits(sign | 980 + (h >> 52) % 41 << 52 | parts)
+        case _:
+            return f64.ofBits(sign | 1040 + (h >> 52) % 51 << 52 | parts)

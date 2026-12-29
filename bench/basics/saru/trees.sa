@@ -1,0 +1,204 @@
+type Ast = Number(value: int)
+    | Truth(isTrue: bool)
+    | Byte(value: int)
+    | Variable(id: int)
+    | Negative(a: int)
+    | Not(a: int)
+    | BitNot(a: int)
+    | Abs(a: int)
+    | Add(a: int, b: int)
+    | Subtract(a: int, b: int)
+    | Multiply(a: int, b: int)
+    | Xor(a: int, b: int)
+    | And(a: int, b: int)
+    | Or(a: int, b: int)
+    | ShiftLeft(a: int, shift: int)
+    | ShiftRight(a: int, shift: int)
+    | Equals(a: int, b: int)
+    | IsLess(a: int, b: int)
+    | IfElse(condition: int, a: int, b: int)
+    | Let(id: int, start: int, body: int, isMutable: bool) implements Clone
+
+type Forest(nodes: List[Ast], roots: List[int]):
+    invariant all(isNode(self.nodes[i], i) for i in range(len(self.nodes)))
+    invariant all(0 <= root < len(self.nodes) for root in self.roots)
+
+fn isNode(node: Ast, i: int) -> bool:
+    match node:
+        case Number(value): return -32768 <= value < 32768
+        case Truth(_): return true
+        case Byte(value): return 0 <= value < 256
+        case Variable(id): return 0 <= id < 64
+        case Negative(a) | Not(a) | BitNot(a) | Abs(a): return 0 <= a < i
+        case Add(a, b) | Subtract(a, b) | Multiply(a, b) | Xor(a, b) | And(a, b) | Or(a, b):
+            return 0 <= a < i and 0 <= b < i
+        case Equals(a, b) | IsLess(a, b): return 0 <= a < i and 0 <= b < i
+        case ShiftLeft(a, shift) | ShiftRight(a, shift): return 0 <= a < i and 0 <= shift < 32
+        case IfElse(condition, a, b): return 0 <= condition < i and 0 <= a < i and 0 <= b < i
+        case Let(id, first, body, _): return 0 <= id < 64 and 0 <= first < i and 0 <= body < i
+
+type Evaluated(forest: Forest, rounds: int) implements Task:
+    invariant 0 <= self.rounds <= most
+
+    fn run(mut self) -> u64:
+        mut sum: u64 = start
+        for r in range(self.rounds):
+            values = mix(r + 1)
+            for root in self.forest.roots:
+                sum = fold(sum, evaluate(self.forest.nodes, root, values))
+        return fold(sum, countConstants(self.forest.nodes))
+
+fn evaluate(nodes: List[Ast], i: int, values: u64) -> u64:
+    require 0 <= i < len(nodes) and all(isNode(nodes[k], k) for k in range(len(nodes)))
+    decreases i
+    proof:
+        assert isNode(nodes[i], i)
+    match nodes[i]:
+        case Number(value): return wordOf(value)
+        case Truth(isTrue): return 1 if isTrue else 0
+        case Byte(value): return value
+        case Variable(id): return (values ^ id * 0x9e3779b97f4a7c15 % word) % 0x100000000
+        case Negative(a): return (0 - evaluate(nodes, a, values)) % word
+        case Not(a): return 1 if evaluate(nodes, a, values) == 0 else 0
+        case BitNot(a): return evaluate(nodes, a, values) ^ 0xffffffffffffffff
+        case Abs(a):
+            x = evaluate(nodes, a, values)
+            return x if x < 0x8000000000000000 else (0 - x) % word
+        case Add(a, b): return (evaluate(nodes, a, values) + evaluate(nodes, b, values)) % word
+        case Subtract(a, b):
+            return (evaluate(nodes, a, values) - evaluate(nodes, b, values)) % word
+        case Multiply(a, b):
+            return evaluate(nodes, a, values) * (evaluate(nodes, b, values) | 1) % word
+        case Xor(a, b): return evaluate(nodes, a, values) ^ evaluate(nodes, b, values)
+        case And(a, b): return evaluate(nodes, a, values) & evaluate(nodes, b, values)
+        case Or(a, b): return evaluate(nodes, a, values) | evaluate(nodes, b, values)
+        case ShiftLeft(a, shift): return (evaluate(nodes, a, values) << shift) % word
+        case ShiftRight(a, shift): return evaluate(nodes, a, values) >> shift
+        case Equals(a, b):
+            return 1 if evaluate(nodes, a, values) == evaluate(nodes, b, values) else 0
+        case IsLess(a, b):
+            x = evaluate(nodes, a, values) ^ 0x8000000000000000
+            return 1 if x < evaluate(nodes, b, values) ^ 0x8000000000000000 else 0
+        case IfElse(condition, a, b):
+            isTrue = evaluate(nodes, condition, values) % 2 == 1
+            return evaluate(nodes, a if isTrue else b, values)
+        case Let(id, first, body, isMutable):
+            more = id + (17 if isMutable else 3)
+            return evaluate(nodes, body, values ^ (evaluate(nodes, first, values) + more) % word)
+
+fn countConstants(nodes: List[Ast]) -> u64:
+    require all(isNode(nodes[k], k) for k in range(len(nodes)))
+    mut sum: u64 = 0
+    for i, node in nodes:
+        proof:
+            assert isNode(nodes[i], i)
+        sum = (sum + constantOf(nodes, node, i)) % word
+    return sum
+
+fn constantOf(nodes: List[Ast], node: Ast, i: int) -> u64:
+    require 0 <= i <= len(nodes) and isNode(node, i)
+    require all(isNode(nodes[k], k) for k in range(len(nodes)))
+    match node:
+        case Add(a, b):
+            match (nodes[a], nodes[b]):
+                case(Number(x), Number(y)): return wordOf(x + y) ^ 1
+                case _: return 0
+        case Subtract(a, b):
+            match (nodes[a], nodes[b]):
+                case(Number(x), Number(y)): return wordOf(x - y) ^ 2
+                case _: return 0
+        case Multiply(a, b):
+            match (nodes[a], nodes[b]):
+                case(Number(x), Number(y)): return wordOf(x * y) ^ 3
+                case _: return 0
+        case Negative(a):
+            match nodes[a]:
+                case Number(value): return wordOf(-value) ^ 4
+                case _: return 0
+        case IfElse(condition, a, b):
+            match nodes[condition]:
+                case Truth(isTrue): return a + 5 if isTrue else b + 6
+                case _: return 0
+        case Not(a):
+            match nodes[a]:
+                case Truth(isTrue): return 7 if isTrue else 8
+                case _: return 0
+        case _: return 0
+
+fn makeForest(trees: int, size: int) -> Forest:
+    require 0 <= trees <= most and 0 < size <= 1000
+    mut nodes: List[Ast] = []
+    mut roots: List[int] = []
+    mut state: u64 = 0x123456789abcdef0
+    for _ in range(trees):
+        invariant all(isNode(nodes[i], i) for i in range(len(nodes)))
+        invariant all(0 <= root < len(nodes) for root in roots)
+        root = grow(mut nodes, mut state, size)
+        roots.push(root)
+    return Forest(nodes, roots)
+
+fn grow(mut nodes: List[Ast], mut state: u64, size: int) -> int:
+    require 0 < size <= 1000 and all(isNode(nodes[i], i) for i in range(len(nodes)))
+    ensure len(nodes) > len(old(nodes)) and result == len(nodes) - 1
+    ensure all(isNode(nodes[i], i) for i in range(len(nodes)))
+    decreases size
+    state = following(state)
+    r = state >> 32
+    if size == 1:
+        nodes.push(leaf(r))
+    elif size == 2 or size > 3 and r % 16 < 6:
+        a = grow(mut nodes, mut state, size - 1)
+        nodes.push(one(r % 6 if size == 2 else r % 16, a, (r >> (4 if size == 2 else 5)) % 8))
+    elif size == 3 or r % 16 < 14:
+        if size > 3:
+            state = following(state)
+        first = 1 + (state >> 32) % (size - 2) if size > 3 else 1
+        a = grow(mut nodes, mut state, first)
+        b = grow(mut nodes, mut state, size - 1 - first)
+        nodes.push(two(r % 8 if size == 3 else r % 16 - 6, a, b))
+    else:
+        state = following(state)
+        first = 1 + (state >> 32) % (size - 3)
+        state = following(state)
+        second = 1 + (state >> 32) % (size - first - 2)
+        a = grow(mut nodes, mut state, first)
+        b = grow(mut nodes, mut state, second)
+        third = grow(mut nodes, mut state, size - 1 - first - second)
+        nodes.push(
+            IfElse(a, b, third) if r % 16 == 14 else Let((r >> 6) % 64, a, b, (r >> 12) % 2 == 1)
+        )
+    return len(nodes) - 1
+
+fn leaf(r: u64) -> Ast:
+    ensure all(isNode(result, i) for i in int)
+    match r % 4:
+        case 0:
+            low: int = (r + 0xffffffffc0000000) % word % 65536
+            return Number(low - 32768)
+        case 1: return Truth((r >> 2) % 2 == 1)
+        case 2: return Byte((r >> 3) % 256)
+        case _: return Variable((r >> 4) % 64)
+
+fn one(kind: int, child: int, shift: int) -> Ast:
+    require 0 <= child and 0 <= shift < 8
+    ensure isNode(result, child + 1)
+    match kind:
+        case 0: return Negative(child)
+        case 1: return Not(child)
+        case 2: return BitNot(child)
+        case 3: return Abs(child)
+        case 4: return ShiftLeft(child, shift)
+        case _: return ShiftRight(child, shift)
+
+fn two(kind: int, a: int, b: int) -> Ast:
+    require 0 <= a < b
+    ensure isNode(result, b + 1)
+    match kind:
+        case 0: return Add(a, b)
+        case 1: return Subtract(a, b)
+        case 2: return Multiply(a, b)
+        case 3: return Xor(a, b)
+        case 4: return And(a, b)
+        case 5: return Or(a, b)
+        case 6: return Equals(a, b)
+        case _: return IsLess(a, b)

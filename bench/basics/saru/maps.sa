@@ -1,0 +1,169 @@
+use std::errors
+
+type Interned(names: List[string]) implements Task:
+    fn run(mut self) -> u64:
+        mut ids: Map[string, int] = Map.new()
+        mut sum: u64 = 0
+        for name in self.names:
+            invariant all(e.value >= 0 for e in ids)
+            match ids.get(name):
+                case Some(id):
+                    sum = (sum + id) % word
+                case None:
+                    sum = (sum + ids.len()) % word
+                    ids.put(name, ids.len())
+        return fold(sum, ids.len())
+
+type LookedUp(numbers: Map[u64, u64], n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        mut sum: u64 = 0
+        for i in range(self.n):
+            sum = (sum + self.numbers.getOr(i, 0)) % word
+        return sum
+
+type Inserted(names: List[string]) implements Task:
+    fn run(mut self) -> u64:
+        mut places: Map[string, u64] = Map.new()
+        for i, name in self.names:
+            places.put(name, i)
+        if len(self.names) == 0:
+            return 0
+        mut sum = fold(places.len(), self.names[0].countBytes())
+        for name in self.names:
+            for byte in name.bytes:
+                sum = fold(sum, byte)
+            sum = absorb(absorb(sum, name.countBytes()), places.getOr(name, 0))
+        for i, name in self.names:
+            if i % 8 == 0:
+                sum = absorb(sum, places.getOr(name, 0) ^ i)
+        return sum
+
+type CountedWords(n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        mut words: List[string] = []
+        for i in range(256):
+            invariant len(words) == i
+            words.push(f"word{i + 100}")
+        mut counts: Map[string, int] = Map.new()
+        for i in range(self.n):
+            invariant all(0 <= e.value <= i for e in counts)
+            name: view string = words[i * 7 % 256]
+            counts.put(name, counts.getOr(name, 0) + 1)
+        return counts.len() ^ counts.getOr(words[3], 0)
+
+type Filled(times: int) implements Task:
+    invariant 0 <= self.times <= 1000000
+
+    fn run(mut self) -> u64:
+        mut sum: u64 = 0
+        for p in range(self.times):
+            mut places: Map[u64, u64] = Map.new()
+            for i in range(4096):
+                places.put((i + p) * 2654435761, i)
+            sum = (sum + places.len() + places.getOr((p + 5) * 2654435761, 0)) % word
+        return sum
+
+type Mixed(n: int) implements Task:
+    invariant 0 < self.n <= most
+
+    fn run(mut self) -> u64:
+        mut numbers: List[u64] = []
+        mut state: u64 = 3
+        for i in range(self.n):
+            invariant len(numbers) == i
+            state = following(state)
+            numbers.push(state | 1)
+        mut places: Map[u64, u64] = Map.new()
+        for i, number in numbers:
+            places.put(number, i)
+        mut sum: u64 = start
+        for i in range(2 * self.n):
+            key = numbers[i * 7 % self.n] ^ (2 if i % 2 == 1 else 0)
+            place: u64 = match places.get(key):
+                case Some(found): (found + 1) % word
+                case None: 0
+            sum = fold(sum, place)
+        return sum
+
+type Grouped(names: List[string], n: int) implements Task:
+    invariant 0 < len(self.names) and 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        mut groups: Map[string, List[u64]] = Map.new()
+        for i in range(self.n):
+            name: view string = self.names[mix(i) % len(self.names)]
+            number = mix(i + 0x9e3779b9)
+            add(mut groups, name, number, i % 8 == 0)
+        mut sum: u64 = start
+        for i, name in self.names:
+            match groups.index(name):
+                case None: pass
+                case Some(at):
+                    mut group = groups.replaceValue(at, [])
+                    group.sort()
+                    sum = fold(sum, i ^ sumOfGroup(group))
+                    groups.setValue(at, group)
+        return sum
+
+fn add(mut groups: Map[string, List[u64]], name: string, number: u64, isFirst: bool):
+    match groups.index(name):
+        case None:
+            groups.put(name, [number * 2 % word if isFirst else number])
+        case Some(at):
+            mut group = groups.replaceValue(at, [])
+            group.push(number)
+            if isFirst:
+                group[0] = (group[0] + number) % word
+            groups.setValue(at, group)
+
+fn sumOfGroup(group: List[u64]) -> u64:
+    size = len(group)
+    if size == 0:
+        return 0
+    last = group[size - 1] ^ total(group)
+    return fold(fold(fold(size, group[0]), group[size // 2]), last)
+
+fn runMap(name: bytes, times: int) -> Option[Result[Void, errors.Problem]]:
+    match name:
+        case "interner_100k":
+            return Some(measure(Interned(makeKeys(100000)), times))
+        case "map_u64_lookup":
+            return Some(measure(LookedUp(makeMap(200000), 200000), times))
+        case "map_str_insert":
+            return Some(measure(Inserted(makeKeys(100000)), times))
+        case "map_count_words":
+            return Some(measure(CountedWords(2000000), times))
+        case "map_insert_u64":
+            return Some(measure(Filled(1024), times))
+        case "hashmap":
+            return Some(measure(Mixed(262144), times))
+        case "nested_map_vec_mut":
+            return Some(measure(Grouped(makeSymbols(2000), 200000), times))
+        case _:
+            return None
+
+fn makeMap(n: int) -> Map[u64, u64]:
+    require 0 <= n <= most
+    mut out: Map[u64, u64] = Map.new()
+    for i in range(n):
+        out.put(i, mix(i))
+    return out
+
+fn makeSymbols(n: int) -> List[string]:
+    require 0 <= n <= most
+    ensure len(result) == n
+    mut out: List[string] = []
+    for i in range(n):
+        invariant len(out) == i
+        h = mix(i + 777)
+        mut name = f"sym_{i}"
+        if h % 8 > 0:
+            name.push('_')
+        for k in range(h % 8):
+            name.push(char.fromValid('a' + (h >> k * 4) % 16))
+        out.push(name)
+    return out
