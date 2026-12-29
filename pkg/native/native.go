@@ -312,7 +312,7 @@ func (c *Compiler) function(f *ir.Func) {
 	order = slices.Concat(slices.DeleteFunc(slices.Clone(order), seldom), slices.DeleteFunc(slices.Clone(order), func(b *ir.Block) bool { return !seldom(b) }))
 	for i, b := range order {
 		if b.Tight > 0 {
-			c.Loop(b.Tight)
+			c.Loop(b.Tight, b.Depth > 1)
 		}
 		c.Label(c.at(b))
 		var next *ir.Block

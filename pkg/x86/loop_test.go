@@ -14,7 +14,7 @@ func TestLoopsBeginAtAMultiple(t *testing.T) {
 			a := &asm{labels: map[string]place{}}
 			a.B("end")
 			a.bytes(bytes.Repeat([]byte{0xF4}, n)...)
-			a.Loop(12)
+			a.Loop(12, false)
 			a.Label("loop")
 			a.bytes(bytes.Repeat([]byte{0xC3}, behind)...)
 			a.Label("end")

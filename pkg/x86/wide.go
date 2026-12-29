@@ -437,7 +437,7 @@ func (l *lane) farther(body *ir.Lane, not bool, look func(), first func(hw), fou
 	c.op(wide, 0x0F4F, last, in(rcx)) // cmovg
 	c.op(wide, cmp, l.at, in(last))
 	c.Bcond(native.Gt, behind)
-	c.Loop(6 + body.Nodes())
+	c.Loop(6+body.Nodes(), false)
 	c.Label(step)
 	l.full(0)
 	look()

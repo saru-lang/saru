@@ -109,7 +109,7 @@ func (a *asm) align(to int) {
 
 // Loop goes on at a multiple of 64 bytes, which is a line of the cache, unless n instructions
 // take no more lines from here. Most have about five bytes.
-func (a *asm) Loop(n int) {
+func (a *asm) Loop(n int, _ bool) {
 	a.gaps = append(a.gaps, gap{at: len(a.code), form: 'n', to: line, long: 5 * n})
 }
 

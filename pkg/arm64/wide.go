@@ -547,7 +547,7 @@ func (l *lane) farther(body *ir.Lane, not bool, look, place func(), found, tail,
 	c.smaller(last, 17)
 	c.Cmp(l.at, last)
 	c.Bcond(gt, behind)
-	c.Loop(8 + body.Nodes())
+	c.Loop(8+body.Nodes(), false)
 	c.Label(step)
 	l.full()
 	look()
