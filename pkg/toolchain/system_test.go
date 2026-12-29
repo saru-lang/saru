@@ -392,7 +392,7 @@ fn programs() -> int:
     same(mut c, syscall.close(ends[1]), 0)
     mut got: bytes = []
     got.reserve(100)
-    read = syscall.readAll(ends[2], mut got)
+    read = syscall.readAll(ends[2], mut got, 0)
     same(mut c, read, 0)
     holds(mut c, got == "in\nhello 1\nfrom here")
     same(mut c, syscall.close(ends[2]), 0)
