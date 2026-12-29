@@ -47,9 +47,27 @@ pub impl Map[K: Clone, V]:
     pub impl index(self, key: K) -> Option[int]:
         if not self.complete:
             return search(self.items, key)
-        match locate(self.slots, self.items, key):
-            case At(index): return Some(index)
-            case _: return None
+        width = len(self.slots)
+        mut at = home(key, width)
+        mut left = width
+        while true:
+            invariant 0 <= at < width and 0 < left <= width
+            invariant walk(self.slots, self.items, key, at, left)
+                == findFirst(self.items, key, len(self.items))
+            decreases left
+            s = self.slots[at]
+            if s == 0:
+                return None
+            if s != 4294967295 and self.items[s - 1].key == key:
+                return Some(s - 1)
+            assert walk(self.slots, self.items, key, after(at, width), left - 1)
+                == findFirst(self.items, key, len(self.items))
+            at += 1
+            if at == width:
+                at = 0
+            left -= 1
+            if left == 0:
+                return None
 
     pub impl has(self, key: K) -> bool:
         return self.index(key) is Some
@@ -122,8 +140,8 @@ pub impl Map[K: Clone, V]:
             return
         if n < few and not self.complete:
             return
-        self.slots = zeros(room(n))
-        self.complete = placeAll(mut self.slots, self.items)
+        self.complete = false
+        self.placeAgain(n)
 
     pub impl reserve(mut self, count: int):
         self.items.reserve(count)
@@ -132,8 +150,8 @@ pub impl Map[K: Clone, V]:
         n = len(self.items) + count
         if n <= few or self.complete and 4 * n <= len(self.slots):
             return
-        self.slots = zeros(room(n))
-        self.complete = placeAll(mut self.slots, self.items)
+        self.complete = false
+        self.placeAgain(n)
 
     pub impl remove(mut self, key: K) -> bool:
         proof:
@@ -277,6 +295,12 @@ pub impl Map[K: Clone, V]:
                 placed(self.slots, self.items, n, slot)
             self.slots[slot] = n + 1
             return
+        self.complete = false
+        self.placeAgain(n)
+
+    fn placeAgain(mut self, n: int):
+        require isUnique(self.items) and len(self.items) < 4294967295 and 0 <= n <= 4294967295
+        ensure self.items == old(self).items
         self.slots = zeros(room(n))
         self.complete = placeAll(mut self.slots, self.items)
 
@@ -287,35 +311,6 @@ opaque fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> b
             walk(slots, items, items[i].key, home(items[i].key, len(slots)), len(slots)) == Some(i)
             for i in range(n)
         )
-
-fn walk[K, V](
-    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
-) -> i: Option[int]:
-    decreases left
-    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
-    if left <= 0 or at < 0 or at >= len(slots):
-        return None
-    s = slots[at]
-    if s == 0:
-        return None
-    if s == tomb() or s > len(items):
-        return walk(slots, items, key, after(at, len(slots)), left - 1)
-    i = s - 1
-    if i < 0 or i >= len(items):
-        return None
-    if items[i].key == key:
-        return Some(i)
-    return walk(slots, items, key, after(at, len(slots)), left - 1)
-
-fn tomb() -> int:
-    return 4294967295
-
-fn after(at: int, width: int) -> int:
-    return 0 if at + 1 == width else at + 1
-
-fn home[K](key: K, width: int) -> int:
-    require width > 0
-    return hash(key) & (width - 1)
 
 fn zeros(n: int) -> List[u32]:
     require n > 0
@@ -368,6 +363,35 @@ fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
         left -= 1
     return None
 
+fn home[K](key: K, width: int) -> int:
+    require width > 0
+    return hash(key) & (width - 1)
+
+fn walk[K, V](
+    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
+) -> i: Option[int]:
+    decreases left
+    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
+    if left <= 0 or at < 0 or at >= len(slots):
+        return None
+    s = slots[at]
+    if s == 0:
+        return None
+    if s == tomb() or s > len(items):
+        return walk(slots, items, key, after(at, len(slots)), left - 1)
+    i = s - 1
+    if i < 0 or i >= len(items):
+        return None
+    if items[i].key == key:
+        return Some(i)
+    return walk(slots, items, key, after(at, len(slots)), left - 1)
+
+fn tomb() -> int:
+    return 4294967295
+
+fn after(at: int, width: int) -> int:
+    return 0 if at + 1 == width else at + 1
+
 fn locate[K, V](slots: List[u32], items: List[Entry[K, V]], key: K) -> Spot:
     require indexed(slots, items, len(items)) and len(items) < 4294967295
     ensure result is At implies findFirst(items, key, len(items)) == Some(result.index)
@@ -378,8 +402,8 @@ fn locate[K, V](slots: List[u32], items: List[Entry[K, V]], key: K) -> Spot:
     n = len(items)
     mut at = start
     mut left = width
-    while left > 0:
-        invariant 0 <= at < width and left <= width
+    while true:
+        invariant 0 <= at < width and 0 < left <= width
         invariant walk(slots, items, key, at, left) == findFirst(items, key, n)
         invariant all(
             reaches(slots, n, at, left, p) implies reaches(slots, n, start, width, p)
@@ -404,7 +428,8 @@ fn locate[K, V](slots: List[u32], items: List[Entry[K, V]], key: K) -> Spot:
         if at == width:
             at = 0
         left -= 1
-    return Crowded
+        if left == 0:
+            return Crowded
 
 fn reaches(slots: List[int], n: int, at: int, left: int, wanted: int) -> bool:
     decreases left
