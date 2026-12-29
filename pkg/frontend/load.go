@@ -228,7 +228,14 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 			m.mistakes = nil
 		}
 		first.without = past.without
-		gone := func(f *fnDecl) bool { return c.without[f.Pos] == nothingOf }
+		c.absent = past.lost
+		gone := func(f *fnDecl) bool {
+			if c.without[f.Pos] != nothingOf {
+				return false
+			}
+			c.absent = append(c.absent, lost{name: f.Name})
+			return true
+		}
 		first.fns, first.contracts = slices.DeleteFunc(first.fns, gone), slices.DeleteFunc(first.contracts, gone)
 	}
 	root.Declared = 0

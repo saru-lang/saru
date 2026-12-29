@@ -123,7 +123,7 @@ func (m *module) takes(from *module) {
 	m.consts, m.typed, m.made = maps.Clone(from.consts), maps.Clone(from.typed), maps.Clone(from.made)
 	m.open, m.runs, m.pubs, m.cases = maps.Clone(from.open), maps.Clone(from.runs), maps.Clone(from.pubs), maps.Clone(from.cases)
 	m.uses, m.seen, m.embedded, m.hasText = maps.Clone(from.uses), maps.Clone(from.seen), maps.Clone(from.embedded), from.hasText
-	m.asked = maps.Clone(from.asked)
+	m.asked, m.named = maps.Clone(from.asked), maps.Clone(from.named)
 }
 
 // each copies what the elements of a list point to and has change make the copies

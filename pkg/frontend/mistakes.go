@@ -39,6 +39,11 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		return -1
 	})
 	b := &Broken{Read: s.read, root: root, lib: lib, among: among, found: s}
+	for _, d := range s.left { // there more is known of what it is about
+		if d.Pos == first.Pos && d.Code == first.Code && strings.HasPrefix(d.Message, first.Message) {
+			first = d
+		}
+	}
 	var out []*core.Diagnostic
 	all := append([]*core.Diagnostic{first}, s.left...)
 	for _, d := range all {
@@ -351,19 +356,32 @@ func (m *module) tried(run func()) {
 
 // statement reads one, or passes by it if it has a mistake and somebody looks for all of them.
 func (p *parser) statement() []*core.Stmt {
+	var out []*core.Stmt
+	if !p.past(func() { out = p.stmt() }) {
+		return nil
+	}
+	return out
+}
+
+// claims says that a claim comes next.
+func (p *parser) claims() bool { return p.is("require") || p.is("ensure") || p.is("decreases") }
+
+// past reads a line with what belongs to it, or passes by it if it has a mistake and somebody
+// looks for all of them. It says whether it was read.
+func (p *parser) past(line func()) bool {
 	if p.src.mistakes == nil {
-		return p.stmt()
+		line()
+		return true
 	}
 	before, start := *p, p.peek()
-	var out []*core.Stmt
 	var bad *core.Diagnostic
 	func() {
 		defer core.Catch(&bad)
-		out = p.stmt()
+		line()
 		p.ends()
 	}()
 	if bad == nil {
-		return out
+		return true
 	}
 	p.src.mistakes.passes(bad)
 	*p = before
@@ -380,7 +398,7 @@ func (p *parser) statement() []*core.Stmt {
 		p.reads(t.text)
 	}
 	p.src.mistakes.loses(start.pos, bad.Pos, true, named...)
-	return nil
+	return false
 }
 
 // declares lists the names that a declaration between two words of the file brings.

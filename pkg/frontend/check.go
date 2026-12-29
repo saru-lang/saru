@@ -61,6 +61,7 @@ type checker struct {
 	mistakes   *mistakes           // those that were passed by, or nil if the first one ends it
 	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
 	without    map[core.Pos]int    // the functions of which something is left out, see Others
+	absent     []lost              // what they are called there, with all else that is left out
 	prog       *core.Program
 	mods       map[string]*module
 	types      map[string]*typeEntry
@@ -1751,7 +1752,7 @@ func (c *checker) lookup(e *core.Expr) *binding {
 		core.Fail(e.Pos, "unknown-name", "%s stands for a value that nothing reads; give the value a name", unwanted)
 	}
 	if b == nil {
-		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)
+		core.Fail(e.Pos, "unknown-name", "%s is not declared%s", e.Name, c.amongClaims(e.Name)+c.ofItsType(e.Name))
 	}
 	return b
 }
@@ -1895,6 +1896,9 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 		args = c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
 		c.caller = core.Pos{} // instance is given the place
 	}
+	if name := strings.TrimSuffix(v.of.name, stored); from == v.of.machine && v.of.hides() && strings.TrimSuffix(c.owner, stored) != name {
+		core.Fail(e.Pos, "private", "%s stands for something else than it stores, so code makes one with a method or a fn of its impl, and only promises and proofs can write %s(...)", name, name)
+	}
 	for _, f := range fields {
 		c.visible(e, v.of, f)
 	}
@@ -1923,6 +1927,12 @@ func (c *checker) targs(e *core.Expr, machine bool) []*core.Type {
 	return out
 }
 
+// hides says that values are stored in another way than promises see them, which the methods of
+// the type alone know.
+func (e *typeEntry) hides() bool {
+	return e.machine != nil && e.machine.Model != nil && e.machine.twin == nil
+}
+
 // visible keeps the fields of an impl to its module, and those of one that stands
 // for something else to its methods.
 func (c *checker) visible(e *core.Expr, of *typeEntry, f core.Param) {
@@ -1933,7 +1943,7 @@ func (c *checker) visible(e *core.Expr, of *typeEntry, f core.Param) {
 	}
 	switch m := of.machine; {
 	case !f.Private || own || m == nil:
-	case m.Model != nil && m.twin == nil:
+	case of.hides():
 		core.Fail(e.Pos, "private", "%s stands for something else than it stores, so only its methods know its field %s", name, f.Name)
 	case m.mod != c.at.mod:
 		core.Fail(e.Pos, "private", "only the module of %s can use its field %s; it has no pub", name, f.Name)

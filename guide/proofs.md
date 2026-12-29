@@ -33,7 +33,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 - `assert FACT` proves a step and makes it known afterwards. `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it.
 - `lemma name(…):` is a claim that a call `name(…)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction.
-- Among the claims of a law or a lemma, `rest = xs[1:]` gives a value a name for the claims behind it and for the proof. Whoever calls the lemma knows its claims with the value in place.
+- Among the claims of a law, a lemma or a `fn`, `rest = xs[1:]` gives a value a name for the claims behind it and for the body, as `now` does in `stock` below. Whoever calls it knows the claims with the value in place, and an `impl` or a `proof` elsewhere does not know the name. A name for something at the end, such as `result` or a `mut` parameter without `old`, has only `ensure` lines behind it.
 - A proof speaks of all values, also of numbers that no `int` holds. What a function says with `return` or `ensure result == …` is known of all of them. What else its `ensure` lines promise, such as `result > 0`, is known only of values that code can have, so a law or a lemma that calls `half(n)` may need `require 0 <= n < 1000` for it. A `note` says where that is so.
 - `proof:` in code begins a block of steps, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
@@ -46,7 +46,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 `check` first decides each claim by the rules below, before it searches. A step that keeps to them passes at once, whatever its names are, however long the proof is and whatever else is known. It may use all that is known at its line. Only where that is hundreds of facts can it be too much, and then the search takes over. `check` names the functions that needed one, the costliest first, and `check --json` lists each of their claims under `searched`: those may fail after a change elsewhere, until their steps are written. The message then says what the search went by.
 
-1. **A call stands for what it returns, once.** That goes for each call in the claim, and for each known fact that is a call or is made of calls with `and`, `or` and `not`. The calls inside of what it returns stay as they are.
+1. **A call stands for what it returns, once.** That goes for each call in the claim, and for each known fact that is a call or is made of calls with `and`, `or` and `not`. The calls inside of what it returns stay as they are: a known `canJoin(l, r)` that returns `isSound(l) and isSound(r)` says no more than these two, and `assert isSound(l)` opens the next one.
 2. **Equals take each other's place**, also within calls, values and lists, and along a chain `a == b == c`.
 3. **Linear arithmetic**, with `//` and `%` by a number: sums, multiples by a number, and comparisons of them.
 4. **The only case left.** Of `if`, `match` and a known `or`, the case that remains when all others are ruled out.
@@ -159,6 +159,8 @@ No rule does these, so write them:
 | What the step needs | What to write |
 | --- | --- |
 | A call that a call returns | an `assert` ahead of it that says what the inner one is, as in `openedOnce`. For `xs.sortBy(f)` that is `xs.map(f)` |
+| What a known `f(x) is Ok` says of `x`, where the claim does not name `f(x)` | `if` with each case that it rules out, and in it an `assert` that says what `f(x)` is then |
+| A `Map` that changes at a place, by `index`, `replaceValue` or `setValue` | an `assert` that `put` changes it there, as in `stock` below |
 | One of several cases that are all possible | `if`, `elif` and `else`, or `match`, with the steps of each |
 | Lists with replaced elements that are equal by more than that | `assert all(a[k] == b[k] for k in range(len(a))):` with `if k == i:`, `elif k == j:` and `else:` in its block, for each place that is replaced |
 | A lemma, a law, or what an interface promises | a call of it with its values |
@@ -166,6 +168,30 @@ No rule does these, so write them:
 | A known `all(…)` or a claimed `any(…)` for a term that nothing names yet | an `assert` that says it of this term, such as `assert xs[i] >= 1` |
 | A product of two unknowns | a call of `int.productIsNotNegative(a, b)`, `int.productGrows(less, more, by)` or `int.productIsWithin(a, b, mostA, mostB)`, or of a lemma |
 | The value of a function of which only `ensure` lines are known | an `assert` that follows from these lines, since nothing computes it |
+
+```python spec.sa
+type Shelf(items: List[int], ghost sold: List[int])
+
+fn stocked(shelves: Map[string, Shelf], name: string, item: int) -> Map[string, Shelf]:
+    have = shelves.getOr(name, Shelf([], []))
+    return shelves.put(name, Shelf(have.items + [item], have.sold))
+```
+
+```python steps.sa
+fn stock(mut shelves: Map[string, Shelf], name: string, item: int):
+    have = old(shelves).getOr(name, Shelf([], []))
+    now = Shelf(have.items + [item], have.sold)
+    ensure shelves == stocked(old(shelves), name, item)
+    match shelves.index(name):
+        case Some(at):
+            proof:
+                assert shelves.put(name, now) == set(shelves, at, Map.Entry(name, now))
+            mut here = shelves.replaceValue(at, Shelf([], []))
+            here.items.push(item)
+            shelves.setValue(at, here)
+        case None:
+            shelves.put(name, Shelf([item], []))
+```
 
 ## Steps that check finds
 

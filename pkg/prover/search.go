@@ -78,6 +78,7 @@ type search struct {
 	calls  []*kernel.Term
 	// inCase says that it is in one of several cases of the claim.
 	inCase bool
+	tagged bool // whether to ask for the cases of values too, see otherCase
 	// most is how many steps Written may take.
 	most int
 	// stuck is told where nothing new follows, if somebody asks for that.
@@ -975,7 +976,7 @@ func (s *search) contradicts(f *kernel.Term) bool {
 	if _, ok := s.byKey[s.not(f).Key()]; ok {
 		return true
 	}
-	if s.written && f.Op == kernel.OpEq && s.differs(f.Args[0], f.Args[1]) {
+	if s.written && f.Op == kernel.OpEq && (s.differs(f.Args[0], f.Args[1]) || s.tagged && (s.otherCase(f.Args[0], f.Args[1]) || s.otherCase(f.Args[1], f.Args[0]))) {
 		return true
 	}
 	if b := s.bound(f); b != nil {

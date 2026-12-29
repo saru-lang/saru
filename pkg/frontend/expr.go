@@ -629,12 +629,16 @@ func (p *parser) primary() *core.Expr {
 		}
 		p.reads(t.text)
 		p.mayMean(t)
+		p.mayLackType(t)
 		e := named(core.Call, t.text)
 		p.given(e)
 		e.Targs = targs
 		return e
 	}
 	p.reads(t.text)
+	if capital(t.text) {
+		p.mayLackType(t)
+	}
 	e := named(core.Var, t.text)
 	e.Targs = targs
 	return e

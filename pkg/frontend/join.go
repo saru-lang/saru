@@ -900,15 +900,17 @@ func (c *checker) definable(mods []*module) {
 		t := c.typeAhead(m, in, e.Args[0]).typ
 		return t != nil && t.Kind == core.Named && (t.Name == senderType || t.Name == receiverType || t.Name == atomicType) || !meets(m, given[e.Name])
 	}
-	var meant bool // whether the function at hand is read past a mistake of form
+	var meant bool    // whether the function at hand is read past a mistake of form
+	var within string // the type of which it is a method
 	var plain func(m *module, in receivers, e *core.Expr) bool
 	plain = func(m *module, in receivers, e *core.Expr) bool {
 		switch e.Kind {
 		case core.Start, core.Channel:
 			return false
 		case core.Call:
-			// An impl with fields of its own is made by code only.
-			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() || !means(m, e.Name) || e.Name == atomicType {
+			// An impl with fields of its own is made by code only. Where these are hidden, that is
+			// the code of its methods, and everywhere else a value is meant as promises see it.
+			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() && (!v.of.hides() || within == strings.TrimSuffix(v.of.name, stored)) || !means(m, e.Name) || e.Name == atomicType {
 				return false
 			}
 		case core.Method:
@@ -967,6 +969,9 @@ func (c *checker) definable(mods []*module) {
 				for _, f := range m.fns {
 					if !is[f] || f.spec {
 						continue
+					}
+					if within = ""; f.Self != "" {
+						within = m.full(strings.TrimSuffix(f.Self, stored))
 					}
 					if asked, meant = asks(m, f), c.pastForm[f.Pos]; !plain(m, receiversOf(m, f), f.pure) {
 						is[f], again = false, true
