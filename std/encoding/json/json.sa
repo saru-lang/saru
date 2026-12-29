@@ -243,6 +243,19 @@ pub impl Value = Null
     proof jsonComesBack(self):
         pass
 
+    impl appendJson(self, mut out: bytes):
+        appendValue(mut out, self)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[Value]]:
+        proof:
+            if valueAt(text, start, depth) is Ok:
+                valueIsValid(text, start, depth)
+                validHasNumbers(valueAt(text, start, depth).value.value, depth)
+                itIsParsed(valueAt(text, start, depth).value.value)
+        match valueAs[Value](text, start, depth):
+            case Ok(read): return Some(read)
+            case Err(_): return None
+
 proof intIsBack(n: int):
     intComesBack(n)
 
@@ -395,252 +408,252 @@ lemma threeTexts(a: bytes, b: bytes, c: bytes):
     string.joinedIsText(a, b)
     string.joinedIsText(a + b, c)
 
-impl Problem:
-    pub impl text(self) -> string:
-        match self:
-            case Malformed(at): return f"at {at}: this is no JSON"
-            case Unfit(at, what):
-                why = what.text()
-                return f"at {at}: {why}"
-
-impl int implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromInt(self)
-
-    impl fromJson(value: Value) -> Result[int, encoding.Mismatch]:
-        number = try value.toInt()
-            else Err(encoding.Mismatch([], encoding.Unlike("a whole number")))
-        return Ok(number)
-
-    impl hasJson(self) -> bool:
-        return true
-
-    proof jsonComesBack(self):
-        assert Value.fromInt(self).toInt() == Some(self)
-
-impl bool implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromBool(self)
-
-    impl fromJson(value: Value) -> Result[bool, encoding.Mismatch]:
-        truth = try value.toBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false")))
-        return Ok(truth)
-
-    impl hasJson(self) -> bool:
-        return true
-
-    proof jsonComesBack(self):
-        assert Value.fromBool(self).toBool() == Some(self)
-
-impl f64 implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromFloat(self)
-
-    impl fromJson(value: Value) -> Result[f64, encoding.Mismatch]:
-        number = try value.toFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number")))
-        return Ok(number)
-
-    impl hasJson(self) -> bool:
-        return Value.hasFloat(self)
-
-    proof jsonComesBack(self):
-        assert Value.fromFloat(self).toFloat() == Some(self)
-
-impl string implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromString(self.clone())
-
-    impl fromJson(value: Value) -> Result[string, encoding.Mismatch]:
-        text = try value.toString() else Err(encoding.Mismatch([], encoding.Unlike("a string")))
-        return Ok(text.clone())
-
-    impl hasJson(self) -> bool:
-        return true
-
-    proof jsonComesBack(self):
-        assert Value.fromString(self).toString() == Some(self)
-
-impl time.Time implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromTime(self)
-
-    impl fromJson(value: Value) -> Result[time.Time, encoding.Mismatch]:
-        moment = try value.toTime()
-            else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
-        return Ok(moment)
-
-    impl hasJson(self) -> bool:
-        return true
-
-    proof jsonComesBack(self):
-        assert Value.fromTime(self).toTime() == Some(self)
-
-impl time.Duration implements Coded:
-    impl toJson(self) -> Value:
-        return Value.fromDuration(self)
-
-    impl fromJson(value: Value) -> Result[time.Duration, encoding.Mismatch]:
-        duration = try value.toDuration()
-            else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
-        return Ok(duration)
-
-    impl hasJson(self) -> bool:
-        return true
-
-    proof jsonComesBack(self):
-        assert Value.fromDuration(self).toDuration() == Some(self)
-
-impl Option[T: Coded] implements Coded:
-    impl toJson(self) -> Value:
-        match self:
-            case Some(held): return held.toJson()
-            case None: return Null
-
-    impl fromJson(value: Value) -> Result[Option[T], encoding.Mismatch]:
-        if value is Null:
-            return Ok(None)
-        held = try T.fromJson(value)
-        return Ok(Some(held))
-
-    impl hasJson(self) -> bool:
-        match self:
-            case Some(held): return held.hasJson()
-            case None: return true
-
-    proof jsonComesBack(self):
-        if self is Some:
-            self.value.jsonComesBack()
-
-impl List[T: Coded] implements Coded:
-    impl toJson(self) -> Value:
-        mut out: List[Value] = []
-        out.reserve(len(self))
-        for i in range(len(self)):
-            invariant out == [x.toJson() for x in self[:i]]
-            out.push(self[i].toJson())
-        return Array(out)
-
-    impl fromJson(value: Value) -> Result[List[T], encoding.Mismatch]:
-        items = try value.toList() else Err(encoding.Mismatch([], encoding.Unlike("an array")))
-        mut out: List[T] = []
-        out.reserve(len(items))
-        for i in range(len(items)):
-            invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
-            item = try T.fromJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
-            out.push(item)
-        return Ok(out)
-
-    impl hasJson(self) -> bool:
-        return all(x.hasJson() for x in self)
-
-    proof jsonComesBack(self):
-        assert self[:0] == []
-        itemsComeBack(self, 0)
-
-lemma itemsComeBack[T: Coded](xs: List[T], i: int):
-    require all(x.isKeptInJson() for x in xs) and 0 <= i <= len(xs)
-    ensure itemsOf([x.toJson() for x in xs], i, xs[:i]) == Ok(xs)
-    decreases len(xs) - i
-    if i < len(xs):
-        xs[i].jsonComesBack()
-        itemsComeBack(xs, i + 1)
-        assert xs[:i + 1] == xs[:i] + [xs[i]]
-
-impl Map[K: keys.StringKey, V: Coded] implements Coded:
-    impl toJson(self) -> Value:
-        mut out: List[Member] = []
-        out.reserve(len(self))
-        for i, key, value in self:
-            invariant out == [Member(e.key.toName(), e.value.toJson()) for e in self[:i]]
-            out.push(Member(key.toName(), value.toJson()))
-        return Object(out)
-
-    impl fromJson(value: Value) -> Result[Map[K, V], encoding.Mismatch]:
-        members = try value.toMembers()
-            else Err(encoding.Mismatch([], encoding.Unlike("an object")))
-        mut out: Map[K, V] = Map.new()
-        for i, member in members:
-            invariant entriesOf(members, i, out) == entriesOf(members, 0, [])
-            key = K.ofName(member.name)
-            if key in out:
-                return Err(encoding.Mismatch([encoding.Field(member.name.clone())], encoding.Twice))
-            read = try V.fromJson(member.value)
-                else why: Err(encoding.within(encoding.Field(member.name.clone()), why))
-            out.add(key, read)
-        return Ok(out)
-
-    impl hasJson(self) -> bool:
-        for i, _, value in self:
-            invariant all(e.value.hasJson() for e in self[:i])
-            if not value.hasJson():
-                return false
-        return true
-
-    proof jsonComesBack(self):
-        assert self[:0] == []
-        entriesComeBack(self, 0)
-
-lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
-    require Map.isUnique(m) and all(e.value.isKeptInJson() for e in m) and 0 <= i <= len(m)
-    ensure entriesOf([Member(e.key.toName(), e.value.toJson()) for e in m], i, m[:i]) == Ok(m)
-    decreases len(m) - i
-    if i < len(m):
-        m[i].key.nameComesBack()
-        m[i].value.jsonComesBack()
-        entriesComeBack(m, i + 1)
-        assert not m[:i].has(m[i].key)
-        assert Map.Entry(m[i].key, m[i].value) == m[i]
-        assert m[:i + 1] == m[:i] + [m[i]]
-
-type Said(value: string, end: int)
-
-pub impl encode[T: Coded](x: T) -> string:
-    value = x.toJson()
-    mut out: bytes = []
-    appendValue(mut out, value)
-    assert out == written(value)
-    return string.fromValid(out)
-
-pub impl decode[T: Coded](s: bytes) -> Result[T, Problem]:
-    value = try parse(s) else why: Err(Malformed(why.at))
-    match T.fromJson(value):
-        case Ok(read):
-            return Ok(read)
-        case Err(what):
-            return Err(Unfit(findPath(s, what.path), what))
-
-proof isDecoded[T: Coded](x: T):
-    x.jsonComesBack()
-    comesBack(x.toJson())
-
-pub impl findPath(s: bytes, path: List[encoding.Step]) -> int:
-    mut at = afterSpaces(s, 0)
-    for step in path:
-        invariant 0 <= at <= len(s)
-        match step:
-            case Item(n): at = try itemFrom(s, at, n) else at
-            case Field(name): at = try fieldFrom(s, at, name) else at
-    return at
-
-fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
+lemma valueIsValid(s: bytes, start: int, depth: int):
     require 0 <= start <= len(s)
-    ensure result is None or 0 <= result.value <= len(s)
-    if byteAt(s, start) != Some('['):
-        return None
-    mut at = start + 1
-    mut left = n
-    while left > 0:
-        invariant 0 <= at <= len(s)
-        decreases left
-        match valueAs[Value](s, at, deepest):
-            case Ok(found): at = afterSpaces(s, found.end)
-            case Err(_): return None
-        if byteAt(s, at) != Some(','):
-            return None
-        at += 1
-        left -= 1
-    at = afterSpaces(s, at)
-    return Some(at) if at < len(s) and s[at] != ']' else None
+    ensure valueAt(s, start, depth) is Err or valueAt(s, start, depth).value.value.isValid(depth)
+    decreases len(s) - start, 1
+    at = afterSpaces(s, start)
+    if at >= len(s):
+        return
+    c = s[at]
+    if c == 'n' or c == 't' or c == 'f':
+        return
+    if c == '[':
+        if depth > 0:
+            itemsAreValid(s, at + 1, depth - 1, [])
+            assert Array([]).isValid(depth)
+        return
+    if c == '{':
+        if depth > 0:
+            membersAreValid(s, at + 1, depth - 1, [])
+            if byteAt(s, afterSpaces(s, at + 1)) == Some('}'):
+                assert Object([]).isValid(depth)
+                assert valueAt(s, start, depth).value.value == Object([])
+            else:
+                objectStep(s, start, depth)
+        return
+    if c == '"':
+        if quoted(s, at + 1, "") is Ok:
+            text = string.from(quoted(s, at + 1, "").value.value)
+            if text is Some:
+                assert string.isText(text.value)
+                assert String(text.value).isValid(depth)
+        return
+    if afterNumber(s, at) is Some:
+        numberIsText(s, at)
+        numberCut(s, at)
+        numberIs(s, at)
+        end = afterNumber(s, at).value
+        digits = string.fromValid(s[at:end])
+        assert digits.bytes == s[at:end]
+        assert Number(digits).isValid(depth)
+        assert valueAt(s, start, depth) == Ok(Found(Number(digits), end))
+
+lemma itemsAreValid(s: bytes, at: int, depth: int, done: List[Value]):
+    require 0 <= at <= len(s) and all(x.isValid(depth) for x in done)
+    ensure itemsAt(s, at, depth, done) is Err
+        or depth < 0
+        or itemsAt(s, at, depth, done).value.value.isValid(depth + 1)
+    decreases len(s) - at, 2
+    valueIsValid(s, at, depth)
+    match valueAt(s, at, depth):
+        case Ok(item):
+            next = afterSpaces(s, item.end)
+            assert all(x.isValid(depth) for x in done + [item.value])
+            if byteAt(s, next) == Some(','):
+                itemsAreValid(s, next + 1, depth, done + [item.value])
+        case Err(_):
+            pass
+
+lemma membersAreValid(s: bytes, start: int, depth: int, done: List[Member]):
+    require 0 <= start <= len(s)
+        and all(string.isText(m.name) and m.value.isValid(depth) for m in done)
+    ensure membersAt(s, start, depth, done) is Err
+        or depth < 0
+        or membersAt(s, start, depth, done).value.value.isValid(depth + 1)
+    decreases len(s) - start, 2
+    at = afterSpaces(s, start)
+    if byteAt(s, at) == Some('"'):
+        match quoted(s, at + 1, ""):
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if byteAt(s, colon) == Some(':') and string.from(q.value) is Some:
+                    name = string.from(q.value).value
+                    assert string.isText(name)
+                    valueIsValid(s, colon + 1, depth)
+                    match valueAt(s, colon + 1, depth):
+                        case Ok(item):
+                            next = afterSpaces(s, item.end)
+                            more = done + [Member(name, item.value)]
+                            assert all(
+                                string.isText(m.name) and m.value.isValid(depth) for m in more
+                            )
+                            if byteAt(s, next) == Some(','):
+                                membersAreValid(s, next + 1, depth, more)
+                            elif depth >= 0:
+                                assert Object(more).isValid(depth + 1)
+                                assert membersAt(s, start, depth, done) is Err
+                                    or membersAt(s, start, depth, done).value.value == Object(more)
+                        case Err(_):
+                            pass
+            case Err(_):
+                pass
+
+lemma objectStep(s: bytes, start: int, depth: int):
+    require 0 <= start and start <= len(s) and 0 < depth
+    require byteAt(s, afterSpaces(s, start)) == Some('{')
+    require byteAt(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some('}')
+    ensure valueAt(s, start, depth) == membersAt(s, afterSpaces(s, start) + 1, depth - 1, [])
+    pass
+
+lemma numberIsText(s: bytes, at: int):
+    require 0 <= at <= len(s) and afterNumber(s, at) is Some
+    ensure string.isText(s[at:afterNumber(s, at).value])
+    numberIs(s, at)
+    digits = s[at:afterNumber(s, at).value]
+    assert all(0 <= digits[k] < 0x80 for k in range(len(digits))):
+        assert digits[k] == s[at + k]
+        assert isNumberChar(s[at + k])
+    string.asciiIsText(digits)
+
+lemma numberCut(s: bytes, at: int):
+    require 0 <= at <= len(s) and afterNumber(s, at) is Some
+    ensure afterNumber(s[at:afterNumber(s, at).value], 0) == Some(afterNumber(s, at).value - at)
+    numberIs(s, at)
+    end = afterNumber(s, at).value
+    t = s[at:end]
+    assert all(byteAt(t, k) == byteAt(s, at + k) for k in range(end - at))
+    start = at + 1 if byteAt(s, at) == Some('-') else at
+    afterIntegerLe(s, start)
+    whole = afterInteger(s, start).value
+    afterFractionLe(s, whole)
+    part = afterFraction(s, whole).value
+    assert afterExponent(s, part) == Some(end)
+    assert whole <= part <= end
+    if byteAt(s, start) != Some('0'):
+        digitsCut(s, at, start, end)
+    assert afterInteger(t, start - at) == Some(whole - at)
+    if byteAt(s, whole) == Some('.'):
+        digitsCut(s, at, whole + 1, end)
+    assert afterFraction(t, whole - at) == Some(part - at)
+    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
+        from = part + 2
+            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
+            else part + 1
+        digitsAre(s, from)
+        digitsCut(s, at, from, end)
+    assert afterExponent(t, part - at) == Some(end - at)
+
+lemma afterIntegerLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterInteger(s, at) is None
+        or (at < afterInteger(s, at).value and afterInteger(s, at).value <= len(s))
+    if byteAt(s, at) == Some('0'):
+        pass
+    else:
+        afterDigitsLe(s, at)
+
+lemma afterDigitsLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure at <= afterDigits(s, at) and afterDigits(s, at) <= len(s)
+    decreases len(s) - at
+    pass
+
+lemma afterFractionLe(s: bytes, at: int):
+    require 0 <= at and at <= len(s)
+    ensure afterFraction(s, at) is None
+        or (at <= afterFraction(s, at).value and afterFraction(s, at).value <= len(s))
+    if byteAt(s, at) != Some('.'):
+        pass
+    else:
+        afterDigitsLe(s, at + 1)
+
+lemma digitsCut(s: bytes, from: int, at: int, end: int):
+    require 0 <= from <= at <= end <= len(s) and afterDigits(s, at) <= end
+    ensure afterDigits(s[from:end], at - from) == afterDigits(s, at) - from
+    decreases end - at
+    if at < end:
+        assert s[from:end][at - from] == s[at]
+
+lemma digitsAre(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    ensure at <= afterDigits(s, at) <= len(s)
+    ensure all(isNumberChar(s[k]) for k in range(at, afterDigits(s, at)))
+    decreases len(s) - at
+    pass
+
+lemma numberIs(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    require afterNumber(s, at) is Some
+    ensure at < afterNumber(s, at).value <= len(s)
+    ensure all(isNumberChar(s[k]) for k in range(at, afterNumber(s, at).value))
+    start = at + 1 if byteAt(s, at) == Some('-') else at
+    afterIntegerLe(s, start)
+    whole = afterInteger(s, start).value
+    if byteAt(s, start) != Some('0'):
+        digitsAre(s, start)
+    afterFractionLe(s, whole)
+    if byteAt(s, whole) == Some('.'):
+        digitsAre(s, whole + 1)
+    part = afterFraction(s, whole).value
+    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
+        from = part + 2
+            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
+            else part + 1
+        digitsAre(s, from)
+
+lemma validHasNumbers(v: Value, depth: int):
+    require v.isValid(depth)
+    ensure v.hasValidNumbers()
+    decreases size(v)
+    match v:
+        case Array(items):
+            assert all(items[i].hasValidNumbers() for i in range(len(items))):
+                validHasNumbers(items[i], depth - 1)
+        case Object(members):
+            assert all(members[i].value.hasValidNumbers() for i in range(len(members))):
+                validHasNumbers(members[i].value, depth - 1)
+        case _:
+            pass
+
+lemma itIsParsed(value: Value):
+    require value.hasValidNumbers()
+    ensure parsed[Value](value) == value
+    decreases size(value), 0
+    match value:
+        case Array(items):
+            itemsAreParsed(items, len(items))
+            assert items[:len(items)] == items
+        case Object(members):
+            membersAreParsed(members, len(members))
+            assert members[:len(members)] == members
+        case Number(digits):
+            numberIsText(digits, 0)
+            assert digits.bytes[0:len(digits.bytes)] == digits.bytes
+        case _:
+            pass
+
+lemma itemsAreParsed(items: List[Value], n: int):
+    require 0 <= n <= len(items) and all(x.hasValidNumbers() for x in items)
+    ensure itemsParsed[Value](items, n) == Array(items[:n])
+    decreases size(items), n
+    if n == 0:
+        assert items[:0] == []
+    else:
+        itemsAreParsed(items, n - 1)
+        itIsParsed(items[n - 1])
+        assert items[:n - 1] + [items[n - 1]] == items[:n]
+
+lemma membersAreParsed(members: List[Member], n: int):
+    require 0 <= n <= len(members) and all(m.value.hasValidNumbers() for m in members)
+    ensure membersParsed[Value](members, n) == Object(members[:n])
+    decreases size(members), n
+    if n == 0:
+        assert members[:0] == []
+    else:
+        membersAreParsed(members, n - 1)
+        itIsParsed(members[n - 1].value)
+        assert members[:n - 1] + [members[n - 1]] == members[:n]
 
 fn valueAs[T: Parsed](text: bytes, start: int, depth: int) -> Result[Read[T], SyntaxError]:
     require 0 <= start <= len(text)
@@ -928,66 +941,512 @@ fn wordAs[T](text: bytes, at: int, name: bytes, move value: T) -> Result[Read[T]
         return Err(SyntaxError(at))
     return Ok(Read(value, at + len(name)))
 
-lemma numberIsText(s: bytes, at: int):
-    require 0 <= at <= len(s) and afterNumber(s, at) is Some
-    ensure string.isText(s[at:afterNumber(s, at).value])
-    numberIs(s, at)
-    digits = s[at:afterNumber(s, at).value]
-    assert all(0 <= digits[k] < 0x80 for k in range(len(digits))):
-        assert digits[k] == s[at + k]
-        assert isNumberChar(s[at + k])
-    string.asciiIsText(digits)
+impl Problem:
+    pub impl text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no JSON"
+            case Unfit(at, what):
+                why = what.text()
+                return f"at {at}: {why}"
 
-lemma numberIs(s: bytes, at: int):
-    require 0 <= at <= len(s)
-    require afterNumber(s, at) is Some
-    ensure at < afterNumber(s, at).value <= len(s)
-    ensure all(isNumberChar(s[k]) for k in range(at, afterNumber(s, at).value))
-    start = at + 1 if byteAt(s, at) == Some('-') else at
-    afterIntegerLe(s, start)
-    whole = afterInteger(s, start).value
-    if byteAt(s, start) != Some('0'):
-        digitsAre(s, start)
-    afterFractionLe(s, whole)
-    if byteAt(s, whole) == Some('.'):
-        digitsAre(s, whole + 1)
-    part = afterFraction(s, whole).value
-    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
-        from = part + 2
-            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
-            else part + 1
-        digitsAre(s, from)
+impl int implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromInt(self)
 
-lemma afterIntegerLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure afterInteger(s, at) is None
-        or (at < afterInteger(s, at).value and afterInteger(s, at).value <= len(s))
-    if byteAt(s, at) == Some('0'):
-        pass
-    else:
-        afterDigitsLe(s, at)
+    impl fromJson(value: Value) -> Result[int, encoding.Mismatch]:
+        number = try value.toInt()
+            else Err(encoding.Mismatch([], encoding.Unlike("a whole number")))
+        return Ok(number)
 
-lemma afterDigitsLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure at <= afterDigits(s, at) and afterDigits(s, at) <= len(s)
-    decreases len(s) - at
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.fromInt(self).toInt() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        proof:
+            decimalIsText(self)
+            int.formatIsDecimal(self)
+        int.appendTo(mut out, self)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[int]]:
+        at = afterSpaces(text, start)
+        end = try numberEnd(text, start, depth)
+        number = try int.parse(text[at:end], 10) else None
+        return Some(Read(number, end))
+
+lemma decimalIsText(n: int):
+    ensure string.isText(n.decimal())
+    s = n.decimal()
+    start = 1 if n < 0 else 0
+    digits = (-n if n < 0 else n).digits()
+    digitsAreNumber(-n if n < 0 else n)
+    assert s[start:] == digits
+    assert all(0 <= s[k] < 0x80 for k in range(len(s))):
+        if k >= start:
+            assert s[k] == digits[k - start]
+            assert bytes.isDigit(digits[k - start])
+        else:
+            assert s[k] == '-'
+    string.asciiIsText(s)
+
+impl bool implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromBool(self)
+
+    impl fromJson(value: Value) -> Result[bool, encoding.Mismatch]:
+        truth = try value.toBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false")))
+        return Ok(truth)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.fromBool(self).toBool() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        if self:
+            out.append("true")
+        else:
+            out.append("false")
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[bool]]:
+        at = afterSpaces(text, start)
+        if at >= len(text):
+            return None
+        if text[at] == 't' and at + 4 <= len(text) and text[at:at + 4] == "true":
+            assert valueAt(text, start, depth) == Ok(Found(Bool(true), at + 4))
+            return Some(Read(true, at + 4))
+        if text[at] == 'f' and at + 5 <= len(text) and text[at:at + 5] == "false":
+            assert valueAt(text, start, depth) == Ok(Found(Bool(false), at + 5))
+            return Some(Read(false, at + 5))
+        return None
+
+impl f64 implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromFloat(self)
+
+    impl fromJson(value: Value) -> Result[f64, encoding.Mismatch]:
+        number = try value.toFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number")))
+        return Ok(number)
+
+    impl hasJson(self) -> bool:
+        return Value.hasFloat(self)
+
+    proof jsonComesBack(self):
+        assert Value.fromFloat(self).toFloat() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        text = self.text()
+        out.append(text)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[f64]]:
+        at = afterSpaces(text, start)
+        end = try numberEnd(text, start, depth)
+        number = try f64.parse(text[at:end]) else None
+        return Some(Read(number, end))
+
+impl string implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromString(self.clone())
+
+    impl fromJson(value: Value) -> Result[string, encoding.Mismatch]:
+        text = try value.toString() else Err(encoding.Mismatch([], encoding.Unlike("a string")))
+        return Ok(text.clone())
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.fromString(self).toString() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        appendQuoted(mut out, self)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[string]]:
+        at = afterSpaces(text, start)
+        if at >= len(text) or text[at] != '"':
+            return None
+        proof:
+            stringStep(text, start, depth)
+        said = readText(text, at + 1)
+        match move said:
+            case Ok(Said(value, end)):
+                assert stringAt(text, at) == Ok(Found(String(value), end))
+                return Some(Read(value, end))
+            case Err(_): return None
+
+lemma stringStep(s: bytes, start: int, depth: int):
+    require 0 <= start <= len(s) and byteAt(s, afterSpaces(s, start)) == Some('"')
+    ensure valueAt(s, start, depth) == stringAt(s, afterSpaces(s, start))
     pass
 
-lemma digitsAre(s: bytes, at: int):
-    require 0 <= at <= len(s)
-    ensure at <= afterDigits(s, at) <= len(s)
-    ensure all(isNumberChar(s[k]) for k in range(at, afterDigits(s, at)))
-    decreases len(s) - at
-    pass
+fn stringAt(s: bytes, at: int) -> Result[Found, SyntaxError]:
+    require 0 <= at < len(s)
+    match quoted(s, at + 1, ""):
+        case Ok(found):
+            if string.from(found.value) is None:
+                return Err(SyntaxError(at))
+            return Ok(Found(String(string.from(found.value).value), found.end))
+        case Err(why):
+            return Err(why)
 
-lemma afterFractionLe(s: bytes, at: int):
-    require 0 <= at and at <= len(s)
-    ensure afterFraction(s, at) is None
-        or (at <= afterFraction(s, at).value and afterFraction(s, at).value <= len(s))
-    if byteAt(s, at) != Some('.'):
-        pass
+impl time.Time implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromTime(self)
+
+    impl fromJson(value: Value) -> Result[time.Time, encoding.Mismatch]:
+        moment = try value.toTime()
+            else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
+        return Ok(moment)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.fromTime(self).toTime() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        text = self.text()
+        appendQuoted(mut out, text)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[time.Time]]:
+        return readTree[time.Time](text, start, depth)
+
+impl time.Duration implements Coded:
+    impl toJson(self) -> Value:
+        return Value.fromDuration(self)
+
+    impl fromJson(value: Value) -> Result[time.Duration, encoding.Mismatch]:
+        duration = try value.toDuration()
+            else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
+        return Ok(duration)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.fromDuration(self).toDuration() == Some(self)
+
+    impl appendJson(self, mut out: bytes):
+        text = self.text()
+        appendQuoted(mut out, text)
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[time.Duration]]:
+        return readTree[time.Duration](text, start, depth)
+
+impl Option[T: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        match self:
+            case Some(held): return held.toJson()
+            case None: return Null
+
+    impl fromJson(value: Value) -> Result[Option[T], encoding.Mismatch]:
+        if value is Null:
+            return Ok(None)
+        held = try T.fromJson(value)
+        return Ok(Some(held))
+
+    impl hasJson(self) -> bool:
+        match self:
+            case Some(held): return held.hasJson()
+            case None: return true
+
+    proof jsonComesBack(self):
+        if self is Some:
+            self.value.jsonComesBack()
+
+    impl appendJson(self, mut out: bytes):
+        match self:
+            case Some(held): held.appendJson(mut out)
+            case None: out.append("null")
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[Option[T]]]:
+        match isNull(text, start):
+            case Some(end):
+                proof:
+                    nullIsRead(text, start, depth)
+                return Some(Read(None, end))
+            case None:
+                match try T.readJson(text, start, depth):
+                    case Read(value, end):
+                        proof:
+                            othersAreNotNull(text, start, depth, end)
+                        return Some(Read(Some(value), end))
+
+impl List[T: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        mut out: List[Value] = []
+        out.reserve(len(self))
+        for i in range(len(self)):
+            invariant out == [x.toJson() for x in self[:i]]
+            out.push(self[i].toJson())
+        return Array(out)
+
+    impl fromJson(value: Value) -> Result[List[T], encoding.Mismatch]:
+        items = try value.toList() else Err(encoding.Mismatch([], encoding.Unlike("an array")))
+        mut out: List[T] = []
+        out.reserve(len(items))
+        for i in range(len(items)):
+            invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
+            item = try T.fromJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
+            out.push(item)
+        return Ok(out)
+
+    impl hasJson(self) -> bool:
+        return all(x.hasJson() for x in self)
+
+    proof jsonComesBack(self):
+        assert self[:0] == []
+        itemsComeBack(self, 0)
+
+    impl appendJson(self, mut out: bytes):
+        out.push('[')
+        for i, item in self:
+            invariant out == old(out) + begun([x.toJson() for x in self[:i]])
+            invariant string.isText(begun([x.toJson() for x in self[:i]]))
+            if i > 0:
+                out.push(',')
+            item.appendJson(mut out)
+            proof:
+                begunGrows([x.toJson() for x in self[:i]], item.toJson())
+                assert self[:i + 1] == self[:i] + [item]
+        out.push(']')
+        proof:
+            arrayIsBegun([x.toJson() for x in self])
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[List[T]]]:
+        mut items = try Items.open(text, start, depth)
+        mut out: List[T] = []
+        while not items.isDone():
+            invariant items.isOf(text, start, depth) and 0 <= items.at <= len(text)
+            invariant itemsOf[T](items.items, 0, []) == Ok(out)
+            decreases len(text) - items.at
+            proof:
+                before = items.items
+                done = out
+                given = valueIn(text, items.at, depth - 1)
+            match try T.readJson(text, items.next(), depth - 1):
+                case Read(value, end):
+                    isTaken = items.take(text, end)
+                    if not isTaken:
+                        return None
+                    proof:
+                        none: List[T] = []
+                        oneMoreOf(before, given, value, 0, none, done)
+                    out.push(value)
+        end = items.close()
+        return Some(Read(out, end))
+
+lemma itemsComeBack[T: Coded](xs: List[T], i: int):
+    require all(x.isKeptInJson() for x in xs) and 0 <= i <= len(xs)
+    ensure itemsOf([x.toJson() for x in xs], i, xs[:i]) == Ok(xs)
+    decreases len(xs) - i
+    if i < len(xs):
+        xs[i].jsonComesBack()
+        itemsComeBack(xs, i + 1)
+        assert xs[:i + 1] == xs[:i] + [xs[i]]
+
+lemma oneMoreOf[T: Coded](
+    items: List[Value], value: Value, x: T, i: int, done: List[T], out: List[T]
+):
+    require 0 <= i <= len(items) and itemsOf(items, i, done) == Ok(out)
+    require T.fromJson(value) == Ok(x)
+    ensure itemsOf(items + [value], i, done) == Ok(out + [x])
+    decreases len(items) - i
+    more = items + [value]
+    if i < len(items):
+        assert more[i] == items[i]
+        assert T.fromJson(items[i]) is Ok
+        oneMoreOf(items, value, x, i + 1, done + [T.fromJson(items[i]).value], out)
     else:
-        afterDigitsLe(s, at + 1)
+        assert more[i] == value
+        assert itemsOf(more, i + 1, done + [x]) == Ok(done + [x])
+
+impl Map[K: keys.StringKey, V: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        mut out: List[Member] = []
+        out.reserve(len(self))
+        for i, key, value in self:
+            invariant out == [Member(e.key.toName(), e.value.toJson()) for e in self[:i]]
+            out.push(Member(key.toName(), value.toJson()))
+        return Object(out)
+
+    impl fromJson(value: Value) -> Result[Map[K, V], encoding.Mismatch]:
+        members = try value.toMembers()
+            else Err(encoding.Mismatch([], encoding.Unlike("an object")))
+        mut out: Map[K, V] = Map.new()
+        for i, member in members:
+            invariant entriesOf(members, i, out) == entriesOf(members, 0, [])
+            key = K.ofName(member.name)
+            if key in out:
+                return Err(encoding.Mismatch([encoding.Field(member.name.clone())], encoding.Twice))
+            read = try V.fromJson(member.value)
+                else why: Err(encoding.within(encoding.Field(member.name.clone()), why))
+            out.add(key, read)
+        return Ok(out)
+
+    impl hasJson(self) -> bool:
+        for i, _, value in self:
+            invariant all(e.value.hasJson() for e in self[:i])
+            if not value.hasJson():
+                return false
+        return true
+
+    proof jsonComesBack(self):
+        assert self[:0] == []
+        entriesComeBack(self, 0)
+
+    impl appendJson(self, mut out: bytes):
+        out.push('{')
+        for i, key, value in self:
+            invariant out
+                == old(out)
+                    + openObject([Member(e.key.toName(), e.value.toJson()) for e in self[:i]])
+            invariant string.isText(
+                openObject([Member(e.key.toName(), e.value.toJson()) for e in self[:i]])
+            )
+            if i > 0:
+                out.push(',')
+            name = key.toName()
+            appendQuoted(mut out, name)
+            out.push(':')
+            value.appendJson(mut out)
+            proof:
+                objectGrows(
+                    [Member(e.key.toName(), e.value.toJson()) for e in self[:i]],
+                    Member(name, value.toJson())
+                )
+                assert self[:i + 1] == self[:i] + [Map.Entry(key, value)]
+        out.push('}')
+        proof:
+            objectIsOpen([Member(e.key.toName(), e.value.toJson()) for e in self])
+
+    impl readJson(text: bytes, start: int, depth: int) -> Option[Read[Map[K, V]]]:
+        mut pairs = try Pairs.open(text, start, depth)
+        mut out: Map[K, V] = Map.new()
+        while not pairs.isDone():
+            invariant pairs.isOf(text, start, depth) and 0 <= pairs.at <= len(text)
+            invariant entriesOf[K, V](pairs.members, 0, []) == Ok(out)
+            decreases len(text) - pairs.at
+            name = try pairs.name(text)
+            key = K.ofName(name)
+            if key in out:
+                return None
+            proof:
+                before = pairs.members
+                done = out
+                given = valueIn(text, pairs.place, depth - 1)
+            match try V.readJson(text, pairs.next(), depth - 1):
+                case Read(value, end):
+                    isTaken = pairs.take(text, end)
+                    if not isTaken:
+                        return None
+                    proof:
+                        none: Map[K, V] = []
+                        oneMoreEntry(before, Member(name, given), value, 0, none, done)
+                    out.add(key, value)
+        end = pairs.close()
+        return Some(Read(out, end))
+
+lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
+    require Map.isUnique(m) and all(e.value.isKeptInJson() for e in m) and 0 <= i <= len(m)
+    ensure entriesOf([Member(e.key.toName(), e.value.toJson()) for e in m], i, m[:i]) == Ok(m)
+    decreases len(m) - i
+    if i < len(m):
+        m[i].key.nameComesBack()
+        m[i].value.jsonComesBack()
+        entriesComeBack(m, i + 1)
+        assert not m[:i].has(m[i].key)
+        assert Map.Entry(m[i].key, m[i].value) == m[i]
+        assert m[:i + 1] == m[:i] + [m[i]]
+
+lemma oneMoreEntry[K: keys.StringKey, V: Coded](
+    members: List[Member], member: Member, x: V, i: int, done: Map[K, V], out: Map[K, V]
+):
+    require 0 <= i <= len(members) and entriesOf(members, i, done) == Ok(out)
+    require V.fromJson(member.value) == Ok(x) and not K.ofName(member.name) in out
+    ensure entriesOf(members + [member], i, done) == Ok(out + [Map.Entry(K.ofName(member.name), x)])
+    decreases len(members) - i
+    more = members + [member]
+    if i < len(members):
+        assert more[i] == members[i]
+        assert not K.ofName(members[i].name) in done
+        assert V.fromJson(members[i].value) is Ok
+        oneMoreEntry(
+            members,
+            member,
+            x,
+            i + 1,
+            done + [Map.Entry(K.ofName(members[i].name), V.fromJson(members[i].value).value)],
+            out
+        )
+    else:
+        assert more[i] == member
+        next = done + [Map.Entry(K.ofName(member.name), x)]
+        assert entriesOf(more, i + 1, next) == Ok(next)
+
+type Said(value: string, end: int)
+
+pub impl encode[T: Coded](x: T) -> string:
+    mut out: bytes = []
+    x.appendJson(mut out)
+    assert out == written(x.toJson())
+    return string.fromValid(out)
+
+pub impl decode[T: Coded](s: bytes) -> Result[T, Problem]:
+    found = T.readJson(s, 0, deepest)
+    match move found:
+        case Some(Read(read, end)):
+            proof:
+                valueEnds(s, 0, deepest, end)
+            if afterSpaces(s, end) >= len(s):
+                return Ok(read)
+        case None: pass
+    return decodeTree[T](s)
+
+proof isDecoded[T: Coded](x: T):
+    x.jsonComesBack()
+    comesBack(x.toJson())
+
+fn decodeTree[T: Coded](s: bytes) -> Result[T, Problem]:
+    ensure result == decode[T](s)
+    value = try parse(s) else why: Err(Malformed(why.at))
+    match T.fromJson(value):
+        case Ok(read):
+            return Ok(read)
+        case Err(what):
+            return Err(Unfit(findPath(s, what.path), what))
+
+pub impl findPath(s: bytes, path: List[encoding.Step]) -> int:
+    mut at = afterSpaces(s, 0)
+    for step in path:
+        invariant 0 <= at <= len(s)
+        match step:
+            case Item(n): at = try itemFrom(s, at, n) else at
+            case Field(name): at = try fieldFrom(s, at, name) else at
+    return at
+
+fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
+    require 0 <= start <= len(s)
+    ensure result is None or 0 <= result.value <= len(s)
+    if byteAt(s, start) != Some('['):
+        return None
+    mut at = start + 1
+    mut left = n
+    while left > 0:
+        invariant 0 <= at <= len(s)
+        decreases left
+        match valueAs[Value](s, at, deepest):
+            case Ok(found): at = afterSpaces(s, found.end)
+            case Err(_): return None
+        if byteAt(s, at) != Some(','):
+            return None
+        at += 1
+        left -= 1
+    at = afterSpaces(s, at)
+    return Some(at) if at < len(s) and s[at] != ']' else None
 
 fn fieldFrom(s: bytes, start: int, name: bytes) -> Option[int]:
     require 0 <= start <= len(s)
@@ -1141,153 +1600,6 @@ proof readIsValid(s: bytes):
     valueIsValid(s, 0, deepest)
     if parse(s) is Ok:
         validHasNumbers(parse(s).value, deepest)
-
-lemma valueIsValid(s: bytes, start: int, depth: int):
-    require 0 <= start <= len(s)
-    ensure valueAt(s, start, depth) is Err or valueAt(s, start, depth).value.value.isValid(depth)
-    decreases len(s) - start, 1
-    at = afterSpaces(s, start)
-    if at >= len(s):
-        return
-    c = s[at]
-    if c == 'n' or c == 't' or c == 'f':
-        return
-    if c == '[':
-        if depth > 0:
-            itemsAreValid(s, at + 1, depth - 1, [])
-            assert Array([]).isValid(depth)
-        return
-    if c == '{':
-        if depth > 0:
-            membersAreValid(s, at + 1, depth - 1, [])
-            if byteAt(s, afterSpaces(s, at + 1)) == Some('}'):
-                assert Object([]).isValid(depth)
-                assert valueAt(s, start, depth).value.value == Object([])
-            else:
-                objectStep(s, start, depth)
-        return
-    if c == '"':
-        if quoted(s, at + 1, "") is Ok:
-            text = string.from(quoted(s, at + 1, "").value.value)
-            if text is Some:
-                assert string.isText(text.value)
-                assert String(text.value).isValid(depth)
-        return
-    if afterNumber(s, at) is Some:
-        numberIsText(s, at)
-        numberCut(s, at)
-        numberIs(s, at)
-        end = afterNumber(s, at).value
-        digits = string.fromValid(s[at:end])
-        assert digits.bytes == s[at:end]
-        assert Number(digits).isValid(depth)
-        assert valueAt(s, start, depth) == Ok(Found(Number(digits), end))
-
-lemma itemsAreValid(s: bytes, at: int, depth: int, done: List[Value]):
-    require 0 <= at <= len(s) and all(x.isValid(depth) for x in done)
-    ensure itemsAt(s, at, depth, done) is Err
-        or depth < 0
-        or itemsAt(s, at, depth, done).value.value.isValid(depth + 1)
-    decreases len(s) - at, 2
-    valueIsValid(s, at, depth)
-    match valueAt(s, at, depth):
-        case Ok(item):
-            next = afterSpaces(s, item.end)
-            assert all(x.isValid(depth) for x in done + [item.value])
-            if byteAt(s, next) == Some(','):
-                itemsAreValid(s, next + 1, depth, done + [item.value])
-        case Err(_):
-            pass
-
-lemma membersAreValid(s: bytes, start: int, depth: int, done: List[Member]):
-    require 0 <= start <= len(s)
-        and all(string.isText(m.name) and m.value.isValid(depth) for m in done)
-    ensure membersAt(s, start, depth, done) is Err
-        or depth < 0
-        or membersAt(s, start, depth, done).value.value.isValid(depth + 1)
-    decreases len(s) - start, 2
-    at = afterSpaces(s, start)
-    if byteAt(s, at) == Some('"'):
-        match quoted(s, at + 1, ""):
-            case Ok(q):
-                colon = afterSpaces(s, q.end)
-                if byteAt(s, colon) == Some(':') and string.from(q.value) is Some:
-                    name = string.from(q.value).value
-                    assert string.isText(name)
-                    valueIsValid(s, colon + 1, depth)
-                    match valueAt(s, colon + 1, depth):
-                        case Ok(item):
-                            next = afterSpaces(s, item.end)
-                            more = done + [Member(name, item.value)]
-                            assert all(
-                                string.isText(m.name) and m.value.isValid(depth) for m in more
-                            )
-                            if byteAt(s, next) == Some(','):
-                                membersAreValid(s, next + 1, depth, more)
-                            elif depth >= 0:
-                                assert Object(more).isValid(depth + 1)
-                                assert membersAt(s, start, depth, done) is Err
-                                    or membersAt(s, start, depth, done).value.value == Object(more)
-                        case Err(_):
-                            pass
-            case Err(_):
-                pass
-
-lemma objectStep(s: bytes, start: int, depth: int):
-    require 0 <= start and start <= len(s) and 0 < depth
-    require byteAt(s, afterSpaces(s, start)) == Some('{')
-    require byteAt(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some('}')
-    ensure valueAt(s, start, depth) == membersAt(s, afterSpaces(s, start) + 1, depth - 1, [])
-    pass
-
-lemma numberCut(s: bytes, at: int):
-    require 0 <= at <= len(s) and afterNumber(s, at) is Some
-    ensure afterNumber(s[at:afterNumber(s, at).value], 0) == Some(afterNumber(s, at).value - at)
-    numberIs(s, at)
-    end = afterNumber(s, at).value
-    t = s[at:end]
-    assert all(byteAt(t, k) == byteAt(s, at + k) for k in range(end - at))
-    start = at + 1 if byteAt(s, at) == Some('-') else at
-    afterIntegerLe(s, start)
-    whole = afterInteger(s, start).value
-    afterFractionLe(s, whole)
-    part = afterFraction(s, whole).value
-    assert afterExponent(s, part) == Some(end)
-    assert whole <= part <= end
-    if byteAt(s, start) != Some('0'):
-        digitsCut(s, at, start, end)
-    assert afterInteger(t, start - at) == Some(whole - at)
-    if byteAt(s, whole) == Some('.'):
-        digitsCut(s, at, whole + 1, end)
-    assert afterFraction(t, whole - at) == Some(part - at)
-    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
-        from = part + 2
-            if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-')
-            else part + 1
-        digitsAre(s, from)
-        digitsCut(s, at, from, end)
-    assert afterExponent(t, part - at) == Some(end - at)
-
-lemma digitsCut(s: bytes, from: int, at: int, end: int):
-    require 0 <= from <= at <= end <= len(s) and afterDigits(s, at) <= end
-    ensure afterDigits(s[from:end], at - from) == afterDigits(s, at) - from
-    decreases end - at
-    if at < end:
-        assert s[from:end][at - from] == s[at]
-
-lemma validHasNumbers(v: Value, depth: int):
-    require v.isValid(depth)
-    ensure v.hasValidNumbers()
-    decreases size(v)
-    match v:
-        case Array(items):
-            assert all(items[i].hasValidNumbers() for i in range(len(items))):
-                validHasNumbers(items[i], depth - 1)
-        case Object(members):
-            assert all(members[i].value.hasValidNumbers() for i in range(len(members))):
-                validHasNumbers(members[i].value, depth - 1)
-        case _:
-            pass
 
 proof textIsRead(v: Value):
     comesBack(v)
@@ -2416,21 +2728,6 @@ lemma valueBehindBlank(s: bytes, at: int, start: int, depth: int):
             numberStep(s, at, depth)
             numberStep(s, start, depth)
 
-lemma stringStep(s: bytes, start: int, depth: int):
-    require 0 <= start <= len(s) and byteAt(s, afterSpaces(s, start)) == Some('"')
-    ensure valueAt(s, start, depth) == stringAt(s, afterSpaces(s, start))
-    pass
-
-fn stringAt(s: bytes, at: int) -> Result[Found, SyntaxError]:
-    require 0 <= at < len(s)
-    match quoted(s, at + 1, ""):
-        case Ok(found):
-            if string.from(found.value) is None:
-                return Err(SyntaxError(at))
-            return Ok(Found(String(string.from(found.value).value), found.end))
-        case Err(why):
-            return Err(why)
-
 lemma numberStep(s: bytes, start: int, depth: int):
     require 0 <= start <= len(s) and afterSpaces(s, start) < len(s)
     require all(c != s[afterSpaces(s, start)] for c in ['n', 't', 'f', '"', '[', '{'])
@@ -2622,45 +2919,6 @@ proof keepsWhatIsWritten():
 
 proof halvesMakeACharacter():
     pass
-
-lemma itIsParsed(value: Value):
-    require value.hasValidNumbers()
-    ensure parsed[Value](value) == value
-    decreases size(value), 0
-    match value:
-        case Array(items):
-            itemsAreParsed(items, len(items))
-            assert items[:len(items)] == items
-        case Object(members):
-            membersAreParsed(members, len(members))
-            assert members[:len(members)] == members
-        case Number(digits):
-            numberIsText(digits, 0)
-            assert digits.bytes[0:len(digits.bytes)] == digits.bytes
-        case _:
-            pass
-
-lemma itemsAreParsed(items: List[Value], n: int):
-    require 0 <= n <= len(items) and all(x.hasValidNumbers() for x in items)
-    ensure itemsParsed[Value](items, n) == Array(items[:n])
-    decreases size(items), n
-    if n == 0:
-        assert items[:0] == []
-    else:
-        itemsAreParsed(items, n - 1)
-        itIsParsed(items[n - 1])
-        assert items[:n - 1] + [items[n - 1]] == items[:n]
-
-lemma membersAreParsed(members: List[Member], n: int):
-    require 0 <= n <= len(members) and all(m.value.hasValidNumbers() for m in members)
-    ensure membersParsed[Value](members, n) == Object(members[:n])
-    decreases size(members), n
-    if n == 0:
-        assert members[:0] == []
-    else:
-        membersAreParsed(members, n - 1)
-        itIsParsed(members[n - 1].value)
-        assert members[:n - 1] + [members[n - 1]] == members[:n]
 
 pub impl parseAs[T: Parsed](text: bytes) -> Result[T, SyntaxError]:
     match try valueAs[T](text, 0, deepest):

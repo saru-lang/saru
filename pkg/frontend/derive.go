@@ -40,6 +40,8 @@ type asked struct {
 	sure, held  string
 	back        string
 	param       string // of read, as the interface calls it
+	// adds and gets write and read the text of the format itself, see straight.go.
+	adds, gets string
 }
 
 // shape is the type of a field, with other names for types put in place.
@@ -100,6 +102,8 @@ func (c *checker) derive(order []*module) {
 							m.promise(d)
 						}
 						c.write(m, d, n, a)
+					} else if a.gets != "" {
+						c.writeByTree(m, d, n, a)
 					}
 				})
 			}
@@ -229,6 +233,10 @@ func (c *checker) asksOf(d *interfaceDecl) *asked {
 	for _, f := range d.fns {
 		part := (*string)(nil)
 		switch r := f.Result; {
+		case len(f.Params) == 2 && f.Params[1].Mode == core.MutRef && self(f.Params[:1]):
+			part = &a.adds
+		case len(f.Params) == 3 && f.Params[0].Name != "self":
+			part = &a.gets
 		case f.Proof && self(f.Params):
 			part = &a.back
 		case f.Proof || len(f.Params) != 1:
@@ -367,12 +375,18 @@ func (w *deriver) nameOf(m *module, name string) string {
 func (w *deriver) form(f form) string { return w.nameOf(f.mod, f.name) }
 
 func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
-	w := &deriver{c: c, m: m, d: d, a: a, at: at, helpers: map[string]string{}}
-	w.at.pos = d.pos
-	_, w.impl = m.typeNamed(d.Name)
+	w := c.deriverOf(m, d, at, a)
 	if d.alias != nil || d.Machine == nil || w.impl != nil && w.impl.Model != nil {
 		w.refuse("its impl stores it in another way than it is declared, so it needs methods of its own")
 	}
+	w.whole()
+	w.parse()
+}
+
+func (c *checker) deriverOf(m *module, d *typeDecl, at token, a *asked) *deriver {
+	w := &deriver{c: c, m: m, d: d, a: a, at: at, helpers: map[string]string{}}
+	w.at.pos = d.pos
+	_, w.impl = m.typeNamed(d.Name)
 	c.coded++
 	w.mark = fmt.Sprintf("'%s'%d", d.Name, c.coded)
 	if len(d.params) > 0 {
@@ -390,8 +404,7 @@ func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
 		w.args, w.params = "["+strings.Join(names, ", ")+"]", "["+strings.Join(whole, ", ")+"]"
 	}
 	w.self = d.Name + w.args
-	w.whole()
-	w.parse()
+	return w
 }
 
 // parse reads what was written as text of the module.
@@ -421,6 +434,9 @@ func (w *deriver) parse() {
 			if stores = true; w.impl != nil {
 				of = w.impl
 			}
+		}
+		if w.methods[part].Len() == 0 {
+			continue
 		}
 		p := words(":\n"+w.methods[part].String(), part, spec)
 		p.inside(w.d.Name, w.d.params, func() {

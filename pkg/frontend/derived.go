@@ -20,6 +20,8 @@ import (
 //	put', suits'  do what to' and sure' do for numbers with less room than those promise
 //	back', next'  prove that a list, a Map or an Option comes back
 //	sound'     has the invariants of the type
+//
+// Those that read and write text without a value of the format are in straight.go.
 
 // enc names the module that says why a value does not fit. What only writes does
 // not need it.
@@ -895,6 +897,9 @@ func (w *deriver) whole() {
 			w.put(spec, 1, "fn %s(self) -> bool:", w.a.sure)
 			w.put(spec, 2, "return true")
 		}
+	}
+	if w.a.gets != "" {
+		w.straight(vs, records, sound)
 	}
 	if w.a.back != "" {
 		w.put(code, 1, "proof %s(self):", w.a.back)

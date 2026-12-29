@@ -1,0 +1,1129 @@
+use std::encoding
+
+const nested = 16
+
+pub impl Items:
+    at: int
+    isOver: bool
+    ghost text: bytes
+    ghost start: int
+    ghost depth: int
+    ghost items: List[Value]
+
+    represents Items(self.at, self.isOver, self.text, self.start, self.depth, self.items)
+    invariant isInArray(self.text, self.start, self.depth, self.at, self.isOver, self.items)
+
+    pub impl open(text: bytes, start: int, depth: int) -> Option[Items]:
+        at = afterSpaces(text, start)
+        if at >= len(text) or text[at] != '[' or depth <= 0:
+            return None
+        proof:
+            none: List[Value] = []
+        first = afterSpaces(text, at + 1)
+        if first < len(text) and text[first] == ']':
+            assert valueAt(text, start, depth) == Ok(Found(Array(none), first + 1))
+            return Some(Items(first + 1, true, text, start, depth, none))
+        proof:
+            arrayStep(text, start, depth)
+        return Some(Items(at + 1, false, text, start, depth, none))
+
+    pub impl isDone(self) -> bool:
+        return self.isOver
+
+    pub impl next(self) -> int:
+        return self.at
+
+    pub impl take(mut self, text: bytes, end: int) -> bool:
+        proof:
+            valueEnds(text, self.at, self.depth - 1, end)
+            value = valueIn(text, self.at, self.depth - 1)
+            more = self.items + [value]
+            itemFollows(text, self.at, self.depth - 1, self.items, value, end)
+        next = afterSpaces(text, end)
+        if next >= len(text) or text[next] != ',' and text[next] != ']':
+            return false
+        isLast = text[next] == ']'
+        self.at = next + 1
+        self.isOver = isLast
+        proof:
+            self.items = more
+        return true
+
+    pub impl close(self) -> int:
+        return self.at
+
+fn isInArray(
+    text: bytes, start: int, depth: int, at: int, isOver: bool, items: List[Value]
+) -> bool:
+    if not (0 <= start < at <= len(text)):
+        return false
+    whole = valueAt(text, start, depth)
+    return whole == Ok(Found(Array(items), at))
+        if isOver
+        else depth > 0 and whole == itemsAt(text, at, depth - 1, items)
+
+lemma itemFollows(text: bytes, at: int, depth: int, done: List[Value], value: Value, end: int):
+    require 0 <= at <= len(text) and valueAt(text, at, depth) == Ok(Found(value, end))
+    ensure byteAt(text, afterSpaces(text, end)) == Some(',')
+        implies itemsAt(text, at, depth, done)
+            == itemsAt(text, afterSpaces(text, end) + 1, depth, done + [value])
+    ensure byteAt(text, afterSpaces(text, end)) == Some(']')
+        implies itemsAt(text, at, depth, done)
+            == Ok(Found(Array(done + [value]), afterSpaces(text, end) + 1))
+    pass
+
+pub impl Pairs:
+    at: int
+    place: int
+    isOver: bool
+    isWaiting: bool
+    ghost text: bytes
+    ghost start: int
+    ghost depth: int
+    ghost key: string
+    ghost members: List[Member]
+
+    represents Pairs(
+        self.at,
+        self.place,
+        self.isOver,
+        self.isWaiting,
+        self.text,
+        self.start,
+        self.depth,
+        self.key,
+        self.members
+    )
+    invariant isInObject(self.text, self.start, self.depth, self.at, self.isOver, self.members)
+    invariant self.isWaiting implies isNamed(self.text, self.at, self.key, self.place)
+
+    pub impl open(text: bytes, start: int, depth: int) -> Option[Pairs]:
+        at = try objectStart(text, start, depth)
+        proof:
+            none: List[Member] = []
+        first = afterSpaces(text, at)
+        if first < len(text) and text[first] == '}':
+            assert valueAt(text, start, depth) == Ok(Found(Object(none), first + 1))
+            return Some(Pairs(first + 1, 0, true, false, text, start, depth, "", none))
+        proof:
+            objectStep(text, start, depth)
+        return Some(Pairs(at, 0, false, false, text, start, depth, "", none))
+
+    pub impl isDone(self) -> bool:
+        return self.isOver
+
+    pub impl next(self) -> int:
+        return self.place
+
+    pub impl name(mut self, text: bytes) -> Option[string]:
+        first = afterSpaces(text, self.at)
+        if first >= len(text) or text[first] != '"':
+            return None
+        said = try readText(text, first + 1) else None
+        place = try behindColon(text, said.end)
+        proof:
+            assert isNamed(text, self.at, said.value, place)
+            self.key = said.value
+        self.place = place
+        self.isWaiting = true
+        return Some(said.value)
+
+    pub impl passName(mut self, text: bytes) -> bool:
+        match keyAt(text, self.at, [], 0):
+            case Some(found):
+                proof:
+                    self.key = found.name
+                self.place = found.place
+                self.isWaiting = true
+                return true
+            case None: return false
+
+    pub impl take(mut self, text: bytes, end: int) -> bool:
+        proof:
+            valueEnds(text, self.place, self.depth - 1, end)
+            member = Member(self.key, valueIn(text, self.place, self.depth - 1))
+            more = self.members + [member]
+            memberFollows(text, self.at, self.depth - 1, self.members, member, self.place, end)
+        next = afterSpaces(text, end)
+        if next >= len(text) or text[next] != ',' and text[next] != '}':
+            return false
+        isLast = text[next] == '}'
+        self.isWaiting = false
+        self.at = next + 1
+        self.isOver = isLast
+        proof:
+            self.members = more
+        return true
+
+    pub impl close(self) -> int:
+        return self.at
+
+fn isInObject(
+    text: bytes, start: int, depth: int, at: int, isOver: bool, members: List[Member]
+) -> bool:
+    if not (0 <= start < at <= len(text)):
+        return false
+    whole = valueAt(text, start, depth)
+    return whole == Ok(Found(Object(members), at))
+        if isOver
+        else depth > 0 and whole == membersAt(text, at, depth - 1, members)
+
+fn isNamed(text: bytes, at: int, name: string, place: int) -> bool:
+    if not (0 <= at < place <= len(text)):
+        return false
+    first = afterSpaces(text, at)
+    if byteAt(text, first) != Some('"'):
+        return false
+    q = quoted(text, first + 1, "")
+    return q is Ok
+        and string.from(q.value.value) == Some(name)
+        and place == afterSpaces(text, q.value.end) + 1
+        and byteAt(text, afterSpaces(text, q.value.end)) == Some(':')
+
+fn objectStart(text: bytes, start: int, depth: int) -> Option[int]:
+    require 0 <= start <= len(text)
+    ensure result is None
+        or depth > 0
+            and start < result.value <= len(text)
+            and result.value == afterSpaces(text, start) + 1
+            and byteAt(text, afterSpaces(text, start)) == Some('{')
+    at = afterSpaces(text, start)
+    if at >= len(text) or text[at] != '{' or depth <= 0:
+        return None
+    return Some(at + 1)
+
+fn behindColon(text: bytes, at: int) -> Option[int]:
+    require 0 <= at <= len(text)
+    ensure result is None
+        or at < result.value <= len(text)
+            and result.value == afterSpaces(text, at) + 1
+            and byteAt(text, afterSpaces(text, at)) == Some(':')
+    colon = afterSpaces(text, at)
+    if colon >= len(text) or text[colon] != ':':
+        return None
+    return Some(colon + 1)
+
+fn keyAt(text: bytes, at: int, names: List[string], likely: int) -> Option[Key]:
+    require 0 <= at <= len(text) and areNames(names)
+    ensure result is None
+        or isNamed(text, at, result.value.name, result.value.place)
+            and at < result.value.place <= len(text)
+            and -1 <= result.value.which < len(names)
+    ensure result is None
+        or result.value.which < 0
+        or names[result.value.which] == result.value.name
+    ensure result is None or result.value.which >= 0 or not result.value.name in names
+    first = afterSpaces(text, at)
+    if first >= len(text) or text[first] != '"':
+        return None
+    if 0 <= likely < len(names):
+        expected: view bytes = names[likely]
+        end = first + 1 + len(expected)
+        if end < len(text) and text[end] == '"' and text[first + 1:end] == expected:
+            proof:
+                assert all(isPlain(text[k]) for k in range(first + 1, end)):
+                    assert text[k] == expected[k - first - 1]
+                plainIsQuoted(text, first + 1, end)
+                assert string.from(expected) == Some(names[likely])
+            place = try behindColon(text, end + 1)
+            return Some(Key(likely, place, names[likely]))
+    end = plainEnd(text, first + 1)
+    if end < len(text) and text[end] == '"':
+        name: view bytes = text[first + 1:end]
+        proof:
+            plainIsQuoted(text, first + 1, end)
+        place = try behindColon(text, end + 1)
+        return Some(Key(whichOf(names, name), place, string.fromValid(name)))
+    said = try readText(text, first + 1) else None
+    place = try behindColon(text, said.end)
+    return Some(Key(whichOf(names, said.value), place, said.value))
+
+lemma plainIsQuoted(text: bytes, at: int, end: int):
+    require 0 <= at <= end < len(text) and text[end] == '"'
+    require all(isPlain(text[k]) for k in range(at, end))
+    ensure quoted(text, at, "") == Ok(Quoted(text[at:end], end + 1))
+    ensure string.isText(text[at:end])
+    ensure string.from(text[at:end]) == Some(string.fromValid(text[at:end]))
+    plainRun(text, at, end, "")
+    assert all(0 <= text[at:end][i] < 0x80 for i in range(end - at)):
+        assert text[at:end][i] == text[at + i]
+        assert isPlain(text[at + i])
+    string.asciiIsText(text[at:end])
+
+lemma plainRun(text: bytes, at: int, end: int, done: bytes):
+    require 0 <= at <= end < len(text) and all(isPlain(text[k]) for k in range(at, end))
+    ensure quoted(text, at, done) == quoted(text, end, done + text[at:end])
+    decreases end - at
+    if at < end:
+        assert isPlain(text[at])
+        quotedPlain(text, at, done)
+        plainRun(text, at + 1, end, done + [text[at]])
+        assert done + [text[at]] + text[at + 1:end] == done + text[at:end]
+
+fn plainEnd(text: bytes, at: int) -> int:
+    require 0 <= at <= len(text)
+    ensure at <= result <= len(text) and all(isPlain(text[k]) for k in range(at, result))
+    mut i = at
+    while i < len(text)
+            and text[i] >= ' '
+            and text[i] < 0x80
+            and text[i] != '"'
+            and text[i] != '\\':
+        invariant at <= i <= len(text) and all(isPlain(text[k]) for k in range(at, i))
+        decreases len(text) - i
+        i += 1
+    return i
+
+fn whichOf(names: List[string], name: bytes) -> int:
+    ensure -1 <= result < len(names)
+    ensure result < 0 or names[result].bytes == name
+    ensure result >= 0 or all(n.bytes != name for n in names)
+    for i in range(len(names)):
+        invariant all(n.bytes != name for n in names[:i])
+        known: view bytes = names[i]
+        if len(known) == len(name) and known == name:
+            return i
+    return -1
+
+lemma memberFollows(
+    text: bytes, at: int, depth: int, done: List[Member], member: Member, place: int, end: int
+):
+    require isNamed(text, at, member.name, place)
+    require valueAt(text, place, depth) == Ok(Found(member.value, end))
+    ensure byteAt(text, afterSpaces(text, end)) == Some(',')
+        implies membersAt(text, at, depth, done)
+            == membersAt(text, afterSpaces(text, end) + 1, depth, done + [member])
+    ensure byteAt(text, afterSpaces(text, end)) == Some('}')
+        implies membersAt(text, at, depth, done)
+            == Ok(Found(Object(done + [member]), afterSpaces(text, end) + 1))
+    first = afterSpaces(text, at)
+    q = quoted(text, first + 1, "")
+    assert q is Ok and byteAt(text, first) == Some('"')
+    quote = q.value.end
+    assert q == Ok(Quoted(q.value.value, quote))
+    memberBehind(text, at, depth, done, q.value.value, member.name, quote, member.value, end)
+    assert member == Member(member.name, member.value)
+
+lemma memberBehind(
+    s: bytes,
+    start: int,
+    depth: int,
+    done: List[Member],
+    said: bytes,
+    name: string,
+    quote: int,
+    value: Value,
+    end: int
+):
+    require 0 <= start <= len(s) and byteAt(s, afterSpaces(s, start)) == Some('"')
+    require quoted(s, afterSpaces(s, start) + 1, "") == Ok(Quoted(said, quote))
+    require string.from(said) == Some(name) and byteAt(s, afterSpaces(s, quote)) == Some(':')
+    require valueAt(s, afterSpaces(s, quote) + 1, depth) == Ok(Found(value, end))
+    ensure byteAt(s, afterSpaces(s, end)) == Some(',')
+        implies membersAt(s, start, depth, done)
+            == membersAt(s, afterSpaces(s, end) + 1, depth, done + [Member(name, value)])
+    ensure byteAt(s, afterSpaces(s, end)) == Some('}')
+        implies membersAt(s, start, depth, done)
+            == Ok(Found(Object(done + [Member(name, value)]), afterSpaces(s, end) + 1))
+    pass
+
+pub impl Walk:
+    place: int
+    isWaiting: bool
+    depth: int
+    at: int
+    isOver: bool
+    places: List[int]
+    ghost text: bytes
+    ghost start: int
+    ghost names: List[string]
+    ghost parts: List[Option[Value]]
+    ghost members: List[Member]
+
+    represents Walk(
+        self.place, self.isWaiting, self.depth, self.text, self.start, self.names, self.parts
+    )
+    invariant isInObject(self.text, self.start, self.depth, self.at, self.isOver, self.members)
+    invariant self.depth > 0 and areNames(self.names)
+    invariant areFound(self.members, self.names, self.parts)
+    invariant areLeft(
+        self.text,
+        self.start,
+        self.depth - 1,
+        self.members,
+        self.names,
+        len(self.parts),
+        self.isOver,
+        self.places
+    )
+    invariant self.isWaiting
+        implies isWaitingFor(
+            self.text,
+            self.start,
+            self.depth - 1,
+            self.members,
+            self.names,
+            len(self.parts),
+            self.isOver,
+            self.at,
+            self.place
+        )
+
+    pub impl open(text: bytes, start: int, depth: int, names: List[string]) -> Option[Walk]:
+        at = try objectStart(text, start, depth)
+        proof:
+            none: List[Member] = []
+            noParts: List[Option[Value]] = []
+            leftOfNone(text, start, depth - 1, names)
+        first = afterSpaces(text, at)
+        if first < len(text) and text[first] == '}':
+            proof:
+                emptyObject(text, start, depth)
+            return Some(
+                Walk(0, false, depth, first + 1, true, [], text, start, names, noParts, none)
+            )
+        proof:
+            objectStep(text, start, depth)
+        return Some(Walk(0, false, depth, at, false, [], text, start, names, noParts, none))
+
+    pub impl seek(mut self, text: bytes, names: List[string], i: int) -> Option[bool]:
+        if not self.isOver:
+            stand = try nextKnown(text, self.at, self.depth - 1, names, i, self.members)
+            proof:
+                sameFound(self.members, stand.members, names, self.parts)
+                sameLeft(
+                    text,
+                    self.start,
+                    self.depth - 1,
+                    self.members,
+                    stand.members,
+                    names,
+                    i,
+                    self.places
+                )
+            if not stand.isOver and stand.which == i:
+                self.at = stand.at
+                self.place = stand.place
+                self.isWaiting = true
+                proof:
+                    self.members = stand.members
+                return Some(true)
+            if stand.isOver:
+                self.at = stand.at
+                self.isOver = true
+                self.isWaiting = false
+                self.places = []
+                proof:
+                    self.members = stand.members
+            else:
+                if self.depth < deepest - nested:
+                    return None
+                ahead = try lookAhead(
+                    text, self.start, stand.at, self.depth - 1, names, i, stand.members
+                )
+                proof:
+                    beforeFound(stand.members, ahead.members, names, self.parts)
+                    found = ahead.members
+                self.at = ahead.end
+                self.isOver = true
+                self.isWaiting = false
+                self.places = ahead.places
+                proof:
+                    self.members = found
+        place = self.places[i] if i < len(self.places) else -1
+        proof:
+            assert isPlace(text, self.start, self.depth - 1, self.members, names[i], place)
+        if place >= 0:
+            self.place = place
+            self.isWaiting = true
+            return Some(true)
+        self.isWaiting = false
+        proof:
+            oneMissing(
+                text, self.start, self.depth - 1, self.members, names, self.parts, self.places
+            )
+            self.parts = self.parts + [None]
+        return Some(false)
+
+    pub impl next(self) -> int:
+        return self.place
+
+    pub impl level(self) -> int:
+        return self.depth - 1
+
+    pub impl take(mut self, text: bytes, end: int) -> bool:
+        proof:
+            valueEnds(text, self.place, self.depth - 1, end)
+            i = len(self.parts)
+            value = valueIn(text, self.place, self.depth - 1)
+            more = self.parts + [Some(value)]
+        if self.isOver:
+            self.isWaiting = false
+            proof:
+                assert named(self.members, self.names[i], len(self.members)) == Ok(Some(value))
+                self.parts = more
+            return true
+        proof:
+            member = Member(self.names[i], value)
+            memberFollows(text, self.at, self.depth - 1, self.members, member, self.place, end)
+            takes(self.members, member, self.names, self.parts, i)
+            leavesRest(
+                text, self.start, self.depth - 1, self.members, member, self.names, i, self.places
+            )
+        next = afterSpaces(text, end)
+        if next >= len(text) or text[next] != ',' and text[next] != '}':
+            return false
+        isLast = text[next] == '}'
+        self.at = next + 1
+        self.isOver = isLast
+        self.isWaiting = false
+        self.places = []
+        proof:
+            self.members = self.members + [member]
+            self.parts = more
+        return true
+
+    pub impl close(self, text: bytes, names: List[string]) -> Option[int]:
+        if self.isOver:
+            return Some(self.at)
+        stand = try nextKnown(text, self.at, self.depth - 1, names, -1, self.members)
+        if not stand.isOver:
+            return None
+        proof:
+            sameFound(self.members, stand.members, names, self.parts)
+        return Some(stand.at)
+
+fn areFound(members: List[Member], names: List[string], parts: List[Option[Value]]) -> bool:
+    return len(parts) <= len(names)
+        and all(isPart(members, names[k], parts[k]) for k in range(len(parts)))
+
+fn isPart(members: List[Member], name: string, part: Option[Value]) -> bool:
+    return named(members, name, len(members)) == Ok(part)
+
+fn areLeft(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    names: List[string],
+    from: int,
+    isOver: bool,
+    places: List[int]
+) -> bool:
+    return all(
+        isPlace(
+            text, start, depth, members, names[k], places[k] if isOver and k < len(places) else -1
+        )
+        for k in range(from, len(names))
+    )
+
+fn isWaitingFor(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    names: List[string],
+    i: int,
+    isOver: bool,
+    at: int,
+    place: int
+) -> bool:
+    if i < 0 or i >= len(names) or place < 0:
+        return false
+    return isPlace(text, start, depth, members, names[i], place)
+        if isOver
+        else isNamed(text, at, names[i], place)
+
+lemma leftOfNone(text: bytes, start: int, depth: int, names: List[string]):
+    none: List[Member] = []
+    noParts: List[Option[Value]] = []
+    ensure areFound(none, names, noParts)
+    ensure areLeft(text, start, depth, none, names, 0, false, [])
+    ensure areLeft(text, start, depth, none, names, 0, true, [])
+    assert all(isPlace(text, start, depth, none, names[k], -1) for k in range(0, len(names))):
+        assert named(none, names[k], 0) == Ok(None)
+        assert isPart(none, names[k], None)
+
+lemma emptyObject(text: bytes, start: int, depth: int):
+    require 0 <= start <= len(text) and depth > 0
+    at = afterSpaces(text, start)
+    require byteAt(text, at) == Some('{') and byteAt(text, afterSpaces(text, at + 1)) == Some('}')
+    ensure valueAt(text, start, depth) == Ok(Found(Object([]), afterSpaces(text, at + 1) + 1))
+    pass
+
+fn nextKnown(
+    text: bytes, from: int, depth: int, names: List[string], likely: int, ghost given: List[Member]
+) -> Option[Stand]:
+    require 0 <= from <= len(text) and areNames(names)
+    ensure result is None
+        or areSame(given, result.value.members, names, len(names))
+            and from <= result.value.at <= len(text)
+    ensure result is None
+        or (
+            membersAt(text, from, depth, given)
+                        == Ok(Found(Object(result.value.members), result.value.at))
+                    and from < result.value.at
+                if result.value.isOver
+                else membersAt(text, from, depth, given)
+                        == membersAt(text, result.value.at, depth, result.value.members)
+                    and 0 <= result.value.which < len(names)
+                    and isNamed(
+                        text, result.value.at, names[result.value.which], result.value.place
+                    )
+        )
+    decreases len(text) - from, 1
+    proof:
+        mut members = given
+    mut at = from
+    while true:
+        invariant from <= at <= len(text) and areSame(given, members, names, len(names))
+        invariant membersAt(text, from, depth, given) == membersAt(text, at, depth, members)
+        decreases len(text) - at
+        key = try keyAt(text, at, names, likely)
+        if key.which >= 0:
+            return Some(Stand(at, false, key.which, key.place, members))
+        end = try skip(text, key.place, depth)
+        proof:
+            valueEnds(text, key.place, depth, end)
+            member = Member(key.name, valueIn(text, key.place, depth))
+            memberFollows(text, at, depth, members, member, key.place, end)
+            staysSame(given, members, member, names)
+            members = members + [member]
+        next = afterSpaces(text, end)
+        if next >= len(text) or text[next] != ',' and text[next] != '}':
+            return None
+        if text[next] == '}':
+            return Some(Stand(next + 1, true, -1, 0, members))
+        at = next + 1
+
+fn areSame(a: List[Member], b: List[Member], names: List[string], n: int) -> bool:
+    return all(
+        named(a, names[k], len(a)) == named(b, names[k], len(b)) for k in range(min(n, len(names)))
+    )
+
+fn skip(text: bytes, start: int, depth: int) -> Option[int]:
+    require 0 <= start <= len(text)
+    ensure result is None or hasValue(text, start, depth, result.value)
+    decreases len(text) - start
+    at = afterSpaces(text, start)
+    if at >= len(text):
+        return None
+    begin = text[at]
+    if begin == '"':
+        proof:
+            stringStep(text, start, depth)
+        end = plainEnd(text, at + 1)
+        if end < len(text) and text[end] == '"':
+            proof:
+                plainIsQuoted(text, at + 1, end)
+            return Some(end + 1)
+        said = try readText(text, at + 1) else None
+        return Some(said.end)
+    if begin == '[':
+        mut items = try Items.open(text, start, depth)
+        while not items.isDone():
+            invariant items.isOf(text, start, depth) and start < items.at <= len(text)
+            decreases len(text) - items.at
+            end = try skip(text, items.next(), depth - 1)
+            isTaken = items.take(text, end)
+            if not isTaken:
+                return None
+        return Some(items.close())
+    if begin == '{':
+        mut pairs = try Pairs.open(text, start, depth)
+        while not pairs.isDone():
+            invariant pairs.isOf(text, start, depth) and start < pairs.at <= len(text)
+            decreases len(text) - pairs.at
+            isPassed = pairs.passName(text)
+            if not isPassed:
+                return None
+            end = try skip(text, pairs.next(), depth - 1)
+            isTaken = pairs.take(text, end)
+            if not isTaken:
+                return None
+        return Some(pairs.close())
+    if begin == 'n':
+        return Some(at + 4) if at + 4 <= len(text) and text[at:at + 4] == "null" else None
+    if begin == 't':
+        return Some(at + 4) if at + 4 <= len(text) and text[at:at + 4] == "true" else None
+    if begin == 'f':
+        return Some(at + 5) if at + 5 <= len(text) and text[at:at + 5] == "false" else None
+    proof:
+        numberStep(text, start, depth)
+    return afterNumber(text, at)
+
+lemma staysSame(given: List[Member], members: List[Member], member: Member, names: List[string]):
+    require areSame(given, members, names, len(names)) and not member.name in names
+    ensure areSame(given, members + [member], names, len(names))
+    more = members + [member]
+    assert all(
+        named(given, names[k], len(given)) == named(more, names[k], len(more))
+        for k in range(len(names))
+    ):
+        namedWith(members, member, names[k])
+        assert names[k] != member.name
+        assert named(given, names[k], len(given)) == named(members, names[k], len(members))
+
+lemma namedWith(members: List[Member], member: Member, name: string):
+    ensure named(members + [member], name, len(members) + 1)
+        == (
+            named(members, name, len(members))
+                if member.name != name or named(members, name, len(members)) is Err
+                else Ok(Some(member.value))
+                if named(members, name, len(members)) == Ok(None)
+                else Err(encoding.Twice)
+        )
+    namedOfMore(members, member, name, len(members))
+    assert (members + [member])[len(members)] == member
+
+lemma sameFound(a: List[Member], b: List[Member], names: List[string], parts: List[Option[Value]]):
+    require areFound(a, names, parts) and areSame(a, b, names, len(names))
+    ensure areFound(b, names, parts)
+    assert all(isPart(b, names[k], parts[k]) for k in range(len(parts))):
+        assert isPart(a, names[k], parts[k])
+        assert named(a, names[k], len(a)) == named(b, names[k], len(b))
+
+lemma sameLeft(
+    text: bytes,
+    start: int,
+    depth: int,
+    a: List[Member],
+    b: List[Member],
+    names: List[string],
+    i: int,
+    places: List[int]
+):
+    require 0 <= i and areSame(a, b, names, len(names))
+    require areLeft(text, start, depth, a, names, i, false, places)
+    ensure areLeft(text, start, depth, b, names, i, false, places)
+    ensure areLeft(text, start, depth, b, names, i, true, [])
+    assert all(isPart(b, names[k], None) for k in range(i, len(names))):
+        assert isPlace(text, start, depth, a, names[k], -1)
+        assert isPart(a, names[k], None)
+        assert named(a, names[k], len(a)) == named(b, names[k], len(b))
+    assert all(isPlace(text, start, depth, b, names[k], -1) for k in range(i, len(names))):
+        assert isPart(b, names[k], None)
+
+fn lookAhead(
+    text: bytes,
+    ghost start: int,
+    from: int,
+    depth: int,
+    names: List[string],
+    i: int,
+    ghost given: List[Member]
+) -> Option[Ahead]:
+    require 0 <= start < from <= len(text) and areNames(names) and 0 <= i < len(names)
+    require areLeft(text, start, depth, given, names, i, false, [])
+    ensure result is None
+        or membersAt(text, from, depth, given)
+                == Ok(Found(Object(result.value.members), result.value.end))
+            and from < result.value.end <= len(text)
+            and areSame(given, result.value.members, names, i)
+            and areLeft(
+                text, start, depth, result.value.members, names, i, true, result.value.places
+            )
+    mut places = noPlaces(names)
+    mut at = from
+    mut likely = i
+    proof:
+        mut members = given
+        assert all(
+            isPlace(text, start, depth, given, names[k], places[k]) for k in range(i, len(names))
+        ):
+            assert isPlace(text, start, depth, given, names[k], -1)
+    while true:
+        invariant from <= at <= len(text) and len(places) == len(names)
+        invariant membersAt(text, from, depth, given) == membersAt(text, at, depth, members)
+        invariant areSame(given, members, names, i)
+        invariant all(
+            isPlace(text, start, depth, members, names[k], places[k]) for k in range(i, len(names))
+        )
+        decreases len(text) - at
+        stand = try nextKnown(text, at, depth, names, likely, members)
+        proof:
+            placesStay(text, start, depth, members, stand.members, names, i, places)
+            sameStill(given, members, stand.members, names, i)
+        if stand.isOver:
+            return Some(Ahead(places, stand.at, stand.members))
+        which = stand.which
+        if which < i or places[which] >= 0:
+            return None
+        end = try skip(text, stand.place, depth)
+        proof:
+            valueEnds(text, stand.place, depth, end)
+            value = valueIn(text, stand.place, depth)
+            member = Member(names[which], value)
+            memberFollows(text, stand.at, depth, stand.members, member, stand.place, end)
+            onePlaceMore(
+                text, start, depth, stand.members, member, names, i, which, stand.place, places
+            )
+            otherStays(given, stand.members, member, names, i, which)
+            members = stand.members + [member]
+        places[which] = stand.place
+        likely = which + 1
+        next = afterSpaces(text, end)
+        if next >= len(text) or text[next] != ',' and text[next] != '}':
+            return None
+        if text[next] == '}':
+            return Some(Ahead(places, next + 1, members))
+        at = next + 1
+
+fn noPlaces(names: List[string]) -> List[int]:
+    ensure len(result) == len(names) and all(result[k] == -1 for k in range(len(result)))
+    mut places: List[int] = []
+    places.reserve(len(names))
+    for i in range(len(names)):
+        invariant len(places) == i and all(places[k] == -1 for k in range(i))
+        places.push(-1)
+    return places
+
+lemma placesStay(
+    text: bytes,
+    start: int,
+    depth: int,
+    a: List[Member],
+    b: List[Member],
+    names: List[string],
+    i: int,
+    places: List[int]
+):
+    require 0 <= i and len(places) == len(names) and areSame(a, b, names, len(names))
+    require all(isPlace(text, start, depth, a, names[k], places[k]) for k in range(i, len(names)))
+    ensure all(isPlace(text, start, depth, b, names[k], places[k]) for k in range(i, len(names)))
+    assert all(isPlace(text, start, depth, b, names[k], places[k]) for k in range(i, len(names))):
+        assert isPlace(text, start, depth, a, names[k], places[k])
+        assert named(a, names[k], len(a)) == named(b, names[k], len(b))
+
+lemma sameStill(a: List[Member], b: List[Member], c: List[Member], names: List[string], i: int):
+    require 0 <= i <= len(names)
+    require areSame(a, b, names, i) and areSame(b, c, names, len(names))
+    ensure areSame(a, c, names, i)
+    assert all(
+        named(a, names[k], len(a)) == named(c, names[k], len(c)) for k in range(min(i, len(names)))
+    ):
+        assert named(a, names[k], len(a)) == named(b, names[k], len(b))
+        assert named(b, names[k], len(b)) == named(c, names[k], len(c))
+
+lemma onePlaceMore(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    member: Member,
+    names: List[string],
+    i: int,
+    which: int,
+    place: int,
+    places: List[int]
+):
+    require 0 <= i <= which < len(names) == len(places) and encoding.areApart(names)
+    require start < place <= len(text) and 0 <= place and valueAt(text, place, depth) is Ok
+    require member == Member(names[which], valueIn(text, place, depth)) and places[which] < 0
+    require all(
+        isPlace(text, start, depth, members, names[k], places[k]) for k in range(i, len(names))
+    )
+    more = members + [member]
+    now = set(places, which, place)
+    ensure all(isPlace(text, start, depth, more, names[k], now[k]) for k in range(i, len(names)))
+    assert all(isPlace(text, start, depth, more, names[k], now[k]) for k in range(i, len(names))):
+        namedWith(members, member, names[k])
+        assert isPlace(text, start, depth, members, names[k], places[k])
+        if k == which:
+            assert isPart(members, names[k], None)
+            assert now[k] == place
+        else:
+            assert names[max(k, which)] != names[min(k, which)]
+            assert now[k] == places[k]
+
+lemma otherStays(
+    given: List[Member],
+    members: List[Member],
+    member: Member,
+    names: List[string],
+    i: int,
+    which: int
+):
+    require 0 <= i <= which < len(names) and names[which] == member.name
+    require encoding.areApart(names) and areSame(given, members, names, i)
+    ensure areSame(given, members + [member], names, i)
+    more = members + [member]
+    assert all(
+        named(given, names[k], len(given)) == named(more, names[k], len(more))
+        for k in range(min(i, len(names)))
+    ):
+        namedWith(members, member, names[k])
+        assert names[which] != names[k]
+        assert named(given, names[k], len(given)) == named(members, names[k], len(members))
+
+lemma beforeFound(
+    a: List[Member], b: List[Member], names: List[string], parts: List[Option[Value]]
+):
+    require areFound(a, names, parts) and areSame(a, b, names, len(parts))
+    ensure areFound(b, names, parts)
+    assert all(isPart(b, names[k], parts[k]) for k in range(len(parts))):
+        assert isPart(a, names[k], parts[k])
+        assert named(a, names[k], len(a)) == named(b, names[k], len(b))
+
+fn isPlace(
+    text: bytes, start: int, depth: int, members: List[Member], name: string, place: int
+) -> bool:
+    if place < 0:
+        return isPart(members, name, None)
+    return start < place <= len(text)
+        and 0 <= place
+        and valueAt(text, place, depth) is Ok
+        and isPart(members, name, Some(valueIn(text, place, depth)))
+
+lemma oneMissing(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    names: List[string],
+    parts: List[Option[Value]],
+    places: List[int]
+):
+    i = len(parts)
+    require areFound(members, names, parts) and i < len(names)
+    require areLeft(text, start, depth, members, names, i, true, places)
+    require isPart(members, names[i], None)
+    more = parts + [None]
+    ensure areFound(members, names, more)
+    ensure areLeft(text, start, depth, members, names, i + 1, true, places)
+    assert all(isPart(members, names[k], more[k]) for k in range(len(more))):
+        if k < i:
+            assert isPart(members, names[k], parts[k])
+            assert more[k] == parts[k]
+        else:
+            assert more[k] is None
+
+lemma takes(
+    members: List[Member], member: Member, names: List[string], parts: List[Option[Value]], i: int
+):
+    require areFound(members, names, parts) and encoding.areApart(names)
+    require i == len(parts) and i < len(names) and names[i] == member.name
+    require isPart(members, names[i], None)
+    ensure areFound(members + [member], names, parts + [Some(member.value)])
+    more = parts + [Some(member.value)]
+    assert all(isPart(members + [member], names[k], more[k]) for k in range(len(more))):
+        namedWith(members, member, names[k])
+        if k < i:
+            assert names[i] != names[k]
+            assert isPart(members, names[k], parts[k])
+            assert more[k] == parts[k]
+        else:
+            assert more[k] == Some(member.value)
+
+lemma leavesRest(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    member: Member,
+    names: List[string],
+    i: int,
+    places: List[int]
+):
+    require areLeft(text, start, depth, members, names, i, false, places)
+    require 0 <= i < len(names) and names[i] == member.name and encoding.areApart(names)
+    ensure areLeft(text, start, depth, members + [member], names, i + 1, false, [])
+    ensure areLeft(text, start, depth, members + [member], names, i + 1, true, [])
+    assert all(
+        isPlace(text, start, depth, members + [member], names[k], -1)
+        for k in range(i + 1, len(names))
+    ):
+        assert names[k] != names[i]
+        assert isPlace(text, start, depth, members, names[k], -1)
+        namedWith(members, member, names[k])
+        assert isPart(members + [member], names[k], None)
+
+type Key(which: int, place: int, ghost name: string)
+
+type Stand(at: int, isOver: bool, which: int, place: int, ghost members: List[Member])
+
+type Ahead(places: List[int], end: int, ghost members: List[Member])
+
+proof valueEnds(text: bytes, start: int, depth: int, end: int):
+    pass
+
+proof intIsRead(text: bytes, start: int, depth: int, read: Read[int]):
+    pass
+
+proof boolIsRead(text: bytes, start: int, depth: int, read: Read[bool]):
+    pass
+
+proof floatIsRead(text: bytes, start: int, depth: int, read: Read[f64]):
+    pass
+
+proof stringIsRead(text: bytes, start: int, depth: int, read: Read[string]):
+    pass
+
+proof timeIsRead(text: bytes, start: int, depth: int, read: Read[time.Time]):
+    pass
+
+proof durationIsRead(text: bytes, start: int, depth: int, read: Read[time.Duration]):
+    pass
+
+pub impl appendOf[T: Coded](mut out: bytes, x: T):
+    x.appendJson(mut out)
+
+pub impl readOf[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
+    return T.readJson(text, start, depth)
+
+pub impl readTree[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
+    match Value.readJson(text, start, depth):
+        case Some(Read(value, end)):
+            read = try T.fromJson(value) else None
+            return Some(Read(read, end))
+        case None: return None
+
+pub impl isNull(text: bytes, start: int) -> Option[int]:
+    at = afterSpaces(text, start)
+    if at < len(text) and text[at] == 'n' and at + 4 <= len(text) and text[at:at + 4] == "null":
+        return Some(at + 4)
+    proof:
+        if at + 4 <= len(text) and text[at:at + 4] == "null":
+            assert text[at:at + 4][0] == text[at]
+    return None
+
+proof nullIsRead(text: bytes, start: int, depth: int):
+    at = afterSpaces(text, start)
+    null: bytes = "null"
+    assert text[at:at + 4] == null
+    assert text[at:at + 4][0] == text[at]
+    assert valueAt(text, start, depth) == word(text, at, "null", Null)
+
+proof othersAreNotNull(text: bytes, start: int, depth: int, end: int):
+    nullIsNamed(text, start, depth)
+
+lemma nullIsNamed(text: bytes, start: int, depth: int):
+    require 0 <= start <= len(text)
+    at = afterSpaces(text, start)
+    require not (at + 4 <= len(text) and text[at:at + 4] == "null")
+    ensure valueAt(text, start, depth) is Err or valueIn(text, start, depth) is not Null
+    if at >= len(text):
+        assert valueAt(text, start, depth) == Err(SyntaxError(at))
+        return
+    first = afterSpaces(text, at + 1)
+    if text[at] == 'n':
+        assert word(text, at, "null", Null) == Err(SyntaxError(at))
+        assert valueAt(text, start, depth) == word(text, at, "null", Null)
+    elif text[at] == 't':
+        assert valueAt(text, start, depth) == word(text, at, "true", Bool(true))
+    elif text[at] == 'f':
+        assert valueAt(text, start, depth) == word(text, at, "false", Bool(false))
+    elif text[at] == '"':
+        stringStep(text, start, depth)
+        assert stringAt(text, at) is Err or stringAt(text, at).value.value is String
+    elif text[at] == '[':
+        if depth <= 0:
+            assert valueAt(text, start, depth) == Err(SyntaxError(at))
+        elif byteAt(text, first) == Some(']'):
+            assert valueAt(text, start, depth) == Ok(Found(Array([]), first + 1))
+        else:
+            none: List[Value] = []
+            arrayStep(text, start, depth)
+            itemsGiveArray(text, at + 1, depth - 1, none)
+    elif text[at] == '{':
+        if depth <= 0:
+            assert valueAt(text, start, depth) == Err(SyntaxError(at))
+        elif byteAt(text, first) == Some('}'):
+            assert valueAt(text, start, depth) == Ok(Found(Object([]), first + 1))
+        else:
+            none: List[Member] = []
+            objectStep(text, start, depth)
+            membersGiveObject(text, at + 1, depth - 1, none)
+    else:
+        numberStep(text, start, depth)
+        assert numberAt(text, at) is Err or numberAt(text, at).value.value is Number
+
+pub impl isPlain(c: int) -> bool
+
+proof arrayIsBegun(items: List[Value]):
+    if string.isText(begun(items)):
+        string.joinedIsText(begun(items), "]")
+
+proof begunGrows(items: List[Value], x: Value):
+    itemsWrittenAppend(items, x)
+    if string.isText(begun(items)) and string.isText(written(x)):
+        threeTexts(begun(items), "," if len(items) > 0 else "", written(x))
+
+proof objectIsOpen(members: List[Member]):
+    if string.isText(openObject(members)):
+        string.joinedIsText(openObject(members), "}")
+
+proof objectGrows(members: List[Member], m: Member):
+    membersWrittenAppend(members, m)
+    comma = "," if len(members) > 0 else ""
+    if string.isText(openObject(members))
+            and string.isText(quotes(m.name))
+            and string.isText(written(m.value)):
+        threeTexts(openObject(members), comma, quotes(m.name))
+        threeTexts(openObject(members) + comma + quotes(m.name), ":", written(m.value))
+
+proof fieldIsText(isMore: bool, name: string, value: Value):
+    plainStays(name, len(name.bytes))
+    assert name.bytes[:len(name.bytes)] == name.bytes
+    head: bytes = ",\"" if isMore else "\""
+    string.asciiIsText(",\"")
+    string.asciiIsText("\"")
+    string.asciiIsText("\":")
+    threeTexts(head, name, "\":")
+    string.joinedIsText(head + name + "\":", written(value))
+    assert quotes(name) == "\"" + name + "\""
+    assert fieldText(isMore, name, Some(value)) == head + name + "\":" + written(value)
+
+lemma plainStays(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(isPlain(c) for c in s)
+    ensure inQuotes(s, n) == s[:n]
+    decreases n
+    if n > 0:
+        plainStays(s, n - 1)
+        assert isPlain(s[n - 1])
+        assert inString(s[n - 1]) == [s[n - 1]]
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+
+proof fieldGrows(names: List[string], parts: List[Option[Value]], n: int):
+    before = fieldsText(names, parts, n)
+    more = fieldText(before != "", names[n], parts[n])
+    assert fieldsText(names, parts, n + 1) == before + more
+    if parts[n] is Some:
+        assert len(more) > 0
+    if string.isText("{" + before) and string.isText(more):
+        string.joinedIsText("{" + before, more)
+        assert "{" + before + more == "{" + (before + more)
+
+proof recordIsFields(names: List[string], parts: List[Option[Value]]):
+    joinedIsFields(names, parts, len(names))
+    whole = "{" + fieldsText(names, parts, len(names))
+    if string.isText(whole):
+        string.joinedIsText(whole, "}")
+
+lemma joinedIsFields(names: List[string], parts: List[Option[Value]], n: int):
+    require 0 <= n <= len(names) and len(names) == len(parts)
+    ensure inside(joined(names, parts, n)) == fieldsText(names, parts, n)
+    ensure (len(joined(names, parts, n)) > 0) == (fieldsText(names, parts, n) != "")
+    decreases n
+    if n > 0:
+        joinedIsFields(names, parts, n - 1)
+        before = joined(names, parts, n - 1)
+        if parts[n - 1] is Some:
+            membersWrittenAppend(before, Member(names[n - 1], parts[n - 1].value))
+
+fn numberEnd(text: bytes, start: int, depth: int) -> Option[int]:
+    require 0 <= start <= len(text)
+    ensure result is None
+        or afterSpaces(text, start) < result.value <= len(text)
+            and hasValue(text, start, depth, result.value)
+            and valueIn(text, start, depth)
+                == Number(string.fromValid(text[afterSpaces(text, start):result.value]))
+            and string.isText(text[afterSpaces(text, start):result.value])
+    at = afterSpaces(text, start)
+    if at >= len(text) or text[at] != '-' and not bytes.isDigit(text[at]):
+        return None
+    end = try afterNumber(text, at)
+    proof:
+        numberStep(text, start, depth)
+        numberIsText(text, at)
+    return Some(end)
