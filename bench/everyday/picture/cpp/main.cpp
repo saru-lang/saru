@@ -22,16 +22,23 @@ Bytes readPng(const Bytes& data) {
     return pixels;
 }
 
+void append(png_struct* to, unsigned char* data, size_t size) {
+    Bytes& out = *static_cast<Bytes*>(png_get_io_ptr(to));
+    out.insert(out.end(), data, data + size);
+}
+
 Bytes writePng(const Bytes& pixels, unsigned width, unsigned height) {
-    png_image picture{};
-    picture.version = PNG_IMAGE_VERSION;
-    picture.width = width;
-    picture.height = height;
-    picture.format = PNG_FORMAT_RGBA;
-    png_alloc_size_t size = PNG_IMAGE_PNG_SIZE_MAX(picture);
-    Bytes out(size);
-    if (!png_image_write_to_memory(&picture, out.data(), &size, 0, pixels.data(), 0, nullptr)) throw std::runtime_error(picture.message);
-    out.resize(size);
+    Bytes out;
+    png_struct* to = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    png_info* info = png_create_info_struct(to);
+    if (setjmp(png_jmpbuf(to))) throw std::runtime_error("png");
+    png_set_write_fn(to, &out, append, nullptr);
+    png_set_IHDR(to, info, width, height, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_set_compression_level(to, 4);  // which gives the smallest file here, before 6
+    png_write_info(to, info);
+    for (unsigned y = 0; y < height; y++) png_write_row(to, pixels.data() + size_t(width) * 4 * y);
+    png_write_end(to, info);
+    png_destroy_write_struct(&to, &info);
     return out;
 }
 

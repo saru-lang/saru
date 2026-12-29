@@ -52,7 +52,6 @@ func run(runs int, names []string) error {
 	}
 	defer b.end()
 	isFirst := map[bool]bool{true: true, false: true}
-	var notes []string
 	for _, t := range some {
 		versions, err := b.prepare(t)
 		if err != nil {
@@ -62,17 +61,9 @@ func run(runs int, names []string) error {
 			isFirst[isTool] = false
 			head(isTool)
 		}
-		note, err := b.row(t, versions, runs)
-		if err != nil {
+		if err := b.row(t, versions, runs); err != nil {
 			return fmt.Errorf("%s: %w", t.name, err)
 		}
-		if note != "" {
-			notes = append(notes, note)
-		}
-	}
-	fmt.Println()
-	for _, note := range notes {
-		fmt.Println(note)
 	}
 	if len(names) == 0 || strings.Contains(strings.Join(names, " "), serverName) {
 		return b.servers()
@@ -298,11 +289,10 @@ func head(isTool bool) {
 	fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 }
 
-// row measures the versions of a task by turns and prints their line, and gives what else has
-// to be said of it.
-func (b *bench) row(t task, versions []*version, runs int) (string, error) {
+// row measures the versions of a task by turns and prints their line.
+func (b *bench) row(t task, versions []*version, runs int) error {
 	if err := os.Chdir(b.data); err != nil {
-		return "", err
+		return err
 	}
 	defer os.Chdir(b.root)
 	of := map[*version][]measure.Run{}
@@ -313,27 +303,29 @@ func (b *bench) row(t task, versions []*version, runs int) (string, error) {
 			}
 			r, err := measure.Once(v.exe, v.args)
 			if err != nil {
-				return "", err
+				return err
 			}
 			// ripgrep goes through a directory in the order in which the system has it.
 			if r.Sum != v.sum && t.name != "files" {
-				return "", fmt.Errorf("%s gives another output than before", v.name)
+				return fmt.Errorf("%s gives another output than before", v.name)
 			}
 			of[v] = append(of[v], r)
 		}
 	}
 	cells := map[string]string{}
-	var tools, sizes []string
+	var tools []string
 	fastest, smallest, ours := math.Inf(1), math.Inf(1), measure.Figure{}
 	for _, v := range versions {
 		counted, err := measure.Instructions(1, v.exe, v.args...)
 		if err != nil {
-			return "", err
+			return err
 		}
 		f := measure.SumUp(of[v])
 		cell := fmt.Sprintf("%s (%s)", milliseconds(f, len(of[v])), billions(counted))
+		if t.sized {
+			cell += fmt.Sprintf(", %.2f MB", float64(v.size)/1e6)
+		}
 		cells[v.name] = cell
-		sizes = append(sizes, fmt.Sprintf("%s %.2f MB", v.name, float64(v.size)/1e6))
 		if v.name == languages[saru] {
 			ours = f
 			continue
@@ -359,10 +351,7 @@ func (b *bench) row(t task, versions []*version, runs int) (string, error) {
 		digits = 4
 	}
 	fmt.Printf(" %.*fx%s | %.0f MB | %.0f MB |\n", digits, ratio, note, ours.MB, smallest)
-	if t.sized {
-		return fmt.Sprintf("`%s` writes: %s.", t.name, strings.Join(sizes, ", ")), nil
-	}
-	return "", nil
+	return nil
 }
 
 func milliseconds(f measure.Figure, runs int) string {

@@ -8,7 +8,8 @@ fn main() -> std::io::Result<()> {
     for path in &args[2..] {
         let data = std::fs::read(path)?;
         if args[1] == "deflate" {
-            let mut to = ZlibEncoder::new(&mut out, Compression::default());
+            // The level whose output is nearest in size to that of the others.
+            let mut to = ZlibEncoder::new(&mut out, Compression::new(3));
             to.write_all(&data)?;
             to.finish()?;
         } else {

@@ -27,7 +27,11 @@ func main() {
 }
 
 func deflate(data []byte) error {
-	to := zlib.NewWriter(os.Stdout)
+	// The level whose output is nearest in size to that of the others.
+	to, err := zlib.NewWriterLevel(os.Stdout, 4)
+	if err != nil {
+		return err
+	}
 	if _, err := to.Write(data); err != nil {
 		return err
 	}

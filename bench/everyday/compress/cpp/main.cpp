@@ -11,7 +11,8 @@
 std::vector<unsigned char> deflated(const std::vector<unsigned char>& data) {
     uLongf size = compressBound(data.size());
     std::vector<unsigned char> out(size);
-    if (compress(out.data(), &size, data.data(), data.size()) != Z_OK) throw std::runtime_error("deflate");
+    // The level whose output is nearest in size to that of the others.
+    if (compress2(out.data(), &size, data.data(), data.size(), 3) != Z_OK) throw std::runtime_error("deflate");
     out.resize(size);
     return out;
 }
