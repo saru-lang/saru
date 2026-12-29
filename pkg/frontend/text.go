@@ -179,6 +179,12 @@ func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, numbe
 	return nil, false
 }
 
+// unsigned says that a number is stored as one that may be larger than any int.
+func (c *checker) unsigned(e *core.Expr) bool {
+	t, _ := c.attempt(duplicate(e), true)
+	return t != nil && seenAs(t).Kind == core.U64
+}
+
 func (c *checker) isWritten(t *core.Type) (ok bool) {
 	want := c.interfaces[c.mods[operatorsPath].full(writtenType)]
 	if of := c.opaque[t.Name]; of != nil {
@@ -248,8 +254,15 @@ func (c *checker) written(e *core.Expr, want *core.Type) *core.Expr {
 		if a, number := c.asText(a, true, !asBytes); number && !asBytes {
 			add = node(core.Method, a.Pos, name(core.Var), a)
 			add.Name = "appendInt"
+			if c.unsigned(a) {
+				add.Name = "appendUnsigned"
+			}
 		} else if number {
-			add = writes("appendTo", a.Pos, name(core.Borrow), a)
+			how := "appendTo"
+			if c.unsigned(a) {
+				how = "appendUnsigned"
+			}
+			add = writes(how, a.Pos, name(core.Borrow), a)
 		} else {
 			add = node(core.Method, a.Pos, name(core.Var), a)
 			add.Name = "append"

@@ -19,12 +19,7 @@ pub impl Map[K: Clone, V]:
         if n <= few or n >= 4294967294:
             return Map(items, [], false)
         mut slots = zeros(room(n))
-        mut complete = true
-        assert slotOk(slots, 0)
-        for i in range(n):
-            invariant complete implies indexed(slots, items, i)
-            if complete:
-                complete = place(mut slots, items, i)
+        complete = placeAll(mut slots, items)
         return Map(items, slots, complete)
 
     pub impl len(self) -> int:
@@ -52,26 +47,9 @@ pub impl Map[K: Clone, V]:
     pub impl index(self, key: K) -> Option[int]:
         if not self.complete:
             return search(self.items, key)
-        width = len(self.slots)
-        mut at = home(key, width)
-        mut left = width
-        while left > 0:
-            invariant 0 <= at < width and left <= width
-            invariant walk(self.slots, self.items, key, at, left)
-                == findFirst(self.items, key, len(self.items))
-            decreases left
-            s = self.slots[at]
-            if s == 0:
-                return None
-            if s != 4294967295 and self.items[s - 1].key == key:
-                return Some(s - 1)
-            assert walk(self.slots, self.items, key, after(at, width), left - 1)
-                == findFirst(self.items, key, len(self.items))
-            at += 1
-            if at == width:
-                at = 0
-            left -= 1
-        return None
+        match locate(self.slots, self.items, key):
+            case At(index): return Some(index)
+            case _: return None
 
     pub impl has(self, key: K) -> bool:
         return self.index(key) is Some
@@ -89,11 +67,28 @@ pub impl Map[K: Clone, V]:
         return self.items[at.value].value
 
     pub impl put(mut self, key: K, move value: V):
-        at = self.index(key)
-        if at is Some:
-            self.setValue(at.value, value)
-        else:
-            self.add(key, value)
+        if not self.complete:
+            match search(self.items, key):
+                case Some(at): self.setValue(at, value)
+                case None: self.add(key, value)
+            return
+        match locate(self.slots, self.items, key):
+            case At(at): self.setValue(at, value)
+            case Free(slot): self.addAt(key, value, slot)
+            case Crowded: self.add(key, value)
+
+    pub impl indexOrAdd(mut self, key: K, move missing: V) -> int:
+        n = len(self.items)
+        if not self.complete:
+            match search(self.items, key):
+                case Some(at): return at
+                case None: self.add(key, missing)
+            return n
+        match locate(self.slots, self.items, key):
+            case At(at): return at
+            case Free(slot): self.addAt(key, missing, slot)
+            case Crowded: self.add(key, missing)
+        return n
 
     pub impl setValue(mut self, at: int, move value: V):
         proof:
@@ -128,13 +123,17 @@ pub impl Map[K: Clone, V]:
         if n < few and not self.complete:
             return
         self.slots = zeros(room(n))
-        self.complete = true
-        assert slotOk(self.slots, 0)
-        for i in range(len(self.items)):
-            invariant self.complete implies indexed(self.slots, self.items, i)
-            invariant self.items == before + [Entry(key, value)]
-            if self.complete:
-                self.complete = place(mut self.slots, self.items, i)
+        self.complete = placeAll(mut self.slots, self.items)
+
+    pub impl reserve(mut self, count: int):
+        self.items.reserve(count)
+        if count >= 4294967294 - len(self.items):
+            return
+        n = len(self.items) + count
+        if n <= few or self.complete and 4 * n <= len(self.slots):
+            return
+        self.slots = zeros(room(n))
+        self.complete = placeAll(mut self.slots, self.items)
 
     pub impl remove(mut self, key: K) -> bool:
         proof:
@@ -261,6 +260,26 @@ pub impl Map[K: Clone, V]:
                 return false
         return true
 
+    fn addAt(mut self, key: K, move value: V, slot: int):
+        require self.complete and isFree(self.slots, self.items, key, slot)
+        ensure self.items == old(self).items + [Entry(key, value)]
+        proof:
+            before = self.items
+        n = len(self.items)
+        self.items.push(Entry(key.clone(), value))
+        if n >= 4294967294:
+            self.complete = false
+            return
+        if 4 * n < len(self.slots):
+            proof:
+                indexedAfterPush(self.slots, before, Entry(key, value))
+                findByKeys(before, self.items, key, n)
+                placed(self.slots, self.items, n, slot)
+            self.slots[slot] = n + 1
+            return
+        self.slots = zeros(room(n))
+        self.complete = placeAll(mut self.slots, self.items)
+
 opaque fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> bool:
     return len(slots) > 0
         and slotOk(slots, n)
@@ -268,6 +287,35 @@ opaque fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> b
             walk(slots, items, items[i].key, home(items[i].key, len(slots)), len(slots)) == Some(i)
             for i in range(n)
         )
+
+fn walk[K, V](
+    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
+) -> i: Option[int]:
+    decreases left
+    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
+    if left <= 0 or at < 0 or at >= len(slots):
+        return None
+    s = slots[at]
+    if s == 0:
+        return None
+    if s == tomb() or s > len(items):
+        return walk(slots, items, key, after(at, len(slots)), left - 1)
+    i = s - 1
+    if i < 0 or i >= len(items):
+        return None
+    if items[i].key == key:
+        return Some(i)
+    return walk(slots, items, key, after(at, len(slots)), left - 1)
+
+fn tomb() -> int:
+    return 4294967295
+
+fn after(at: int, width: int) -> int:
+    return 0 if at + 1 == width else at + 1
+
+fn home[K](key: K, width: int) -> int:
+    require width > 0
+    return hash(key) & (width - 1)
 
 fn zeros(n: int) -> List[u32]:
     require n > 0
@@ -289,15 +337,112 @@ fn room(n: int) -> int:
         width *= 2
     return width
 
-fn slotOk(slots: List[int], n: int) -> bool:
-    return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
-        and all(
-            all(slots[i] != slots[j] or slots[i] == 0 or slots[i] == tomb() for i in range(j))
-            for j in range(len(slots))
-        )
+fn placeAll[K, V](mut slots: view List[u32], items: List[Entry[K, V]]) -> bool:
+    require len(slots) > 0 and all(x == 0 for x in slots)
+    require isUnique(items) and len(items) < 4294967295
+    ensure result implies indexed(slots, items, len(items))
+    assert slotOk(slots, 0)
+    for i in range(len(items)):
+        invariant indexed(slots, items, i)
+        proof:
+            newIsNowhere(items, i)
+        isPlaced = place(mut slots, items, i)
+        if not isPlaced:
+            return false
+    return true
 
-fn tomb() -> int:
-    return 4294967295
+lemma newIsNowhere[K, V](items: List[Entry[K, V]], i: int):
+    require isUnique(items) and 0 <= i < len(items)
+    ensure findFirst(items, items[i].key, i) is None
+    assert all(items[k].key != items[i].key for k in range(i))
+
+fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
+    ensure result == findFirst(items, key, len(items))
+    mut left = len(items)
+    while left > 0:
+        invariant 0 <= left <= len(items)
+        invariant findFirst(items, key, len(items)) == findFirst(items, key, left)
+        decreases left
+        if items[left - 1].key == key:
+            return Some(left - 1)
+        left -= 1
+    return None
+
+fn locate[K, V](slots: List[u32], items: List[Entry[K, V]], key: K) -> Spot:
+    require indexed(slots, items, len(items)) and len(items) < 4294967295
+    ensure result is At implies findFirst(items, key, len(items)) == Some(result.index)
+    ensure result is not At implies findFirst(items, key, len(items)) is None
+    ensure result is Free implies isFree(slots, items, key, result.slot)
+    width = len(slots)
+    start = home(key, width)
+    n = len(items)
+    mut at = start
+    mut left = width
+    while left > 0:
+        invariant 0 <= at < width and left <= width
+        invariant walk(slots, items, key, at, left) == findFirst(items, key, n)
+        invariant all(
+            reaches(slots, n, at, left, p) implies reaches(slots, n, start, width, p)
+            for p in range(width)
+        )
+        decreases left
+        s = slots[at]
+        if s == 0:
+            assert reaches(slots, n, at, left, at)
+            return Free(at)
+        if s != 4294967295 and items[s - 1].key == key:
+            return At(s - 1)
+        proof:
+            was = at
+        assert walk(slots, items, key, after(at, width), left - 1) == findFirst(items, key, n)
+        assert all(
+            not reaches(slots, n, after(was, width), left - 1, p) or reaches(slots, n, was, left, p)
+            for p in range(width)
+        ):
+            pass
+        at += 1
+        if at == width:
+            at = 0
+        left -= 1
+    return Crowded
+
+fn reaches(slots: List[int], n: int, at: int, left: int, wanted: int) -> bool:
+    decreases left
+    if left <= 0 or at < 0 or at >= len(slots):
+        return false
+    if at == wanted:
+        return true
+    if slots[at] <= 0:
+        return false
+    if slots[at] > n and slots[at] != tomb():
+        return false
+    return reaches(slots, n, after(at, len(slots)), left - 1, wanted)
+
+lemma indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]]):
+    require indexed(slots, a, len(a))
+        and len(a) <= len(b)
+        and all(a[i].key == b[i].key for i in range(len(a)))
+    ensure indexed(slots, b, len(a))
+    assert all(
+        walk(slots, b, b[i].key, home(b[i].key, len(slots)), len(slots)) == Some(i)
+        for i in range(len(a))
+    ):
+        walkByKeys(slots, a, b, a[i].key, home(a[i].key, len(slots)), len(slots))
+
+lemma walkByKeys[K, V](
+    slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, at: int, left: int
+):
+    require len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    require all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
+    require walk(slots, a, key, at, left) is Some
+    ensure walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
+    decreases left
+    pass
+
+lemma indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K, V]):
+    require indexed(slots, a, len(a))
+    ensure indexed(slots, a + [e], len(a))
+    indexedByKeys(slots, a, a + [e])
 
 fn place[K, V](mut slots: view List[u32], items: List[Entry[K, V]], i: int) -> bool:
     require indexed(slots, items, i) and 0 <= i < len(items) and i < 4294967294
@@ -332,157 +477,6 @@ fn place[K, V](mut slots: view List[u32], items: List[Entry[K, V]], i: int) -> b
             at = 0
         left -= 1
     return false
-
-fn reaches(slots: List[int], n: int, at: int, left: int, wanted: int) -> bool:
-    decreases left
-    if left <= 0 or at < 0 or at >= len(slots):
-        return false
-    if at == wanted:
-        return true
-    if slots[at] <= 0:
-        return false
-    if slots[at] > n and slots[at] != tomb():
-        return false
-    return reaches(slots, n, after(at, len(slots)), left - 1, wanted)
-
-lemma placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
-    require indexed(slots, items, n)
-        and 0 <= n < len(items)
-        and n < 4294967294
-        and findFirst(items, items[n].key, n) is None
-    require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
-    require reaches(slots, n, home(items[n].key, len(slots)), len(slots), p)
-    ensure indexed(set(slots, p, n + 1), items, n + 1)
-    next = set(slots, p, n + 1)
-    walkToNew(slots, items, n, home(items[n].key, len(slots)), len(slots), p)
-    assert all(
-        next[j] == 0 or next[j] == tomb() or 1 <= next[j] <= n + 1 for j in range(len(next))
-    ):
-        if j != p:
-            assert slots[j] == 0 or slots[j] == tomb() or 1 <= slots[j] <= n
-    assert all(
-        all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b))
-        for b in range(len(next))
-    ):
-        assert all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b)):
-            if a == p:
-                pass
-            elif b == p:
-                pass
-            else:
-                assert slots[a] != slots[b] or slots[a] == 0 or slots[a] == tomb()
-    assert all(
-        walk(next, items, items[i].key, home(items[i].key, len(next)), len(next)) == Some(i)
-        for i in range(n + 1)
-    ):
-        if i < n:
-            walkAfterSet(
-                slots, items, items[i].key, home(items[i].key, len(slots)), len(slots), p, n + 1
-            )
-
-lemma walkToNew[K, V](
-    slots: List[int], items: List[Entry[K, V]], n: int, at: int, left: int, p: int
-):
-    require 0 <= p < len(slots)
-        and (slots[p] == 0 or slots[p] == tomb())
-        and 0 <= n < len(items)
-        and n < 4294967294
-    require reaches(slots, n, at, left, p) and findFirst(items, items[n].key, n) is None
-    ensure walk(set(slots, p, n + 1), items, items[n].key, at, left) == Some(n)
-    decreases left
-    if at == p:
-        pass
-    else:
-        if slots[at] == tomb():
-            walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
-        else:
-            walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
-
-lemma walkAfterSet[K, V](
-    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int, p: int, x: int
-):
-    require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
-    require 0 < x <= len(items) and x != tomb() and key != items[x - 1].key
-    require walk(slots, items, key, at, left) is Some
-    ensure walk(set(slots, p, x), items, key, at, left) == walk(slots, items, key, at, left)
-    decreases left
-    if left > 0 and 0 <= at < len(slots):
-        if at == p:
-            if slots[at] == 0:
-                pass
-            else:
-                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
-        else:
-            if slots[at] == tomb() or slots[at] > len(items):
-                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
-            elif slots[at] == 0:
-                pass
-            elif items[slots[at] - 1].key != key:
-                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
-
-fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
-    ensure result == findFirst(items, key, len(items))
-    mut left = len(items)
-    while left > 0:
-        invariant 0 <= left <= len(items)
-        invariant findFirst(items, key, len(items)) == findFirst(items, key, left)
-        decreases left
-        if items[left - 1].key == key:
-            return Some(left - 1)
-        left -= 1
-    return None
-
-fn home[K](key: K, width: int) -> int:
-    require width > 0
-    return hash(key) & (width - 1)
-
-fn walk[K, V](
-    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
-) -> i: Option[int]:
-    decreases left
-    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
-    if left <= 0 or at < 0 or at >= len(slots):
-        return None
-    s = slots[at]
-    if s == 0:
-        return None
-    if s == tomb() or s > len(items):
-        return walk(slots, items, key, after(at, len(slots)), left - 1)
-    i = s - 1
-    if i < 0 or i >= len(items):
-        return None
-    if items[i].key == key:
-        return Some(i)
-    return walk(slots, items, key, after(at, len(slots)), left - 1)
-
-fn after(at: int, width: int) -> int:
-    return 0 if at + 1 == width else at + 1
-
-lemma indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]]):
-    require indexed(slots, a, len(a))
-        and len(a) <= len(b)
-        and all(a[i].key == b[i].key for i in range(len(a)))
-    ensure indexed(slots, b, len(a))
-    assert all(
-        walk(slots, b, b[i].key, home(b[i].key, len(slots)), len(slots)) == Some(i)
-        for i in range(len(a))
-    ):
-        walkByKeys(slots, a, b, a[i].key, home(a[i].key, len(slots)), len(slots))
-
-lemma walkByKeys[K, V](
-    slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, at: int, left: int
-):
-    require len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
-    require all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
-    require walk(slots, a, key, at, left) is Some
-    ensure walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
-    decreases left
-    pass
-
-lemma indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K, V]):
-    require indexed(slots, a, len(a))
-    ensure indexed(slots, a + [e], len(a))
-    indexedByKeys(slots, a, a + [e])
 
 fn slotOf[K, V](slots: List[u32], items: List[Entry[K, V]], key: K, at: int) -> int:
     require indexed(slots, items, len(items)) and isUnique(items)
@@ -769,8 +763,105 @@ lemma walkSwept[K, V](
         elif slots[at] != 0 and items[slots[at] - 1].key != key:
             walkSwept(slots, items, key, after(at, len(slots)), left - 1, p)
 
+fn slotOk(slots: List[int], n: int) -> bool:
+    return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
+        and all(
+            all(slots[i] != slots[j] or slots[i] == 0 or slots[i] == tomb() for i in range(j))
+            for j in range(len(slots))
+        )
+
+fn isFree[K, V](slots: List[int], items: List[Entry[K, V]], key: K, slot: int) -> bool:
+    return 0 <= slot < len(slots)
+        and slots[slot] == 0
+        and reaches(slots, len(items), home(key, len(slots)), len(slots), slot)
+        and findFirst(items, key, len(items)) is None
+
+lemma placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
+    require indexed(slots, items, n)
+        and 0 <= n < len(items)
+        and n < 4294967294
+        and findFirst(items, items[n].key, n) is None
+    require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
+    require reaches(slots, n, home(items[n].key, len(slots)), len(slots), p)
+    ensure indexed(set(slots, p, n + 1), items, n + 1)
+    next = set(slots, p, n + 1)
+    walkToNew(slots, items, n, home(items[n].key, len(slots)), len(slots), p)
+    assert all(
+        next[j] == 0 or next[j] == tomb() or 1 <= next[j] <= n + 1 for j in range(len(next))
+    ):
+        if j != p:
+            assert slots[j] == 0 or slots[j] == tomb() or 1 <= slots[j] <= n
+    assert all(
+        all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b))
+        for b in range(len(next))
+    ):
+        assert all(next[a] != next[b] or next[a] == 0 or next[a] == tomb() for a in range(b)):
+            if a == p:
+                pass
+            elif b == p:
+                pass
+            else:
+                assert slots[a] != slots[b] or slots[a] == 0 or slots[a] == tomb()
+    assert all(
+        walk(next, items, items[i].key, home(items[i].key, len(next)), len(next)) == Some(i)
+        for i in range(n + 1)
+    ):
+        if i < n:
+            walkAfterSet(
+                slots, items, items[i].key, home(items[i].key, len(slots)), len(slots), p, n + 1
+            )
+
+lemma walkToNew[K, V](
+    slots: List[int], items: List[Entry[K, V]], n: int, at: int, left: int, p: int
+):
+    require 0 <= p < len(slots)
+        and (slots[p] == 0 or slots[p] == tomb())
+        and 0 <= n < len(items)
+        and n < 4294967294
+    require reaches(slots, n, at, left, p) and findFirst(items, items[n].key, n) is None
+    ensure walk(set(slots, p, n + 1), items, items[n].key, at, left) == Some(n)
+    decreases left
+    if at == p:
+        pass
+    else:
+        if slots[at] == tomb():
+            walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
+        else:
+            walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
+
+lemma walkAfterSet[K, V](
+    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int, p: int, x: int
+):
+    require 0 <= p < len(slots) and (slots[p] == 0 or slots[p] == tomb())
+    require 0 < x <= len(items) and x != tomb() and key != items[x - 1].key
+    require walk(slots, items, key, at, left) is Some
+    ensure walk(set(slots, p, x), items, key, at, left) == walk(slots, items, key, at, left)
+    decreases left
+    if left > 0 and 0 <= at < len(slots):
+        if at == p:
+            if slots[at] == 0:
+                pass
+            else:
+                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
+        else:
+            if slots[at] == tomb() or slots[at] > len(items):
+                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
+            elif slots[at] == 0:
+                pass
+            elif items[slots[at] - 1].key != key:
+                walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
+
+type Spot = At(index: int) | Free(slot: int) | Crowded
+
 proof findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: int):
     pass
+
+proof putSetsWithKey[K, V](map: Map[K, V], key: K, missing: V, value: V):
+    now = withKey(map, key, missing)
+    if not has(map, key):
+        assert now[len(map)].key == key
+        assert findFirst(now, key, len(now)) == Some(len(map))
+        assert set(now, len(map), Entry(key, value)) == map + [Entry(key, value)]
 
 proof putGives[K, V](map: Map[K, V], key: K, value: V, other: K, missing: V):
     if other != key:
