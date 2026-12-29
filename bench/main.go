@@ -25,17 +25,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/saru-lang/saru/bench/measure"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
-// behind is the ratio to the fastest rival below which a program has to catch
-// up. What is above it may be a draw.
-const behind = 0.95
-
 func main() {
-	if len(os.Args) > 2 && os.Args[1] == starter {
-		if err := start(os.Args[2], os.Args[3:]); err != nil {
+	if len(os.Args) > 2 && os.Args[1] == measure.Starter {
+		if err := measure.Start(os.Args[2], os.Args[3:]); err != nil {
 			fmt.Fprintln(os.Stderr, "bench:", err)
 			os.Exit(1)
 		}
@@ -95,7 +92,7 @@ func bench(times int, cpu string, mega int, save bool, only []string) error {
 			ratios = append(ratios, row(p.name, figures))
 		}
 		if !g.watched {
-			fmt.Printf("| **%s** |%s **%.2fx** | | |\n", g.name, strings.Repeat(" |", languages), mean(ratios))
+			fmt.Printf("| **%s** |%s **%.2fx** | | |\n", g.name, strings.Repeat(" |", languages), measure.Mean(ratios))
 		}
 	}
 	old, err := now.last()
@@ -209,24 +206,24 @@ func compiler(p program, language int, cpu, exe string) []string {
 
 // compare runs a program in all its languages by turns, so that what slows the
 // machine down for a while meets all of them.
-func compare(dir string, p program, times, size int) (map[string]figure, error) {
+func compare(dir string, p program, times, size int) (map[string]measure.Figure, error) {
 	input, err := p.write(dir, size)
 	if err != nil {
 		return nil, err
 	}
 	spoken := append([]int{saru}, p.rivals...)
-	runs := map[int][]run{}
+	runs := map[int][]measure.Run{}
 	var sum [32]byte
 	for i := range times + 1 {
 		for _, l := range spoken {
-			r, err := measure(executable(dir, p, l), p.arguments(l, input))
+			r, err := measure.Once(executable(dir, p, l), p.arguments(l, input))
 			if err != nil {
 				return nil, err
 			}
 			if i == 0 && l == saru {
-				sum = r.sum
+				sum = r.Sum
 			}
-			if r.sum != sum {
+			if r.Sum != sum {
 				return nil, fmt.Errorf("%s: the program in %s gives another output", p.name, names[l])
 			}
 			if i > 0 { // the first run also loads the program
@@ -234,9 +231,9 @@ func compare(dir string, p program, times, size int) (map[string]figure, error) 
 			}
 		}
 	}
-	figures := map[string]figure{}
+	figures := map[string]measure.Figure{}
 	for l, rs := range runs {
-		figures[names[l]] = sumUp(rs)
+		figures[names[l]] = measure.SumUp(rs)
 	}
 	return figures, nil
 }
@@ -254,7 +251,7 @@ func (p program) write(dir string, size int) (string, error) {
 
 // row prints the figures of a program and gives how fast Saru is beside the
 // fastest rival.
-func row(name string, figures map[string]figure) float64 {
+func row(name string, figures map[string]measure.Figure) float64 {
 	fastest, smallest := math.Inf(1), math.Inf(1)
 	fmt.Printf("| `%s` |", name)
 	for l, language := range names {
@@ -270,7 +267,7 @@ func row(name string, figures map[string]figure) float64 {
 	}
 	ratio := fastest / figures[names[saru]].Ms
 	note := ""
-	if ratio < behind {
+	if ratio < measure.Behind {
 		note = ", behind"
 	}
 	fmt.Printf(" %.2fx%s | %.0f MB | %.0f MB |\n", ratio, note, figures[names[saru]].MB, smallest)

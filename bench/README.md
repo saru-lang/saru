@@ -1,5 +1,72 @@
 # Benchmarks
 
+## Everyday programs
+
+This section shows how fast programs are that one writes every day with the standard library, and [the next one](#programs-against-those-in-c-c-rust-and-go) shows the best that the compiler can do, against the fastest version that we know in each language.
+
+`go run ./bench/everyday [NAME...]` builds [the programs](everyday), checks that all versions of one give the same output, and prints the tables. It needs Go, and leaves out what else is not installed: `brew install ripgrep jq jaq mawk coreutils nlohmann-json libpng jpeg-turbo pkgconf`, `clang` and Rust. The first run loads JSON files and the Silesia corpus into the cache of the user.
+
+### Against well-known tools
+
+The data of the first table are those of [the command line suite of Blood](https://github.com/anomalyco/blood). Each program in Saru is a small one with the modules of the library, and does only what the task asks, while the tools can do far more.
+
+| Task | What it does | Saru | The tools | Against the fastest | Memory | Smallest other |
+| --- | --- | --- | --- | --- | --- | --- |
+| `word` | lines with a word, in 50 MB, 4 times | 70 ms ± 0% (0.87 G) | ripgrep 21 ms ± 0% (0.33 G) | 0.30x, behind | 109 MB | 3 MB |
+| `expression` | lines that match `svc-(0[0-9]\|1[0-5]).*ms=[89][0-9]{2}`, in 5 MB, a tenth of the log | 1485 ms ± 1% (37.74 G) | ripgrep 7 ms ± 0% (0.06 G) | 0.0045x, behind | 12 MB | 4 MB |
+| `files` | lines with a word, in each of 10,000 files | 107 ms ± 2% (1.96 G) | ripgrep 115 ms ± 2% (2.09 G) | 1.08x | 1 MB | 3 MB |
+| `levels` | `.level` of 100,000 records, twice | 64 ms ± 2% (1.39 G) | jq 460 ms ± 1% (9.96 G), jaq 378 ms ± 2% (4.18 G) | 5.92x | 33 MB | 2 MB |
+| `failures` | `select(.status >= 400) \| {id, level, ms}` of them, twice | 67 ms ± 1% (1.47 G) | jq 532 ms ± 1% (11.52 G), jaq 329 ms ± 0% (5.50 G) | 4.90x | 32 MB | 2 MB |
+| `broken` | `.[] \| select(.status >= 500) \| .id` of one array of 15 MB, twice | 90 ms ± 0% (1.41 G) | jq 460 ms ± 1% (9.50 G), jaq 283 ms ± 1% (4.86 G) | 3.14x | 157 MB | 148 MB |
+| `tabs` | the sum of a column of 500,000 rows of TSV, 4 times | 53 ms ± 0% (1.04 G) | mawk 191 ms ± 1% (4.14 G), awk 1081 ms ± 4% (25.82 G) | 3.59x | 49 MB | 1 MB |
+| `commas` | the same of CSV, twice | 338 ms ± 32% (1.85 G) | mawk 260 ms ± 30% (2.26 G), awk 1871 ms ± 47% (13.06 G) | 0.77x, behind | 186 MB | 1 MB |
+| `lines` | `wc -l` of 50 MB, 10 times | 104 ms ± 1% (0.99 G) | GNU wc 79 ms ± 2% (0.86 G), wc 409 ms ± 1% (4.64 G) | 0.75x, behind | 97 MB | 1 MB |
+| `words` | `wc -w` of 500,000 rows, 10 times | 62 ms ± 0% (1.02 G) | GNU wc 203 ms ± 1% (2.93 G), wc 188 ms ± 1% (6.32 G) | 3.02x | 72 MB | 1 MB |
+| `sort` | 500,000 lines, 50 MB, sorted | 97 ms ± 21% (0.82 G) | GNU sort 186 ms ± 21% (1.30 G), sort 235 ms ± 8% (2.39 G) | 1.92x | 125 MB | 72 MB |
+| `numbers` | 2,000,000 numbers, sorted | 60 ms ± 0% (1.06 G) | GNU sort 738 ms ± 1% (12.43 G), sort 1052 ms ± 2% (13.84 G) | 12.32x | 72 MB | 105 MB |
+| `digest` | SHA-256 of 50 MB, 4 times | 95 ms ± 0% (0.53 G) | GNU sha256sum 389 ms ± 0% (6.43 G), sha256sum 93 ms ± 0% (0.72 G) | 0.98x | 97 MB | 1 MB |
+
+### Against Go, Rust and C++
+
+| Task | What it does | Saru | Go | Rust | C++ | Against the fastest | Memory | Smallest other |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `twitter` | twitter.json into types and back, 60 times | 187 ms ± 19% (1.78 G) | 240 ms ± 26% (2.94 G) | 87 ms ± 22% (1.13 G) | 650 ms ± 23% (7.96 G) | 0.46x, behind | 6 MB | 6 MB |
+| `canada` | canada.json, all floats, 10 times | 176 ms ± 1% (3.93 G) | 170 ms ± 2% (4.14 G) | 60 ms ± 1% (1.41 G) | 409 ms ± 1% (9.12 G) | 0.34x, behind | 21 MB | 13 MB |
+| `catalog` | citm_catalog.json, 40 times | 96 ms ± 1% (1.92 G) | 150 ms ± 1% (3.59 G) | 62 ms ± 1% (1.50 G) | 529 ms ± 1% (10.06 G) | 0.64x, behind | 9 MB | 7 MB |
+| `regions` | 1,000,000 rows of CSV, added up by region | 139 ms ± 1% (2.41 G) | 104 ms ± 0% (2.06 G) | 79 ms ± 1% (1.86 G) | 224 ms ± 1% (4.86 G) | 0.57x, behind | 387 MB | 1 MB |
+| `stations` | 10,000,000 of the billion rows | 393 ms ± 0% (5.35 G) | 530 ms ± 0% (7.98 G) | 464 ms ± 1% (7.07 G) | 823 ms ± 1% (16.01 G) | 1.18x | 1 MB | 1 MB |
+| `search` | the task `expression` of above, also in 5 MB | 1485 ms ± 0% (37.74 G) | 20 ms ± 0% (0.50 G) | 7 ms ± 1% (0.09 G) | 570 ms ± 1% (16.89 G) | 0.0048x, behind | 12 MB | 1 MB |
+| `deflate` | two files of Silesia, 16 MB, into zlib streams, at the level that comes nearest in size: 4 in Go, 3 in Rust and C++ | 85 ms ± 2% (1.09 G), 4.97 MB | 110 ms ± 1% (1.25 G), 5.03 MB | 117 ms ± 0% (1.54 G), 4.81 MB | 182 ms ± 0% (1.76 G), 5.01 MB | 1.29x | 39 MB | 16 MB |
+| `inflate` | zlib streams of four, 47 MB | 177 ms ± 6% (1.18 G) | 319 ms ± 3% (2.17 G) | 221 ms ± 7% (0.96 G) | 160 ms ± 6% (0.84 G) | 0.90x, behind | 45 MB | 15 MB |
+| `read-png` | a picture of 6 megapixels from PNG | 110 ms ± 3% (1.50 G) | 160 ms ± 2% (2.27 G) | 52 ms ± 4% (0.57 G) | 82 ms ± 1% (0.77 G) | 0.47x, behind | 95 MB | 51 MB |
+| `write-png` | and into PNG, with the setting that comes nearest in size: the default in Go and Rust, level 4 in C++ | 296 ms ± 4% (5.07 G), 9.71 MB | 594 ms ± 2% (5.93 G), 10.41 MB | 36 ms ± 1% (0.58 G), 12.07 MB | 831 ms ± 2% (10.21 G), 11.37 MB | 0.12x, behind | 115 MB | 30 MB |
+| `read-jpeg` | the same from JPEG | 35 ms ± 6% (0.78 G) | 48 ms ± 4% (1.10 G) | 16 ms ± 6% (0.15 G) | 17 ms ± 4% (0.14 G) | 0.47x, behind | 35 MB | 26 MB |
+| `write-jpeg` | and into JPEG, quality 85; Rust cannot halve the resolution of the colors as the others do | 79 ms ± 1% (1.08 G), 0.46 MB | 128 ms ± 4% (2.45 G), 0.46 MB | 42 ms ± 1% (0.86 G), 0.58 MB | 66 ms ± 1% (0.83 G), 0.46 MB | 0.53x, behind | 49 MB | 44 MB |
+| `etl` | 200 pages of JSON and 200,000 rows of CSV, joined, into CSV and JSON | 193 ms ± 2% (2.84 G) | 249 ms ± 2% (4.65 G) | 302 ms ± 1% (5.34 G) | 697 ms ± 1% (14.30 G) | 1.29x | 185 MB | 78 MB |
+
+### Servers that answer with JSON
+
+| Connections | Server | Processor time of a request | Requests | Memory |
+| --- | --- | --- | --- | --- |
+| 1 | Saru | 4.9 µs | 77174/s | 1.4 MB |
+| 1 | Go | 19.2 µs | 51451/s | 16.3 MB |
+| 1 | Rust | 7.1 µs | 63546/s | 2.1 MB |
+| 100 | Saru | 17.3 µs | 202345/s | 3.6 MB |
+| 100 | Go | 27.4 µs | 166968/s | 19.5 MB |
+| 100 | Rust | 18.6 µs | 190825/s | 8.3 MB |
+
+These are the best of 5 runs of 2 seconds by the processor time. The servers may use all processors, and the clients run on the same machine. The server in Rust is made with axum.
+
+### How they are measured
+
+These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ripgrep 15.2, jq 1.8.2, jaq 3.2.0, mawk 1.3.4, GNU coreutils 9.11, Go 1.27.5, rustc 1.94.1 and Apple clang 17. `commas`, `sort`, `twitter` and `inflate` differed too much, so their lines are the medians of 15 later runs, which other work on the machine slowed down and which still spread by up to 47%: there the instructions say more than the times.
+
+- The number in brackets is that of the instructions, in billions, and behind it stands the size of the output where that differs. A small file is given several times, so that a run is long enough to be measured. The two tasks with a regular expression read only a tenth of the log, because Saru would need 18 seconds for all of it, so there most of the time of ripgrep and Rust is that of starting.
+- Each program is written as one writes it in its language: with its library, and with the packages that most people take where it has none. Those are `serde_json`, `csv`, `regex`, `flate2`, `image` and `chrono` in Rust, and nlohmann/json, zlib, libpng and libjpeg-turbo in C++. C++ has no package for CSV that most people take, so its programs cut the lines themselves. All are built at the highest optimisation level for the processor at hand.
+- No version is tuned for its task, but the compression levels are chosen so that the outputs come near in size. Where the library of Saru lacks something or is slow, the table shows it.
+- All programs use one thread, but the garbage collector of Go may use more.
+- Some outputs are not equal to the byte. JSON may have its members in another order, leave out those that are `null`, and differ in the last digit of a float, since `serde_json` reads floats faster and not exactly by default. Compressed files and PNG files have to hold the same data. Pictures from JPEG may differ by 1 of 255 in the mean. ripgrep names the files of a directory in another order.
+
 ## Programs against those in C, C++, Rust and Go
 
 `go run ./bench [PROGRAM or GROUP...]` builds the same programs in all languages, checks that they give the same output, and prints this table. It needs `clang`, `rustc` and Go.

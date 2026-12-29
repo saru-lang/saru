@@ -1,0 +1,63 @@
+# Reads the pages of an interface that lists users, IN/pages/1.json and those after it, and the
+# table IN/accounts.csv, and writes what is in both, sorted by address, as OUT/accounts.csv and
+# OUT/accounts.json. Of an address that comes again only the first one counts:
+#
+#     saru run bench/everyday/etl/saru IN OUT
+
+use std::encoding::json
+use std::time
+
+const mostCents = 1_000_000_000_000
+
+type User(id: int, email: string, plan: string) implements json.Coded
+
+type Page(data: List[User], next as "next_cursor": Option[string]) implements json.Coded
+
+type Row(email: string, cents: int, seen: time.Time, segment: string) implements Clone
+
+type Account(
+    email: string,
+    plan: string,
+    cents as "spend_cents": int,
+    seen as "last_seen": time.Time,
+    segment: string
+) implements json.Coded
+
+fn normal(text: string) -> string:
+    return text.trim().toLowerAscii()
+
+fn isUsable(user: User) -> bool:
+    email = normal(user.email)
+    return user.id != 0 and email.contains("@")
+
+fn plansFirst(users: List[User], n: int) -> Map[string, string]:
+    decreases n
+    if n <= 0 or n > len(users):
+        return []
+    before = plansFirst(users, n - 1)
+    user = users[n - 1]
+    if not isUsable(user) or normal(user.email) in before:
+        return before
+    return before.put(normal(user.email), normal(user.plan))
+
+# The plan of each address.
+fn plans(users: List[User]) -> Map[string, string]:
+    return plansFirst(users, len(users))
+
+fn rowsFirst(rows: List[Row], n: int) -> List[Row]:
+    decreases n
+    if n <= 0 or n > len(rows):
+        return []
+    before = rowsFirst(rows, n - 1)
+    row = rows[n - 1]
+    return before if any(earlier.email == row.email for earlier in before) else before + [row]
+
+fn withoutDoubles(rows: List[Row]) -> List[Row]:
+    return rowsFirst(rows, len(rows))
+
+fn account(row: Row, plan: string) -> Account:
+    return Account(row.email, plan, row.cents, row.seen, row.segment)
+
+fn joined(rows: List[Row], plans: Map[string, string]) -> List[Account]:
+    both = [account(row, plans.getOr(row.email, "")) for row in rows if row.email in plans]
+    return both.sortBy(fn(a) = a.email)
