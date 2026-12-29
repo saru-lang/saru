@@ -2,12 +2,19 @@ package main
 
 import (
 	"os/exec"
+	"runtime"
 	"testing"
 )
 
 // All programs have to do the same work, which their checksums tell. Nothing is measured.
 func TestChecksums(t *testing.T) {
-	for _, name := range []string{"rustc", "clang++"} {
+	compiler := "clang++"
+	if runtime.GOOS == "linux" {
+		// clang 18 of Ubuntu 24.04 finds no std::expected in the library of g++ there.
+		compiler = "g++"
+	}
+	t.Setenv("CXX", compiler)
+	for _, name := range []string{"rustc", compiler} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Skip(err)
 		}

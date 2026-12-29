@@ -148,7 +148,7 @@ func build(dir string, turns int) error {
 		checked: append(slices.Clone(rustc), executable(dir, checked), "-Coverflow-checks=yes"),
 		golang:  {"go", "build", "-o", executable(dir, golang), "./" + at + "go"},
 		// Without the flag, clang joins * and + to one step that rounds once, and nbody ends elsewhere.
-		cpp: {"clang++", "-std=c++23", "-O3", processor, "-ffp-contract=off", at + "cpp/main.cpp", "-o", executable(dir, cpp)},
+		cpp: {cmp.Or(os.Getenv("CXX"), "clang++"), "-std=c++23", "-O3", processor, "-ffp-contract=off", at + "cpp/main.cpp", "-o", executable(dir, cpp)},
 	}
 	errs := make([]error, languages)
 	var wait sync.WaitGroup
