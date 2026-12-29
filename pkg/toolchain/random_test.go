@@ -66,6 +66,7 @@ func TestRandomPrograms(t *testing.T) {
 const (
 	randomInputs = 30
 	randomSpec   = "fn f(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n"
+	searchedSpec = "fn f(whole: bytes) -> out: List[int]:\n    ensure len(out) >= 0\n"
 )
 
 // tryRandom compares one program and says how many inputs it could take.
@@ -74,6 +75,8 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 	code := randomProgram(r)
 	if seed%10 == 0 {
 		code = partedProgram(r)
+	} else if seed%10 == 5 {
+		code = searchedProgram(r)
 	}
 	var some []string
 	for _, p := range ir.Passes {
@@ -135,10 +138,15 @@ type comparison struct {
 	f      *core.Fn
 	inputs [][]int64
 	wants  []*interp.Value
+	file   bool // it takes the bytes of a file, as paged makes it
 }
 
 func compared(code string, inputs [][]int64) (*comparison, error) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}, Shown: true}, std.Module)
+	spec, file := randomSpec, strings.HasPrefix(code, searchedStart)
+	if file {
+		spec = searchedSpec
+	}
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}, Shown: true}, std.Module)
 	if d != nil {
 		return nil, fmt.Errorf("%s: %s", d.Pos, d.Message)
 	}
@@ -150,11 +158,15 @@ func compared(code string, inputs [][]int64) (*comparison, error) {
 	// interpreter has to do without that by itself, as it does for constants.
 	wants := make([]*interp.Value, len(inputs))
 	for i, xs := range inputs {
-		if v, err := interp.Run(prog, f, []*interp.Value{interp.ListValue(xs...)}); err == nil {
+		in := interp.ListValue(xs...)
+		if file {
+			in = interp.TextValue(string(paged(xs, 200)))
+		}
+		if v, err := interp.Run(prog, f, []*interp.Value{in}); err == nil {
 			wants[i] = v
 		}
 	}
-	return &comparison{prog, f, inputs, wants}, nil
+	return &comparison{prog, f, inputs, wants, file}, nil
 }
 
 // differs does it for a program that is loaded for it alone.
@@ -186,6 +198,12 @@ func (c *comparison) differs(dir, target string, without []string) (ran int, at 
 		var args, parts []string
 		for _, x := range xs {
 			args = append(args, fmt.Sprint(x))
+		}
+		if c.file {
+			args = []string{filepath.Join(dir, "whole")}
+			if err := os.WriteFile(args[0], paged(xs, 1<<14), 0o644); err != nil {
+				return ran, nil, "", err
+			}
 		}
 		for _, p := range want.Parts {
 			parts = append(parts, p.String())
@@ -1071,6 +1089,99 @@ func partedProgram(r *rand.Rand) string {
 		g.parted(fmt.Sprintf("partedBytes%d", i), "bytes")
 	}
 	return g.String()
+}
+
+const searchedStart = "impl f(whole: bytes) -> List[int]:"
+
+// paged gives a file of so many bytes with the numbers at its end, and the first byte
+// says how many. Few of them end a search but the last. With 1<<14 bytes the file fills
+// its pages, so nothing can be read behind the last one. The programs count from there,
+// so the interpreter, which takes its time for each byte, gets a shorter file.
+func paged(xs []int64, page int) []byte {
+	out := make([]byte, page)
+	out[0] = byte(len(xs))
+	for i, x := range xs {
+		if x%8 != 0 {
+			x &= 3
+		}
+		out[page-len(xs)+i] = byte(x)
+	}
+	if len(xs) > 0 {
+		out[page-1] = pickOf(rand.New(rand.NewSource(xs[0])), byte(7), 9, 250, 1)
+	}
+	return out
+}
+
+// searchedProgram searches in lists that end where memory does. Only what the program
+// finds ends the loops, and a proof would have to say that this comes ahead of the end of
+// the list. The interpreter fails where it does not, and such an input does not count.
+func searchedProgram(r *rand.Rand) string {
+	g := &random{Rand: r}
+	const loops = 6
+	g.line(0, searchedStart)
+	g.line(1, "mut out: List[int] = []")
+	g.line(1, "most: int = whole[0]")
+	g.line(1, "for part in range(1, 6):")
+	g.line(2, "for from in range(3):")
+	g.line(3, "size = most // part")
+	for i := range loops {
+		g.line(3, fmt.Sprintf("searched%d(mut out, whole, whole[len(whole) - size:], from)", i))
+	}
+	g.line(1, "return out")
+	for i := range loops {
+		g.searched(fmt.Sprintf("searched%d", i))
+	}
+	return g.String()
+}
+
+// searched writes a function with one such loop.
+func (g *random) searched(name string) {
+	ends := pickOf(g, "%s == 7", "%s >= 200", "%s == 7 or %[1]s == 9", "%s > 5 and %[1]s < 10", "%s != xs[from]")
+	ended := func(x string) string { return fmt.Sprintf(ends, x) }
+	g.line(0, fmt.Sprintf("fn %s(mut out: List[int], whole: bytes, xs: bytes, from: int):", name))
+	g.line(1, "if from >= len(xs) or not ("+ended("xs[len(xs) - 1]")+"):")
+	g.line(2, "return")
+	end := "len(xs)" + pickOf(g, "", " + 1", " + 40", " + 5000")
+	loop := func(from string) { g.line(1, fmt.Sprintf("for i in range(%s, %s):", from, end)) }
+	leave := func() {
+		g.line(2, "if "+ended("xs[i]")+":")
+		g.line(3, "out.push(i)")
+		g.line(3, "return")
+	}
+	switch g.Intn(5) {
+	case 0:
+		loop("from")
+		leave()
+	case 1: // something is done in a few rounds, and one of them is the last
+		loop("from")
+		g.line(2, "if "+pickOf(g, "xs[i] == 2", "xs[i] == 0 or xs[i] == 9", "xs[i] > 2")+" or "+ended("xs[i]")+":")
+		g.line(3, "out.push(xs[i])")
+		g.line(3, "if "+ended("xs[i]")+":")
+		g.line(4, "return")
+	case 2: // two lists with different places in their pages
+		g.line(1, "ys = whole[len(whole) - len(xs) - "+strconv.Itoa(g.Intn(20))+":]")
+		loop("from")
+		g.line(2, "if "+ended("xs[i]")+" or ys[i] "+pickOf(g, "==", "!=")+" xs[i]:")
+		g.line(3, "out.push(i)")
+		g.line(3, "return")
+	case 3: // the byte behind
+		loop("from")
+		leave()
+		g.line(2, "if xs[i + 1] == "+strconv.Itoa(g.Intn(4))+":")
+		g.line(3, "out.push(i + 100)")
+		g.line(3, "return")
+	default: // another list, which has a byte only where the search goes on, so perhaps none
+		g.line(1, "mut size = from")
+		g.line(1, "while not ("+ended("xs[size]")+"):")
+		g.line(2, "decreases len(xs) - size")
+		g.line(2, "size += 1")
+		g.line(1, "ys = whole[len(whole) - size:]")
+		loop("from")
+		leave()
+		g.line(2, "if ys[i] == "+strconv.Itoa(g.Intn(4))+":")
+		g.line(3, "out.push(i + 100)")
+		g.line(3, "return")
+	}
 }
 
 // parted writes a function that goes through a list, compares with one element in each round and

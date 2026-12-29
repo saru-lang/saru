@@ -744,6 +744,26 @@ func (c *Compiler) open(flags uint64) {
 	c.System(SysOpen)
 }
 
+// fence takes addresses for a file of x1 bytes and leaves their first one in x0.
+// The page behind the file is one that nothing can be read from. So a program that
+// checks its memory ends if it reads past the last byte of a file that fills its
+// pages.
+func (c *Compiler) fence() {
+	const page = 1 << 16 // the largest that a system has
+	c.Load(2, page)
+	c.Add(1, 1, 2)
+	c.Load(2, 0)
+	c.Load(3, 0x1042)
+	if c.Linux {
+		c.Load(3, 0x4022)
+	}
+	c.Load(4, ^uint64(0))
+	c.Load(5, 0)
+	c.System(SysMmap)
+	c.Bcond(Hs, "no memory")
+	c.Ldr(1, SP, 1)
+}
+
 // readFile makes the file named at x0 readable at x0, with its length in x1.
 // "-" is the standard input.
 func (c *Compiler) readFile() {
@@ -771,8 +791,12 @@ func (c *Compiler) readFile() {
 	c.Cbz(1, "read all")
 	c.Str(1, SP, 1)
 	c.Load(0, 0)
-	c.Load(2, 1)
 	c.Load(3, 2)
+	if c.Tidy {
+		c.fence()
+		c.Load(3, 0x12) // private, and at this place
+	}
+	c.Load(2, 1)
 	c.Ldr(4, SP, 0)
 	c.Load(5, 0)
 	c.System(SysMmap)
