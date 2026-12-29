@@ -313,3 +313,43 @@ impl f(xs: List[int]) -> List[int]:
 		}
 	}
 }
+
+// The blocks of a loop stand one behind the other, also if one of them is seldom reached and
+// leads back into it. Else each round jumps to a place far away and back.
+func TestLoopsStayTogether(t *testing.T) {
+	t.Parallel()
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": "fn f(n: int) -> out: List[int]:\n    ensure len(out) >= 0\n", "a.sa": `
+impl f(n: int) -> List[int]:
+    mut out: List[int] = []
+    for i in range(n):
+        if i % 7 == 0:
+            out.push(n)
+        out.push(i ^ n)
+    for i in range(n):
+        if i % 3 == 0:
+            out.push(i)
+        out.push(i * i % 1000)
+    return out
+`}, Shown: true}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	list, err := native.Listing(prog, prog.Fn("f"), limits(tested(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, _ = strings.Cut(list, "\nf:")
+	begins, was := 0, 0
+	for line := range strings.Lines(list) {
+		var block, depth int
+		if n, _ := fmt.Sscanf(line, " b%d (depth %d)", &block, &depth); n == 2 {
+			if depth > was {
+				begins++
+			}
+			was = depth
+		}
+	}
+	if begins != 2 {
+		t.Errorf("two loops stand in %d places\n%s", begins, list)
+	}
+}

@@ -36,3 +36,25 @@ func TestPairs(t *testing.T) {
 		}
 	}
 }
+
+// A loop as long as a line of the cache begins with one, wherever the program does, and what is
+// ahead of it does nothing.
+func TestLoopsBeginAtAMultiple(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		for n := range 20 {
+			a := &asm{labels: map[string]int{}, linux: linux}
+			for range n {
+				a.Ret()
+			}
+			a.Loop(16)
+			if at := a.begins() + len(a.code); at%16 != 0 || len(a.code) > n+15 {
+				t.Errorf("behind %d instructions it begins %d further", n, len(a.code)-n)
+			}
+			for i, w := range a.code[n:] {
+				if w != 0xD503201F && (i > 0 || w != 0x14000000|uint32(len(a.code)-n)) {
+					t.Errorf("%08x is no nop, and no jump to the loop", w)
+				}
+			}
+		}
+	}
+}

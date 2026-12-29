@@ -441,89 +441,38 @@ func (c *compiler) scan(v *ir.Value) {
 		place()
 		c.Lsri(0, 16, 2)
 		c.B(done)
-		// From here on the first address is a multiple of sixteen in each round,
-		// so nothing that is read there is on two pages. If all bytes are there, it goes
-		// on from where it is, and the last step reads some for the second time. Only
-		// after some steps it is worth it to have what is read in one line of the cache.
 		covered := v.Shift == ir.Covered
 		c.Label(more)
 		c.Load(l.at, 16)
-		if !covered {
+		var others []reg
+		if covered {
+			l.farther(body, not, look, place, found, tail, end+" full")
+		} else {
+			// The first address is a multiple of sixteen in each round, so nothing that is
+			// read there is on two pages.
 			c.Andi(16, l.base[0], 15)
 			c.Sub(l.at, l.at, 16)
-		}
-		// The spare register has the round where one of the others comes to its next page.
-		c.Label(page)
-		c.Mov(l.spare, 0)
-		others := l.base[1:]
-		if covered {
-			others = nil
-		}
-		for _, b := range others {
-			c.Add(16, b, l.at)
-			c.Andi(16, 16, 4095)
-			c.Sub(16, l.at, 16)
-			c.Addi(16, 16, 4095)
-			c.Addi(16, 16, 1)
-			c.Cmp(l.spare, 16)
-			c.Csel(l.spare, l.spare, 16, lt)
-		}
-		c.Label(again)
-		c.Sub(17, l.spare, l.at)
-		c.Cmpi(17, 16)
-		c.Bcond(lt, tail)
-		l.full()
-		look()
-		c.Cbnz(16, found)
-		c.Addi(l.at, l.at, 16)
-		if covered {
-			c.Cmpi(l.at, 32*16) // which it is no more than once
-			c.Bcond(ne, again)
-			c.Andi(16, l.base[0], 15)
-			c.Sub(l.at, l.at, 16)
-		}
-		if covered && body.Far() {
-			// A search that gets this far is a long one, and takes four steps at once.
-			blocks := c.Unique("blocks")
-			c.Label(blocks)
-			c.Sub(17, 0, l.at)
-			c.Cmpi(17, 64)
-			c.Bcond(lt, again)
-			all := l.next // of the four together
-			for i := range 4 {
-				l.full()
-				c.Addi(l.at, l.at, 16)
-				switch r := l.run(body, all+1); {
-				case i == 0:
-					c.rrr(orrV, all, r, r)
-				case not:
-					c.rrr(andV, all, all, r)
-				default:
-					c.rrr(orrV, all, all, r)
-				}
+			// The spare register has the round where one of the others comes to its next page.
+			c.Label(page)
+			c.Mov(l.spare, 0)
+			others = l.base[1:]
+			for _, b := range others {
+				c.Add(16, b, l.at)
+				c.Andi(16, 16, 4095)
+				c.Sub(16, l.at, 16)
+				c.Addi(16, 16, 4095)
+				c.Addi(16, 16, 1)
+				c.Cmp(l.spare, 16)
+				c.Csel(l.spare, l.spare, 16, lt)
 			}
-			if not {
-				c.one(notV, all, all)
-			}
-			c.rrr(0x6EA0A400, all, all, all) // umaxp by 32 bits
-			c.fmovX(16, all)
-			c.Cbz(16, blocks)
-			// Which of the four it is nobody can guess, so all are looked at again, and
-			// the first place comes last.
-			back := c.Unique("back")
-			c.Subi(17, l.at, 64)
-			c.Label(back)
-			c.Subi(l.at, l.at, 16)
+			c.Label(again)
+			c.Sub(17, l.spare, l.at)
+			c.Cmpi(17, 16)
+			c.Bcond(lt, tail)
 			l.full()
 			look()
-			c.Cmpi(16, 0)
-			place()
-			c.addShiftRight(16, l.at, 16, 2)
-			c.Csel(0, 16, 0, ne)
-			c.Cmp(l.at, 17)
-			c.Bcond(ne, back)
-			c.B(end + " full")
-		} else {
+			c.Cbnz(16, found)
+			c.Addi(l.at, l.at, 16)
 			c.B(again)
 		}
 		c.Label(tail)
@@ -584,6 +533,83 @@ func (c *compiler) scan(v *ir.Value) {
 		c.B(end)
 	})
 	c.Label(done)
+}
+
+// farther goes on with a search that found nothing in sixteen rounds, and knows that all
+// bytes are there. It does so from where it is, and the last step reads some for the second
+// time. When it gets to full, the search ends at the round in x0.
+func (l *lane) farther(body *ir.Lane, not bool, look, place func(), found, tail, full string) {
+	c, step, behind := l.compiler, l.Unique("step"), l.Unique("behind")
+	const long = 32 * 16 // rounds, after which it is worth it to do more
+	last := l.spare      // the last round that a step can begin with
+	c.Subi(last, 0, 16)
+	c.Load(17, long-16)
+	c.smaller(last, 17)
+	c.Cmp(l.at, last)
+	c.Bcond(gt, behind)
+	c.Loop(8 + body.Nodes())
+	c.Label(step)
+	l.full()
+	look()
+	c.Cbnz(16, found)
+	c.Addi(l.at, l.at, 16)
+	c.Cmp(l.at, last)
+	c.Bcond(le, step)
+	c.Label(behind)
+	c.Sub(17, 0, l.at)
+	c.Cmpi(17, 16)
+	c.Bcond(lt, tail)
+	// From here on it reads from one line of the cache at a time.
+	c.Andi(16, l.base[0], 15)
+	c.Sub(l.at, l.at, 16)
+	if body.Far() {
+		// Four steps are taken at once.
+		rest := c.Unique("rest")
+		blocks := c.Unique("blocks")
+		c.Label(blocks)
+		c.Sub(17, 0, l.at)
+		c.Cmpi(17, 64)
+		c.Bcond(lt, rest)
+		all := l.next // of the four together
+		for i := range 4 {
+			l.full()
+			c.Addi(l.at, l.at, 16)
+			switch r := l.run(body, all+1); {
+			case i == 0:
+				c.rrr(orrV, all, r, r)
+			case not:
+				c.rrr(andV, all, all, r)
+			default:
+				c.rrr(orrV, all, all, r)
+			}
+		}
+		if not {
+			c.one(notV, all, all)
+		}
+		c.rrr(0x6EA0A400, all, all, all) // umaxp by 32 bits
+		c.fmovX(16, all)
+		c.Cbz(16, blocks)
+		// Which of the four it is nobody can guess, so all are looked at again, and
+		// the first place comes last.
+		back := c.Unique("back")
+		c.Subi(17, l.at, 64)
+		c.Label(back)
+		c.Subi(l.at, l.at, 16)
+		l.full()
+		look()
+		c.Cmpi(16, 0)
+		place()
+		c.addShiftRight(16, l.at, 16, 2)
+		c.Csel(0, 16, 0, ne)
+		c.Cmp(l.at, 17)
+		c.Bcond(ne, back)
+		c.B(full)
+		c.Label(rest)
+	}
+	c.Subi(last, 0, 16)
+	c.Cmp(l.at, last)
+	c.Bcond(le, step)
+	c.B(behind)
 }
 
 // mask leaves in x0 one bit for each of 64 rounds, or for as many as are left.

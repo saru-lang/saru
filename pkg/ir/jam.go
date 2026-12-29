@@ -127,9 +127,13 @@ func (x *Lane) visit(see func(*Lane)) {
 // that are compared are seldom the same for long, and a long Lane is long as often as it is
 // written out.
 func (x *Lane) Far() bool {
-	size := 0
-	x.visit(func(*Lane) { size++ })
-	return size < 12 && !(x.Op == Eq && x.X.Op == Load && x.Y.Op == Load)
+	return x.Nodes() < 12 && !(x.Op == Eq && x.X.Op == Load && x.Y.Op == Load)
+}
+
+// Nodes counts the parts of a Lane.
+func (x *Lane) Nodes() (n int) {
+	x.visit(func(*Lane) { n++ })
+	return n
 }
 
 // Same says that two Lanes compute the same.
