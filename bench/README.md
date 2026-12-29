@@ -73,55 +73,55 @@ These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ri
 
 | Task | Saru | Rust | Go | C++ | Against the fastest | Million instructions: Saru | Rust | Go | C++ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `map_insert_u64` | 39 ms ± 5% | 226 ms ± 3% | 316 ms ± 3% | 307 ms ± 4% | 5.85x | 297.1 | 1565.2 | 2527.9 | 4200.0 |
-| `bytes_find_any` | 29 ms ± 6% | 118 ms ± 3% | 118 ms ± 3% | 112 ms ± 2% | 3.83x | 240.4 | 478.2 | 566.4 | 477.4 |
-| `alloc_churn_mixed` | 33 ms ± 4% | 86 ms ± 8% | 81 ms ± 23% | 109 ms ± 13% | 2.44x | 328.6 | 855.8 | 632.8 | 1006.6 |
-| `hashmap` | 9.4 ms ± 32% | 21 ms ± 12% | 29 ms ± 4% | 55 ms ± 5% | 2.21x | 47.3 | 149.5 | 227.3 | 314.7 |
-| `vec_push` | 3.2 ms ± 7% | 6.8 ms ± 8% | 19 ms ± 6% | 6.2 ms ± 5% | 1.94x | 16.2 | 52.3 | 152.6 | 51.6 |
-| `hex_encode` | 2.3 ms ± 21% | 4.7 ms ± 17% | 4.0 ms ± 10% | 4.4 ms ± 19% | 1.74x | 38.3 | 67.0 | 41.2 | 52.6 |
-| `interner_100k` | 1.1 ms ± 56% | 1.8 ms ± 17% | 5.9 ms ± 31% | 14 ms ± 6% | 1.66x | 11.3 | 15.0 | 45.1 | 111.8 |
-| `json_parse` | 4.2 ms ± 8% | 15 ms ± 4% | 40 ms ± 8% | 6.9 ms ± 5% | 1.64x | 53.5 | 191.5 | 486.3 | 90.1 |
-| `nested_map_vec_mut` | 7.5 ms ± 8% | 11 ms ± 2% | 21 ms ± 3% | 17 ms ± 3% | 1.51x | 53.6 | 70.2 | 110.9 | 60.4 |
-| `utf8_validate_16mb` | 10 ms ± 3% | 16 ms ± 4% | 15 ms ± 3% | 15 ms ± 4% | 1.39x | 96.3 | 121.0 | 165.7 | 127.8 |
-| `map_count_words` | 26 ms ± 22% | 43 ms ± 13% | 32 ms ± 7% | 41 ms ± 5% | 1.25x | 240.0 | 379.1 | 357.2 | 287.7 |
-| `hex_decode` | 2.5 ms ± 11% | 3.5 ms ± 16% | 3.3 ms ± 17% | 3.1 ms ± 17% | 1.24x | 45.0 | 67.5 | 54.6 | 55.1 |
-| `str_split_lines` | 2.0 ms ± 6% | 3.3 ms ± 7% | 2.4 ms ± 11% | 2.5 ms ± 11% | 1.20x | 10.9 | 19.6 | 10.5 | 9.0 |
-| `str_join` | 26 ms ± 8% | 30 ms ± 7% | 42 ms ± 8% | 57 ms ± 6% | 1.15x | 240.0 | 231.1 | 299.3 | 592.2 |
-| `ast_enum_fold` | 4.3 ms ± 7% | 4.9 ms ± 1% | 7.7 ms ± 7% | 5.5 ms ± 6% | 1.15x | 15.7 | 13.3 | 19.0 | 13.8 |
-| `vec_push_pop` | 6.0 ms ± 11% | 11 ms ± 18% | 21 ms ± 9% | 6.9 ms ± 14% | 1.15x | 44.3 | 80.7 | 199.5 | 58.7 |
-| `diff_10k` | 3.2 ms ± 29% | 5.2 ms ± 15% | 6.0 ms ± 7% | 3.6 ms ± 17% | 1.13x | 34.2 | 57.0 | 50.0 | 35.1 |
-| `str_to_u64` | 4.0 ms ± 6% | 4.2 ms ± 3% | 6.6 ms ± 3% | 5.5 ms ± 7% | 1.06x | 25.5 | 23.8 | 63.9 | 45.1 |
-| `fails_propagate` | 4.1 ms ± 8% | 4.2 ms ± 25% | 4.7 ms ± 18% | 4.1 ms ± 16% | 1.00x | 55.7 | 64.2 | 57.0 | 80.3 |
-| `vec_sort_str` | 2.8 ms ± 12% | 5.9 ms ± 6% | 3.8 ms ± 6% | 2.8 ms ± 11% | 1.00x | 27.2 | 80.5 | 31.0 | 28.0 |
-| `service_dispatch` | 10 ms ± 4% | 10 ms ± 2% | 10 ms ± 0% | 10 ms ± 1% | 1.00x | 46.0 | 18.0 | 80.2 | 18.0 |
-| `sha256_16mb` | 8.5 ms ± 1% | 68 ms ± 3% | 8.5 ms ± 3% | 66 ms ± 7% | 0.99x | 26.0 | 806.6 | 27.2 | 781.9 |
-| `arena_alloc_20k` | 575 µs ± 4% | 596 µs ± 3% | 599 µs ± 6% | 569 µs ± 2% | 0.99x | 1.6 | 1.2 | 2.0 | 1.1 |
-| `wire_varint_codec` | 15 ms ± 4% | 15 ms ± 3% | 19 ms ± 3% | 20 ms ± 4% | 0.98x | 87.5 | 63.0 | 99.8 | 94.5 |
-| `nbody` | 141 ms ± 5% | 124 ms ± 6% | 142 ms ± 5% | 135 ms ± 5% | 0.88x | 1544.2 | 803.9 | 1585.6 | 861.3 |
-| `map_str_insert` | 5.3 ms ± 42% | 4.7 ms ± 19% | 8.1 ms ± 42% | 22 ms ± 17% | 0.88x | 40.8 | 40.7 | 58.5 | 133.5 |
-| `f64_parse_and_fmt` | 9.1 ms ± 9% | 11 ms ± 5% | 12 ms ± 5% | 7.9 ms ± 5% | 0.87x | 91.1 | 107.7 | 132.3 | 73.3 |
-| `vec_sort_u64` | 5.4 ms ± 8% | 4.3 ms ± 8% | 17 ms ± 2% | 12 ms ± 5% | 0.81x | 46.0 | 30.3 | 63.1 | 25.2 |
-| `bytes_push` | 3.4 ms ± 1% | 3.3 ms ± 6% | 5.8 ms ± 10% | 2.5 ms ± 9% | 0.72x | 44.2 | 37.8 | 65.5 | 28.3 |
-| `u64_to_str` | 179 ms ± 28% | 305 ms ± 15% | 157 ms ± 5% | 122 ms ± 21% | 0.68x | 1003.0 | 2741.7 | 1710.7 | 967.0 |
-| `bytes_eq` | 721 µs ± 10% | 517 µs ± 20% | 499 µs ± 20% | 491 µs ± 22% | 0.68x | 7.4 | 4.3 | 2.0 | 4.3 |
-| `heapsort` | 140 ms ± 2% | 105 ms ± 6% | 148 ms ± 3% | 94 ms ± 12% | 0.67x | 424.3 | 531.6 | 563.9 | 380.5 |
-| `vec_index_write` | 2.5 ms ± 16% | 1.7 ms ± 7% | 2.4 ms ± 17% | 1.6 ms ± 7% | 0.67x | 32.0 | 24.0 | 40.1 | 24.0 |
-| `str_push` | 1.4 ms ± 8% | 894 µs ± 8% | 1.2 ms ± 7% | 6.3 ms ± 2% | 0.62x | 16.0 | 12.0 | 16.2 | 68.1 |
-| `particles` | 185 ms ± 17% | 198 ms ± 11% | 138 ms ± 8% | 97 ms ± 4% | 0.52x | 2868.4 | 1312.4 | 2377.8 | 1393.9 |
-| `closure_hof_chain` | 2.5 ms ± 2% | 1.3 ms ± 0% | 1.5 ms ± 5% | 1.3 ms ± 3% | 0.51x | 17.6 | 4.5 | 10.5 | 5.3 |
-| `bitset_and` | 288 µs ± 16% | 109 µs ± 12% | 325 µs ± 26% | 108 µs ± 23% | 0.38x | 2.9 | 0.9 | 3.6 | 0.9 |
-| `vec_sum_i64` | 3.5 ms ± 7% | 1.1 ms ± 11% | 2.2 ms ± 8% | 965 µs ± 25% | 0.28x | 28.3 | 4.3 | 20.3 | 4.2 |
-| `map_u64_lookup` | 1.4 ms ± 8% | 2.0 ms ± 25% | 2.4 ms ± 18% | 260 µs ± 11% | 0.19x | 7.8 | 15.6 | 23.0 | 3.8 |
+| `map_insert_u64` | 24 ms ± 9% | 142 ms ± 10% | 172 ms ± 10% | 172 ms ± 7% | 6.02x | 292.2 | 1564.0 | 2514.1 | 4198.3 |
+| `bytes_find_any` | 16 ms ± 0% | 73 ms ± 0% | 70 ms ± 0% | 69 ms ± 0% | 4.29x | 217.5 | 477.8 | 556.3 | 474.3 |
+| `hashmap` | 4.7 ms ± 2% | 11 ms ± 1% | 13 ms ± 1% | 27 ms ± 1% | 2.34x | 46.2 | 148.1 | 226.6 | 320.8 |
+| `vec_push` | 1.6 ms ± 1% | 3.7 ms ± 14% | 6.6 ms ± 2% | 3.4 ms ± 2% | 2.13x | 12.7 | 49.4 | 131.8 | 47.2 |
+| `json_parse` | 2.8 ms ± 9% | 12 ms ± 8% | 34 ms ± 10% | 5.4 ms ± 9% | 1.92x | 51.1 | 189.6 | 480.1 | 89.6 |
+| `interner_100k` | 710 µs ± 3% | 1.3 ms ± 2% | 2.4 ms ± 11% | 9.1 ms ± 8% | 1.80x | 10.3 | 15.3 | 44.8 | 114.9 |
+| `alloc_churn_mixed` | 17 ms ± 1% | 39 ms ± 0% | 29 ms ± 6% | 47 ms ± 0% | 1.69x | 320.5 | 849.4 | 631.9 | 1001.3 |
+| `nested_map_vec_mut` | 4.1 ms ± 1% | 6.2 ms ± 1% | 11 ms ± 1% | 9.3 ms ± 1% | 1.51x | 51.6 | 70.0 | 110.7 | 60.1 |
+| `vec_push_pop` | 2.7 ms ± 0% | 5.3 ms ± 18% | 7.8 ms ± 4% | 4.0 ms ± 6% | 1.50x | 40.8 | 76.6 | 174.3 | 53.8 |
+| `map_count_words` | 10.0 ms ± 1% | 17 ms ± 1% | 14 ms ± 2% | 19 ms ± 1% | 1.44x | 238.6 | 378.7 | 356.7 | 286.5 |
+| `utf8_validate_16mb` | 6.6 ms ± 1% | 9.8 ms ± 0% | 9.6 ms ± 1% | 9.1 ms ± 0% | 1.37x | 95.8 | 121.0 | 165.7 | 127.6 |
+| `diff_10k` | 1.4 ms ± 3% | 2.1 ms ± 1% | 2.0 ms ± 5% | 1.8 ms ± 1% | 1.29x | 33.7 | 56.3 | 48.1 | 34.1 |
+| `hex_decode` | 1.3 ms ± 1% | 1.9 ms ± 4% | 1.6 ms ± 2% | 1.6 ms ± 4% | 1.22x | 45.0 | 67.5 | 55.1 | 54.9 |
+| `ast_enum_fold` | 2.4 ms ± 5% | 2.8 ms ± 1% | 4.4 ms ± 2% | 3.1 ms ± 1% | 1.20x | 15.4 | 13.3 | 22.9 | 13.8 |
+| `hex_encode` | 1.1 ms ± 1% | 2.0 ms ± 1% | 1.3 ms ± 1% | 2.0 ms ± 1% | 1.18x | 38.2 | 66.5 | 40.8 | 52.2 |
+| `str_join` | 14 ms ± 12% | 16 ms ± 20% | 22 ms ± 23% | 34 ms ± 4% | 1.14x | 232.3 | 231.2 | 299.7 | 605.6 |
+| `str_split_lines` | 1.1 ms ± 3% | 1.8 ms ± 6% | 1.3 ms ± 6% | 1.4 ms ± 5% | 1.14x | 10.2 | 19.5 | 10.4 | 9.2 |
+| `fails_propagate` | 1.7 ms ± 1% | 1.9 ms ± 1% | 2.2 ms ± 1% | 2.4 ms ± 1% | 1.11x | 55.7 | 64.2 | 56.9 | 80.2 |
+| `str_to_u64` | 1.9 ms ± 1% | 2.0 ms ± 1% | 3.2 ms ± 1% | 2.5 ms ± 1% | 1.07x | 25.2 | 23.9 | 63.7 | 45.0 |
+| `arena_alloc_20k` | 436 µs ± 4% | 488 µs ± 8% | 488 µs ± 5% | 466 µs ± 0% | 1.07x | 1.5 | 1.1 | 2.0 | 1.0 |
+| `vec_sort_str` | 1.4 ms ± 1% | 3.0 ms ± 1% | 1.5 ms ± 3% | 1.4 ms ± 1% | 1.04x | 25.9 | 80.5 | 30.3 | 28.0 |
+| `service_dispatch` | 6.0 ms ± 1% | 6.0 ms ± 1% | 6.0 ms ± 0% | 6.0 ms ± 1% | 1.00x | 46.0 | 18.0 | 80.1 | 18.0 |
+| `vec_sum_i64` | 436 µs ± 5% | 439 µs ± 4% | 1.2 ms ± 4% | 433 µs ± 4% | 0.99x | 7.0 | 4.0 | 20.0 | 4.0 |
+| `wire_varint_codec` | 9.5 ms ± 1% | 9.4 ms ± 1% | 12 ms ± 1% | 12 ms ± 1% | 0.99x | 86.1 | 62.5 | 98.7 | 93.9 |
+| `bytes_eq` | 193 µs ± 3% | 201 µs ± 4% | 190 µs ± 5% | 200 µs ± 4% | 0.98x | 2.5 | 4.2 | 2.0 | 4.2 |
+| `sha256_16mb` | 5.6 ms ± 0% | 41 ms ± 0% | 5.5 ms ± 1% | 38 ms ± 1% | 0.98x | 25.9 | 806.4 | 27.1 | 781.5 |
+| `u64_to_str` | 50 ms ± 0% | 104 ms ± 0% | 64 ms ± 0% | 47 ms ± 0% | 0.94x | 988.2 | 2728.1 | 1695.9 | 962.1 |
+| `map_str_insert` | 2.8 ms ± 1% | 2.6 ms ± 2% | 3.1 ms ± 5% | 8.6 ms ± 1% | 0.92x | 39.6 | 40.2 | 59.2 | 135.5 |
+| `heapsort` | 66 ms ± 3% | 69 ms ± 6% | 100 ms ± 7% | 60 ms ± 6% | 0.92x | 413.5 | 530.3 | 562.2 | 377.0 |
+| `nbody` | 69 ms ± 5% | 63 ms ± 14% | 79 ms ± 12% | 71 ms ± 7% | 0.91x | 1534.0 | 802.0 | 1584.4 | 860.1 |
+| `vec_index_write` | 1.1 ms ± 1% | 1.0 ms ± 0% | 1.2 ms ± 1% | 1.0 ms ± 1% | 0.90x | 32.0 | 24.0 | 40.0 | 24.0 |
+| `bitset_and` | 82 µs ± 4% | 75 µs ± 4% | 168 µs ± 18% | 73 µs ± 4% | 0.89x | 0.9 | 0.9 | 3.5 | 0.9 |
+| `f64_parse_and_fmt` | 5.2 ms ± 0% | 6.5 ms ± 1% | 7.1 ms ± 1% | 4.3 ms ± 1% | 0.82x | 90.2 | 107.7 | 132.2 | 73.2 |
+| `particles` | 73 ms ± 0% | 104 ms ± 0% | 75 ms ± 1% | 52 ms ± 0% | 0.71x | 2048.6 | 1311.1 | 2376.8 | 1393.4 |
+| `vec_sort_u64` | 4.4 ms ± 4% | 3.0 ms ± 2% | 15 ms ± 3% | 11 ms ± 1% | 0.69x | 46.0 | 30.2 | 63.0 | 25.1 |
+| `bytes_push` | 2.8 ms ± 0% | 2.5 ms ± 1% | 2.8 ms ± 4% | 1.9 ms ± 2% | 0.68x | 44.3 | 37.5 | 61.8 | 28.1 |
+| `str_push` | 770 µs ± 1% | 398 µs ± 1% | 520 µs ± 1% | 3.3 ms ± 0% | 0.52x | 16.0 | 12.0 | 16.1 | 68.0 |
+| `closure_hof_chain` | 1.4 ms ± 1% | 756 µs ± 1% | 839 µs ± 1% | 726 µs ± 1% | 0.50x | 17.5 | 4.5 | 10.5 | 5.3 |
+| `map_u64_lookup` | 736 µs ± 3% | 1.1 ms ± 3% | 1.3 ms ± 2% | 157 µs ± 1% | 0.21x | 7.8 | 15.6 | 22.9 | 3.8 |
 
 | Saru against | Geometric mean |
 | --- | --- |
-| Rust | 1.33x |
-| Go | 1.64x |
-| C++ | 1.40x |
-| Rust with -C overflow-checks=yes | 1.35x |
-| the fastest for each task | 1.02x |
+| Rust | 1.46x |
+| Go | 1.67x |
+| C++ | 1.57x |
+| Rust with -C overflow-checks=yes | 1.48x |
+| the fastest for each task | 1.13x |
 
-These are the medians of 5 rounds by turns, in each of which a program runs a task again and again for about 60 ms, with Saru after version 0.7.0 on an Apple M4 that did other work at the same time, so differences of less than a tenth say little and the instructions say more than the times. The compilers are rustc 1.94.1, Go 1.27.5 and Apple clang 17, each at its highest optimisation for this processor.
+These are the medians of 5 rounds by turns, in each of which a program runs a task again and again for about 60 ms, with Saru after version 0.7.1 on an Apple M4 that did other work at the same time, so differences of less than a tenth say little and the instructions say more than the times. The compilers are rustc 1.94.1, Go 1.27.5 and Apple clang 17, each at its highest optimisation for this processor.
 
 The suite has two tasks more, `blake3` and `zstd_decompress`, for which the library of Saru has nothing. The program in Rust is the one of Blood, except that `hashmap` has a `HashMap` in place of a table made by hand, and `interner_100k` and `map_count_words` use the `entry` of the map in place of two lookups. All four programs sort by hand in `heapsort` and compare texts by hand in `diff_10k`, because these tasks are about such code.
 
@@ -133,10 +133,9 @@ Some rows compare more than the languages:
 
 Where Saru is behind, the profile shows these causes:
 
-- Loops over numbers of 64 bits take them one at a time, where Rust and C++ take several with one instruction: `vec_sum_i64` and `bitset_and`.
-- A record in a list is taken out as a whole and put back, with 35 instructions for each step of a particle, where C++ changes its fields in place with 17: `particles`.
+- Straight code computes with one float at a time, where C++ puts two that take the same steps into one register: `particles` and `nbody`.
 - `filter` and `map` each make a list, where Rust and C++ pass one element on at a time: `closure_hof_chain`.
-- Each `append` to a text is a call, which Rust has inline: `str_push`.
+- The code of a loop does not always stand together, so a round of `str_push` jumps three times.
 
 ## Programs against those in C, C++, Rust and Go
 
@@ -170,7 +169,7 @@ Where Saru is behind, the profile shows these causes:
 
 These are the medians of 15 runs at commit a959458 on a virtual machine with 4 processors of an AMD EPYC that it shares with others, with clang 19.1, rustc 1.94 and Go 1.27. Its runs differ too much for `-save`, so differences of less than a tenth say nothing.
 
-Saru is behind in computing and in memory. In `spectral` half of the gap is the processor: the others use its AVX-512 instructions, while a program of Saru keeps to those of x86-64-v3, for which the version in C++ takes 68 ms. The rest of it, `mandelbrot` and `nbody` wait for the compiler: a vector loop writes to only one sequence, and straight code computes with one float at a time. In `table`, each lookup of the library's map goes to memory twice, because a list cannot have places without a value, in which a table could keep the entries themselves. `sort` splits a list with more instructions for each element than the others, and starts to put in single elements at 6 where Rust sorts 32 at once.
+Saru is behind in computing and in memory. In `spectral` half of the gap is the processor: the others use its AVX-512 instructions, while a program of Saru keeps to those of x86-64-v3, for which the version in C++ takes 68 ms. `nbody` waits for the compiler, because straight code computes with one float at a time. In `mandelbrot`, C and C++ join a multiplication and an addition into one step that rounds once, where Saru promises that each of them rounds. In `table`, each lookup of the library's map goes to memory twice, because a list cannot have places without a value, in which a table could keep the entries themselves. `sort` splits a list with more instructions for each element than the others, and starts to put in single elements at 6 where Rust sorts 32 at once.
 
 The aim is that in every group the geometric mean is above 1, that no program is below 0.95x, and that none needs more than 1.1 times the memory of the smallest rival. Programs that miss the aim stay in the table and say so.
 

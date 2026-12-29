@@ -438,7 +438,7 @@ fn sorted(x: A, y: B) -> R:
     return both[0]
 `
 	for _, by := range [][2]string{{"plus", "+="}, {"minus", "-="}, {"times", "*="}, {"over", "//="}, {"rest", "%="}} {
-		text += fmt.Sprintf("\nfn %s(x: A, y: B) -> R:\n    mut out: R = 0\n    out += x\n    out %s y\n    return out\n", by[0], by[1])
+		text += fmt.Sprintf("\nfn %s(x: A, y: B) -> R:\n    mut out: R = x\n    out %s y\n    return out\n", by[0], by[1])
 	}
 	text += "\nfn matched(x: A) -> int:\n    match x:\n"
 	for i, n := range matchedNumbers {

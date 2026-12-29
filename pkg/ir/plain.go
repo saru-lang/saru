@@ -95,7 +95,7 @@ func (b *builder) plain() {
 					}
 				}
 			}
-			if v.Lane != nil && v.Op == Map && v.Shift == words {
+			if v.Op == Map && v.Shift == words || v.Op == Weave {
 				v.Lane = v.Lane.plain()
 			}
 			code = append(code, v)
@@ -119,8 +119,17 @@ func (b *builder) plain() {
 	}
 }
 
-// plain does the same within a Lane, whose result goes to memory.
+// plain does the same within a Lane, whose result goes to memory or to a sum, and
+// those behind it.
 func (x *Lane) plain() *Lane {
+	if x == nil {
+		return nil
+	}
+	if x.Into == FAdd || x.Into == FSub {
+		y := *x // whose sum becomes right at the end
+		y.More = x.More.plain()
+		return &y
+	}
 	var walk func(x *Lane) (*Lane, origin)
 	// sure is for what needs the bits of an operand.
 	sure := func(x *Lane) *Lane {
@@ -151,6 +160,15 @@ func (x *Lane) plain() *Lane {
 			y.Y, y.Z = p, q
 			return &y, max(from, other)
 		}
+		if x.Op < FAdd || x.Op == FOf { // it takes numbers, which may be the bits of floats
+			if x.X != nil {
+				y.X = sure(x.X)
+			}
+			if x.Y != nil {
+				y.Y = sure(x.Y)
+			}
+			return &y, exact
+		}
 		y.X, _ = walk(x.X)
 		y.Y, _ = walk(x.Y)
 		y.Z, _ = walk(x.Z)
@@ -159,5 +177,7 @@ func (x *Lane) plain() *Lane {
 		}
 		return &y, exact // a test, or what a number becomes
 	}
-	return sure(x)
+	y := *sure(x)
+	y.Into, y.Size, y.More = x.Into, x.Size, x.More.plain()
+	return &y
 }

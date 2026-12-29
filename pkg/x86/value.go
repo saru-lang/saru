@@ -408,7 +408,7 @@ func (c *compiler) Value(v *ir.Value) {
 		})
 	case ir.Same:
 		c.sameSmall(v)
-	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask:
 		c.Pass(v, func() { c.wide(v) })
 	default:
 		panic("no instruction for " + v.String())

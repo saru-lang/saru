@@ -1977,8 +1977,8 @@ impl kept(n: int, step: int) -> List[int]:
 				continue
 			}
 			if f.Name == "floats" {
-				if list, err := native.Listing(prog, f, limits(target)); err != nil || strings.Count(list, "= map") != 8 {
-					t.Errorf("%d loops of floats run two rounds at a time, not 8: %v", strings.Count(list, "= map"), err)
+				if list, err := native.Listing(prog, f, limits(target)); err != nil || strings.Count(list, "= map") != 9 {
+					t.Errorf("%d loops of floats run two rounds at a time, not 9: %v", strings.Count(list, "= map"), err)
 				}
 			}
 			code, err := executable(prog, f, native.Options{CheckMemory: true, Target: target})

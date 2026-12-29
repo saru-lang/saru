@@ -1305,7 +1305,11 @@ func (c *checker) stmt(s *core.Stmt) {
 				s.Expr = c.outermost(s.Expr, s.Type)
 				c.naming = nil
 			}
-			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
+			// A number has room in a wider type as it is, and later ones may need that room.
+			if s.Type == nil || !s.Type.IsInt() {
+				s.Type = s.Expr.Type
+			}
+			if s.Type.Kind == core.Unit {
 				core.Fail(s.Pos, "type", "this call gives no value%s", c.noValue(s.Expr))
 			}
 			severally(s.Expr, s.Parts)
