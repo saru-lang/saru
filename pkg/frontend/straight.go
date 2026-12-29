@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/saru-lang/saru/pkg/core"
 )
 
 // What follows writes the functions that read a type from the text of JSON, and write it
@@ -264,7 +262,7 @@ func (w *deriver) addsFields(v kept, of form) {
 // mostTaken is how many fields a type may have to be read straight from the text. The function
 // that puts them together has to know of all of them, and the proofs of one with more need
 // more than one check can spend.
-const mostTaken = 24
+const mostTaken = 32
 
 // together is how many fields one function appends, so that its proofs know of few others.
 const together = 8
@@ -504,15 +502,17 @@ func (w *deriver) getsFields(v kept, of form, sound string) {
 		params, given = append(params, f.local()+"': "+w.typed(f.shape, inSpec)), append(given, f.local()+"'")
 	}
 	list := "[" + strings.Join(held, ", ") + "]"
-	w.put(code, 0, "lemma listed%s'0%s(%s):", w.mark, w.params, strings.Join(params[1:2+len(held)], ", "))
-	w.put(code, 1, "require parts' == %s", list)
-	for j, x := range held {
-		w.put(code, 1, "ensure parts'[%d] == %s", j, x)
+	var listed []string
+	for from := 0; from < len(held); from += together {
+		name := fmt.Sprintf("listed%s'%d", w.mark, from)
+		listed = append(listed, name)
+		w.put(code, 0, "lemma %s%s(%s):", name, w.params, strings.Join(params[1:2+len(held)], ", "))
+		w.put(code, 1, "require parts' == %s", list)
+		for j := from; j < min(from+together, len(held)); j++ {
+			w.put(code, 1, "ensure parts'[%d] == %s", j, held[j])
+		}
+		w.put(code, 1, "pass")
 	}
-	if len(held) == 0 {
-		w.put(code, 1, "ensure len(parts') == 0")
-	}
-	w.put(code, 1, "pass")
 	w.put(code, 0, "lemma whole%s'0%s(%s):", w.mark, w.params, strings.Join(params, ", "))
 	w.put(code, 1, "require v'.isRecord()")
 	w.put(code, 1, "require parts' == %s and all(v'.part(%s[k']) == Ok(parts'[k']) for k' in range(%d))", list, names, len(v.fields))
@@ -523,7 +523,9 @@ func (w *deriver) getsFields(v kept, of form, sound string) {
 		w.put(code, 1, "require %s(%s)", sound, strings.Join(given[1:], ", "))
 	}
 	w.put(code, 1, "ensure %s.%s(v') == Ok(%s)", w.self, w.a.read, made(func(f keptField) string { return f.local() + "'" }))
-	w.put(code, 1, "listed%s'0%s(%s)", w.mark, w.args, strings.Join(append([]string{"parts'"}, held...), ", "))
+	for _, name := range listed {
+		w.put(code, 1, "%s%s(%s)", name, w.args, strings.Join(append([]string{"parts'"}, held...), ", "))
+	}
 	for j, f := range v.fields {
 		w.put(code, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
 		w.put(code, 1, "assert %s[%d] == %s", names, j, inQuotes(f.said))
@@ -567,6 +569,32 @@ func (w *deriver) getsFields(v kept, of form, sound string) {
 	w.put(method, 3, "v'' = %s(text, start, depth)", w.ofJSON("valueIn"))
 	w.put(method, 3, "assert %s(text, start, depth, end'') and v''.isRecord()", w.ofJSON("hasValue"))
 	w.put(method, 3, "whole%s'0%s(%s)", w.mark, w.args, strings.Join(append(append([]string{"v''", "w''.parts"}, parts...), w.locals(v)...), ", "))
-	w.put(method, 2, "return Some(%s(%s, end''))", w.ofJSON("Read"), made(keptField.local))
-	_ = core.Bool
+	value := made(keptField.local)
+	if sound != "" {
+		w.makes(v, sound, made(func(f keptField) string { return f.local() }))
+		value = fmt.Sprintf("made%s'0%s(%s)", w.mark, w.args, strings.Join(w.locals(v), ", "))
+	}
+	w.put(method, 2, "return Some(%s(%s, end''))", w.ofJSON("Read"), value)
+}
+
+// makes writes the function that puts a value with an invariant together, where the proof
+// that it holds knows nothing of the text.
+func (w *deriver) makes(v kept, sound, value string) {
+	var params []string
+	for _, f := range v.fields {
+		move := "move "
+		switch f.shape.kind {
+		case wholeShape, truthShape, floatShape, timeShape, lengthShape:
+			move = ""
+		}
+		params = append(params, move+f.local()+": "+w.typed(f.shape, inCode))
+	}
+	if w.narrowed(v) {
+		sound = "is" + sound
+	}
+	code := &w.others[inCode]
+	w.put(code, 0, "fn made%s'0%s(%s) -> %s:", w.mark, w.params, strings.Join(params, ", "), w.self)
+	w.put(code, 1, "require %s", w.call(sound, v, keptField.local))
+	w.put(code, 1, "ensure result == %s", value)
+	w.put(code, 1, "return %s", value)
 }
