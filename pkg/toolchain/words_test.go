@@ -2,7 +2,9 @@ package toolchain
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -102,6 +104,70 @@ func TestLoopsOverWords(t *testing.T) {
 		if got := strings.Count(list, "= "+step+" "); got < want[step] {
 			t.Errorf("%d loops become a %q, not %d", got, step, want[step])
 		}
+	}
+}
+
+// A u64 divided by a constant takes a multiplication or a shift, for numbers with all 64 bits
+// as for those that are known to have less. No division is left.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestWordsAreDividedByMultiplication(t *testing.T) {
+	t.Parallel()
+	bys := []uint64{1, 2, 3, 5, 6, 7, 10, 14, 28, 60, 641, 1000, 1000003, 1 << 32, 1<<32 + 1, 274177, 10_000_000_000, 1<<62 + 1, 1<<63 - 1, 1 << 63, 1<<63 + 1, 10_000_000_000_000_000_000, math.MaxUint64 - 1, math.MaxUint64}
+	var code strings.Builder
+	code.WriteString("impl f(xs: List[int]) -> List[int]:\n    mut out: List[int] = []\n    if len(xs) != 2 or not (0 <= xs[0] < 0x100000000 and 0 <= xs[1] < 0x100000000):\n        return out\n    n: u64 = (xs[0] * 0x100000000 + xs[1]) % 0x10000000000000000\n    show(digits(n), mut out)\n    show(digits(xs[0]), mut out)\n")
+	for i := range bys {
+		fmt.Fprintf(&code, "    by%d(n, mut out)\n    if n < 0x8000000000000000:\n        half%d(n, mut out)\n    half%d(n >> 1, mut out)\n    all%d([n, n >> 1, n >> 9], mut out)\n", i, i, i, i)
+	}
+	code.WriteString("    return out\n\nfn show(n: u64, mut out: List[int]):\n    out.push(n >> 32)\n    out.push(n & 0xffffffff)\n\nfn digits(from: u64) -> u64:\n    mut n = from\n    mut s: u64 = 0\n    while n >= 10:\n        decreases n\n        s = (s * 31 + n % 10) % 0x10000000000000000\n        n = n // 10\n    return (s * 31 + n) % 0x10000000000000000\n")
+	for i, by := range bys {
+		fmt.Fprintf(&code, `
+fn by%[1]d(n: u64, mut out: List[int]):
+    show(n // %[2]d, mut out)
+    show(n %% %[2]d, mut out)
+
+fn half%[1]d(n: u64, mut out: List[int]):
+    require n <= 0x7fffffffffffffff
+    show(n // %[2]d, mut out)
+    show(n %% %[2]d, mut out)
+
+fn all%[1]d(from: List[u64], mut out: List[int]):
+    mut to = from.clone()
+    for i in range(len(from)):
+        to[i] = from[i] // %[2]d
+    for x in to:
+        show(x, mut out)
+    for i in range(len(from)):
+        to[i] = from[i] %% %[2]d
+    for x in to:
+        show(x, mut out)
+`, i, by)
+	}
+	numbers := []uint64{0, 1, 9, 10, math.MaxUint64, math.MaxUint64 - 1, 1 << 63, 1<<63 - 1, 1<<63 + 1}
+	for _, by := range bys {
+		for _, k := range []uint64{1, math.MaxUint64 / by / 2, math.MaxUint64 / by} {
+			numbers = append(numbers, k*by-1, k*by, k*by+1)
+		}
+	}
+	var inputs [][]int64
+	for _, n := range numbers {
+		inputs = append(inputs, []int64{int64(n >> 32), int64(n & math.MaxUint32)})
+	}
+	c, err := compared(code.String(), inputs)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, code.String())
+	}
+	target := tested(t)
+	n, xs, wrong, err := c.differs(t.TempDir(), target, nil)
+	if err != nil || wrong != "" || n != len(inputs) {
+		t.Errorf("%d inputs of %d ran: %v; for %v %s", n, len(inputs), err, xs, wrong)
+	}
+	list, err := native.Listing(c.prog, c.f, limits(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := regexp.MustCompile(`= (udiv|umod|div|mod) .*`).FindString(list); left != "" {
+		t.Errorf("a division is left: %s", left)
 	}
 }
 

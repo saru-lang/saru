@@ -11,6 +11,7 @@ package ir
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/bits"
 	"slices"
 	"strings"
@@ -507,6 +508,10 @@ func compute(op Op, x, y int64) (int64, bool) {
 		return x / max(y, 1), y > 0
 	case Mod:
 		return x % max(y, 1), y > 0
+	case Udiv:
+		return int64(uint64(x) / max(uint64(y), 1)), y != 0
+	case Umod:
+		return int64(uint64(x) % max(uint64(y), 1)), y != 0
 	case And:
 		return x & y, true
 	case Or:
@@ -553,6 +558,46 @@ func isTruth(v *Value) bool {
 		return isTruth(v.Args[0]) && isTruth(v.Args[1])
 	}
 	return v.Tests()
+}
+
+// halved says that the highest bit of v is never set, as its instruction tells.
+func halved(v *Value) bool {
+	switch v.Op {
+	case Const:
+		return v.Imm >= 0
+	case Shr:
+		return v.Args[1].Op == Const && v.Args[1].Imm&63 != 0
+	case And:
+		return halved(find(v.Args[0])) || halved(find(v.Args[1]))
+	case Load:
+		return v.Size > 0 && v.Size < 8
+	}
+	return v.Tests()
+}
+
+// quotient divides a word that may have all 64 bits by a number that is no power of two.
+// See Granlund and Montgomery, "Division by Invariant Integers using Multiplication".
+func (b *builder) quotient(x *Value, by uint64) *Value {
+	if by > 1<<63 { // which goes once at most
+		return b.op(Ule, b.num(int64(by)), x)
+	}
+	if n := bits.TrailingZeros64(by); n > 0 {
+		return b.op(Div, b.op(Shr, x, b.num(int64(n))), b.num(int64(by>>n)))
+	}
+	// The multiplier is 2^(64+l) / by, rounded up, for the l with which it has 65 bits. It
+	// gives the quotient of every word. One of half its size does so too if it is even, or
+	// if rounding up the half adds little enough.
+	l := bits.Len64(by) // 2^(l-1) < by < 2^l
+	for s := range l {
+		m, rest := bits.Div64(1<<s, 0, by) // below 2^64, as 2^s < by
+		if by-rest <= 1<<s {
+			return b.op(Shr, b.emit(High, 0, x, b.num(int64(m+1))), b.num(int64(s)))
+		}
+	}
+	m, _ := bits.Div64(1<<l-by, 0, by) // without the highest of the 65 bits
+	high := b.emit(High, 0, x, b.num(int64(m+1)))
+	half := b.op(Shr, b.op(Sub, x, high), b.num(1)) // so that the sum fits
+	return b.op(Shr, b.op(Add, half, high), b.num(int64(l-1)))
 }
 
 // op computes a word from two, in the simplest way that gives the same.
@@ -654,6 +699,24 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 		m, _ := bits.Div64(1<<(l-1), 0, uint64(y.Imm))
 		q := b.op(Shr, b.emit(High, 0, x, b.num(int64(m+1))), b.num(int64(l-1)))
 		if op == Div {
+			return q
+		}
+		return b.emit(MulSub, 0, q, y, x)
+	case Udiv, Umod:
+		if y.Op != Const || y.Imm == 0 {
+			break
+		}
+		if y.Imm == math.MinInt64 { // the highest bit alone, which is a power as well
+			if op == Udiv {
+				return b.op(Shr, x, b.num(63))
+			}
+			return b.op(And, x, b.num(math.MaxInt64))
+		}
+		if _, ok := power(y.Imm); ok || y.Imm > 0 && halved(x) {
+			return b.op(map[Op]Op{Udiv: Div, Umod: Mod}[op], x, y)
+		}
+		q := b.quotient(x, uint64(y.Imm))
+		if op == Udiv {
 			return q
 		}
 		return b.emit(MulSub, 0, q, y, x)
