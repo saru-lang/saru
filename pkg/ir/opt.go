@@ -9,7 +9,7 @@ import (
 // Passes names the steps of Optimize that a program can do without, in the order
 // in which they first run. A result that is wrong with one of them and right
 // without it shows where to look for the mistake.
-var Passes = []string{"renumber", "thread", "selects", "sets", "hoist", "vectorize", "unroll", "gather", "scatter", "narrow", "homes", "combine", "carry"}
+var Passes = []string{"renumber", "thread", "selects", "sets", "hoist", "vectorize", "unroll", "gather", "scatter", "narrow", "homes", "combine", "carry", "align"}
 
 // skips says that a pass is to be left out, wherever it would run.
 func (b *builder) skips(pass string) bool { return slices.Contains(b.limits.Without, pass) }
@@ -1080,8 +1080,12 @@ func (b *builder) carry() {
 	}
 }
 
-// arrange puts blocks in the order they are written out. Loops stay together
-// and seldom used code goes last.
+// tight is how many instructions a loop has at most whose place in memory matters, since
+// a processor reads all of it with a few steps.
+const tight = 28
+
+// arrange puts blocks in an order in which loops stay together. That is also the order they
+// are written out, but for those that are seldom reached.
 func (b *builder) arrange() {
 	// An edge from a choice to a meeting point gets a block of its own, where
 	// words can move to their places.
@@ -1109,9 +1113,20 @@ func (b *builder) arrange() {
 			}
 		}
 	}
+	for _, l := range loops {
+		size := 1 // and what moves words to their places
+		for x := range l.blocks {
+			if !x.Cold {
+				size += len(x.Values) + len(x.Succs)
+			}
+		}
+		if size <= tight && !l.head.Cold && !b.skips("align") && !slices.ContainsFunc(loops, func(o *loop) bool { return o != l && l.blocks[o.head] }) {
+			l.head.Tight = size
+		}
+	}
 	// A block comes after those that lead to it. Among the ones that may come
-	// next, those in the loop at hand go first, and then what is reached by
-	// falling through.
+	// next, those in the loop at hand go first, also if they are seldom reached, since
+	// others of the loop may wait for them, and then what is reached by falling through.
 	left := map[*Block]int{}
 	for _, x := range b.Blocks {
 		for _, p := range x.Preds {
@@ -1128,7 +1143,7 @@ func (b *builder) arrange() {
 		score := func(x *Block) int {
 			n := 8 * x.Depth
 			if last != nil && inner[last] != nil && !inner[last].blocks[x] {
-				n -= 1000
+				n -= 1000000
 			}
 			if x.Cold {
 				n -= 100000

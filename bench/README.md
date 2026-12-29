@@ -133,9 +133,9 @@ Some rows compare more than the languages:
 
 Where Saru is behind, the profile shows these causes:
 
-- Straight code computes with one float at a time, where C++ puts two that take the same steps into one register: `particles` and `nbody`.
+- Straight code computes with one float at a time, where C++ puts two that take the same steps into one register: `nbody`.
+- A particle that comes to a wall turns back. C++ jumps for that, which a processor foresees with these numbers, and Saru computes both and takes one, which needs 25 instructions for each step and not 17: `particles`.
 - `filter` and `map` each make a list, where Rust and C++ pass one element on at a time: `closure_hof_chain`.
-- The code of a loop does not always stand together, so a round of `str_push` jumps three times.
 
 ## Programs against those in C, C++, Rust and Go
 

@@ -335,6 +335,29 @@ func (a *asm) Here() int { return len(a.code) }
 // Align has nothing to do: all instructions have the same size.
 func (a *asm) Align() {}
 
+// Loop goes on at a multiple of 64 bytes, which is a line of the cache, unless n instructions
+// take no more lines from here. again says that the loop is in another one. It may begin often
+// and take few rounds, and then a jump over the filling costs more than it saves.
+func (a *asm) Loop(n int, again bool) {
+	const line = 16
+	at := (a.begins() + len(a.code)) % line
+	if (at+n+line-1)/line == (n+line-1)/line {
+		return
+	}
+	left := line - at
+	if again && left > 4 {
+		return
+	}
+	a.quiet++ // no island comes between them
+	defer func() { a.quiet-- }()
+	if left > 4 {
+		a.emit(0x14000000 | uint32(left)) // a jump over the others
+	}
+	for (a.begins()+len(a.code))%line != 0 {
+		a.emit(0xD503201F) // nop
+	}
+}
+
 // Bytes places data between functions, aligned to an instruction.
 func (a *asm) Bytes(label, s string) {
 	a.Label(label)

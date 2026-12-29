@@ -57,11 +57,12 @@ func (m arg) is(r hw) bool { return m.reg == r }
 // code, each with the number of bytes ahead of it that are sure.
 type gap struct {
 	at    int
-	form  byte // 'j' for a jump, 'c' for one with a condition, 'a' for room
+	form  byte // 'j' for a jump, 'c' for one with a condition, 'a' for room, 'n' for room to run through
 	cc    byte
 	label string
 	size  int
 	to    int // what the room is a multiple of
+	long  int // how many bytes lie behind room to run through
 }
 
 // place is somewhere in the code: behind so many sure bytes and so many gaps.
@@ -106,6 +107,24 @@ func (a *asm) align(to int) {
 	a.gaps = append(a.gaps, gap{at: len(a.code), form: 'a', to: to})
 }
 
+// Loop goes on at a multiple of 64 bytes, which is a line of the cache, unless n instructions
+// take no more lines from here. Most have about five bytes.
+func (a *asm) Loop(n int, _ bool) {
+	a.gaps = append(a.gaps, gap{at: len(a.code), form: 'n', to: line, long: 5 * n})
+}
+
+const line = 64
+
+// idle has what does nothing for so many bytes and one, as the makers of the processors
+// advise.
+var idle = []string{
+	"\x90", "\x66\x90", "\x0F\x1F\x00", "\x0F\x1F\x40\x00", "\x0F\x1F\x44\x00\x00", "\x66\x0F\x1F\x44\x00\x00",
+	"\x0F\x1F\x80\x00\x00\x00\x00", "\x0F\x1F\x84\x00\x00\x00\x00\x00", "\x66\x0F\x1F\x84\x00\x00\x00\x00\x00",
+}
+
+// isRoom says that a gap is no jump.
+func (g gap) isRoom() bool { return g.form == 'a' || g.form == 'n' }
+
 func (a *asm) Word(n uint64) { a.code = binary.LittleEndian.AppendUint64(a.code, n) }
 
 // Far is Adr, which reaches everything.
@@ -124,12 +143,12 @@ func (a *asm) Finish() ([]byte, func(int) int, error) {
 	moved := make([]int, len(a.gaps)+1)
 	where := func(p place) int { return p.at + moved[p.gaps] }
 	for _, g := range a.gaps {
-		if _, ok := a.labels[g.label]; !ok && g.form != 'a' {
+		if _, ok := a.labels[g.label]; !ok && !g.isRoom() {
 			return nil, nil, fmt.Errorf("undefined label %s", g.label)
 		}
 	}
 	for i := range a.gaps {
-		if a.gaps[i].form != 'a' {
+		if !a.gaps[i].isRoom() {
 			a.gaps[i].size = 2
 		}
 	}
@@ -141,13 +160,16 @@ func (a *asm) Finish() ([]byte, func(int) int, error) {
 		changed = false
 		for i := range a.gaps {
 			g := &a.gaps[i]
-			if g.form == 'a' {
-				g.size = -(g.at + moved[i]) & (g.to - 1)
+			if g.isRoom() {
+				at := g.at + moved[i]
+				if g.size = -at & (g.to - 1); g.form == 'n' && (at%line+g.long+line-1)/line == (g.long+line-1)/line {
+					g.size = 0
+				}
 			}
 			moved[i+1] = moved[i] + g.size
 		}
 		for i := range a.gaps {
-			if g := &a.gaps[i]; g.form != 'a' && g.size == 2 && far(i) != int(int8(far(i))) {
+			if g := &a.gaps[i]; !g.isRoom() && g.size == 2 && far(i) != int(int8(far(i))) {
 				g.size, changed = map[byte]int{'j': 5, 'c': 6}[g.form], true
 			}
 		}
@@ -161,6 +183,12 @@ func (a *asm) Finish() ([]byte, func(int) int, error) {
 		case g.form == 'a':
 			for range g.size {
 				out = append(out, 0xCC)
+			}
+		case g.form == 'n':
+			for left := g.size; left > 0; {
+				n := min(left, len(idle))
+				out = append(out, idle[n-1]...)
+				left -= n
 			}
 		case g.size == 2 && g.form == 'j':
 			out = append(out, 0xEB, byte(far(i)))
