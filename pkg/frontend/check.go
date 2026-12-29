@@ -1550,7 +1550,8 @@ func (c *checker) match(s *core.Stmt) {
 		}
 		var held []string
 		for k, n := range a.Binds {
-			owned := s.Move && c.owns(fields[k].Type)
+			unseen := !c.proof && fields[k].Ghost // it has no value when the program runs
+			owned := s.Move && !unseen && c.owns(fields[k].Type)
 			if n == "_" && owned {
 				n = fmt.Sprintf(".unused%d", k)
 				for c.scope[n] != nil { // within a match that has one too
@@ -1560,8 +1561,8 @@ func (c *checker) match(s *core.Stmt) {
 			if n == "_" {
 				continue
 			}
-			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Move}
-			if !s.Move && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Atomic) {
+			b := &binding{typ: fields[k].Type, ghost: c.proof || unseen, bound: !s.Move}
+			if !s.Move && !c.proof && !unseen && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Atomic) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)
@@ -1766,7 +1767,7 @@ func (c *checker) lookup(e *core.Expr) *binding {
 
 func (c *checker) writable(e *core.Expr, b *binding) {
 	if b.ghost {
-		core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
+		core.Fail(e.Pos, "ghost", "%s exists only in proofs", plain(e.Name))
 	}
 	if !b.mut && strings.HasPrefix(e.Name, ".held") {
 		core.Fail(e.Pos, "immutable", "only what a variable has can change, and this is a constant or what a call gives; clone it into a variable first")
