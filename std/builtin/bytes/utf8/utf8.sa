@@ -133,17 +133,42 @@ pub impl countCodes(s: bytes) -> int:
     mut n = 0
     mut i = 0
     while i < len(s):
-        invariant 0 <= i <= len(s)
+        invariant 0 <= i <= len(s) and 0 <= n
         invariant n + countCodesFrom(s, i) == countCodesFrom(s, 0)
         decreases len(s) - i
         if s[i] < 0x80:
-            n += 1
-            i += 1
+            next = asciiEnd(s, i + 1)
+            proof:
+                asciiGoesOn(s, i, next - i)
+            n += next - i
+            i = next
         else:
-            c = charAt(s, i)
             n += 1
-            i += c.size
+            i += sizeAt(s, i)
     return n
+
+fn sizeAt(s: bytes, i: int) -> int:
+    require 0 <= i < len(s) and s[i] >= 0x80
+    ensure result == charAt(s, i).size and i + result <= len(s)
+    if i + 4 > len(s):
+        return charAt(s, i).size
+    first = s[i]
+    second = s[i + 1]
+    if first < 0xc2 or not 0x80 <= second < 0xc0:
+        return 1
+    if first < 0xe0:
+        return 2
+    if not 0x80 <= s[i + 2] < 0xc0:
+        return 1
+    if first < 0xf0:
+        if first == 0xe0 or first == 0xed:
+            return 1 if (second < 0xa0) == (first == 0xe0) else 3
+        return 3
+    if first >= 0xf5 or not 0x80 <= s[i + 3] < 0xc0:
+        return 1
+    if first == 0xf0:
+        return 1 if second < 0x90 else 4
+    return 1 if first == 0xf4 and second >= 0x90 else 4
 
 proof countIsLength(s: bytes):
     countIsLengthFrom(s, 0)
@@ -155,102 +180,78 @@ lemma countIsLengthFrom(s: bytes, i: int):
 
 pub impl isUtf8(s: bytes) -> bool:
     mut i = 0
+    while i + 4 <= len(s):
+        invariant 0 <= i <= len(s)
+        invariant isUtf8From(s, i) == isUtf8From(s, 0)
+        decreases len(s) - i
+        first = s[i]
+        if first < 0x80:
+            next = asciiEnd(s, i + 1)
+            proof:
+                asciiGoesOn(s, i, next - i)
+            i = next
+        elif first < 0xe0:
+            if first < 0xc2 or not 0x80 <= s[i + 1] < 0xc0:
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 2
+            i += 2
+        elif first < 0xf0:
+            if not isThree(first, s[i + 1], s[i + 2]):
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 3
+            i += 3
+        else:
+            if not isFour(first, s[i + 1], s[i + 2], s[i + 3]):
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 4
+            i += 4
     while i < len(s):
         invariant 0 <= i <= len(s)
         invariant isUtf8From(s, i) == isUtf8From(s, 0)
         decreases len(s) - i
-        while i + 8 <= len(s) and isAsciiWord(s, i):
-            invariant 0 <= i <= len(s)
-            invariant isUtf8From(s, i) == isUtf8From(s, 0)
-            decreases len(s) - i
-            proof:
-                asciiGoesOn(s, i, 8)
-            i += 8
-        while i < len(s) and s[i] < 0x80:
-            invariant 0 <= i <= len(s)
-            invariant isUtf8From(s, i) == isUtf8From(s, 0)
-            decreases len(s) - i
-            proof:
-                asciiGoesOn(s, i, 1)
-            i += 1
-        if i == len(s):
-            return true
-        b = s[i]
-        if b < 0xc2:
-            proof:
-                assert charAt(s, i).size == 1
-                assert not isUtf8From(s, i)
+        size = charAt(s, i).size
+        if size == 1 and s[i] >= 0x80:
             return false
-        elif b < 0xe0:
-            if i + 1 >= len(s) or s[i + 1] < 0x80 or s[i + 1] >= 0xc0:
-                proof:
-                    assert charAt(s, i).size == 1
-                    assert not isUtf8From(s, i)
-                return false
-            proof:
-                assert 0x80 <= s[i + 1] and s[i + 1] < 0xc0
-                assert charAt(s, i).size == 2
-                assert isUtf8From(s, i) == isUtf8From(s, i + 2)
-            i += 2
-        elif b < 0xf0:
-            if i + 2 >= len(s)
-                    or s[i + 1] < 0x80
-                    or s[i + 1] >= 0xc0
-                    or s[i + 2] < 0x80
-                    or s[i + 2] >= 0xc0:
-                proof:
-                    assert charAt(s, i).size == 1
-                    assert not isUtf8From(s, i)
-                return false
-            code = (b - 0xe0) * 4096 + (s[i + 1] - 0x80) * 64 + s[i + 2] - 0x80
-            if code < 0x800
-                    or not (0 <= code and code < 0xd800 or 0xe000 <= code and code < 0x110000):
-                proof:
-                    assert charAt(s, i).size == 1
-                    assert not isUtf8From(s, i)
-                return false
-            proof:
-                assert 0x80 <= s[i + 1] and s[i + 1] < 0xc0
-                assert 0x80 <= s[i + 2] and s[i + 2] < 0xc0
-                assert code >= 0x800 and isCode(code)
-                assert charAt(s, i) == Decoded(code, 3)
-                assert isUtf8From(s, i) == isUtf8From(s, i + 3)
-            i += 3
-        elif b < 0xf5:
-            if i + 3 >= len(s)
-                    or s[i + 1] < 0x80
-                    or s[i + 1] >= 0xc0
-                    or s[i + 2] < 0x80
-                    or s[i + 2] >= 0xc0
-                    or s[i + 3] < 0x80
-                    or s[i + 3] >= 0xc0:
-                proof:
-                    assert charAt(s, i).size == 1
-                    assert not isUtf8From(s, i)
-                return false
-            code = (b - 0xf0) * 262144
-                + (s[i + 1] - 0x80) * 4096
-                + (s[i + 2] - 0x80) * 64
-                + s[i + 3]
-                - 0x80
-            if code < 0x10000 or code >= 0x110000:
-                proof:
-                    assert charAt(s, i).size == 1
-                    assert not isUtf8From(s, i)
-                return false
-            proof:
-                assert 0x80 <= s[i + 1] and s[i + 1] < 0xc0
-                assert 0x80 <= s[i + 2] and s[i + 2] < 0xc0
-                assert 0x80 <= s[i + 3] and s[i + 3] < 0xc0
-                assert 0x10000 <= code and code < 0x110000
-                assert charAt(s, i) == Decoded(code, 4)
-                assert isUtf8From(s, i) == isUtf8From(s, i + 4)
-            i += 4
-        else:
-            proof:
-                assert charAt(s, i).size == 1
-                assert not isUtf8From(s, i)
-            return false
+        i += size
+    return true
+
+fn isThree(first: u8, second: u8, third: u8) -> bool:
+    require 0xe0 <= first < 0xf0
+    ensure result
+        == (
+            0x80 <= second < 0xc0
+                and 0x80 <= third < 0xc0
+                and (first != 0xe0 or second >= 0xa0)
+                and (first != 0xed or second < 0xa0)
+        )
+    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0:
+        return false
+    if first == 0xe0:
+        return second >= 0xa0
+    if first == 0xed:
+        return second < 0xa0
+    return true
+
+fn isFour(first: u8, second: u8, third: u8, fourth: u8) -> bool:
+    require 0xf0 <= first
+    ensure result
+        == (
+            first < 0xf5
+                and 0x80 <= second < 0xc0
+                and 0x80 <= third < 0xc0
+                and 0x80 <= fourth < 0xc0
+                and (first != 0xf0 or second >= 0x90)
+                and (first != 0xf4 or second < 0x90)
+        )
+    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0 or not 0x80 <= fourth < 0xc0:
+        return false
+    if first == 0xf0:
+        return second >= 0x90
+    if first >= 0xf4:
+        return first == 0xf4 and second < 0x90
     return true
 
 proof utf8Joins(a: bytes, b: bytes):
@@ -307,9 +308,30 @@ lemma validShift(p: bytes, t: bytes, j: int):
         assert (p + t)[len(p) + j] == t[j]
         validShift(p, t, j + charAt(t, j).size)
 
-fn isAsciiWord(s: bytes, at: int) -> bool:
+fn asciiEnd(s: bytes, start: int) -> end: int:
+    require 0 <= start <= len(s)
+    ensure start <= end <= len(s) and all(0 <= s[k] < 0x80 for k in range(start, end))
+    mut i = start
+    while i + 8 <= len(s):
+        invariant start <= i <= len(s) and all(0 <= s[k] < 0x80 for k in range(start, i))
+        decreases len(s) - i
+        marks = highBitsAt(s, i)
+        ahead = 8 if marks == 0 else bits.trailingZeros64(marks) // 8
+        proof:
+            asciiAhead(s, i, 8, ahead, 64)
+            before = i
+        i += ahead
+        proof:
+            assert all(0 <= s[k] < 0x80 for k in range(start, i)):
+                if k >= before:
+                    assert 0 <= s[before + (k - before)] < 0x80
+        if marks != 0:
+            break
+    return i
+
+fn highBitsAt(s: bytes, at: int) -> marks: u64:
     require 0 <= at and at + 8 <= len(s)
-    ensure result implies all(0 <= s[at + k] < 0x80 for k in range(8))
+    ensure marks == wordFrom(s, at, 8) & highBits(8)
     word: u64 = (
         s[at]
             + 256 * s[at + 1]
@@ -321,60 +343,97 @@ fn isAsciiWord(s: bytes, at: int) -> bool:
             + 0x100000000000000 * s[at + 7]
     )
         % 0x10000000000000000
-    isAscii = word & 0x8080808080808080 == 0
     proof:
-        if isAscii:
-            six = s[at + 6] + 256 * s[at + 7]
-            five = s[at + 5] + 256 * six
-            four = s[at + 4] + 256 * five
-            three = s[at + 3] + 256 * four
-            two = s[at + 2] + 256 * three
-            one = s[at + 1] + 256 * two
-            assert word == s[at] + 256 * one
-            lowIsAscii(s[at], one, 0x80808080808080)
-            lowIsAscii(s[at + 1], two, 0x808080808080)
-            lowIsAscii(s[at + 2], three, 0x8080808080)
-            lowIsAscii(s[at + 3], four, 0x80808080)
-            lowIsAscii(s[at + 4], five, 0x808080)
-            lowIsAscii(s[at + 5], six, 0x8080)
-            lowIsAscii(s[at + 6], s[at + 7], 0x80)
-            lowIsAscii(s[at + 7], 0, 0)
-    return isAscii
+        six = s[at + 6] + 256 * s[at + 7]
+        assert wordFrom(s, at + 8, 0) == 0 and wordFrom(s, at + 7, 1) == s[at + 7]
+        assert wordFrom(s, at + 6, 2) == six
+        five = s[at + 5] + 256 * six
+        four = s[at + 4] + 256 * five
+        assert wordFrom(s, at + 5, 3) == five and wordFrom(s, at + 4, 4) == four
+        three = s[at + 3] + 256 * four
+        two = s[at + 2] + 256 * three
+        assert wordFrom(s, at + 3, 5) == three and wordFrom(s, at + 2, 6) == two
+        one = s[at + 1] + 256 * two
+        assert wordFrom(s, at + 1, 7) == one and wordFrom(s, at, 8) == s[at] + 256 * one
+        assert word == s[at] + 256 * one
+        assert highBits(8) == 0x8080808080808080
+    return word & 0x8080808080808080
 
-lemma lowIsAscii(low: int, rest: int, mask: int):
+fn wordFrom(s: bytes, at: int, n: int) -> int:
+    decreases n
+    return s[at] + 256 * wordFrom(s, at + 1, n - 1) if n > 0 and 0 <= at < len(s) else 0
+
+fn highBits(n: int) -> r: int:
+    decreases n
+    ensure 0 <= r
+    return 0x80 + 256 * highBits(n - 1) if n > 0 else 0
+
+lemma asciiAhead(s: bytes, at: int, n: int, k: int, within: int):
+    marks = wordFrom(s, at, n) & highBits(n)
+    require 0 <= at and at + n <= len(s) and 0 <= k <= n and 8 * k <= within
+    require 8 * k <= bits.zerosAfter(marks, within) and all(0 <= byte < 256 for byte in s)
+    ensure all(0 <= s[at + j] < 0x80 for j in range(k))
+    decreases k
+    if k > 0:
+        rest = wordFrom(s, at + 1, n - 1)
+        wordIsPositive(s, at + 1, n - 1)
+        assert 0 <= s[at] < 256
+        lowBitsApart(s[at], rest, highBits(n - 1))
+        zerosDivide(marks, within, 8)
+        assert bits.two(8) == 256
+        assert marks == 256 * (rest & highBits(n - 1)) + 128 * (s[at] // 128)
+        over = 128 * (s[at] // 128)
+        assert 0 <= s[at] // 128 <= 1
+        bits.divided(marks, 256, rest & highBits(n - 1), over)
+        assert over == 0
+        assert marks // 256 == rest & highBits(n - 1)
+        asciiAhead(s, at + 1, n - 1, k - 1, within - 8)
+        assert all(0 <= s[at + j] < 0x80 for j in range(k)):
+            if j > 0:
+                assert 0 <= s[at + 1 + (j - 1)] < 0x80
+
+lemma wordIsPositive(s: bytes, at: int, n: int):
+    require all(0 <= byte < 256 for byte in s)
+    ensure 0 <= wordFrom(s, at, n)
+    decreases n
+    if n > 0 and 0 <= at < len(s):
+        assert 0 <= s[at]
+        wordIsPositive(s, at + 1, n - 1)
+
+lemma lowBitsApart(low: int, rest: int, mask: int):
     require 0 <= low < 256 and 0 <= rest and 0 <= mask
-    require (low + 256 * rest) & (0x80 + 256 * mask) == 0
-    ensure low < 0x80 and rest & mask == 0
+    ensure (low + 256 * rest) & (0x80 + 256 * mask) == 256 * (rest & mask) + 128 * (low // 128)
     a = low + 256 * rest
     b = 0x80 + 256 * mask
-    noneInHalves(a, b)
-    assert a // 2 & b // 2 == 0
-    noneInHalves(a // 2, b // 2)
-    assert a // 4 & b // 4 == 0
-    noneInHalves(a // 4, b // 4)
-    assert a // 8 & b // 8 == 0
-    noneInHalves(a // 8, b // 8)
-    assert a // 16 & b // 16 == 0
-    noneInHalves(a // 16, b // 16)
-    assert a // 32 & b // 32 == 0
-    noneInHalves(a // 32, b // 32)
-    assert a // 64 & b // 64 == 0
-    noneInHalves(a // 64, b // 64)
-    assert a // 128 & b // 128 == 0
-    noneInHalves(a // 128, b // 128)
+    bits.bothStep(a, b)
+    bits.bothStep(a // 2, b // 2)
+    bits.bothStep(a // 4, b // 4)
+    bits.bothStep(a // 8, b // 8)
+    bits.bothStep(a // 16, b // 16)
+    bits.bothStep(a // 32, b // 32)
+    bits.bothStep(a // 64, b // 64)
+    bits.bothStep(a // 128, b // 128)
+    assert a & b == 128 * (a // 128 & b // 128)
     assert a // 128 == low // 128 + 2 * rest and b // 128 == 1 + 2 * mask
     bits.divided(a // 128, 2, rest, low // 128)
     bits.divided(b // 128, 2, mask, 1)
 
-lemma noneInHalves(a: int, b: int):
-    require 0 <= a and 0 <= b and a & b == 0
-    ensure a // 2 & b // 2 == 0 and (a % 2 == 0 or b % 2 == 0)
-    bits.bothStep(a, b)
-    bits.bothFits(a // 2, b // 2)
+lemma zerosDivide(x: int, n: int, k: int):
+    require 0 <= k <= n and k <= bits.zerosAfter(x, n)
+    ensure x % bits.two(k) == 0
+    ensure bits.zerosAfter(x // bits.two(k), n - k) == bits.zerosAfter(x, n) - k
+    decreases k
+    if k > 0:
+        zerosDivide(x // 2, n - 1, k - 1)
+        half = x // 2 // bits.two(k - 1)
+        assert bits.two(k) == 2 * bits.two(k - 1)
+        assert x == bits.two(k) * half
+        bits.divided(x, bits.two(k), half, 0)
 
 lemma asciiGoesOn(s: bytes, i: int, n: int):
     require 0 <= i and 0 <= n and i + n <= len(s) and all(0 <= s[i + k] < 0x80 for k in range(n))
     ensure isUtf8From(s, i) == isUtf8From(s, i + n)
+    ensure countCodesFrom(s, i) == n + countCodesFrom(s, i + n)
     decreases n
     if n > 0:
         asciiGoesOn(s, i, n - 1)
