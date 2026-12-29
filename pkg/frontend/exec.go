@@ -177,7 +177,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	if e.Kind == core.Method {
 		// In x = ts.pop().wait(), the pop is as good as a statement of its own.
 		c.top = top && awaits(e) && len(e.Args) == 1
-		c.execMethod(e)
+		c.execMethod(e, want)
 		c.top = false
 	}
 	of := want
@@ -698,15 +698,16 @@ func (c *checker) unknown(t *core.Type) bool {
 // former has methods that values had once.
 var former = map[string]string{"cut": "; truncate leaves the first elements of a list", "own": "; clone gives a value of its own", "twin": "; clone gives the same end for another owner"}
 
-// execMethod turns a method call in code that runs into a call or a builtin.
-func (c *checker) execMethod(e *core.Expr) {
-	r, fresh := c.methodOn(e)
+// execMethod turns a method call in code that runs into a call or a builtin. A value of
+// type want is to come from it, or of any type if that is nil.
+func (c *checker) execMethod(e *core.Expr, want *core.Type) {
+	r, fresh := c.methodOn(e, want)
 	c.goesOn(e, r, fresh)
 }
 
 // methodOn does so, and gives what the method is called on, and the name of that if it is a
 // value that nobody owns yet.
-func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
+func (c *checker) methodOn(e *core.Expr, want *core.Type) (r *core.Expr, fresh *binding) {
 	if name, given, ok := c.method(e); ok {
 		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
 		return r, fresh
@@ -723,7 +724,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 		r = c.place(r)
 	} else if e.Name == "clone" {
 		r = c.look(r)
-	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
+	} else if r = c.value(r, c.begins(e, want)); r.Type.Kind != core.Slice {
 		r = c.hoist(r)
 		if fresh = c.byID(r.Name); r.Type.Kind == core.Lent {
 			fresh = nil
@@ -757,7 +758,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	if name := c.atHome(e, t, true); name != "" {
 		d := c.fns[name]
 		ordered(e, c.asks(d))
-		f := c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
+		f := c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, want, true))
 		c.callOn(e, r, f)
 		return r, fresh
 	}
@@ -773,7 +774,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 			}
 		} else if d := c.methodOf(c.made[t.Name].of, e.Name); d != nil && !d.Proof {
 			ordered(e, c.asks(d))
-			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
+			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, want, true))
 		}
 		if f != nil {
 			c.offered(e.Pos, t, e.Name, true)
@@ -796,6 +797,31 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	unnamed(e)
 	e.Kind = core.Builtin
 	return r, fresh
+}
+
+// begins gives the type of numbers that a list written out ahead of a method has because
+// of what is wanted, if the method makes a list of what it is given: [0].repeat(n) as a
+// List[u64] begins with one. Otherwise it gives nil.
+func (c *checker) begins(e *core.Expr, want *core.Type) *core.Type {
+	if want == nil || want.Kind != core.Vec || !want.Elem.IsInt() || !startsByHand(e.Args[0]) {
+		return nil
+	}
+	m, _ := c.atHomeOf(listWord, e.Name)
+	if m == nil {
+		return nil
+	}
+	if d := c.fns[m.full(e.Name)]; d == nil || len(d.Params) == 0 || d.Result == nil || !core.Same(d.Params[0].Type, d.Result) {
+		return nil
+	}
+	return want
+}
+
+// startsByHand says that e is a list written out, or what methods make of one.
+func startsByHand(e *core.Expr) bool {
+	for e.Kind == core.Method && len(e.Args) > 0 {
+		e = e.Args[0]
+	}
+	return e.Type == nil && handmade(e)
 }
 
 // goesOn lets a method that changes a value stand within an expression if nobody owns the

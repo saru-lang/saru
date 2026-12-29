@@ -581,6 +581,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	case core.SliceOf:
 		s := l.value(e.Args[0])
 		from, to := l.value(e.Args[1])[0], l.value(e.Args[2])[0]
+		l.part(from, to, s[1])
 		return []*Value{l.element(s[0], from, e.Type.Elem), l.op(Sub, to, from)}
 	case core.Fit:
 		return l.value(e.Args[0])
@@ -1272,8 +1273,25 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		return vs
 	}
 	if g := l.instead(f); g != nil || !l.inline(f) {
+		var end *Block
+		var given []int
 		if g == nil {
 			g = f
+			if s := l.graph.soon(f); s != nil && l.graph.circles[l.Name] {
+				// Half of the calls of a function that takes a tree apart find nothing to
+				// do. The caller asks for that itself.
+				outer := l.frame
+				l.frame = l.enter(f, in)
+				given = l.fresh(l.words(f.Result))
+				ends, goes := l.block(), l.block()
+				end = l.block()
+				l.cond(s.Expr, ends, goes)
+				l.begin(ends)
+				l.writes(given, l.value(s.Then[len(s.Then)-1].Expr))
+				l.jump(end)
+				l.frame = outer
+				l.begin(goes)
+			}
 		}
 		for i, p := range f.Params {
 			if out[i] != nil {
@@ -1285,7 +1303,13 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		for i := range f.Params {
 			back(i, changed[i])
 		}
-		return result
+		if end == nil {
+			return result
+		}
+		l.writes(given, result)
+		l.jump(end)
+		l.begin(end)
+		return l.reads(given)
 	}
 	outer := l.frame
 	inner := l.enter(f, in)
@@ -1345,6 +1369,7 @@ func (l *lowering) enter(f *core.Fn, in [][]*Value) *frame {
 	for i, p := range f.Params {
 		l.bind(p.Name, p.Type, in[i])
 	}
+	l.learn(f)
 	at := l.next()
 	for _, p := range f.Params {
 		if p.Mode == core.Ref || p.Mode == core.Own && isView(p) {

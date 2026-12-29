@@ -77,6 +77,8 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		code = partedProgram(r)
 	} else if seed%10 == 5 {
 		code = searchedProgram(r)
+	} else if seed%5 == 2 {
+		code = wideProgram(r)
 	}
 	var some []string
 	for _, p := range ir.Passes {

@@ -796,6 +796,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			c.unify(at, result, want, solved)
 		}
 	}
+	if machine {
+		c.widen(at, d, ps, result, want, solved)
+	}
 	for i := range given { // no list changes what the text says
 		solved[d.params[i].name] = written[d.params[i].name]
 	}
@@ -824,6 +827,34 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	}
 	c.caller = e.Pos
 	return out
+}
+
+// widen has a type parameter stand for the wider number that the result needs, where a
+// narrower one was given only as a value by itself: a List[u64] of twice(xs[0]) for
+// fn twice[T](x: T) -> List[T] holds a u64 also where xs[0] is a u8.
+func (c *checker) widen(at context, d decl, ps []core.Param, result, want *core.Type, solved map[string]*core.Type) {
+	if want == nil || result == nil {
+		return
+	}
+	wanted := map[string]*core.Type{}
+	for _, p := range d.params {
+		wanted[p.name] = nil
+	}
+	c.unify(at, result, want, wanted)
+	for _, p := range d.params {
+		t, by := wanted[p.name], solved[p.name]
+		if t == nil || by == nil || !t.IsInt() || !by.IsInt() || core.Same(t, by) || result.Name == p.name {
+			continue
+		}
+		// In a list or a function, its size counts.
+		if slices.ContainsFunc(ps, func(q core.Param) bool { return q.Type.Name != p.name && speaks(q.Type, p.name) }) ||
+			slices.ContainsFunc(d.params, func(q typeParam) bool {
+				return q.sig != nil && (speaks(q.sig.gives, p.name) || slices.ContainsFunc(q.sig.takes, func(t *core.Type) bool { return speaks(t, p.name) }))
+			}) {
+			continue
+		}
+		solved[p.name] = t
+	}
 }
 
 // asking gives the call that type arguments come from, for what is wrong with them, or

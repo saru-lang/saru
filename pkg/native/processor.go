@@ -96,6 +96,8 @@ type Traits struct {
 	// Restores says that the program itself ends the handler of a signal, with
 	// a call of the system.
 	Restores bool
+	// Negates says that a choice can take the negative of a number for nothing.
+	Negates bool
 	// spills is Options.Spills.
 	spills int
 }

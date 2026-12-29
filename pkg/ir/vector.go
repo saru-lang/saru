@@ -1,6 +1,9 @@
 package ir
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Loops over bytes run sixteen rounds at a time. Three kinds are known: those
 // that look for a byte, those that write one byte for each they read, and
@@ -26,8 +29,21 @@ type Lane struct {
 	// Table says for In which bytes are meant. Its n-th byte has bit k set if
 	// n + 16k is one of them.
 	Table string
-	// N is the constant, or which argument a Load reads from or a Param is.
+	// N is the constant, or which argument a Load reads from or a Param is. For a Mul
+	// of words it is 1 if both fit into half a word, and 2 if the product does too, and for
+	// an FOf 1 if the number is from 0 to 2^52 - 1.
 	N int
+	// Size is how many bytes the elements have that a Load reads, or that the
+	// result of a whole Lane is stored as. 0 is as many as the Lane computes on.
+	Size int
+	// Into and More are for a Lane that is one of several in a Weave. Store puts
+	// each result at the address that is its argument, which goes on by one
+	// element in each round. Any other operation joins the result to what its
+	// argument begins with, which gives a Result: Lt and Ult keep the larger of
+	// two numbers, Le and Ule the smaller, and FAdd and FSub go by the order of
+	// the rounds.
+	Into Op
+	More *Lane
 }
 
 // induction describes a loop whose rounds can be counted.
@@ -40,6 +56,7 @@ type induction struct {
 	// steps says by how much each phi grows in a round.
 	steps  map[*Value]int64
 	copies map[*Value]*Value
+	facts  map[*Value][]linear // what holds when the loop begins, by the values it is about
 }
 
 func (b *builder) vectorize() {
@@ -92,7 +109,7 @@ func (b *builder) purpose(l *loop) *Place {
 			switch {
 			case v.Place == nil:
 				continue
-			case v.Op == Store || v.Op == Map || v.Op == Fold:
+			case v.Op == Store || v.Op == Map || v.Op == Fold || v.Op == Weave:
 				r = 3
 			case x != l.head:
 				r = 2
@@ -290,8 +307,13 @@ type lanes struct {
 	checks []*Value // params that must turn out to be bytes
 	size   int
 	stored *Value // the root of what the loop writes
-	target *Value // the store of a loop that works in place
-	state  *Value // the memory that it writes to, at the start of a round
+
+	// For elements of more than one byte: what the loop writes, where each value of a
+	// round stands, the memory at the start of a round, and the size as Shift says it.
+	stores []*Value
+	place  map[*Value]int
+	state  *Value
+	shift  int
 }
 
 func (l *lanes) node(op Op, x, y *Lane) *Lane {
@@ -566,22 +588,18 @@ const (
 )
 
 // covered says that the bytes that b reads are there for as many rounds as one of the
-// limits allows, since it compares with the length of the same list.
-func (n *induction) covered(b *Value, limits []*Value) bool {
+// limits allows, and so many more, since it compares with the length of the same list.
+func (n *induction) covered(b *Value, limits []*Value, more int64) bool {
 	for _, v := range limits {
 		for _, s := range n.lists {
-			// The limit says x < y, or x <= y. If the place in the list is x + c and y is
-			// its length + d, the byte is in the list as long as c + d <= 0.
-			c := linear{off: b.Imm}
+			// The limit says x < y, or x <= y. If the place in the list is x + c, the byte
+			// is in the list as long as c + y is its length at most.
+			c := linear{off: b.Imm + truth(v.Op == Le) + more}
 			c.add(b.Args[0], 1)
 			c.add(s[0], -1)
 			c.add(v.Args[0], -1)
-			if len(c.of) > 0 {
-				continue
-			}
-			c.add(v.Args[1], 1)
 			c.add(s[1], -1)
-			if len(c.of) == 0 && c.off+truth(v.Op == Le) <= 0 {
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(c.of)), func(v *Value) bool { return !n.outside(v) }) && n.below(c, find(v.Args[1])) {
 				return true
 			}
 		}
@@ -589,11 +607,27 @@ func (n *induction) covered(b *Value, limits []*Value) bool {
 	return false
 }
 
+// below says that c and y are 0 at most together. The smaller of two numbers is it if one
+// of them is.
+func (n *induction) below(c linear, y *Value) bool {
+	if y.Op == Select && y.Args[0].Op == Lt {
+		if a, p, q := y.Args[0].Args, find(y.Args[1]), find(y.Args[2]); find(a[0]) == p && find(a[1]) == q {
+			return n.below(c, p) || n.below(c, q)
+		}
+	}
+	c.of = maps.Clone(c.of)
+	c.add(y, 1)
+	return n.atMost0(c)
+}
+
 // linear is a sum of values, each so many times, and a number. It is right modulo 2^64.
 type linear struct {
 	of    map[*Value]int64
 	off   int64
 	steps int // that it took, since a sum of sums can have any number of terms
+	// Of two sums that are the same modulo 2^64, one can be 0 at most where the other is
+	// not. That happens only with numbers so large that this says so.
+	far bool
 }
 
 func (l *linear) add(v *Value, times int64) {
@@ -601,6 +635,7 @@ func (l *linear) add(v *Value, times int64) {
 	l.steps++
 	switch {
 	case v.Op == Const:
+		l.far = l.far || width(times)+width(v.Imm) > 52
 		l.off += times * v.Imm
 	case l.steps > 100:
 		l.note(v, times)
@@ -611,13 +646,18 @@ func (l *linear) add(v *Value, times int64) {
 		l.add(v.Args[0], times)
 		l.add(v.Args[1], -times)
 	case v.Op == Shl && v.Size == 0 && find(v.Args[1]).Op == Const:
-		l.add(v.Args[0], times<<uint(find(v.Args[1]).Imm))
+		l.shifted(v.Args[0], times, find(v.Args[1]).Imm)
 	case v.Op == AddShl && v.Size == 0:
 		l.add(v.Args[0], times)
-		l.add(v.Args[1], times<<uint(v.Imm))
+		l.shifted(v.Args[1], times, v.Imm)
 	default:
 		l.note(v, times)
 	}
+}
+
+func (l *linear) shifted(v *Value, times, by int64) {
+	l.far = l.far || int64(width(times))+by > 52
+	l.add(v, times<<uint(by))
 }
 
 func (l *linear) note(v *Value, times int64) {
@@ -738,7 +778,7 @@ func (n *induction) scan() bool {
 	skip := l.launch(Scan, t, nil, body)
 	if guarded {
 		skip.Shift = Guarded
-	} else if !slices.ContainsFunc(l.bases, func(b *Value) bool { return !n.covered(b, limits) }) {
+	} else if !slices.ContainsFunc(l.bases, func(b *Value) bool { return !n.covered(b, limits, 0) }) {
 		skip.Shift = Covered
 	}
 	for _, p := range n.head.Phis {
@@ -904,6 +944,16 @@ func (n *induction) leave(t *Value, known map[*Value]*Value) {
 		return w
 	}
 	n.usedLater(func(v *Value, set func(*Value)) { set(swap(v)) })
+	for _, x := range n.Blocks {
+		for _, f := range x.facts {
+			for i, t := range f.of {
+				v := find(t.v)
+				if _, even := n.step(v); !n.blocks[x] && !v.State && (even || known[v] != nil) {
+					f.of[i].v = swap(v)
+				}
+			}
+		}
+	}
 	at := slices.Index(exit.Preds, n.latch)
 	exit.Preds[at] = n.before
 	n.before.Succs = []*Block{exit}
@@ -1027,16 +1077,24 @@ func (n *induction) fill() bool {
 	if offset != length {
 		return false
 	}
-	l := &lanes{induction: n, stored: ptr}
+	l := &lanes{induction: n, stored: ptr, shift: words}
 	var body *Lane
 	same := n.outside(store.Args[0])
-	if same {
+	switch {
+	case same:
 		body = constant(0)
-	} else if stride == 1 {
+	case stride == 1:
 		body, _ = l.byte(store.Args[0])
-	} else if stride == 8 {
-		body = l.word(store.Args[0])
+	case stride == 4:
+		l.shift = halves
+		if body = l.written(store.Args[0], 4); body == nil || !l.roomy(body) {
+			l = &lanes{induction: n, stored: ptr, shift: words}
+			body = l.written(store.Args[0], 4)
+		}
+	case stride == 8:
+		body = l.written(store.Args[0], 8)
 	}
+	many := stride == 4 || stride == 8
 	state := map[*Value]bool{store: true, now: true, wide: true}
 	var phi *Value
 	for _, p := range n.head.Phis {
@@ -1047,7 +1105,7 @@ func (n *induction) fill() bool {
 			return false
 		}
 	}
-	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body, 2) || !same && stride == 8 && !l.roomy(body) || !n.evenly(state) {
+	if body == nil || len(l.checks) > 0 || !many && !l.fits(body, 2) || !same && many && !(l.roomy(body) && l.pays(body)) || !n.evenly(state) {
 		return false
 	}
 	if grow.Held != nil && slices.ContainsFunc(grow.Args[grow.Held.From:], func(v *Value) bool {
@@ -1111,8 +1169,8 @@ func (n *induction) fill() bool {
 	var v *Value
 	if !same {
 		v = l.launch(Map, t, []*Value{to}, body)
-		if stride == 8 {
-			v.Shift = words
+		if many {
+			v.Shift = l.shift
 		}
 	} else {
 		v = n.emit(Fill, stride, t, to, store.Args[0])

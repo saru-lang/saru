@@ -103,6 +103,7 @@ func (b *builder) clean() {
 					v.Block = x
 				}
 				x.Values = append(x.Values, y.Values...)
+				x.facts = append(x.facts, y.facts...)
 				x.Succs, x.If, x.Out = y.Succs, y.If, y.Out
 				x.Cold = x.Cold || y.Cold
 				for _, z := range y.Succs {
@@ -323,6 +324,8 @@ func (v *Value) Acts() bool {
 	switch v.Op {
 	case Store, Call, Free, Grow, Copy, Alloc, Map, Fill, Machine:
 		return true
+	case Weave: // which may only add up
+		return v.State
 	}
 	return false
 }
@@ -330,7 +333,7 @@ func (v *Value) Acts() bool {
 // ordered says that an instruction reads memory as it is at that moment, so
 // that it has to stay where it is.
 func (v *Value) ordered() bool {
-	return v.Acts() || v.Op == Same || v.Op == Digest || v.Op == Scan || v.Op == Fold || v.Op == Decimal || v.Op == Mask || v.Op == Result || v.Op == Param || v.Op == Start || v.Op == Phi
+	return v.Acts() || v.Op == Same || v.Op == Digest || v.Op == Scan || v.Op == Fold || v.Op == Weave || v.Op == Decimal || v.Op == Mask || v.Op == Result || v.Op == Param || v.Op == Start || v.Op == Phi
 }
 
 // sweep drops values that nothing uses, and counts the uses of the others.
@@ -621,6 +624,12 @@ func (b *builder) selects() {
 		}
 		return n <= 2
 	}
+	// shared is a block that others come through as well, on the way to the same one. A
+	// processor can mostly guess whether two things are the same and go on ahead of what it
+	// has to load for that, so only a test for the smaller one is worth a choice there.
+	shared := func(x, to *Block, test *Value) bool {
+		return test.Op != Eq && test.Op != Ne && len(x.Preds) > 1 && len(x.Values) == 0 && len(x.Phis) == 0 && len(x.Succs) == 1 && x.Succs[0] == to && x != to
+	}
 	for changed := true; changed; {
 		if changed = b.unite() || b.once(); changed {
 			b.clean()
@@ -630,11 +639,12 @@ func (b *builder) selects() {
 				continue
 			}
 			yes, no := x.Succs[0], x.Succs[1]
+			comes := func(s, to *Block) bool { return s == to || quick(s, x, to) || shared(s, to, find(x.If)) }
 			var end *Block
 			switch {
-			case len(yes.Succs) == 1 && quick(yes, x, yes.Succs[0]) && (yes.Succs[0] == no || quick(no, x, yes.Succs[0])):
+			case len(yes.Succs) == 1 && yes != yes.Succs[0] && comes(yes, yes.Succs[0]) && comes(no, yes.Succs[0]):
 				end = yes.Succs[0]
-			case len(no.Succs) == 1 && no.Succs[0] == yes && quick(no, x, yes):
+			case len(no.Succs) == 1 && no.Succs[0] == yes && comes(no, yes):
 				end = yes
 			default:
 				continue
@@ -666,6 +676,10 @@ func (b *builder) selects() {
 				picked = append(picked, u)
 			}
 			for _, s := range sides {
+				if s != x && len(s.Preds) > 1 {
+					s.cut(x, 0) // the others still come this way
+					continue
+				}
 				end.cut(s, 0)
 				if s != x {
 					s.Preds, s.Succs, s.Values = nil, nil, nil

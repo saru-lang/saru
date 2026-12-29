@@ -91,7 +91,7 @@ func (c *compiler) Harm(v *ir.Value) native.Regs {
 		return native.First(5) | native.AllVectors
 	case ir.Digest:
 		return native.First(6) | native.AllVectors
-	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask:
 		return native.First(7) | native.AllVectors
 	case ir.Machine:
 		if atomic(v) {
@@ -113,7 +113,7 @@ func (c *compiler) Room(v *ir.Value) int {
 		}
 	case ir.Grow:
 		return 32
-	case ir.Scan, ir.Map, ir.Fold, ir.Mask:
+	case ir.Scan, ir.Map, ir.Fold, ir.Weave, ir.Mask:
 		return below
 	}
 	return 0

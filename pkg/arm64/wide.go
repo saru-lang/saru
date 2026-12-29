@@ -300,7 +300,13 @@ func (c *compiler) wide(v *ir.Value) {
 	case ir.Scan:
 		c.scan(v)
 	case ir.Map:
-		c.mapping(v)
+		if v.Shift > 0 {
+			c.words(v)
+		} else {
+			c.mapping(v)
+		}
+	case ir.Weave:
+		c.words(v)
 	case ir.Fill:
 		c.fill(v)
 	case ir.Fold:
@@ -350,11 +356,11 @@ func (c *compiler) fill(v *ir.Value) {
 func (c *compiler) scan(v *ir.Value) {
 	l := c.prepare(v)
 	// look leaves four bits for each byte in x16, set where the search ends.
+	body, not := v.Lane, true
+	if body.Op == ir.Xor && body.Y.Op == ir.Const && body.Y.N == 255 {
+		body, not = body.X, false
+	}
 	look := func() {
-		body, not := v.Lane, true
-		if body.Op == ir.Xor && body.Y.Op == ir.Const && body.Y.N == 255 {
-			body, not = body.X, false
-		}
 		c.one(0x0F0C8400, 12, l.run(body, l.next)) // shrn by 4
 		c.fmovX(16, 12)
 		if not {
@@ -436,15 +442,24 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Lsri(0, 16, 2)
 		c.B(done)
 		// From here on the first address is a multiple of sixteen in each round,
-		// so nothing that is read there is on two pages.
+		// so nothing that is read there is on two pages. If all bytes are there, it goes
+		// on from where it is, and the last step reads some for the second time. Only
+		// after some steps it is worth it to have what is read in one line of the cache.
+		covered := v.Shift == ir.Covered
 		c.Label(more)
-		c.Andi(16, l.base[0], 15)
 		c.Load(l.at, 16)
-		c.Sub(l.at, l.at, 16)
+		if !covered {
+			c.Andi(16, l.base[0], 15)
+			c.Sub(l.at, l.at, 16)
+		}
 		// The spare register has the round where one of the others comes to its next page.
 		c.Label(page)
 		c.Mov(l.spare, 0)
-		for _, b := range l.base[1:] {
+		others := l.base[1:]
+		if covered {
+			others = nil
+		}
+		for _, b := range others {
 			c.Add(16, b, l.at)
 			c.Andi(16, 16, 4095)
 			c.Sub(16, l.at, 16)
@@ -461,15 +476,67 @@ func (c *compiler) scan(v *ir.Value) {
 		look()
 		c.Cbnz(16, found)
 		c.Addi(l.at, l.at, 16)
-		c.B(again)
+		if covered {
+			c.Cmpi(l.at, 32*16) // which it is no more than once
+			c.Bcond(ne, again)
+			c.Andi(16, l.base[0], 15)
+			c.Sub(l.at, l.at, 16)
+		}
+		if covered && body.Far() {
+			// A search that gets this far is a long one, and takes four steps at once.
+			blocks := c.Unique("blocks")
+			c.Label(blocks)
+			c.Sub(17, 0, l.at)
+			c.Cmpi(17, 64)
+			c.Bcond(lt, again)
+			all := l.next // of the four together
+			for i := range 4 {
+				l.full()
+				c.Addi(l.at, l.at, 16)
+				switch r := l.run(body, all+1); {
+				case i == 0:
+					c.rrr(orrV, all, r, r)
+				case not:
+					c.rrr(andV, all, all, r)
+				default:
+					c.rrr(orrV, all, all, r)
+				}
+			}
+			if not {
+				c.one(notV, all, all)
+			}
+			c.rrr(0x6EA0A400, all, all, all) // umaxp by 32 bits
+			c.fmovX(16, all)
+			c.Cbz(16, blocks)
+			// Which of the four it is nobody can guess, so all are looked at again, and
+			// the first place comes last.
+			back := c.Unique("back")
+			c.Subi(17, l.at, 64)
+			c.Label(back)
+			c.Subi(l.at, l.at, 16)
+			l.full()
+			look()
+			c.Cmpi(16, 0)
+			place()
+			c.addShiftRight(16, l.at, 16, 2)
+			c.Csel(0, 16, 0, ne)
+			c.Cmp(l.at, 17)
+			c.Bcond(ne, back)
+			c.B(end + " full")
+		} else {
+			c.B(again)
+		}
 		c.Label(tail)
-		if len(l.base) > 1 {
+		if len(others) > 0 {
 			c.Cmp(l.spare, 0)
 			c.Bcond(lt, near)
 		}
 		c.Cmpi(17, 0)
 		c.Bcond(le, end)
-		for _, b := range l.base[1:] {
+		if covered {
+			c.Subi(l.at, 0, 16)
+		}
+		for _, b := range others {
 			l.crossing(b, near)
 		}
 		l.full()
@@ -507,7 +574,11 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Add(16, l.base[0], l.at)
 		c.Andi(16, 16, 15)
 		c.Cbnz(16, near)
-		c.B(page)
+		if covered {
+			c.B(near) // with less than sixteen rounds in all
+		} else {
+			c.B(page)
+		}
 		c.Label(near + " found")
 		c.Add(l.at, l.at, 16)
 		c.B(end)
@@ -524,6 +595,9 @@ func (c *compiler) mask(v *ir.Value) {
 	c.Cmpi(0, 64)
 	c.Bcond(lt, few)
 	for _, b := range l.base {
+		if v.Shift == ir.Covered {
+			break
+		}
 		c.Andi(16, b, 4095)
 		c.Cmpi(16, 4096-64)
 		c.Bcond(hi, few)
@@ -638,10 +712,6 @@ func (c *compiler) finishScan(at reg) {
 }
 
 func (c *compiler) mapping(v *ir.Value) {
-	if v.Shift == 3 {
-		c.words(v)
-		return
-	}
 	l := c.prepare(v)
 	again, tail, end := c.Unique("map"), c.Unique("tail"), c.Unique("end")
 	c.Load(l.at, 0)

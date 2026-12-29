@@ -70,8 +70,8 @@ func (n *induction) jam() *Block {
 			reads++
 		}
 	})
-	if reads != 1 {
-		return nil
+	if reads != 1 || work.Lane.Size != 0 {
+		return nil // what is stored in fewer bytes is not what was computed
 	}
 	for i, a := range bases {
 		if i != own && !separate(target, a) {
@@ -123,6 +123,23 @@ func (x *Lane) visit(see func(*Lane)) {
 	x.Z.visit(see)
 }
 
+// Far says that a search with this Lane is worth more code for when it gets far. Two lists
+// that are compared are seldom the same for long, and a long Lane is long as often as it is
+// written out.
+func (x *Lane) Far() bool {
+	size := 0
+	x.visit(func(*Lane) { size++ })
+	return size < 12 && !(x.Op == Eq && x.X.Op == Load && x.Y.Op == Load)
+}
+
+// Same says that two Lanes compute the same.
+func (x *Lane) Same(y *Lane) bool {
+	if x == nil || y == nil {
+		return x == y
+	}
+	return x.Op == y.Op && x.N == y.N && x.Size == y.Size && x.X.Same(y.X) && x.Y.Same(y.Y) && x.Z.Same(y.Z)
+}
+
 func (x *Lane) fit(n needs, limits Limits) bool {
 	size := 0
 	x.visit(func(*Lane) { size++ })
@@ -154,7 +171,7 @@ func (x *Lane) repeat(times, own int, bases, params []*Value, outside func(*Valu
 			case x.Op == Load && x.N == own:
 				return last
 			case x.Op == Load:
-				return &Lane{Op: Load, N: add(&n.bases, from{x.N, round}, bases)}
+				return &Lane{Op: Load, Size: x.Size, N: add(&n.bases, from{x.N, round}, bases)}
 			case x.Op == Param:
 				return &Lane{Op: Param, N: add(&n.params, from{x.N, round}, params)}
 			}
