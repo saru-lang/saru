@@ -227,6 +227,12 @@ func (c *Compiler) mark(p ir.Place) {
 	}
 }
 
+// looked ends the label behind the look at the stack that a function begins with. One that
+// has looked itself and jumps to it there has the same stack again.
+const looked = " looked"
+
+func looks(f *ir.Func) bool { return f != nil && f.Deep && !watches(f) }
+
 // function writes the code of f after that of the functions it calls, so that
 // it knows which registers they leave alone.
 func (c *Compiler) function(f *ir.Func) {
@@ -288,13 +294,14 @@ func (c *Compiler) function(f *ir.Func) {
 	c.Label(c.where)
 	c.enters(f)
 	c.mark(ir.Place{Fn: f.Name})
-	if f.Deep && !watches(f) {
+	if looks(f) {
 		low := c.Unique("low")
 		c.StackLow(low)
 		c.After(func() {
 			c.Label(low)
 			c.ranOutHere()
 		})
+		c.Label(c.where + looked)
 	}
 	c.Adjust(-c.size())
 	c.Keep(c.saved, (c.frame+7)/8, false)

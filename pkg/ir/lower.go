@@ -1979,9 +1979,7 @@ func (l *lowering) dropTail(t *core.Type, v []*Value, h how) {
 func (l *lowering) dropOrder(t *core.Type, variant int) []int {
 	fields := l.prog.Type(t.Name).Machine[variant].Fields
 	order := upTo(len(fields))
-	effect := func(f core.Param) bool {
-		return f.Mode != core.Ref && (l.prog.Leaves(f.Type) || f.Type.Coroutines() || l.prog.Ends(f.Type))
-	}
+	effect := func(f core.Param) bool { return f.Mode != core.Ref && !l.graph.quiet(f.Type) }
 	for i := len(fields) - 1; i >= 0; i-- {
 		f := fields[i]
 		if f.Mode == core.Ref || !l.prog.Owns(f.Type) && !f.Boxed || !l.reaches(f.Type, t.Name) {

@@ -326,13 +326,13 @@ fn work(n: int) -> int:
     return len(xs)
 `,
 		"stack of what it gives up": `
-type Chain = End | More(text: bytes, next: List[Chain])
+type Tree = Leaf | Fork(text: bytes, first: List[Tree], other: List[Tree])
 fn work(n: int) -> int:
     _ = Door.new(3)
-    mut c: Chain = End
+    mut t: Tree = Leaf
     for i in range(1000000):
-        before = c.replace(End)
-        c = More(i.decimal(), [before])
+        before = t.replace(Leaf)
+        t = Fork(i.decimal(), [before], [])
     _ = Door.new(5)
     return 1
 `,

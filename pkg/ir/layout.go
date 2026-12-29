@@ -325,31 +325,50 @@ func (g *callGraph) drops(t *core.Type) []string {
 		return out
 	}
 	var out []string
-	seen := map[string]bool{}
-	var visit func(t *core.Type)
-	visit = func(t *core.Type) {
-		switch {
-		case t.Elem != nil:
-			visit(t.Elem)
-		case t.Kind == core.Named && !seen[t.String()]:
-			seen[t.String()] = true
-			d := g.prog.Type(t.Name)
-			if d.Drop != "" {
-				out = append(out, d.Drop)
+	g.within(t, func(t *core.Type) {
+		if t.Kind == core.Named {
+			if d := g.prog.Type(t.Name).Drop; d != "" {
+				out = append(out, d)
 			}
-			for _, v := range d.Machine {
+		}
+	})
+	g.dropped[key] = out
+	return out
+}
+
+// within visits t and the types of all that is in a value of it, each once.
+func (g *callGraph) within(t *core.Type, visit func(*core.Type)) {
+	seen := map[string]bool{}
+	var walk func(t *core.Type)
+	walk = func(t *core.Type) {
+		if seen[t.String()] {
+			return
+		}
+		seen[t.String()] = true
+		visit(t)
+		if t.Elem != nil {
+			walk(t.Elem)
+		}
+		if t.Kind == core.Named {
+			for _, v := range g.prog.Type(t.Name).Machine {
 				for _, f := range v.Fields {
-					visit(f.Type)
+					walk(f.Type)
 				}
 			}
 			for _, a := range t.Args { // what a Shared has
-				visit(a)
+				walk(a)
 			}
 		}
 	}
-	visit(t)
-	g.dropped[key] = out
-	return out
+	walk(t)
+}
+
+// quiet says that nobody can see when a value of type t is given up. Any drop can be seen,
+// since one can call the system without a promise that says so.
+func (g *callGraph) quiet(t *core.Type) bool {
+	quiet := len(g.drops(t)) == 0
+	g.within(t, func(t *core.Type) { quiet = quiet && !t.Coroutines() && !t.IsEnd() })
+	return quiet
 }
 
 // ending is what changes when a value of type t is given up.

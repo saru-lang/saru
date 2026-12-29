@@ -125,3 +125,111 @@ func TestWrongDrops(t *testing.T) {
 		}
 	}
 }
+
+// A chain takes no stack when it is given up, however its parts are held, and no memory is
+// left behind. Who can see when a part is given up sees it in the same order as before.
+func TestLongChains(t *testing.T) {
+	t.Parallel()
+	const long = `
+type Last = End | Link(n: int, next: Last)
+type First = Stop | Before(next: First, name: bytes, n: int)
+type Env = Bottom | Passed(home: Shared[Env])
+type Part(n: int, next: Option[Part])
+type Listed(parts: List[Listed], n: int)
+type Two = Neither | Even(next: Odd, n: int)
+type Odd = Unknown | Uneven(n: int, next: List[Two])
+type Wide = Narrow | Broad(a: int, b: int, c: int, d: int, e: int, f: int, g: int, next: Wide, h: int, name: bytes)
+
+impl doors(n: int) -> int:
+    mut sum = 0
+    if n > 0:
+        mut last: Last = End
+        for i in range(n):
+            last = Link(i, last)
+        sum += 1 if last is Link else 0
+    if n > 0:
+        mut first: First = Stop
+        for i in range(n):
+            first = Before(first, [], i)
+        sum += 1 if first is Before else 0
+    if n > 0:
+        mut env: Env = Bottom
+        for _ in range(n):
+            env = Passed(Shared.new(env))
+        sum += 1 if env is Passed else 0
+    if n > 0:
+        mut part = Part(0, None)
+        for i in range(n):
+            part = Part(i, Some(part))
+        sum += 1 if part.next is Some else 0
+    if n > 0:
+        mut listed = Listed([], 0)
+        for i in range(n):
+            listed = Listed([Listed([], i), listed], i)
+        sum += len(listed.parts)
+    if n > 0:
+        mut two: Two = Neither
+        for i in range(n):
+            two = Even(Uneven(i, [two]), i)
+        sum += 1 if two is Even else 0
+    if n > 0:
+        mut wide: Wide = Narrow
+        for i in range(n // 4):
+            wide = Broad(i, i, i, i, i, i, i, wide, i, [1])
+        sum += 1 if wide is Broad else 0
+    return sum
+`
+	const seen = `
+use std::internal::syscall
+type Door(note: bytes)
+impl Door:
+    note: bytes
+    fn new(name: int) -> Door:
+        return Door([name])
+    fn drop(self):
+        _ = syscall.put(1, self.note)
+type Behind = End | Link(next: Behind, door: Door)
+type Held = Free | Holding(next: Held, door: Shared[Door])
+type Ahead = Stop | Before(door: Door, next: Ahead, name: bytes)
+type Tree(door: Door, kids: List[Tree])
+
+impl doors(n: int) -> int:
+    if n > 0:
+        mut behind: Behind = End
+        for i in range(n):
+            behind = Link(behind, Door.new('a' + i % 26))
+    _ = Door.new('/')
+    if n > 0:
+        mut held: Held = Free
+        for i in range(n):
+            held = Holding(held, Shared.new(Door.new('a' + i % 26)))
+    _ = Door.new('/')
+    if n > 0:
+        mut ahead: Ahead = Stop
+        for i in range(n):
+            ahead = Before(Door.new('a' + i % 26), ahead, [])
+    _ = Door.new('/')
+    _ = Tree(Door.new('1'), [Tree(Door.new('2'), [Tree(Door.new('3'), [])]), Tree(Door.new('4'), []), Tree(Door.new('5'), [Tree(Door.new('6'), [])])])
+    _ = Door.new(' ')
+    return n
+`
+	for _, c := range []struct{ name, code, n, want string }{
+		{"long", long, "8000000", "8\n"}, {"seen", seen, "4", "abcdabcddcba///123456 4\n"},
+	} {
+		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": c.code, "spec.sa": "fn doors(n: int) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
+		if d != nil {
+			t.Fatal(d)
+		}
+		code, err := executable(prog, prog.Fn("doors"), native.Options{CheckMemory: true, Target: tested(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), c.name)
+		if err := writeProgram(exe, code); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := output(t, exe, c.n); err != nil || out != c.want {
+			t.Errorf("%s: got %.200q, %v", c.name, out, err)
+		}
+	}
+}

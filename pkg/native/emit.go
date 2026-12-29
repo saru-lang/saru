@@ -379,7 +379,11 @@ func (c *Compiler) end(b, next *ir.Block, jump *ir.Value) {
 		c.moves(ms)
 		c.Keep(c.saved, (c.frame+7)/8, true)
 		c.Adjust(c.size())
-		c.B("fn " + jump.Sym)
+		to := "fn " + jump.Sym
+		if looks(c.f) && looks(c.funcs[jump.Sym]) {
+			to += looked
+		}
+		c.B(to)
 		return
 	}
 	switch len(b.Succs) {
