@@ -34,6 +34,8 @@ func main() {
 		out.Write(pixels(picture))
 	case "write-png":
 		err = png.Encode(out, from(data))
+	case "quick-png":
+		err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(out, from(data))
 	case "write-jpeg":
 		err = jpeg.Encode(out, from(data), &jpeg.Options{Quality: 85})
 	}

@@ -27,14 +27,14 @@ void append(png_struct* to, unsigned char* data, size_t size) {
     out.insert(out.end(), data, data + size);
 }
 
-Bytes writePng(const Bytes& pixels, unsigned width, unsigned height) {
+Bytes writePng(const Bytes& pixels, unsigned width, unsigned height, int level) {
     Bytes out;
     png_struct* to = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     png_info* info = png_create_info_struct(to);
     if (setjmp(png_jmpbuf(to))) throw std::runtime_error("png");
     png_set_write_fn(to, &out, append, nullptr);
     png_set_IHDR(to, info, width, height, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-    png_set_compression_level(to, 4);  // which gives the smallest file here, before 6
+    png_set_compression_level(to, level);
     png_write_info(to, info);
     for (unsigned y = 0; y < height; y++) png_write_row(to, pixels.data() + size_t(width) * 4 * y);
     png_write_end(to, info);
@@ -94,7 +94,8 @@ int main(int argc, char** argv) {
     Bytes data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()), out;
     if (command == "read-png") out = readPng(data);
     else if (command == "read-jpeg") out = readJpeg(data);
-    else if (command == "write-png") out = writePng(data, std::stoul(argv[3]), std::stoul(argv[4]));
+    else if (command == "write-png") out = writePng(data, std::stoul(argv[3]), std::stoul(argv[4]), 4);  // the smallest file here, before 6
+    else if (command == "quick-png") out = writePng(data, std::stoul(argv[3]), std::stoul(argv[4]), 1);
     else out = writeJpeg(data, std::stoul(argv[3]), std::stoul(argv[4]));
     std::cout.write(reinterpret_cast<char*>(out.data()), out.size());
 }

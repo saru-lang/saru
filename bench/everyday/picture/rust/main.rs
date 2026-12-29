@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "read-jpeg" => out = image::load_from_memory_with_format(&data, ImageFormat::Jpeg)?.into_rgba8().into_raw(),
         command => {
             let picture = RgbaImage::from_raw(args[3].parse()?, args[4].parse()?, data).ok_or("another size")?;
-            if command == "write-png" {
+            if command.ends_with("png") {
                 picture.write_with_encoder(PngEncoder::new(&mut out))?;
             } else {
                 let picture = DynamicImage::ImageRgba8(picture).into_rgb8();
