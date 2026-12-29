@@ -387,6 +387,15 @@ const (
 	xorV   = v66 | t0F | 0xEF
 	sameB  = v66 | t0F | 0x74
 	same8  = v66 | t0F38 | 0x29
+	same4  = v66 | t0F | 0x76
+	over8  = v66 | t0F38 | 0x37 // n > m
+	min4   = v66 | t0F38 | 0x3B // without a sign
+	sub4   = v66 | t0F | 0xFA
+	times4 = v66 | t0F38 | 0x40
+	wide1  = v66 | t0F38 | 0x32 // 8 bytes for each element of so many
+	wide2  = v66 | t0F38 | 0x34
+	wide4  = v66 | t0F38 | 0x35
+	mixPS  = t0F | 0xC6
 	minB   = v66 | t0F | 0xDA
 	lookup = v66 | t0F38 | 0x00
 	shift2 = v66 | t0F | 0x71 // by a constant, with 2 in place of a register for the right
@@ -407,6 +416,7 @@ const (
 	every4 = v66 | t0F38 | 0x58
 	every8 = v66 | t0F38 | 0x59
 	upper  = v66 | t0F3A | 0x39 | v256 // 16 bytes to the operand that may be memory
+	put1   = v66 | t0F3A | 0x20
 	put2   = v66 | t0F | 0xC4
 	put4   = v66 | t0F3A | 0x22
 	put8   = put4 | vW

@@ -50,6 +50,7 @@ type asm struct {
 	fixups []fixup
 	linux  bool
 
+	labeled int // where the last label stands
 	settled int // how many of the fixups need no island
 	islands int
 	before  func() // called before an instruction, to put islands in the way
@@ -62,7 +63,11 @@ func (a *asm) emit(w uint32) {
 	}
 	a.code = append(a.code, w)
 }
-func (a *asm) Label(name string) { a.labels[name] = len(a.code) }
+func (a *asm) Label(name string) {
+	a.labels[name] = len(a.code)
+	a.labeled = len(a.code)
+}
+
 func (a *asm) jump(form byte, word uint32, label string) {
 	a.emit(word)
 	a.fixups = append(a.fixups, fixup{len(a.code) - 1, label, form})
@@ -103,7 +108,46 @@ func (a *asm) imm12(op uint32, d, n reg, imm int) {
 	if imm < 0 || imm > 4095 {
 		panic("immediate out of range")
 	}
-	a.emit(op | uint32(imm)<<10 | field(n)<<5 | field(d))
+	w := op | uint32(imm)<<10 | field(n)<<5 | field(d)
+	if !a.paired(w) {
+		a.emit(w)
+	}
+}
+
+// pairs gives for an instruction that loads or stores a register at a distance from
+// another one the instruction that does so with two registers.
+var pairs = map[uint32]uint32{
+	0xF9400000: 0xA9400000, 0xF9000000: 0xA9000000, 0xB9400000: 0x29400000, 0xB9000000: 0x29000000,
+	0xFD400000: 0x6D400000, 0xFD000000: 0x6D000000, 0x3DC00000: 0xAD400000, 0x3D800000: 0xAD000000,
+}
+
+// paired makes one instruction of w and the one just written, if they load or store two
+// neighbors and nothing jumps between them.
+func (a *asm) paired(w uint32) bool {
+	const kind, distance = 0xFFC00000, 0xFFF
+	last := len(a.code) - 1
+	pair := pairs[w&kind]
+	if pair == 0 || last < 0 || a.labeled > last {
+		return false
+	}
+	low, high := a.code[last], w
+	base, first, isLoad := w>>5&31, low&31, w>>22&1 == 1
+	if low&kind != w&kind || low>>5&31 != base {
+		return false
+	}
+	if low>>10&distance > high>>10&distance {
+		low, high = high, low
+	}
+	at := low >> 10 & distance
+	if high>>10&distance != at+1 || at > 63 {
+		return false
+	}
+	// The second load would find another address, or one would lose what it loaded.
+	if isFloat := w>>26&1 == 1; isLoad && (low&31 == high&31 || !isFloat && first == base) {
+		return false
+	}
+	a.code[last] = pair | at<<15 | high&31<<10 | base<<5 | low&31
+	return true
 }
 func (a *asm) Addi(d, n reg, imm int) { a.imm12(0x91000000, d, n, imm) }
 func (a *asm) Subi(d, n reg, imm int) { a.imm12(0xD1000000, d, n, imm) }

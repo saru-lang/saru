@@ -209,7 +209,7 @@ func (a *allocation) harm(v *ir.Value, known func(string) Regs) Regs {
 // and leaves its results there, or may do so.
 func passes(v *ir.Value) bool {
 	switch v.Op {
-	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask, ir.Machine:
+	case ir.Call, ir.Alloc, ir.Free, ir.Grow, ir.Copy, ir.Same, ir.Digest, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask, ir.Machine:
 		return true
 	}
 	return false
@@ -507,10 +507,41 @@ func (a *allocation) fuse() {
 			}
 		}
 	}
+	a.negate()
 	for v, n := range uses {
 		if v.Tests() && v.Uses() == n {
 			a.fused[v.ID] = true
 		}
+	}
+}
+
+// Negated gives the operand of a choice whose negative is taken as part of it, or 0.
+func (a *allocation) Negated(v *ir.Value) int {
+	for _, i := range []int{2, 1} {
+		if x := v.Args[i]; x.Op == ir.Neg && x.Size == 0 {
+			return i
+		}
+	}
+	return 0
+}
+
+// negate finds the negatives of numbers that only choices take, which work them out.
+func (a *allocation) negate() {
+	if !a.traits.Negates {
+		return
+	}
+	uses := map[*ir.Value]int{}
+	for _, b := range a.f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ir.Select && !a.floats[v.ID] {
+				if i := a.Negated(v); i > 0 {
+					uses[v.Args[i]]++
+				}
+			}
+		}
+	}
+	for v, n := range uses {
+		a.fused[v.ID] = v.Uses() == n
 	}
 }
 
@@ -573,7 +604,7 @@ func (a *allocation) hint() {
 				near(v, 0)
 			}
 			switch v.Op {
-			case ir.Call, ir.Alloc, ir.Free, ir.Same, ir.Digest, ir.Grow, ir.Copy, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+			case ir.Call, ir.Alloc, ir.Free, ir.Same, ir.Digest, ir.Grow, ir.Copy, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask:
 				for i, x := range v.Given() {
 					near(x, i)
 				}

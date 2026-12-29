@@ -366,6 +366,29 @@ func (g *callGraph) ending(t *core.Type) stores {
 	return out
 }
 
+// soon gives the test that a recursive function begins with, if all that it does where the
+// test holds is to return a number.
+func (g *callGraph) soon(f *core.Fn) *core.Stmt {
+	if !g.circles[f.Name] || !scalar(f.Result) || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.Own && !scalar(p.Type) }) {
+		return nil
+	}
+	at := slices.IndexFunc(f.Body, runs)
+	if at < 0 {
+		return nil
+	}
+	s := f.Body[at]
+	if s.Kind != core.If || len(s.Else) > 0 || !runnable(s.Expr) || slices.IndexFunc(s.Then, runs) != len(s.Then)-1 {
+		return nil
+	}
+	if r := s.Then[len(s.Then)-1]; r.Kind != core.Return || len(r.Drops) > 0 || r.Expr == nil || !runnable(r.Expr) {
+		return nil
+	}
+	return s
+}
+
+// runs says that a program does something for a statement, which is more than a proof.
+func runs(s *core.Stmt) bool { return !s.Ghost && s.Kind != core.Assert }
+
 // Every call of a small function is replaced by its code, and so is the only
 // call of another one, unless with all that this brings along it is so large
 // that a call is nothing beside it.

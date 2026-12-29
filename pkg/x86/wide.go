@@ -32,11 +32,13 @@ var (
 	tens     = strings.Repeat("\x0a\x01", 8)
 	hundreds = strings.Repeat("\x64\x00\x01\x00", 4)
 	myriads  = strings.Repeat("\x10\x27\x00\x00\x00\x00\x00\x00", 2)
+	bitsIn   = both("\x00\x01\x01\x02\x01\x02\x02\x03\x01\x02\x02\x03\x02\x03\x03\x04")
 	oneNaN   = strings.Repeat(word(ir.NaN), 4)
 
 	// What turns the halves of a number into floats, and what that adds to them.
 	lowHalf  = strings.Repeat(word(0x4330000000000000), 4)
 	highHalf = strings.Repeat(word(0x4530000080000000), 4)
+	twoTo52  = strings.Repeat(word(0x4330000000000000), 4)
 	bothOf   = strings.Repeat(word(0x4530000080100000), 4)
 )
 
@@ -64,8 +66,12 @@ func (c *compiler) prepare(v *ir.Value) *lane {
 		l.base = append(l.base, home(reg(n+i)))
 	}
 	every := every1
-	if v.Shift == 3 {
+	switch {
+	case v.Op != ir.Map && v.Op != ir.Weave:
+	case v.Shift == 3:
 		every = every8
+	case v.Shift == 2:
+		every = every4
 	}
 	for i := n + v.Size; i < len(v.Args); i++ {
 		x := c.arg(reg(i))
@@ -206,11 +212,13 @@ func (c *compiler) wide(v *ir.Value) {
 	case ir.Scan:
 		c.scan(v)
 	case ir.Map:
-		if v.Shift == 3 {
-			c.eights(v)
+		if v.Shift > 0 {
+			c.words(v)
 		} else {
 			c.mapping(v)
 		}
+	case ir.Weave:
+		c.words(v)
 	case ir.Fill:
 		c.fill(v)
 	case ir.Fold:
@@ -245,11 +253,11 @@ func (c *compiler) guess(x hw, done string) {
 func (c *compiler) scan(v *ir.Value) {
 	l := c.prepare(v)
 	// look leaves a bit for each byte in rcx, set where the search ends.
+	body, not := v.Lane, true
+	if body.Op == ir.Xor && body.Y.Op == ir.Const && body.Y.N == 255 {
+		body, not = body.X, false
+	}
 	look := func() {
-		body, not := v.Lane, true
-		if body.Op == ir.Xor && body.Y.Op == ir.Const && body.Y.N == 255 {
-			body, not = body.X, false
-		}
 		c.vex(signs|v256, rcx, nothing, in(l.sure(l.run(body, l.next), l.next)))
 		if not {
 			c.with(0, xor, in(rcx), -1)
@@ -321,19 +329,26 @@ func (c *compiler) scan(v *ir.Value) {
 		c.B(done)
 
 		// From here on the first address is a multiple of 32 in each round, so
-		// nothing that is read there is on two pages.
+		// nothing that is read there is on two pages. If all bytes are there, it goes on
+		// from where it is, and the last step reads some for the second time.
+		covered := v.Shift == ir.Covered
 		c.Label(more)
-		c.move(rcx, in(l.base[0]))
-		c.with(0, and, in(rcx), block-1)
 		c.load(l.at, block)
-		c.op(wide, sub, l.at, in(rcx))
+		others := l.base[1:]
+		if covered {
+			others = nil
+		} else {
+			c.move(rcx, in(l.base[0]))
+			c.with(0, and, in(rcx), block-1)
+			c.op(wide, sub, l.at, in(rcx))
+		}
 		// limit has the round where one of the others comes to its next page.
 		c.Label(page)
 		limit := rdi
-		if len(l.base) > 1 {
+		if len(others) > 0 {
 			limit = home(reg(1 + len(l.base) + 1))
 			c.move(limit, in(rdi))
-			for _, b := range l.base[1:] {
+			for _, b := range others {
 				c.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
 				c.with(0, and, in(r11), 4095)
 				c.op(wide, 0xF7, 3, in(r11)) // neg
@@ -350,7 +365,59 @@ func (c *compiler) scan(v *ir.Value) {
 		look()
 		c.Bcond(native.Ne, found)
 		c.with(wide, add, in(l.at), block)
-		c.B(again)
+		if covered {
+			// After some steps it is worth it to have what is read in one line of the
+			// cache.
+			c.with(wide, cmp, in(l.at), 16*block)
+			c.Bcond(native.Ne, again)
+			c.move(rcx, in(l.base[0]))
+			c.with(0, and, in(rcx), block-1)
+			c.op(wide, sub, l.at, in(rcx))
+		}
+		if covered && body.Far() {
+			// A search that gets this far is a long one, and takes four steps at once.
+			blocks := c.Unique("blocks")
+			c.Label(blocks)
+			c.op(wide, 0x8D, r11, at(l.at, 4*block))
+			c.op(wide, cmp, r11, in(rdi))
+			c.Bcond(native.Gt, again)
+			for i := range 4 {
+				l.full(i * block)
+				r := l.run(body, l.next)
+				switch {
+				case i == 0:
+					c.vex(loadV|v256, kept, nothing, r)
+				case not:
+					c.vex(andV|v256, kept, kept, r)
+				default:
+					c.vex(orV|v256, kept, kept, r)
+				}
+			}
+			c.with(wide, add, in(l.at), 4*block)
+			c.vex(signs|v256, rcx, nothing, in(kept))
+			if not {
+				c.with(0, xor, in(rcx), -1)
+			} else {
+				c.op(0, 0x85, rcx, in(rcx))
+			}
+			c.Bcond(native.Eq, blocks)
+			// Which of the four it is nobody can guess, so all are looked at again, and
+			// the first place comes last.
+			back := c.Unique("back")
+			c.op(wide, 0x8D, r11, at(l.at, -4*block))
+			c.Label(back)
+			c.with(wide, sub, in(l.at), block)
+			l.full(0)
+			look()
+			first(rcx)
+			c.op(wide, 0x8D, rcx, indexed(rcx, l.at, 0, 0))
+			c.op(wide, 0x0F43, rdi, in(rcx)) // cmovae, if there was any
+			c.op(wide, cmp, l.at, in(r11))
+			c.Bcond(native.Ne, back)
+			c.B(done)
+		} else {
+			c.B(again)
+		}
 		c.Label(tail)
 		if limit != rdi {
 			c.op(wide, cmp, limit, in(rdi))
@@ -358,7 +425,10 @@ func (c *compiler) scan(v *ir.Value) {
 		}
 		c.op(wide, cmp, l.at, in(rdi))
 		c.Bcond(native.Ge, done)
-		for _, b := range l.base[1:] {
+		if covered {
+			c.op(wide, 0x8D, l.at, at(rdi, -block))
+		}
+		for _, b := range others {
 			c.crossing(indexed(b, l.at, 0, 0), near)
 		}
 		l.full(0)
@@ -394,7 +464,11 @@ func (c *compiler) scan(v *ir.Value) {
 		c.op(wide, 0x8D, r11, indexed(l.base[0], l.at, 0, 0))
 		c.with(0, and, in(r11), block-1)
 		c.Bcond(native.Ne, near)
-		c.B(page)
+		if covered {
+			c.B(near) // with less than 32 rounds in all
+		} else {
+			c.B(page)
+		}
 		c.Label(found + " near")
 		c.op(wide, 0x8D, rdi, indexed(l.at, rcx, 0, 0))
 		c.B(done)
@@ -415,6 +489,9 @@ func (c *compiler) mask(v *ir.Value) {
 	c.with(wide, cmp, in(rdi), 2*block)
 	c.Bcond(native.Lt, few)
 	for _, b := range l.base {
+		if v.Shift == ir.Covered {
+			break
+		}
 		c.op(0, 0x8B, r11, in(b))
 		c.with(0, and, in(r11), 4095)
 		c.with(0, cmp, in(r11), 4096-2*block)

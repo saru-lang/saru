@@ -336,7 +336,15 @@ func (c *compiler) Value(v *ir.Value) {
 				c.emit(0x1E600C00 | uint32(c.float(v.Args[2], 1))<<16 | uint32(k)<<12 | uint32(c.float(v.Args[1], 0))<<5 | uint32(d-vector))
 				return
 			}
-			c.Csel(d, c.In(v.Args[1], 16), c.In(v.Args[2], 17), k)
+			x, y := v.Args[1], v.Args[2]
+			if i := c.Negated(v); i > 0 && c.Fused(v.Args[i]) {
+				if i == 1 {
+					x, y, k = y, x, k^1
+				}
+				c.rrr(0xDA800400|uint32(k)<<12, d, c.In(x, 16), c.In(y.Args[0], 17)) // csneg
+				return
+			}
+			c.Csel(d, c.In(x, 16), c.In(y, 17), k)
 		})
 	case ir.Load:
 		c.Out(v, func(d reg) {
@@ -405,7 +413,7 @@ func (c *compiler) Value(v *ir.Value) {
 		})
 	case ir.Same:
 		c.sameSmall(v)
-	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask:
 		c.Pass(v, func() { c.wide(v) })
 	default:
 		panic("no instruction for " + v.String())

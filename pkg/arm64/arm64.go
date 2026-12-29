@@ -49,13 +49,14 @@ const firstPin = 16
 
 // Traits describe the processor.
 var Traits = native.Traits{
-	Limits: ir.Limits{Reach: 16, Bytes: 11, Words: 16, General: 14},
-	Quick:  []reg{8, 9, 10, 11, 12, 13, 14, 7, 6, 5, 4, 3, 2, 1, 0},
-	Free:   16,
-	Kept:   []reg{19, 20, 21, 22, 23, 24, 25, 26, 27, 29},
-	Zero:   true,
-	Past:   6,
-	Origin: elf.Address(elf.ARM64),
+	Limits:  ir.Limits{Reach: 16, Bytes: 11, Words: 16, General: 14},
+	Quick:   []reg{8, 9, 10, 11, 12, 13, 14, 7, 6, 5, 4, 3, 2, 1, 0},
+	Free:    16,
+	Kept:    []reg{19, 20, 21, 22, 23, 24, 25, 26, 27, 29},
+	Zero:    true,
+	Negates: true,
+	Past:    6,
+	Origin:  elf.Address(elf.ARM64),
 }
 
 // Program compiles a program for an ARM64 processor.
@@ -132,7 +133,7 @@ func (c *compiler) Harm(v *ir.Value) native.Regs {
 		return native.First(5) | native.AllVectors
 	case ir.Digest:
 		return native.First(6) | native.AllVectors
-	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
+	case ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Weave, ir.Decimal, ir.Mask:
 		return native.First(len(v.Args)+2) | native.AllVectors
 	case ir.Machine:
 		if atomic(v) {

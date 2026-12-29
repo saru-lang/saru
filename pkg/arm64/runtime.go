@@ -70,32 +70,65 @@ func (c *compiler) Copy() {
 func (c *compiler) Same() {
 	c.Cmpi(2, 16)
 	c.Bcond(ls, "same few")
-	c.Subi(2, 2, 8) // where the last 8 bytes start
+	// differs leaves in x16 whether v0 has a bit that is set.
+	differs := func() {
+		c.rrr(0x6EA0A400, 0, 0, 0) // umaxp by 32 bits
+		c.fmovX(16, 0)
+	}
+	c.Cmpi(2, 64)
+	c.Bcond(lo, "same some")
+	c.Label("same blocks")
+	for i := range 4 {
+		c.imm12(0x3DC00000, reg(i), 0, i)
+	}
+	for i := range 4 {
+		c.imm12(0x3DC00000, reg(4+i), 1, i)
+	}
+	for i := range reg(4) {
+		c.rrr(eorV, i, i, 4+i)
+	}
+	c.rrr(orrV, 0, 0, 1)
+	c.rrr(orrV, 2, 2, 3)
+	c.rrr(orrV, 0, 0, 2)
+	differs()
+	c.Cbnz(16, "differ")
+	c.Addi(0, 0, 64)
+	c.Addi(1, 1, 64)
+	c.Subi(2, 2, 64)
+	c.Cmpi(2, 64)
+	c.Bcond(hs, "same blocks")
+	c.Cbz(2, "all same")
+	// The last 64 bytes begin with some that were compared before.
+	c.Add(0, 0, 2)
+	c.Subi(0, 0, 64)
+	c.Add(1, 1, 2)
+	c.Subi(1, 1, 64)
+	c.Load(2, 64)
+	c.B("same blocks")
+	c.Label("same some")
+	c.Subi(2, 2, 16) // where the last 16 bytes start
 	c.Load(3, 0)
 	c.Label("same more")
+	c.rrr(0x3CE06800, 0, 0, 3) // ldr q0, [x0, x3]
+	c.rrr(0x3CE06800, 1, 1, 3)
+	c.rrr(eorV, 0, 0, 1)
+	differs()
+	c.Cbnz(16, "differ")
 	c.Cmp(3, 2)
-	c.Bcond(hs, "same last")
-	c.rrr(0xF8606800, 16, 0, 3)
-	c.rrr(0xF8606800, 17, 1, 3)
-	c.Addi(3, 3, 8)
-	c.Cmp(16, 17)
-	c.Bcond(eq, "same more")
+	c.Bcond(eq, "all same")
+	c.Addi(3, 3, 16)
+	c.Cmp(3, 2)
+	c.Csel(3, 3, 2, lo)
+	c.B("same more")
 	c.Label("differ")
 	c.Load(0, 0)
-	c.Ret()
-	c.Label("same last")
-	c.rrr(0xF8606800, 16, 0, 2)
-	c.rrr(0xF8606800, 17, 1, 2)
-	c.Cmp(16, 17)
-	c.cset(0, eq)
 	c.Ret()
 	c.Label("same few")
 	c.Cbz(2, "all same")
 	c.short(0, 0, 2, "same x")
 	c.short(1, 1, 2, "same y")
 	c.rrr(eorV, 0, 0, 1)
-	c.rrr(0x6EA0A400, 0, 0, 0) // umaxp by 32 bits
-	c.fmovX(16, 0)
+	differs()
 	c.Cmpi(16, 0)
 	c.cset(0, eq)
 	c.Ret()

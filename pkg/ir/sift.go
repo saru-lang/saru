@@ -146,6 +146,8 @@ func (n *induction) sift() bool {
 	if !l.fits(body, 1) {
 		return false
 	}
+	// The round after the last one for which the test holds runs too.
+	covered := !slices.ContainsFunc(l.bases, func(b *Value) bool { return !n.covered(b, limits, 1) })
 	t := n.rounds(end)
 	b := n.builder
 	before, head, latch, exit := n.before, n.head, n.latch, n.latch.Succs[1]
@@ -159,6 +161,9 @@ func (n *induction) sift() bool {
 		}
 		v := b.emit(Mask, 0, append(args, l.params...)...)
 		v.Lane, v.Size = body, len(l.bases)
+		if covered {
+			v.Shift = Covered
+		}
 		return v
 	}
 	for _, v := range l.bases {
