@@ -290,6 +290,155 @@ pub interface Coded by Value:
         require 0 <= start <= len(text)
         ensure result is None or isRead(text, start, depth, result.value)
 
+fn isRead[T: Coded](text: bytes, start: int, depth: int, read: Read[T]) -> bool:
+    require 0 <= start <= len(text)
+    return hasValue(text, start, depth, read.end)
+        and T.fromJson(valueIn(text, start, depth)) == Ok(read.value)
+
+opaque fn hasValue(text: bytes, start: int, depth: int, end: int) -> bool:
+    require 0 <= start <= len(text)
+    found = valueAt(text, start, depth)
+    return found is Ok and found.value.end == end
+
+law valueEnds(text: bytes, start: int, depth: int, end: int):
+    require 0 <= start <= len(text) and hasValue(text, start, depth, end)
+    ensure start < end <= len(text)
+
+fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
+    decreases len(s) - start, 1
+    require 0 <= start and start <= len(s)
+    ensure r is Err or start < r.value.end <= len(s)
+    at = afterSpaces(s, start)
+    if at >= len(s):
+        return Err(SyntaxError(at))
+    c = s[at]
+    if c == 'n':
+        return word(s, at, "null", Null)
+    if c == 't':
+        return word(s, at, "true", Bool(true))
+    if c == 'f':
+        return word(s, at, "false", Bool(false))
+    if c == '"':
+        q = try quoted(s, at + 1, "")
+        value = try string.from(q.value) else Err(SyntaxError(at))
+        return Ok(Found(String(value), q.end))
+    if c == '[':
+        if depth <= 0:
+            return Err(SyntaxError(at))
+        first = afterSpaces(s, at + 1)
+        if byteAt(s, first) == Some(']'):
+            return Ok(Found(Array([]), first + 1))
+        return itemsAt(s, at + 1, depth - 1, [])
+    if c == '{':
+        if depth <= 0:
+            return Err(SyntaxError(at))
+        first = afterSpaces(s, at + 1)
+        if byteAt(s, first) == Some('}'):
+            return Ok(Found(Object([]), first + 1))
+        return membersAt(s, at + 1, depth - 1, [])
+    match afterNumber(s, at):
+        case Some(end):
+            return Ok(Found(Number(string.fromValid(s[at:end])), end))
+        case None:
+            return Err(SyntaxError(at))
+
+fn word(s: bytes, at: int, name: bytes, value: Value) -> f: Result[Found, SyntaxError]:
+    require 0 <= at and at <= len(s)
+    ensure len(name) == 0 or f is Err or at < f.value.end <= len(s)
+    return Ok(Found(value, at + len(name)))
+        if s[at:at + len(name)] == name
+        else Err(SyntaxError(at))
+
+fn quoted(s: bytes, at: int, done: bytes) -> q: Result[Quoted, SyntaxError]:
+    decreases len(s) - at
+    ensure q is Err or at < q.value.end <= len(s)
+    if at < 0 or at >= len(s):
+        return Err(SyntaxError(at))
+    if s[at] == '"':
+        return Ok(Quoted(done, at + 1))
+    match piece(s, at):
+        case Some(p):
+            return quoted(s, at + p.length, done + p.means)
+        case None:
+            return Err(SyntaxError(at))
+
+fn piece(s: bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try byteAt(s, at)
+    if c < ' ':
+        return None
+    return escaped(s, at) if c == '\\' else Some(Piece([c], 1))
+
+fn escaped(s: bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try byteAt(s, at + 1)
+    if c == '"' or c == '\\' or c == '/':
+        return Some(Piece([c], 2))
+    if c == 'b':
+        return Some(Piece([8], 2))
+    if c == 'f':
+        return Some(Piece([12], 2))
+    if c == 'n':
+        return Some(Piece([10], 2))
+    if c == 'r':
+        return Some(Piece([13], 2))
+    if c == 't':
+        return Some(Piece([9], 2))
+    if c != 'u':
+        return None
+    high = try unit(s, at + 2)
+    if 0xd800 <= high < 0xdc00
+            and byteAt(s, at + 6) == Some('\\')
+            and byteAt(s, at + 7) == Some('u'):
+        match unit(s, at + 8):
+            case Some(low):
+                if 0xdc00 <= low < 0xe000:
+                    return Some(Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12))
+            case None:
+                pass
+    return Some(Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6))
+
+fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found, SyntaxError]:
+    decreases len(s) - at, 2
+    require 0 <= at and at <= len(s)
+    ensure r is Err or at < r.value.end <= len(s)
+    if at < 0 or at > len(s):
+        return Err(SyntaxError(at))
+    item = try valueAt(s, at, depth)
+    next = afterSpaces(s, item.end)
+    if byteAt(s, next) == Some(','):
+        return itemsAt(s, next + 1, depth, done + [item.value])
+    return Ok(Found(Array(done + [item.value]), next + 1))
+        if byteAt(s, next) == Some(']')
+        else Err(SyntaxError(next))
+
+fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[Found, SyntaxError]:
+    decreases len(s) - start, 2
+    require 0 <= start and start <= len(s)
+    ensure r is Err or start < r.value.end <= len(s)
+    if start < 0 or start > len(s):
+        return Err(SyntaxError(start))
+    at = afterSpaces(s, start)
+    if byteAt(s, at) != Some('"'):
+        return Err(SyntaxError(at))
+    q = try quoted(s, at + 1, "")
+    name = try string.from(q.value) else Err(SyntaxError(at))
+    colon = afterSpaces(s, q.end)
+    if byteAt(s, colon) != Some(':'):
+        return Err(SyntaxError(colon))
+    item = try valueAt(s, colon + 1, depth)
+    next = afterSpaces(s, item.end)
+    if byteAt(s, next) == Some(','):
+        return membersAt(s, next + 1, depth, done + [Member(name, item.value)])
+    return Ok(Found(Object(done + [Member(name, item.value)]), next + 1))
+        if byteAt(s, next) == Some('}')
+        else Err(SyntaxError(next))
+
+opaque fn valueIn(text: bytes, start: int, depth: int) -> Value:
+    require 0 <= start <= len(text)
+    found = valueAt(text, start, depth)
+    return found.value.value if found is Ok else Null
+
 pub interface Parsed:
     fn fromNull() -> Self
     fn fromBool(isTrue: bool) -> Self
@@ -316,6 +465,30 @@ type Quoted(value: bytes, end: int)
 type Found(value: Value, end: int)
 
 pub type Read[T](value: T, end: int) implements Clone
+
+law intIsRead(text: bytes, start: int, depth: int, read: Read[int]):
+    require 0 <= start <= len(text) and isRead[int](text, start, depth, read)
+    ensure valueIn(text, start, depth).toInt() == Some(read.value)
+
+law boolIsRead(text: bytes, start: int, depth: int, read: Read[bool]):
+    require 0 <= start <= len(text) and isRead[bool](text, start, depth, read)
+    ensure valueIn(text, start, depth).toBool() == Some(read.value)
+
+law floatIsRead(text: bytes, start: int, depth: int, read: Read[f64]):
+    require 0 <= start <= len(text) and isRead[f64](text, start, depth, read)
+    ensure valueIn(text, start, depth).toFloat() == Some(read.value)
+
+law stringIsRead(text: bytes, start: int, depth: int, read: Read[string]):
+    require 0 <= start <= len(text) and isRead[string](text, start, depth, read)
+    ensure valueIn(text, start, depth).toString() == Some(read.value)
+
+law timeIsRead(text: bytes, start: int, depth: int, read: Read[time.Time]):
+    require 0 <= start <= len(text) and isRead[time.Time](text, start, depth, read)
+    ensure valueIn(text, start, depth).toTime() == Some(read.value)
+
+law durationIsRead(text: bytes, start: int, depth: int, read: Read[time.Duration]):
+    require 0 <= start <= len(text) and isRead[time.Duration](text, start, depth, read)
+    ensure valueIn(text, start, depth).toDuration() == Some(read.value)
 
 type Items(
     at: int,
@@ -352,7 +525,7 @@ type Items(
         ensure end == self.at and hasValue(self.text, self.start, self.depth, end)
         ensure valueIn(self.text, self.start, self.depth) == Value.fromList(self.items)
 
-    pub fn isOf(self, text: bytes, start: int, depth: int) -> bool:
+    fn isOf(self, text: bytes, start: int, depth: int) -> bool:
         return self.text == text and self.start == start and self.depth == depth and depth > 0
 
 type Pairs(
@@ -411,7 +584,7 @@ type Pairs(
         ensure end == self.at and hasValue(self.text, self.start, self.depth, end)
         ensure valueIn(self.text, self.start, self.depth) == Value.fromMembers(self.members)
 
-    pub fn isOf(self, text: bytes, start: int, depth: int) -> bool:
+    fn isOf(self, text: bytes, start: int, depth: int) -> bool:
         return self.text == text and self.start == start and self.depth == depth and depth > 0
 
 type Walk(
@@ -425,50 +598,87 @@ type Walk(
 ):
     fn open(text: bytes, start: int, depth: int, names: List[string]) -> Option[Walk]:
         require 0 <= start <= len(text) and areNames(names)
+        ensure result is None or result.value.isAt(text, start, depth, names, 0)
+
+    fn seek(
+        mut self, text: bytes, names: List[string], i: int, ghost start: int, ghost depth: int
+    ) -> Option[int]:
+        require self.isAt(text, start, depth, names, i) and 0 <= i < len(names)
         ensure result is None
-            or result.value.isOf(text, start, depth, names) and result.value.parts == []
-
-    fn seek(mut self, text: bytes, names: List[string], i: int) -> Option[bool]:
-        require text == self.text and names == self.names and i == len(self.parts)
-        require i < len(names)
-        ensure self.isOf(text, old(self).start, old(self).depth, names)
-        ensure result == Some(true)
-            implies self.isWaiting
-                and self.parts == old(self).parts
-                and self.start < self.place <= len(text)
-        ensure result == Some(false) implies self.parts == old(self).parts + [None]
-
-    fn next(self) -> int:
-        return self.place
-
-    fn level(self) -> int:
-        require self.depth > 0
-        return self.depth - 1
-
-    fn hasTaken(mut self, text: bytes, end: int) -> bool:
-        require text == self.text and self.isWaiting
-        require 0 <= self.place <= len(text) and hasValue(text, self.place, self.depth - 1, end)
-        ensure self.isOf(text, old(self).start, old(self).depth, old(self).names)
-        ensure result
-            implies self.parts
-                == old(self).parts + [Some(valueIn(text, old(self).place, old(self).depth - 1))]
-
-    fn close(self, text: bytes, names: List[string]) -> Option[int]:
-        require text == self.text and names == self.names and len(self.parts) == len(names)
-        ensure result is None or hasValue(text, self.start, self.depth, result.value)
-        ensure result is None or valueIn(text, self.start, self.depth).isRecord()
-        ensure result is None
-            or all(
-                valueIn(text, self.start, self.depth).part(names[k]) == Ok(self.parts[k])
-                for k in range(len(names))
+            or (
+                self.isWaitingAt(text, start, depth, names, i, result.value)
+                        and 0 <= start < result.value <= len(text)
+                        and depth > 0
+                    if result.value >= 0
+                    else self.isAt(text, start, depth, names, i + 1)
+                        and 0 <= start <= len(text)
+                        and isFirst(text, start, depth, names[i], None)
             )
 
-    pub fn isOf(self, text: bytes, start: int, depth: int, names: List[string]) -> bool:
+    fn hasTaken(
+        mut self,
+        text: bytes,
+        end: int,
+        ghost names: List[string],
+        ghost i: int,
+        ghost start: int,
+        ghost depth: int,
+        ghost place: int
+    ) -> bool:
+        require self.isWaitingAt(text, start, depth, names, i, place) and 0 <= i < len(names)
+        require 0 <= place <= len(text) and hasValue(text, place, depth - 1, end)
+        ensure result
+            implies self.isAt(text, start, depth, names, i + 1)
+                and 0 <= start <= len(text)
+                and isFirst(text, start, depth, names[i], Some(valueIn(text, place, depth - 1)))
+
+    fn finish(
+        self, text: bytes, names: List[string], ghost start: int, ghost depth: int
+    ) -> Option[int]:
+        require self.isAt(text, start, depth, names, len(names)) and 0 <= start <= len(text)
+        ensure result is None
+            or hasValue(text, start, depth, result.value)
+                and areOnce(valueIn(text, start, depth), names)
+
+    opaque fn isWaitingAt(
+        self, text: bytes, start: int, depth: int, names: List[string], i: int, place: int
+    ) -> bool:
+        return self.isAt(text, start, depth, names, i) and self.isWaiting and self.place == place
+
+    opaque fn isAt(self, text: bytes, start: int, depth: int, names: List[string], i: int) -> bool:
+        return self.isOf(text, start, depth, names) and len(self.parts) == i
+
+    fn isOf(self, text: bytes, start: int, depth: int, names: List[string]) -> bool:
         return self.text == text
             and self.start == start
             and self.depth == depth
             and depth > 0
             and self.names == names
+
+fn areNames(names: List[string]) -> bool:
+    return encoding.areApart(names)
+        and all(all(isPlain(byte) for byte in name.bytes) for name in names)
+
+fn isPlain(byte: int) -> bool:
+    return ' ' <= byte < 0x80 and byte != '"' and byte != '\\'
+
+opaque fn isFirst(text: bytes, start: int, depth: int, name: string, part: Option[Value]) -> bool:
+    require 0 <= start <= len(text)
+    value = valueIn(text, start, depth)
+    return not value.isRecord() or value.part(name) is Err or value.part(name) == Ok(part)
+
+law firstIsRead(text: bytes, start: int, depth: int, name: string, part: Option[Value]):
+    require 0 <= start <= len(text) and isFirst(text, start, depth, name, part)
+    value = valueIn(text, start, depth)
+    ensure not value.isRecord() or value.part(name) is Err or value.part(name) == Ok(part)
+
+opaque fn areOnce(value: Value, names: List[string]) -> bool:
+    return value.isRecord() and all(value.part(names[k]) is Ok for k in range(len(names)))
+
+law isThereOnce(text: bytes, start: int, depth: int, names: List[string], i: int):
+    require 0 <= start <= len(text) and 0 <= i < len(names)
+    require areOnce(valueIn(text, start, depth), names)
+    ensure valueIn(text, start, depth).part(names[i]) is Ok
 
 pub fn int.toJson(self) -> Value:
     return Value.fromInt(self)
@@ -622,178 +832,72 @@ pub law isDecoded[T: Coded](x: T):
     require x.isKeptInJson() and x.toJson().isValid(deepest)
     ensure decode[T](encode(x)) == Ok(x)
 
-pub opaque fn hasValue(text: bytes, start: int, depth: int, end: int) -> bool:
+opaque fn fieldOf[T: Coded](value: Value, name: string) -> Result[T, encoding.Mismatch]:
+    part = try value.part(name) else why: Err(encoding.Mismatch([encoding.Field(name)], why))
+    given = try part else Err(encoding.Mismatch([encoding.Field(name)], encoding.Missing))
+    return Ok(try T.fromJson(given) else why: Err(encoding.within(encoding.Field(name), why)))
+
+law fieldComesBack[T: Coded](names: List[string], parts: List[Option[Value]], i: int, x: T):
+    require encoding.areApart(names) and len(parts) == len(names) and 0 <= i < len(names)
+    require x.isKeptInJson() and parts[i] == Some(x.toJson())
+    ensure fieldOf[T](Value.fromRecord(names, parts), names[i]) == Ok(x)
+
+opaque fn optionOf[T: Coded](value: Value, name: string) -> Result[Option[T], encoding.Mismatch]:
+    part = try value.part(name) else why: Err(encoding.Mismatch([encoding.Field(name)], why))
+    given = try part else Ok(None)
+    if given is Null:
+        return Ok(None)
+    return Ok(Some(try T.fromJson(given) else why: Err(encoding.within(encoding.Field(name), why))))
+
+opaque fn optionPart[T: Coded](given: Option[T]) -> Option[Value]:
+    return None if given is None else Some(given.value.toJson())
+
+law optionComesBack[T: Coded](
+    names: List[string], parts: List[Option[Value]], i: int, given: Option[T]
+):
+    require encoding.areApart(names) and len(parts) == len(names) and 0 <= i < len(names)
+    require given.isKeptInJson() and parts[i] == optionPart(given)
+    ensure optionOf[T](Value.fromRecord(names, parts), names[i]) == Ok(given)
+
+fn needed[T: Coded](
+    mut walk: Walk, text: bytes, names: List[string], i: int, ghost start: int, depth: int
+) -> Option[T]:
+    require walk.isAt(text, start, depth, names, i) and 0 <= i < len(names)
+    ensure result is None or walk.isAt(text, start, depth, names, i + 1)
+    ensure result is None or isField[T](text, start, depth, names[i], result.value)
+
+opaque fn isField[T: Coded](text: bytes, start: int, depth: int, name: string, x: T) -> bool:
     require 0 <= start <= len(text)
-    found = valueAt(text, start, depth)
-    return found is Ok and found.value.end == end
+    value = valueIn(text, start, depth)
+    return not value.isRecord() or value.part(name) is Err or fieldOf[T](value, name) == Ok(x)
 
-pub law valueEnds(text: bytes, start: int, depth: int, end: int):
-    require 0 <= start <= len(text) and hasValue(text, start, depth, end)
-    ensure start < end <= len(text)
+law fieldIsRead[T: Coded](text: bytes, start: int, depth: int, names: List[string], i: int, x: T):
+    require 0 <= start <= len(text) and 0 <= i < len(names)
+    require areOnce(valueIn(text, start, depth), names)
+    require isField[T](text, start, depth, names[i], x)
+    ensure fieldOf[T](valueIn(text, start, depth), names[i]) == Ok(x)
 
-fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
-    decreases len(s) - start, 1
-    require 0 <= start and start <= len(s)
-    ensure r is Err or start < r.value.end <= len(s)
-    at = afterSpaces(s, start)
-    if at >= len(s):
-        return Err(SyntaxError(at))
-    c = s[at]
-    if c == 'n':
-        return word(s, at, "null", Null)
-    if c == 't':
-        return word(s, at, "true", Bool(true))
-    if c == 'f':
-        return word(s, at, "false", Bool(false))
-    if c == '"':
-        q = try quoted(s, at + 1, "")
-        value = try string.from(q.value) else Err(SyntaxError(at))
-        return Ok(Found(String(value), q.end))
-    if c == '[':
-        if depth <= 0:
-            return Err(SyntaxError(at))
-        first = afterSpaces(s, at + 1)
-        if byteAt(s, first) == Some(']'):
-            return Ok(Found(Array([]), first + 1))
-        return itemsAt(s, at + 1, depth - 1, [])
-    if c == '{':
-        if depth <= 0:
-            return Err(SyntaxError(at))
-        first = afterSpaces(s, at + 1)
-        if byteAt(s, first) == Some('}'):
-            return Ok(Found(Object([]), first + 1))
-        return membersAt(s, at + 1, depth - 1, [])
-    match afterNumber(s, at):
-        case Some(end):
-            return Ok(Found(Number(string.fromValid(s[at:end])), end))
-        case None:
-            return Err(SyntaxError(at))
+fn optional[T: Coded](
+    mut walk: Walk, text: bytes, names: List[string], i: int, ghost start: int, depth: int
+) -> Option[Option[T]]:
+    require walk.isAt(text, start, depth, names, i) and 0 <= i < len(names)
+    ensure result is None or walk.isAt(text, start, depth, names, i + 1)
+    ensure result is None or isOption[T](text, start, depth, names[i], result.value)
 
-fn word(s: bytes, at: int, name: bytes, value: Value) -> f: Result[Found, SyntaxError]:
-    require 0 <= at and at <= len(s)
-    ensure len(name) == 0 or f is Err or at < f.value.end <= len(s)
-    return Ok(Found(value, at + len(name)))
-        if s[at:at + len(name)] == name
-        else Err(SyntaxError(at))
-
-fn quoted(s: bytes, at: int, done: bytes) -> q: Result[Quoted, SyntaxError]:
-    decreases len(s) - at
-    ensure q is Err or at < q.value.end <= len(s)
-    if at < 0 or at >= len(s):
-        return Err(SyntaxError(at))
-    if s[at] == '"':
-        return Ok(Quoted(done, at + 1))
-    match piece(s, at):
-        case Some(p):
-            return quoted(s, at + p.length, done + p.means)
-        case None:
-            return Err(SyntaxError(at))
-
-fn piece(s: bytes, at: int) -> p: Option[Piece]:
-    ensure p is None or 0 < p.value.length <= 12
-    c = try byteAt(s, at)
-    if c < ' ':
-        return None
-    return escaped(s, at) if c == '\\' else Some(Piece([c], 1))
-
-fn escaped(s: bytes, at: int) -> p: Option[Piece]:
-    ensure p is None or 0 < p.value.length <= 12
-    c = try byteAt(s, at + 1)
-    if c == '"' or c == '\\' or c == '/':
-        return Some(Piece([c], 2))
-    if c == 'b':
-        return Some(Piece([8], 2))
-    if c == 'f':
-        return Some(Piece([12], 2))
-    if c == 'n':
-        return Some(Piece([10], 2))
-    if c == 'r':
-        return Some(Piece([13], 2))
-    if c == 't':
-        return Some(Piece([9], 2))
-    if c != 'u':
-        return None
-    high = try unit(s, at + 2)
-    if 0xd800 <= high < 0xdc00
-            and byteAt(s, at + 6) == Some('\\')
-            and byteAt(s, at + 7) == Some('u'):
-        match unit(s, at + 8):
-            case Some(low):
-                if 0xdc00 <= low < 0xe000:
-                    return Some(Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12))
-            case None:
-                pass
-    return Some(Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6))
-
-fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found, SyntaxError]:
-    decreases len(s) - at, 2
-    require 0 <= at and at <= len(s)
-    ensure r is Err or at < r.value.end <= len(s)
-    if at < 0 or at > len(s):
-        return Err(SyntaxError(at))
-    item = try valueAt(s, at, depth)
-    next = afterSpaces(s, item.end)
-    if byteAt(s, next) == Some(','):
-        return itemsAt(s, next + 1, depth, done + [item.value])
-    return Ok(Found(Array(done + [item.value]), next + 1))
-        if byteAt(s, next) == Some(']')
-        else Err(SyntaxError(next))
-
-fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[Found, SyntaxError]:
-    decreases len(s) - start, 2
-    require 0 <= start and start <= len(s)
-    ensure r is Err or start < r.value.end <= len(s)
-    if start < 0 or start > len(s):
-        return Err(SyntaxError(start))
-    at = afterSpaces(s, start)
-    if byteAt(s, at) != Some('"'):
-        return Err(SyntaxError(at))
-    q = try quoted(s, at + 1, "")
-    name = try string.from(q.value) else Err(SyntaxError(at))
-    colon = afterSpaces(s, q.end)
-    if byteAt(s, colon) != Some(':'):
-        return Err(SyntaxError(colon))
-    item = try valueAt(s, colon + 1, depth)
-    next = afterSpaces(s, item.end)
-    if byteAt(s, next) == Some(','):
-        return membersAt(s, next + 1, depth, done + [Member(name, item.value)])
-    return Ok(Found(Object(done + [Member(name, item.value)]), next + 1))
-        if byteAt(s, next) == Some('}')
-        else Err(SyntaxError(next))
-
-pub opaque fn valueIn(text: bytes, start: int, depth: int) -> Value:
+opaque fn isOption[T: Coded](
+    text: bytes, start: int, depth: int, name: string, given: Option[T]
+) -> bool:
     require 0 <= start <= len(text)
-    found = valueAt(text, start, depth)
-    return found.value.value if found is Ok else Null
+    value = valueIn(text, start, depth)
+    return not value.isRecord() or value.part(name) is Err or optionOf[T](value, name) == Ok(given)
 
-pub fn isRead[T: Coded](text: bytes, start: int, depth: int, read: Read[T]) -> bool:
-    require 0 <= start <= len(text)
-    return hasValue(text, start, depth, read.end)
-        and T.fromJson(valueIn(text, start, depth)) == Ok(read.value)
-
-pub law intIsRead(text: bytes, start: int, depth: int, read: Read[int]):
-    require 0 <= start <= len(text) and isRead[int](text, start, depth, read)
-    ensure valueIn(text, start, depth).toInt() == Some(read.value)
-
-pub law boolIsRead(text: bytes, start: int, depth: int, read: Read[bool]):
-    require 0 <= start <= len(text) and isRead[bool](text, start, depth, read)
-    ensure valueIn(text, start, depth).toBool() == Some(read.value)
-
-pub law floatIsRead(text: bytes, start: int, depth: int, read: Read[f64]):
-    require 0 <= start <= len(text) and isRead[f64](text, start, depth, read)
-    ensure valueIn(text, start, depth).toFloat() == Some(read.value)
-
-pub law stringIsRead(text: bytes, start: int, depth: int, read: Read[string]):
-    require 0 <= start <= len(text) and isRead[string](text, start, depth, read)
-    ensure valueIn(text, start, depth).toString() == Some(read.value)
-
-pub law timeIsRead(text: bytes, start: int, depth: int, read: Read[time.Time]):
-    require 0 <= start <= len(text) and isRead[time.Time](text, start, depth, read)
-    ensure valueIn(text, start, depth).toTime() == Some(read.value)
-
-pub law durationIsRead(text: bytes, start: int, depth: int, read: Read[time.Duration]):
-    require 0 <= start <= len(text) and isRead[time.Duration](text, start, depth, read)
-    ensure valueIn(text, start, depth).toDuration() == Some(read.value)
+law optionIsRead[T: Coded](
+    text: bytes, start: int, depth: int, names: List[string], i: int, given: Option[T]
+):
+    require 0 <= start <= len(text) and 0 <= i < len(names)
+    require areOnce(valueIn(text, start, depth), names)
+    require isOption[T](text, start, depth, names[i], given)
+    ensure optionOf[T](valueIn(text, start, depth), names[i]) == Ok(given)
 
 fn appendOf[T: Coded](mut out: bytes, x: T):
     ensure out == old(out) + written(x.toJson()) and string.isText(written(x.toJson()))
@@ -811,22 +915,15 @@ opaque fn isNull(text: bytes, start: int) -> end: Option[int]:
     at = afterSpaces(text, start)
     return Some(at + 4) if at + 4 <= len(text) and text[at:at + 4] == "null" else None
 
-pub law nullIsRead(text: bytes, start: int, depth: int):
+law nullIsRead(text: bytes, start: int, depth: int):
     require 0 <= start <= len(text) and isNull(text, start) is Some
     ensure hasValue(text, start, depth, isNull(text, start).value)
     ensure valueIn(text, start, depth) is Null
 
-pub law othersAreNotNull(text: bytes, start: int, depth: int, end: int):
+law othersAreNotNull(text: bytes, start: int, depth: int, end: int):
     require 0 <= start <= len(text) and isNull(text, start) is None
     require hasValue(text, start, depth, end)
     ensure valueIn(text, start, depth) is not Null
-
-pub fn areNames(names: List[string]) -> bool:
-    return encoding.areApart(names)
-        and all(all(isPlain(byte) for byte in name.bytes) for name in names)
-
-fn isPlain(byte: int) -> bool:
-    return ' ' <= byte < 0x80 and byte != '"' and byte != '\\'
 
 fn findPath(s: bytes, path: List[encoding.Step]) -> at: int:
     ensure 0 <= at <= len(s)
@@ -1070,26 +1167,26 @@ pub law insideOfBoth(a: List[Member], b: List[Member]):
 pub law objectWritten(members: List[Member]):
     ensure written(Object(members)) == "{" + inside(members) + "}"
 
-pub fn begun(items: List[Value]) -> bytes:
+fn begun(items: List[Value]) -> bytes:
     return "[" + itemsWritten(items, len(items))
 
-pub law arrayIsBegun(items: List[Value]):
+law arrayIsBegun(items: List[Value]):
     ensure written(Array(items)) == begun(items) + "]"
     ensure string.isText(begun(items)) implies string.isText(written(Array(items)))
 
-pub law begunGrows(items: List[Value], x: Value):
+law begunGrows(items: List[Value], x: Value):
     ensure begun(items + [x]) == begun(items) + ("," if len(items) > 0 else "") + written(x)
     ensure string.isText(begun(items)) and string.isText(written(x))
         implies string.isText(begun(items + [x]))
 
-pub fn openObject(members: List[Member]) -> bytes:
+fn openObject(members: List[Member]) -> bytes:
     return "{" + inside(members)
 
-pub law objectIsOpen(members: List[Member]):
+law objectIsOpen(members: List[Member]):
     ensure written(Object(members)) == openObject(members) + "}"
     ensure string.isText(openObject(members)) implies string.isText(written(Object(members)))
 
-pub law objectGrows(members: List[Member], m: Member):
+law objectGrows(members: List[Member], m: Member):
     ensure openObject(members + [m])
         == openObject(members)
             + ("," if len(members) > 0 else "")
@@ -1101,26 +1198,53 @@ pub law objectGrows(members: List[Member], m: Member):
             and string.isText(written(m.value))
         implies string.isText(openObject(members + [m]))
 
-pub fn fieldText(isMore: bool, name: string, part: Option[Value]) -> bytes:
-    if part is None:
-        return ""
-    return ("," if isMore else "") + quotes(name) + ":" + written(part.value)
+fn beginRecord(mut out: bytes, ghost names: List[string], ghost parts: List[Option[Value]]):
+    require areNames(names) and len(names) == len(parts)
+    ensure isBegun(out, old(out), names, parts, 0, false)
 
-pub law fieldIsText(isMore: bool, name: string, value: Value):
-    require all(isPlain(byte) for byte in name.bytes) and string.isText(name.bytes)
-    require string.isText(written(value))
-    ensure fieldText(isMore, name, Some(value))
-        == (",\"" if isMore else "\"") + name + "\":" + written(value)
-    ensure string.isText(fieldText(isMore, name, Some(value)))
+opaque fn isBegun(
+    out: bytes, base: bytes, names: List[string], parts: List[Option[Value]], n: int, isMore: bool
+) -> bool:
+    before = fieldsText(names, parts, n)
+    return len(names) == len(parts)
+        and areNames(names)
+        and out == base + "{" + before
+        and isMore == (before != "")
+        and string.isText("{" + before)
 
-pub opaque fn fieldsText(names: List[string], parts: List[Option[Value]], n: int) -> bytes:
+law recordStays(
+    out: bytes, base: bytes, names: List[string], parts: List[Option[Value]], i: int, isMore: bool
+):
+    require 0 <= i < len(names) and isBegun(out, base, names, parts, i, isMore)
+    require parts[i] is None
+    ensure isBegun(out, base, names, parts, i + 1, isMore)
+
+opaque fn fieldsText(names: List[string], parts: List[Option[Value]], n: int) -> bytes:
     decreases n
     if n <= 0 or n > len(names) or n > len(parts):
         return ""
     before = fieldsText(names, parts, n - 1)
     return before + fieldText(before != "", names[n - 1], parts[n - 1])
 
-pub law fieldGrows(names: List[string], parts: List[Option[Value]], n: int):
+law recordIsFields(names: List[string], parts: List[Option[Value]]):
+    require len(names) == len(parts)
+    whole = "{" + fieldsText(names, parts, len(names))
+    ensure written(Value.fromRecord(names, parts)) == whole + "}"
+    ensure string.isText(whole) implies string.isText(whole + "}")
+
+fn fieldText(isMore: bool, name: string, part: Option[Value]) -> bytes:
+    if part is None:
+        return ""
+    return ("," if isMore else "") + quotes(name) + ":" + written(part.value)
+
+law fieldIsText(isMore: bool, name: string, value: Value):
+    require all(isPlain(byte) for byte in name.bytes) and string.isText(name.bytes)
+    require string.isText(written(value))
+    ensure fieldText(isMore, name, Some(value))
+        == (",\"" if isMore else "\"") + name + "\":" + written(value)
+    ensure string.isText(fieldText(isMore, name, Some(value)))
+
+law fieldGrows(names: List[string], parts: List[Option[Value]], n: int):
     require 0 <= n < len(names) and len(names) == len(parts)
     before = fieldsText(names, parts, n)
     more = fieldText(before != "", names[n], parts[n])
@@ -1129,11 +1253,65 @@ pub law fieldGrows(names: List[string], parts: List[Option[Value]], n: int):
     ensure string.isText("{" + before) and string.isText(more)
         implies string.isText("{" + fieldsText(names, parts, n + 1))
 
-pub law recordIsFields(names: List[string], parts: List[Option[Value]]):
-    require len(names) == len(parts)
-    whole = "{" + fieldsText(names, parts, len(names))
-    ensure written(Value.fromRecord(names, parts)) == whole + "}"
-    ensure string.isText(whole) implies string.isText(whole + "}")
+fn appendName(mut out: bytes, isMore: bool, name: string):
+    ensure out == old(out) + nameText(isMore, name)
+
+fn nameText(isMore: bool, name: string) -> bytes:
+    return (",\"" if isMore else "\"") + name + "\":"
+
+law recordGrows(
+    was: bytes,
+    base: bytes,
+    names: List[string],
+    parts: List[Option[Value]],
+    i: int,
+    isMore: bool,
+    value: Value
+):
+    require 0 <= i < len(names) and isBegun(was, base, names, parts, i, isMore)
+    require parts[i] == Some(value) and string.isText(written(value))
+    now = was + nameText(isMore, names[i]) + written(value)
+    ensure isBegun(now, base, names, parts, i + 1, true)
+
+fn appendField[T: Coded](
+    mut out: bytes,
+    mut isMore: bool,
+    name: string,
+    x: T,
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]],
+    ghost i: int
+):
+    require 0 <= i < len(names) and isBegun(out, base, names, parts, i, isMore)
+    require names[i] == name and parts[i] == Some(x.toJson())
+    ensure isBegun(out, base, names, parts, i + 1, isMore)
+
+fn appendOption[T: Coded](
+    mut out: bytes,
+    mut isMore: bool,
+    name: string,
+    given: Option[T],
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]],
+    ghost i: int
+):
+    require 0 <= i < len(names) and isBegun(out, base, names, parts, i, isMore)
+    require names[i] == name and parts[i] == optionPart(given)
+    ensure isBegun(out, base, names, parts, i + 1, isMore)
+
+fn endRecord(
+    mut out: bytes,
+    ghost isMore: bool,
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]]
+):
+    require isBegun(out, base, names, parts, len(names), isMore)
+    ensure len(names) == len(parts)
+    ensure out == base + written(Value.fromRecord(names, parts))
+    ensure string.isText(written(Value.fromRecord(names, parts)))
 
 fn appendValue(mut out: bytes, value: Value):
     ensure out == old(out) + written(value) and string.isText(written(value))

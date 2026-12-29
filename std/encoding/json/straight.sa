@@ -2,7 +2,7 @@ use std::encoding
 
 const nested = 16
 
-pub impl Items:
+impl Items:
     at: int
     isOver: bool
     ghost text: bytes
@@ -13,7 +13,7 @@ pub impl Items:
     represents Items(self.at, self.isOver, self.text, self.start, self.depth, self.items)
     invariant isInArray(self.text, self.start, self.depth, self.at, self.isOver, self.items)
 
-    pub impl open(text: bytes, start: int, depth: int) -> Option[Items]:
+    impl open(text: bytes, start: int, depth: int) -> Option[Items]:
         at = afterSpaces(text, start)
         if at >= len(text) or text[at] != '[' or depth <= 0:
             return None
@@ -27,13 +27,13 @@ pub impl Items:
             arrayStep(text, start, depth)
         return Some(Items(at + 1, false, text, start, depth, none))
 
-    pub impl isDone(self) -> bool:
+    impl isDone(self) -> bool:
         return self.isOver
 
-    pub impl next(self) -> int:
+    impl next(self) -> int:
         return self.at
 
-    pub impl hasTaken(mut self, text: bytes, end: int) -> bool:
+    impl hasTaken(mut self, text: bytes, end: int) -> bool:
         proof:
             valueEnds(text, self.at, self.depth - 1, end)
             value = valueIn(text, self.at, self.depth - 1)
@@ -49,7 +49,7 @@ pub impl Items:
             self.items = more
         return true
 
-    pub impl close(self) -> int:
+    impl close(self) -> int:
         return self.at
 
 fn isInArray(
@@ -72,7 +72,7 @@ lemma itemFollows(text: bytes, at: int, depth: int, done: List[Value], value: Va
             == Ok(Found(Array(done + [value]), afterSpaces(text, end) + 1))
     pass
 
-pub impl Pairs:
+impl Pairs:
     at: int
     place: int
     isOver: bool
@@ -97,7 +97,7 @@ pub impl Pairs:
     invariant isInObject(self.text, self.start, self.depth, self.at, self.isOver, self.members)
     invariant self.isWaiting implies isNamed(self.text, self.at, self.key, self.place)
 
-    pub impl open(text: bytes, start: int, depth: int) -> Option[Pairs]:
+    impl open(text: bytes, start: int, depth: int) -> Option[Pairs]:
         at = try objectStart(text, start, depth)
         proof:
             none: List[Member] = []
@@ -109,13 +109,13 @@ pub impl Pairs:
             objectStep(text, start, depth)
         return Some(Pairs(at, 0, false, false, text, start, depth, "", none))
 
-    pub impl isDone(self) -> bool:
+    impl isDone(self) -> bool:
         return self.isOver
 
-    pub impl next(self) -> int:
+    impl next(self) -> int:
         return self.place
 
-    pub impl name(mut self, text: bytes) -> Option[string]:
+    impl name(mut self, text: bytes) -> Option[string]:
         first = afterSpaces(text, self.at)
         if first >= len(text) or text[first] != '"':
             return None
@@ -128,7 +128,7 @@ pub impl Pairs:
         self.isWaiting = true
         return Some(said.value)
 
-    pub impl hasName(mut self, text: bytes) -> bool:
+    impl hasName(mut self, text: bytes) -> bool:
         match keyAt(text, self.at, [], 0):
             case Some(found):
                 proof:
@@ -138,7 +138,7 @@ pub impl Pairs:
                 return true
             case None: return false
 
-    pub impl hasTaken(mut self, text: bytes, end: int) -> bool:
+    impl hasTaken(mut self, text: bytes, end: int) -> bool:
         proof:
             valueEnds(text, self.place, self.depth - 1, end)
             member = Member(self.key, valueIn(text, self.place, self.depth - 1))
@@ -155,7 +155,7 @@ pub impl Pairs:
             self.members = more
         return true
 
-    pub impl close(self) -> int:
+    impl close(self) -> int:
         return self.at
 
 fn isInObject(
@@ -327,7 +327,7 @@ lemma memberBehind(
             == Ok(Found(Object(done + [Member(name, value)]), afterSpaces(s, end) + 1))
     pass
 
-pub impl Walk:
+impl Walk:
     place: int
     isWaiting: bool
     depth: int
@@ -369,7 +369,7 @@ pub impl Walk:
             self.place
         )
 
-    pub impl open(text: bytes, start: int, depth: int, names: List[string]) -> Option[Walk]:
+    impl open(text: bytes, start: int, depth: int, names: List[string]) -> Option[Walk]:
         at = try objectStart(text, start, depth)
         proof:
             none: List[Member] = []
@@ -386,7 +386,10 @@ pub impl Walk:
             objectStep(text, start, depth)
         return Some(Walk(0, false, depth, at, false, [], text, start, names, noParts, none))
 
-    pub impl seek(mut self, text: bytes, names: List[string], i: int) -> Option[bool]:
+    impl seek(
+        mut self, text: bytes, names: List[string], i: int, ghost start: int, ghost depth: int
+    ) -> Option[int]:
+        assert self.isOf(text, start, depth, names) and len(self.parts) == i
         if not self.isOver:
             stand = try nextKnown(text, self.at, self.depth - 1, names, i, self.members)
             proof:
@@ -407,7 +410,8 @@ pub impl Walk:
                 self.isWaiting = true
                 proof:
                     self.members = stand.members
-                return Some(true)
+                assert self.isOf(text, start, depth, names) and len(self.parts) == i
+                return Some(stand.place)
             if stand.isOver:
                 self.at = stand.at
                 self.isOver = true
@@ -432,36 +436,53 @@ pub impl Walk:
                     self.members = found
         place = self.places[i] if i < len(self.places) else -1
         proof:
-            assert isPlace(text, self.start, self.depth - 1, self.members, names[i], place)
+            isPlaceOf(text, self.start, self.depth - 1, self.members, names, i, self.places)
         if place >= 0:
             self.place = place
             self.isWaiting = true
-            return Some(true)
+            return Some(place)
         self.isWaiting = false
         proof:
             oneMissing(
                 text, self.start, self.depth - 1, self.members, names, self.parts, self.places
             )
             self.parts = self.parts + [None]
-        return Some(false)
+            isFirstThere(
+                text, self.start, self.depth, self.at, self.isOver, self.members, names[i], None
+            )
+        return Some(-1)
 
-    pub impl next(self) -> int:
-        return self.place
-
-    pub impl level(self) -> int:
-        return self.depth - 1
-
-    pub impl hasTaken(mut self, text: bytes, end: int) -> bool:
+    impl hasTaken(
+        mut self,
+        text: bytes,
+        end: int,
+        ghost names: List[string],
+        ghost i: int,
+        ghost start: int,
+        ghost depth: int,
+        ghost place: int
+    ) -> bool:
+        assert self.isOf(text, start, depth, names) and len(self.parts) == i and self.place == place
         proof:
             valueEnds(text, self.place, self.depth - 1, end)
-            i = len(self.parts)
             value = valueIn(text, self.place, self.depth - 1)
             more = self.parts + [Some(value)]
+            assert more[i] == Some(value)
         if self.isOver:
             self.isWaiting = false
             proof:
                 assert named(self.members, self.names[i], len(self.members)) == Ok(Some(value))
                 self.parts = more
+                isFirstThere(
+                    text,
+                    self.start,
+                    self.depth,
+                    self.at,
+                    true,
+                    self.members,
+                    self.names[i],
+                    Some(value)
+                )
             return true
         proof:
             member = Member(self.names[i], value)
@@ -474,6 +495,10 @@ pub impl Walk:
         if next >= len(text) or text[next] != ',' and text[next] != '}':
             return false
         isLast = text[next] == '}'
+        proof:
+            given = self.at
+            before = self.members
+            assert isInObject(text, self.start, self.depth, given, false, before)
         self.at = next + 1
         self.isOver = isLast
         self.isWaiting = false
@@ -481,9 +506,42 @@ pub impl Walk:
         proof:
             self.members = self.members + [member]
             self.parts = more
+            assert areFound(self.members, self.names, more)
+            assert isPart(self.members, self.names[i], more[i])
+            assert named(self.members, self.names[i], len(self.members)) == Ok(Some(value))
+            inObjectBehind(text, self.start, self.depth, given, end, before, member, isLast)
+            assert self.names[i] == names[i] and self.members == before + [member]
+            isFirstThere(
+                text,
+                self.start,
+                self.depth,
+                self.at,
+                isLast,
+                self.members,
+                self.names[i],
+                Some(value)
+            )
+        proof:
+            assert len(self.parts) == i + 1 and self.isOf(text, start, depth, names)
+            assert self.isAt(text, start, depth, names, i + 1)
+            assert isFirst(text, start, depth, names[i], Some(value))
         return true
 
-    pub impl close(self, text: bytes, names: List[string]) -> Option[int]:
+    impl finish(
+        self, text: bytes, names: List[string], ghost start: int, ghost depth: int
+    ) -> Option[int]:
+        assert self.isOf(text, start, depth, names) and len(self.parts) == len(names)
+        return self.close(text, names)
+
+    fn close(self, text: bytes, names: List[string]) -> Option[int]:
+        require text == self.text and names == self.names and len(self.parts) == len(names)
+        ensure result is None or hasValue(text, self.start, self.depth, result.value)
+        ensure result is None or valueIn(text, self.start, self.depth).isRecord()
+        ensure result is None
+            or all(
+                valueIn(text, self.start, self.depth).part(names[k]) == Ok(self.parts[k])
+                for k in range(len(names))
+            )
         if self.isOver:
             return Some(self.at)
         stand = try nextKnown(text, self.at, self.depth - 1, names, -1, self.members)
@@ -496,9 +554,6 @@ pub impl Walk:
 fn areFound(members: List[Member], names: List[string], parts: List[Option[Value]]) -> bool:
     return len(parts) <= len(names)
         and all(isPart(members, names[k], parts[k]) for k in range(len(parts)))
-
-fn isPart(members: List[Member], name: string, part: Option[Value]) -> bool:
-    return named(members, name, len(members)) == Ok(part)
 
 fn areLeft(
     text: bytes,
@@ -516,6 +571,16 @@ fn areLeft(
         )
         for k in range(from, len(names))
     )
+
+fn isPlace(
+    text: bytes, start: int, depth: int, members: List[Member], name: string, place: int
+) -> bool:
+    if place < 0:
+        return isPart(members, name, None)
+    return start < place <= len(text)
+        and 0 <= place
+        and valueAt(text, place, depth) is Ok
+        and isPart(members, name, Some(valueIn(text, place, depth)))
 
 fn isWaitingFor(
     text: bytes,
@@ -865,15 +930,19 @@ lemma beforeFound(
         assert isPart(a, names[k], parts[k])
         assert named(a, names[k], len(a)) == named(b, names[k], len(b))
 
-fn isPlace(
-    text: bytes, start: int, depth: int, members: List[Member], name: string, place: int
-) -> bool:
-    if place < 0:
-        return isPart(members, name, None)
-    return start < place <= len(text)
-        and 0 <= place
-        and valueAt(text, place, depth) is Ok
-        and isPart(members, name, Some(valueIn(text, place, depth)))
+lemma isPlaceOf(
+    text: bytes,
+    start: int,
+    depth: int,
+    members: List[Member],
+    names: List[string],
+    i: int,
+    places: List[int]
+):
+    require 0 <= i < len(names)
+    require areLeft(text, start, depth, members, names, i, true, places)
+    ensure isPlace(text, start, depth, members, names[i], places[i] if i < len(places) else -1)
+    pass
 
 lemma oneMissing(
     text: bytes,
@@ -897,6 +966,105 @@ lemma oneMissing(
             assert more[k] == parts[k]
         else:
             assert more[k] is None
+
+lemma isFirstThere(
+    text: bytes,
+    start: int,
+    depth: int,
+    at: int,
+    isOver: bool,
+    members: List[Member],
+    name: string,
+    part: Option[Value]
+):
+    require isInObject(text, start, depth, at, isOver, members)
+    require named(members, name, len(members)) == Ok(part) and (isOver or part is Some)
+    ensure isFirst(text, start, depth, name, part)
+    if not isOver and part is Some:
+        staysFirst(text, at, depth - 1, members, name, part.value)
+
+lemma staysFirst(s: bytes, start: int, depth: int, done: List[Member], name: string, value: Value):
+    require 0 <= start <= len(s) and named(done, name, len(done)) == Ok(Some(value))
+    whole = membersAt(s, start, depth, done)
+    ensure whole is Err
+        or whole.value.value is Object
+            and (
+                named(whole.value.value.members, name, len(whole.value.value.members)) is Err
+                    or named(whole.value.value.members, name, len(whole.value.value.members))
+                        == Ok(Some(value))
+            )
+    decreases len(s) - start, 1
+    at = afterSpaces(s, start)
+    if byteAt(s, at) == Some('"'):
+        match quoted(s, at + 1, ""):
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if byteAt(s, colon) == Some(':') and string.from(q.value) is Some:
+                    match valueAt(s, colon + 1, depth):
+                        case Ok(item):
+                            member = Member(string.from(q.value).value, item.value)
+                            firstStays(s, start, item.end, depth, done, member, name, value)
+                        case Err(_):
+                            pass
+            case Err(_):
+                pass
+
+lemma firstStays(
+    s: bytes,
+    start: int,
+    end: int,
+    depth: int,
+    done: List[Member],
+    member: Member,
+    name: string,
+    value: Value
+):
+    require 0 <= start < end <= len(s) and named(done, name, len(done)) == Ok(Some(value))
+    next = afterSpaces(s, end)
+    more = done + [member]
+    whole = membersAt(s, start, depth, done)
+    require whole is Err
+        or byteAt(s, next) == Some('}') and whole == Ok(Found(Object(more), next + 1))
+        or byteAt(s, next) == Some(',') and whole == membersAt(s, next + 1, depth, more)
+    ensure whole is Err
+        or whole.value.value is Object
+            and (
+                named(whole.value.value.members, name, len(whole.value.value.members)) is Err
+                    or named(whole.value.value.members, name, len(whole.value.value.members))
+                        == Ok(Some(value))
+            )
+    decreases len(s) - start, 0
+    namedWith(done, member, name)
+    if byteAt(s, next) == Some(','):
+        if named(more, name, len(more)) is Ok:
+            staysFirst(s, next + 1, depth, more, name, value)
+        else:
+            twiceStays(s, next + 1, depth, more, name)
+
+lemma twiceStays(s: bytes, start: int, depth: int, done: List[Member], name: string):
+    require 0 <= start <= len(s) and named(done, name, len(done)) is Err
+    whole = membersAt(s, start, depth, done)
+    ensure whole is Err
+        or whole.value.value is Object
+            and named(whole.value.value.members, name, len(whole.value.value.members)) is Err
+    decreases len(s) - start
+    at = afterSpaces(s, start)
+    if byteAt(s, at) == Some('"'):
+        match quoted(s, at + 1, ""):
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if byteAt(s, colon) == Some(':') and string.from(q.value) is Some:
+                    match valueAt(s, colon + 1, depth):
+                        case Ok(item):
+                            member = Member(string.from(q.value).value, item.value)
+                            namedWith(done, member, name)
+                            next = afterSpaces(s, item.end)
+                            if byteAt(s, next) == Some(','):
+                                twiceStays(s, next + 1, depth, done + [member], name)
+                        case Err(_):
+                            pass
+            case Err(_):
+                pass
 
 lemma takes(
     members: List[Member], member: Member, names: List[string], parts: List[Option[Value]], i: int
@@ -938,6 +1106,31 @@ lemma leavesRest(
         namedWith(members, member, names[k])
         assert isPart(members + [member], names[k], None)
 
+fn isPart(members: List[Member], name: string, part: Option[Value]) -> bool:
+    return named(members, name, len(members)) == Ok(part)
+
+lemma inObjectBehind(
+    text: bytes,
+    start: int,
+    depth: int,
+    at: int,
+    end: int,
+    members: List[Member],
+    member: Member,
+    isLast: bool
+):
+    require 0 <= at < end <= len(text) and isInObject(text, start, depth, at, false, members)
+    next = afterSpaces(text, end)
+    more = members + [member]
+    require byteAt(text, next) == Some(',')
+        implies membersAt(text, at, depth - 1, members)
+            == membersAt(text, next + 1, depth - 1, more)
+    require byteAt(text, next) == Some('}')
+        implies membersAt(text, at, depth - 1, members) == Ok(Found(Object(more), next + 1))
+    require byteAt(text, next) == Some('}') if isLast else byteAt(text, next) == Some(',')
+    ensure isInObject(text, start, depth, next + 1, isLast, more)
+    pass
+
 type Key(which: int, place: int, ghost name: string)
 
 type Stand(at: int, isOver: bool, which: int, place: int, ghost members: List[Member])
@@ -965,20 +1158,142 @@ proof timeIsRead(text: bytes, start: int, depth: int, read: Read[time.Time]):
 proof durationIsRead(text: bytes, start: int, depth: int, read: Read[time.Duration]):
     pass
 
-pub impl appendOf[T: Coded](mut out: bytes, x: T):
+proof firstIsRead(text: bytes, start: int, depth: int, name: string, part: Option[Value]):
+    pass
+
+proof isThereOnce(text: bytes, start: int, depth: int, names: List[string], i: int):
+    pass
+
+impl fieldOf[T: Coded](value: Value, name: string) -> Result[T, encoding.Mismatch]:
+    part = try value.part(name)
+        else why: Err(encoding.Mismatch([encoding.Field(name.clone())], why))
+    given = try part else Err(encoding.Mismatch([encoding.Field(name.clone())], encoding.Missing))
+    return Ok(
+        try T.fromJson(given) else why: Err(encoding.within(encoding.Field(name.clone()), why))
+    )
+
+proof fieldComesBack[T: Coded](names: List[string], parts: List[Option[Value]], i: int, x: T):
+    recordPart(names, parts, i)
+    x.jsonComesBack()
+
+lemma recordPart(names: List[string], parts: List[Option[Value]], i: int):
+    require encoding.areApart(names) and len(parts) == len(names) and 0 <= i < len(names)
+    ensure Value.fromRecord(names, parts).part(names[i]) == Ok(parts[i])
+    pass
+
+impl optionOf[T: Coded](value: Value, name: string) -> Result[Option[T], encoding.Mismatch]:
+    part = try value.part(name)
+        else why: Err(encoding.Mismatch([encoding.Field(name.clone())], why))
+    given = try part else Ok(None)
+    if given is Null:
+        return Ok(None)
+    return Ok(
+        Some(
+            try T.fromJson(given) else why: Err(encoding.within(encoding.Field(name.clone()), why))
+        )
+    )
+
+impl optionPart[T: Coded](given: Option[T]) -> Option[Value]:
+    match given:
+        case Some(value): return Some(value.toJson())
+        case None: return None
+
+proof optionComesBack[T: Coded](
+    names: List[string], parts: List[Option[Value]], i: int, given: Option[T]
+):
+    recordPart(names, parts, i)
+    if given is Some:
+        given.value.jsonComesBack()
+
+impl needed[T: Coded](
+    mut walk: Walk, text: bytes, names: List[string], i: int, ghost start: int, depth: int
+) -> Option[T]:
+    place = try walk.seek(text, names, i, start, depth)
+    if place < 0:
+        return None
+    read = try T.readJson(text, place, depth - 1)
+    proof:
+        part = valueIn(text, place, depth - 1)
+    isTaken = walk.hasTaken(text, read.end, names, i, start, depth, place)
+    if not isTaken:
+        return None
+    proof:
+        fieldStands[T](text, start, depth, names[i], part, read.value)
+    return Some(read.value)
+
+lemma fieldStands[T: Coded](text: bytes, start: int, depth: int, name: string, part: Value, x: T):
+    require 0 <= start <= len(text) and isFirst(text, start, depth, name, Some(part))
+    require T.fromJson(part) == Ok(x)
+    ensure isField[T](text, start, depth, name, x)
+    pass
+
+proof fieldIsRead[T: Coded](text: bytes, start: int, depth: int, names: List[string], i: int, x: T):
+    pass
+
+impl optional[T: Coded](
+    mut walk: Walk, text: bytes, names: List[string], i: int, ghost start: int, depth: int
+) -> Option[Option[T]]:
+    place = try walk.seek(text, names, i, start, depth)
+    if place < 0:
+        proof:
+            nothing: Option[T] = None
+            optionStands[T](text, start, depth, names[i], None, nothing)
+        return Some(None)
+    match isNull(text, place):
+        case Some(end):
+            proof:
+                null = valueIn(text, place, depth - 1)
+                nullIsRead(text, place, depth - 1)
+            isTaken = walk.hasTaken(text, end, names, i, start, depth, place)
+            if not isTaken:
+                return None
+            proof:
+                nothing: Option[T] = None
+                optionStands[T](text, start, depth, names[i], Some(null), nothing)
+            return Some(None)
+        case None: pass
+    read = try T.readJson(text, place, depth - 1)
+    proof:
+        part = valueIn(text, place, depth - 1)
+        othersAreNotNull(text, place, depth - 1, read.end)
+    isTaken = walk.hasTaken(text, read.end, names, i, start, depth, place)
+    if not isTaken:
+        return None
+    proof:
+        optionStands[T](text, start, depth, names[i], Some(part), Some(read.value))
+    return Some(Some(read.value))
+
+lemma optionStands[T: Coded](
+    text: bytes, start: int, depth: int, name: string, part: Option[Value], given: Option[T]
+):
+    require 0 <= start <= len(text) and isFirst(text, start, depth, name, part)
+    require given is None implies part is None or part == Some(Null)
+    require given is Some
+        implies part is Some
+            and part.value is not Null
+            and T.fromJson(part.value) == Ok(given.value)
+    ensure isOption[T](text, start, depth, name, given)
+    pass
+
+proof optionIsRead[T: Coded](
+    text: bytes, start: int, depth: int, names: List[string], i: int, given: Option[T]
+):
+    pass
+
+impl appendOf[T: Coded](mut out: bytes, x: T):
     x.appendJson(mut out)
 
-pub impl readOf[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
+impl readOf[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
     return T.readJson(text, start, depth)
 
-pub impl readTree[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
+impl readTree[T: Coded](text: bytes, start: int, depth: int) -> Option[Read[T]]:
     match Value.readJson(text, start, depth):
         case Some(Read(value, end)):
             read = try T.fromJson(value) else None
             return Some(Read(read, end))
         case None: return None
 
-pub impl isNull(text: bytes, start: int) -> Option[int]:
+impl isNull(text: bytes, start: int) -> Option[int]:
     at = afterSpaces(text, start)
     if at < len(text) and text[at] == 'n' and at + 4 <= len(text) and text[at:at + 4] == "null":
         return Some(at + 4)
@@ -1038,8 +1353,6 @@ lemma nullIsNamed(text: bytes, start: int, depth: int):
         numberStep(text, start, depth)
         assert numberAt(text, at) is Err or numberAt(text, at).value.value is Number
 
-pub impl isPlain(byte: int) -> bool
-
 proof arrayIsBegun(items: List[Value]):
     if string.isText(begun(items)):
         string.joinedIsText(begun(items), "]")
@@ -1061,6 +1374,35 @@ proof objectGrows(members: List[Member], m: Member):
             and string.isText(written(m.value)):
         threeTexts(openObject(members), comma, quotes(m.name))
         threeTexts(openObject(members) + comma + quotes(m.name), ":", written(m.value))
+
+impl beginRecord(mut out: bytes, ghost names: List[string], ghost parts: List[Option[Value]]):
+    out.push('{')
+    proof:
+        string.asciiIsText("{")
+        assert fieldsText(names, parts, 0) == ""
+
+proof recordStays(
+    out: bytes, base: bytes, names: List[string], parts: List[Option[Value]], i: int, isMore: bool
+):
+    fieldGrows(names, parts, i)
+    assert fieldsText(names, parts, i + 1) == fieldsText(names, parts, i)
+
+proof recordIsFields(names: List[string], parts: List[Option[Value]]):
+    joinedIsFields(names, parts, len(names))
+    whole = "{" + fieldsText(names, parts, len(names))
+    if string.isText(whole):
+        string.joinedIsText(whole, "}")
+
+lemma joinedIsFields(names: List[string], parts: List[Option[Value]], n: int):
+    require 0 <= n <= len(names) and len(names) == len(parts)
+    ensure inside(joined(names, parts, n)) == fieldsText(names, parts, n)
+    ensure (len(joined(names, parts, n)) > 0) == (fieldsText(names, parts, n) != "")
+    decreases n
+    if n > 0:
+        joinedIsFields(names, parts, n - 1)
+        before = joined(names, parts, n - 1)
+        if parts[n - 1] is Some:
+            membersWrittenAppend(before, Member(names[n - 1], parts[n - 1].value))
 
 proof fieldIsText(isMore: bool, name: string, value: Value):
     plainStays(name, len(name.bytes))
@@ -1094,22 +1436,80 @@ proof fieldGrows(names: List[string], parts: List[Option[Value]], n: int):
         string.joinedIsText("{" + before, more)
         assert "{" + before + more == "{" + (before + more)
 
-proof recordIsFields(names: List[string], parts: List[Option[Value]]):
-    joinedIsFields(names, parts, len(names))
-    whole = "{" + fieldsText(names, parts, len(names))
-    if string.isText(whole):
-        string.joinedIsText(whole, "}")
+impl appendName(mut out: bytes, isMore: bool, name: string):
+    if isMore:
+        out.append(",\"")
+    else:
+        out.push('"')
+    out.append(name)
+    out.append("\":")
 
-lemma joinedIsFields(names: List[string], parts: List[Option[Value]], n: int):
-    require 0 <= n <= len(names) and len(names) == len(parts)
-    ensure inside(joined(names, parts, n)) == fieldsText(names, parts, n)
-    ensure (len(joined(names, parts, n)) > 0) == (fieldsText(names, parts, n) != "")
-    decreases n
-    if n > 0:
-        joinedIsFields(names, parts, n - 1)
-        before = joined(names, parts, n - 1)
-        if parts[n - 1] is Some:
-            membersWrittenAppend(before, Member(names[n - 1], parts[n - 1].value))
+proof recordGrows(
+    was: bytes,
+    base: bytes,
+    names: List[string],
+    parts: List[Option[Value]],
+    i: int,
+    isMore: bool,
+    value: Value
+):
+    before = fieldsText(names, parts, i)
+    assert all(isPlain(byte) for byte in names[i].bytes)
+    assert all(0 <= byte < 0x80 for byte in names[i].bytes)
+    string.asciiIsText(names[i])
+    fieldIsText(isMore, names[i], value)
+    fieldGrows(names, parts, i)
+    more = fieldText(isMore, names[i], Some(value))
+    assert more == nameText(isMore, names[i]) + written(value)
+    now = was + nameText(isMore, names[i]) + written(value)
+    assert now == was + more
+    assert now == base + "{" + (before + more)
+
+impl appendField[T: Coded](
+    mut out: bytes,
+    mut isMore: bool,
+    name: string,
+    x: T,
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]],
+    ghost i: int
+):
+    proof:
+        was = out
+        given = isMore
+    appendName(mut out, isMore, name)
+    x.appendJson(mut out)
+    isMore = true
+    proof:
+        recordGrows(was, base, names, parts, i, given, x.toJson())
+
+impl appendOption[T: Coded](
+    mut out: bytes,
+    mut isMore: bool,
+    name: string,
+    given: Option[T],
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]],
+    ghost i: int
+):
+    match given:
+        case Some(value): appendField(mut out, mut isMore, name, value, base, names, parts, i)
+        case None:
+            proof:
+                recordStays(out, base, names, parts, i, isMore)
+
+impl endRecord(
+    mut out: bytes,
+    ghost isMore: bool,
+    ghost base: bytes,
+    ghost names: List[string],
+    ghost parts: List[Option[Value]]
+):
+    out.push('}')
+    proof:
+        recordIsFields(names, parts)
 
 fn numberEnd(text: bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(text)

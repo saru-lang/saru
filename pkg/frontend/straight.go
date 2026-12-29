@@ -64,17 +64,100 @@ func (w *deriver) straight(vs []kept, records []*form, sound string) {
 	plain := !slices.ContainsFunc(vs, func(v kept) bool {
 		return slices.ContainsFunc(v.fields, func(f keptField) bool { return !isPlainName(f.said) })
 	})
-	if !w.d.Struct || !plain {
+	if w.d.Struct {
+		w.parts(vs[0], *records[0])
+	}
+	if !w.d.Struct || !plain || len(vs[0].fields) > mostStraight {
 		w.addsByTree()
 		w.getsByTree()
 		return
 	}
+	w.plain(vs[0])
 	w.addsFields(vs[0], *records[0])
-	if len(vs[0].fields) > mostTaken {
-		w.getsByTree()
+	w.getsFields(vs[0], *records[0], sound)
+}
+
+// names is the list of what the fields are called, plain the lemma that they can be walked over.
+func (w *deriver) names() string { return fmt.Sprintf("names%s'0()", w.mark) }
+
+func (w *deriver) plain(v kept) {
+	code, names := &w.others[inCode], w.names()
+	w.put(code, 0, "lemma plain%s'0():", w.mark)
+	w.put(code, 1, "ensure %s(%s) and len(%s) == %d", w.ofJSON("areNames"), names, names, len(v.fields))
+	for j, f := range v.fields {
+		w.put(code, 1, "ensure %s[%d] == %s", names, j, inQuotes(f.said))
+	}
+	w.put(code, 1, "pass")
+}
+
+// shares says that a field of a shape is read, written and shown to come back by functions
+// of the library that are there for every type. Those of a value that may have one of the
+// type itself in it would go around, and the type of code that stores less than it promises
+// is not the one that they know.
+func (w *deriver) shares(f form, s *shape) bool {
+	if w.a.gets == "" || w.a.back == "" || w.a.of.mod.fnNamed("fieldOf") == nil || narrow(s) || w.leadsHere(s) {
+		return false
+	}
+	var fits func(s *shape) bool
+	fits = func(s *shape) bool {
+		switch s.kind {
+		case bytesShape:
+			return false
+		case maybeShape:
+			return s.elem.kind != maybeShape && fits(s.elem)
+		case listShape, tableShape:
+			return fits(s.elem)
+		case namedShape, anyShape:
+			return w.asks(f, s).of == w.a.of
+		}
+		return true
+	}
+	return fits(s)
+}
+
+// leadsHere says that a value of a shape may have one of the type at hand in it.
+func (w *deriver) leadsHere(s *shape) bool {
+	if s == nil {
+		return false
+	}
+	if s.kind == namedShape {
+		if s.mod == w.m && s.name == w.d.Name {
+			return true
+		}
+		d, _ := s.mod.typeNamed(s.name)
+		is := func(of *module, name string) bool { return of == w.m && name == w.d.Name }
+		if s.mod.holds(d, is, map[*typeDecl]bool{}) {
+			return true
+		}
+	}
+	return w.leadsHere(s.elem) || slices.ContainsFunc(s.args, w.leadsHere)
+}
+
+// reader gives what reads field j of case i from a record of the format.
+func (w *deriver) reader(i, j int, f keptField, from string) string {
+	if !w.shares(*w.fieldForm(w.a.form, w.d.Struct), f.shape) {
+		return fmt.Sprintf("at%s'%d'%d%s(%s)", w.mark, i, j, w.args, from)
+	}
+	if f.shape.kind == maybeShape {
+		return fmt.Sprintf("%s[%s](%s, %s)", w.ofJSON("optionOf"), w.typed(f.shape.elem, inSpec), from, inQuotes(f.said))
+	}
+	return fmt.Sprintf("%s[%s](%s, %s)", w.ofJSON("fieldOf"), w.typed(f.shape, inSpec), from, inQuotes(f.said))
+}
+
+// comesOut shows that the record of some parts gives x for field j.
+func (w *deriver) comesOut(b *strings.Builder, depth, i, j int, f keptField, parts, x string) {
+	if !w.shares(*w.fieldForm(w.a.form, w.d.Struct), f.shape) {
+		w.put(b, depth, "found%s'%d'%d%s(%s, %s)", w.mark, i, j, w.args, parts, x)
 		return
 	}
-	w.getsFields(vs[0], *records[0], sound)
+	law, T := "fieldComesBack", f.shape
+	if T.kind == maybeShape {
+		law, T = "optionComesBack", T.elem
+	}
+	names := fmt.Sprintf("names%s'%d()", w.mark, i)
+	w.put(b, depth, "apart%s'%d()", w.mark, i)
+	w.put(b, depth, "assert %s[%d] == %s", names, j, inQuotes(f.said))
+	w.put(b, depth, "%s[%s](%s, %s, %d, %s)", w.ofJSON(law), w.typed(T, inSpec), names, parts, j, x)
 }
 
 // adds writes the statement that appends x of a shape to the text called out.
@@ -168,104 +251,87 @@ func (w *deriver) adder(f form, s *shape) string {
 	return n
 }
 
-func (w *deriver) addsFields(v kept, of form) {
-	code, method := &w.others[inCode], &w.methods[inCode]
+// parts writes the function that has the parts of a record.
+func (w *deriver) parts(v kept, of form) {
+	w.parted = true
 	p := *w.partsOf(of)
-	names := fmt.Sprintf("names%s'0()", w.mark)
-	whole := fmt.Sprintf("parts%s%s(self)", w.mark, w.args)
 	var parts []string
-	for j, f := range v.fields {
-		part := w.partOf(inSpec, p, f, "x'")
-		text := fmt.Sprintf("%s(old(isMore'), %s, %s)", w.ofJSON("fieldText"), inQuotes(f.said), part)
-		parts = append(parts, w.partOf(inSpec, p, f, "self."+f.name))
-		var b strings.Builder
-		w.put(&b, 0, "fn add%s'0'%d%s(mut out': bytes, mut isMore': bool, x': %s):", w.mark, j, w.params, w.typed(f.shape, inCode))
-		w.put(&b, 1, "ensure out' == old(out') + %s and %s", text, w.isText(text))
-		w.put(&b, 1, "ensure isMore' == (old(isMore') or %s is Some)", part)
-		w.put(&b, 1, "decreases size(x'), 4")
-		value := func(depth int, s *shape, x string) {
-			head := func(more string) string { return inQuotes(more + "\"" + f.said + "\":") }
-			w.put(&b, depth, "if isMore':")
-			w.put(&b, depth+1, "out'.append(%s)", head(","))
-			w.put(&b, depth, "else:")
-			w.put(&b, depth+1, "out'.append(%s)", head(""))
-			w.adds(&b, depth, p, s, "out'", x)
-			w.put(&b, depth, "proof:")
-			w.put(&b, depth+1, "assert all(%s(c') for c' in %s)", w.ofJSON("isPlain"), inQuotes(f.said))
-			w.put(&b, depth+1, "string.asciiIsText(%s)", inQuotes(f.said))
-			w.put(&b, depth+1, "%s(isMore', %s, %s)", w.ofJSON("fieldIsText"), inQuotes(f.said), w.writes(inSpec, p, s, x))
-			w.put(&b, depth, "isMore' = true")
-		}
-		if f.shape.kind == maybeShape {
-			w.put(&b, 1, "match x':")
-			w.put(&b, 2, "case Some(y'):")
-			value(3, f.shape.elem, "y'")
-			w.put(&b, 2, "case None: pass")
-		} else {
-			value(1, f.shape, "x'")
-		}
-		code.WriteString(b.String())
+	for _, f := range v.fields {
+		parts = append(parts, w.partOf(inSpec, p, f, "self'."+f.name))
 	}
-	for j := range parts {
-		parts[j] = strings.ReplaceAll(parts[j], "self.", "self'.")
-	}
-	own := strings.ReplaceAll(whole, "(self)", "(self')")
-	fields := func(n int) string { return fmt.Sprintf("%s(%s, %s, %d)", w.ofJSON("fieldsText"), names, own, n) }
+	code := &w.others[inCode]
 	w.put(code, 0, "fn parts%s%s(self': %s) -> List[Option[%s]]:", w.mark, w.params, w.self, w.form(p))
 	w.put(code, 1, "return [%s]", strings.Join(parts, ", "))
-	var calls strings.Builder
-	for from := 0; from < len(v.fields); from += together {
-		to := min(from+together, len(v.fields))
-		stands := func(word string, n int) {
-			w.put(code, 1, "%s out' == base' + \"{\" + %s and isMore' == (%s != \"\")", word, fields(n), fields(n))
-			w.put(code, 1, "%s %s", word, w.isText("\"{\" + "+fields(n)))
+}
+
+// addsFields writes one call for each field, of a function of the library if it can be one.
+func (w *deriver) addsFields(v kept, of form) {
+	method := &w.methods[inCode]
+	p := *w.partsOf(of)
+	names, whole := w.names(), fmt.Sprintf("parts%s%s(self)", w.mark, w.args)
+	for j, f := range v.fields {
+		if !w.shares(p, f.shape) {
+			w.addsOwn(j, f, p)
 		}
-		w.put(code, 0, "fn adds%s'%d%s(mut out': bytes, mut isMore': bool, self': %s, ghost base': bytes):", w.mark, from, w.params, w.self)
-		stands("require", from)
-		stands("ensure", to)
-		w.put(code, 1, "decreases size(self'), 0")
-		for j := from; j < to; j++ {
-			f := v.fields[j]
-			w.put(code, 1, "proof:")
-			w.put(code, 2, "before'%d = out'", j)
-			w.put(code, 1, "add%s'0'%d%s(mut out', mut isMore', self'.%s)", w.mark, j, w.args, f.name)
-			w.put(code, 1, "proof:")
-			w.put(code, 2, "assert %s[%d] == %s and %s[%d] == %s", names, j, inQuotes(f.said), own, j, parts[j])
-			more := fmt.Sprintf("%s(%s != \"\", %s[%d], %s[%d])", w.ofJSON("fieldText"), fields(j), names, j, own, j)
-			w.put(code, 2, "assert %s and out' == before'%d + %s", w.isText(more), j, more)
-			w.put(code, 2, "%s(%s, %s, %d)", w.ofJSON("fieldGrows"), names, own, j)
-			w.put(code, 1, "assert out' == base' + \"{\" + %s and isMore' == (%s != \"\")", fields(j+1), fields(j+1))
-			w.put(code, 1, "assert %s", w.isText("\"{\" + "+fields(j+1)))
-		}
-		w.put(&calls, 2, "adds%s'%d%s(mut out, mut isMore', self, base')", w.mark, from, w.args)
 	}
-	fields = func(n int) string { return fmt.Sprintf("%s(%s, %s, %d)", w.ofJSON("fieldsText"), names, whole, n) }
 	w.put(method, 1, "%s %s(self, mut out: bytes):", w.first(inCode), w.a.adds)
 	w.put(method, 2, "decreases size(self), 1")
 	w.put(method, 2, "proof:")
 	w.put(method, 3, "base' = out")
-	w.put(method, 3, "string.asciiIsText(\"{\")")
-	w.put(method, 3, "assert \"{\" + %s == \"{\"", fields(0))
-	w.put(method, 2, "out.push('{')")
-	if len(v.fields) > 0 {
-		w.put(method, 2, "mut isMore' = false")
+	w.put(method, 3, "names'' = %s", names)
+	w.put(method, 3, "parts'' = %s", whole)
+	w.put(method, 3, "plain%s'0()", w.mark)
+	w.put(method, 2, "%s(mut out, names'', parts'')", w.ofJSON("beginRecord"))
+	w.put(method, 2, "mut isMore' = false")
+	for j, f := range v.fields {
+		switch {
+		case !w.shares(p, f.shape):
+			w.put(method, 2, "add%s'0'%d%s(mut out, mut isMore', self.%s, base', names'', parts'')", w.mark, j, w.args, f.name)
+		case f.shape.kind == maybeShape:
+			w.put(method, 2, "%s(mut out, mut isMore', %s, self.%s, base', names'', parts'', %d)", w.ofJSON("appendOption"), inQuotes(f.said), f.name, j)
+		default:
+			w.put(method, 2, "%s(mut out, mut isMore', %s, self.%s, base', names'', parts'', %d)", w.ofJSON("appendField"), inQuotes(f.said), f.name, j)
+		}
 	}
-	method.WriteString(calls.String())
-	w.put(method, 2, "out.push('}')")
-	w.put(method, 2, "proof:")
-	w.put(method, 3, "assert len(%s) == %d and len(%s) == %d", names, len(v.fields), whole, len(v.fields))
-	w.put(method, 3, "%s(%s, %s)", w.ofJSON("recordIsFields"), names, whole)
-	w.put(method, 3, "assert self.%s() == %s.fromRecord(%s, %s)", w.a.write, w.form(of), names, whole)
-	w.put(method, 3, "assert %s(self.%s()) == \"{\" + %s + \"}\"", w.ofJSON("written"), w.a.write, fields(len(v.fields)))
+	w.put(method, 2, "%s(mut out, isMore', base', names'', parts'')", w.ofJSON("endRecord"))
 }
 
-// mostTaken is how many fields a type may have to be read straight from the text. The function
-// that puts them together has to know of all of them, and the proofs of one with more need
-// more than one check can spend.
-const mostTaken = 32
+// addsOwn writes the function that appends a field which the library cannot: one that may
+// have a value of the type itself in it, or that stores less than it promises.
+func (w *deriver) addsOwn(j int, f keptField, p form) {
+	var b strings.Builder
+	w.put(&b, 0, "fn add%s'0'%d%s(mut out': bytes, mut isMore': bool, x': %s, ghost base': bytes, ghost names': List[string], ghost parts': List[Option[%s]]):", w.mark, j, w.params, w.typed(f.shape, inCode), w.form(p))
+	w.put(&b, 1, "require %d < len(names') and names'[%d] == %s", j, j, inQuotes(f.said))
+	w.put(&b, 1, "require %s(out', base', names', parts', %d, isMore') and parts'[%d] == %s", w.ofJSON("isBegun"), j, j, w.partOf(inSpec, p, f, "x'"))
+	w.put(&b, 1, "ensure %s(out', base', names', parts', %d, isMore')", w.ofJSON("isBegun"), j+1)
+	w.put(&b, 1, "decreases size(x'), 4")
+	value := func(depth int, s *shape, x string) {
+		w.put(&b, depth, "proof:")
+		w.put(&b, depth+1, "was' = out'")
+		w.put(&b, depth+1, "given' = isMore'")
+		w.put(&b, depth, "%s(mut out', isMore', %s)", w.ofJSON("appendName"), inQuotes(f.said))
+		w.adds(&b, depth, p, s, "out'", x)
+		w.put(&b, depth, "isMore' = true")
+		w.put(&b, depth, "proof:")
+		w.put(&b, depth+1, "%s(was', base', names', parts', %d, given', %s)", w.ofJSON("recordGrows"), j, w.writes(inSpec, p, s, x))
+	}
+	if f.shape.kind == maybeShape {
+		w.put(&b, 1, "match x':")
+		w.put(&b, 2, "case Some(y'):")
+		value(3, f.shape.elem, "y'")
+		w.put(&b, 2, "case None:")
+		w.put(&b, 3, "proof:")
+		w.put(&b, 4, "%s(out', base', names', parts', %d, isMore')", w.ofJSON("recordStays"), j)
+	} else {
+		value(1, f.shape, "x'")
+	}
+	w.others[inCode].WriteString(b.String())
+}
 
-// together is how many fields one function appends, so that its proofs know of few others.
-const together = 8
+// mostStraight is how many fields a type may have that goes to the text and back without a
+// json.Value. What each call takes from the one before it is shown among all that the function
+// knows, so a check costs more than one by way of the value from here on.
+const mostStraight = 32
 
 // gets writes the statements that read a value of a shape at a place into x' and its end
 // into end'.
@@ -298,6 +364,21 @@ func (w *deriver) gets(b *strings.Builder, depth int, f form, s *shape, text, pl
 	default:
 		w.put(b, depth+1, "assert %s.%s(value'') == Ok(read'.value)", w.typed(s, inSpec), w.asks(f, s).read)
 	}
+}
+
+// gives says that v of a form stands for x of a shape.
+func (w *deriver) gives(f form, s *shape, v, x string) string {
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, stringShape, timeShape, lengthShape:
+		out := fmt.Sprintf("%s.to%s() == Some(%s)", v, f.kind(s), x)
+		if s.most > 0 {
+			out += fmt.Sprintf(" and 0 <= %s <= %d", x, s.most)
+		}
+		return out
+	case listShape, tableShape, maybeShape:
+		return fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, v, x)
+	}
+	return fmt.Sprintf("%s.%s(%s) == Ok(%s)", w.typed(s, inSpec), w.asks(f, s).read, v, x)
 }
 
 // one writes what a form stands for at one place, as reads has it.
@@ -422,114 +503,46 @@ func (w *deriver) getter(f form, s *shape) string {
 	return n
 }
 
+// getsFields writes one call for each field, of a function of the library if it can be one.
 func (w *deriver) getsFields(v kept, of form, sound string) {
 	code, method := &w.others[inCode], &w.methods[inCode]
-	p := *w.partsOf(of)
-	P, names := w.form(p), fmt.Sprintf("names%s'0()", w.mark)
+	p, names := *w.partsOf(of), w.names()
+	params := []string{"text': bytes", "start': int", "depth': int"}
 	for j, f := range v.fields {
-		s, step := f.shape, w.field(f.said)
-		got := fmt.Sprintf("got%s'0'%d", w.mark, j)
-		var spec, b strings.Builder // reads and gets may write helpers in between
-		w.put(&spec, 0, "fn %s%s(p': Option[%s]) -> Result[%s, %s.Mismatch]:", got, w.params, P, w.typed(s, inSpec), w.enc())
-		w.put(&b, 0, "fn take%s'0'%d%s(mut w': %s, text': bytes, names': List[string]) -> Option[%s]:", w.mark, j, w.params, w.ofJSON("Walk"), w.typed(s, inCode))
-		w.put(&b, 1, "require text' == w'.text and names' == w'.names and names' == %s and len(w'.parts) == %d", names, j)
-		w.put(&b, 1, "ensure w'.isOf(text', old(w').start, old(w').depth, names')")
-		w.put(&b, 1, "ensure result is None or len(w'.parts) == %d and w'.parts == old(w').parts + [w'.parts[%d]]", j+1, j)
-		w.put(&b, 1, "ensure result is None or %s%s(w'.parts[%d]) == Ok(result.value)", got, w.args, j)
-		w.put(&b, 1, "decreases len(text') - w'.start, 0")
-		w.put(&b, 1, "isThere' = try w'.seek(text', names', %d)", j)
-		w.put(&b, 1, "if not isThere':")
-		if s.kind == maybeShape {
-			w.put(&b, 2, "return Some(None)")
-			w.put(&b, 1, "match %s(text', w'.next()):", w.ofJSON("isNull"))
-			w.put(&b, 2, "case Some(none'):")
-			w.put(&b, 3, "proof:")
-			w.put(&b, 4, "%s(text', w'.next(), w'.level())", w.ofJSON("nullIsRead"))
-			w.put(&b, 4, "assert %s%s(Some(%s(text', w'.next(), w'.level()))) == Ok(None)", got, w.args, w.ofJSON("valueIn"))
-			w.put(&b, 3, "isTaken' = w'.hasTaken(text', none')")
-			w.put(&b, 3, "return Some(None) if isTaken' else None")
-			w.put(&b, 2, "case None: pass")
-			w.gets(&b, 1, p, s.elem, "text'", "w'.next()", "w'.level()")
-			w.put(&b, 1, "proof:")
-			w.put(&b, 2, "%s(text', w'.next(), w'.level(), end')", w.ofJSON("othersAreNotNull"))
-			w.put(&b, 2, "assert %s%s(Some(value'')) == Ok(Some(x'))", got, w.args)
-			w.put(&spec, 1, "w' = try p' else Ok(None)")
-			w.put(&spec, 1, "if w'.isNone():")
-			w.put(&spec, 2, "return Ok(None)")
-			w.reads(&spec, inSpec, 1, p, s.elem, "w'", "x'", step)
-			w.put(&spec, 1, "return Ok(Some(x'))")
-		} else {
-			w.put(&b, 2, "return None")
-			w.gets(&b, 1, p, s, "text'", "w'.next()", "w'.level()")
-			w.put(&b, 1, "assert %s%s(Some(value'')) == Ok(x')", got, w.args)
-			w.put(&spec, 1, "w' = try p' else %s", w.fail(step, w.enc()+".Missing"))
-			w.reads(&spec, inSpec, 1, p, s, "w'", "x'", step)
-			w.put(&spec, 1, "return Ok(x')")
+		params = append(params, f.local()+"': "+w.typed(f.shape, inSpec))
+		if !w.shares(p, f.shape) {
+			w.getsOwn(j, f, p)
 		}
-		w.put(&b, 1, "isTaken' = w'.hasTaken(text', end')")
-		w.put(&b, 1, "if not isTaken':")
-		w.put(&b, 2, "return None")
-		if s.kind == maybeShape {
-			w.put(&b, 1, "return Some(Some(x'))")
-		} else {
-			w.put(&b, 1, "return Some(x')")
-		}
-		w.put(&spec, 0, "lemma seen%s'0'%d%s(v': %s, p': Option[%s], x': %s):", w.mark, j, w.params, w.form(of), P, w.typed(s, inSpec))
-		w.put(&spec, 1, "require v'.part(%s) == Ok(p') and %s%s(p') == Ok(x')", inQuotes(f.said), got, w.args)
-		w.put(&spec, 1, "ensure at%s'0'%d%s(v') == Ok(x')", w.mark, j, w.args)
-		w.put(&spec, 1, "pass")
-		code.WriteString(spec.String())
-		code.WriteString(b.String())
 	}
-	w.put(code, 0, "lemma plain%s'0():", w.mark)
-	w.put(code, 1, "ensure %s(%s) and len(%s) == %d", w.ofJSON("areNames"), names, names, len(v.fields))
-	w.put(code, 1, "pass")
-
 	made := func(x func(keptField) string) string {
 		if len(v.fields) == 0 {
 			return v.name
 		}
 		return w.call(v.name, v, x)
 	}
-	// What the parts say of the value is shown without all that the reader knows.
-	params, given := []string{"v': " + w.form(of), "parts': List[Option[" + P + "]]"}, []string{"v'"}
-	var held []string
-	for j := range v.fields {
-		held = append(held, fmt.Sprintf("p'%d", j))
-		params = append(params, held[j]+": Option["+P+"]")
-	}
-	for _, f := range v.fields {
-		params, given = append(params, f.local()+"': "+w.typed(f.shape, inSpec)), append(given, f.local()+"'")
-	}
-	list := "[" + strings.Join(held, ", ") + "]"
-	var listed []string
-	for from := 0; from < len(held); from += together {
-		name := fmt.Sprintf("listed%s'%d", w.mark, from)
-		listed = append(listed, name)
-		w.put(code, 0, "lemma %s%s(%s):", name, w.params, strings.Join(params[1:2+len(held)], ", "))
-		w.put(code, 1, "require parts' == %s", list)
-		for j := from; j < min(from+together, len(held)); j++ {
-			w.put(code, 1, "ensure parts'[%d] == %s", j, held[j])
-		}
-		w.put(code, 1, "pass")
-	}
+	inner := func(f keptField) string { return f.local() + "'" }
+	value := w.ofJSON("valueIn") + "(text', start', depth')"
 	w.put(code, 0, "lemma whole%s'0%s(%s):", w.mark, w.params, strings.Join(params, ", "))
-	w.put(code, 1, "require v'.isRecord()")
-	w.put(code, 1, "require parts' == %s and all(v'.part(%s[k']) == Ok(parts'[k']) for k' in range(%d))", list, names, len(v.fields))
-	for j, x := range given[1:] {
-		w.put(code, 1, "require got%s'0'%d%s(p'%d) == Ok(%s)", w.mark, j, w.args, j, x)
+	w.put(code, 1, "require 0 <= start' <= len(text') and %s.isRecord() and %s(%s, %s)", value, w.ofJSON("areOnce"), value, names)
+	given := []string{value}
+	for j, f := range v.fields {
+		w.put(code, 1, "require %s", w.isRead(j, f, p, "text', start', depth'", inner(f)))
+		given = append(given, inner(f))
 	}
 	if sound != "" {
-		w.put(code, 1, "require %s(%s)", sound, strings.Join(given[1:], ", "))
+		w.put(code, 1, "require %s", w.call(sound, v, inner))
 	}
-	w.put(code, 1, "ensure %s.%s(v') == Ok(%s)", w.self, w.a.read, made(func(f keptField) string { return f.local() + "'" }))
-	for _, name := range listed {
-		w.put(code, 1, "%s%s(%s)", name, w.args, strings.Join(append([]string{"parts'"}, held...), ", "))
-	}
+	w.put(code, 1, "ensure %s.%s(%s) == Ok(%s)", w.self, w.a.read, value, made(inner))
+	w.put(code, 1, "plain%s'0()", w.mark)
 	for j, f := range v.fields {
-		w.put(code, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
-		w.put(code, 1, "assert %s[%d] == %s", names, j, inQuotes(f.said))
-		w.put(code, 1, "seen%s'0'%d%s(v', p'%d, %s)", w.mark, j, w.args, j, given[j+1])
+		switch {
+		case !w.shares(p, f.shape):
+			w.put(code, 1, "seen%s'0'%d%s(text', start', depth', %s)", w.mark, j, w.args, inner(f))
+		case f.shape.kind == maybeShape:
+			w.put(code, 1, "%s[%s](text', start', depth', %s, %d, %s)", w.ofJSON("optionIsRead"), w.typed(f.shape.elem, inSpec), names, j, inner(f))
+		default:
+			w.put(code, 1, "%s[%s](text', start', depth', %s, %d, %s)", w.ofJSON("fieldIsRead"), w.typed(f.shape, inSpec), names, j, inner(f))
+		}
 	}
 	w.put(code, 1, "together%s%s(%s)", w.mark, w.args, strings.Join(given, ", "))
 
@@ -538,14 +551,15 @@ func (w *deriver) getsFields(v kept, of form, sound string) {
 	w.put(method, 3, "plain%s'0()", w.mark)
 	w.put(method, 2, "names'' = %s", names)
 	w.put(method, 2, "mut w'' = try %s.open(text, start, depth, names'')", w.ofJSON("Walk"))
-	var parts []string
 	for j, f := range v.fields {
-		w.put(method, 2, "%s = try take%s'0'%d%s(mut w'', text, names'')", f.local(), w.mark, j, w.args)
-		parts = append(parts, fmt.Sprintf("p''%d", j))
-		w.put(method, 2, "proof:")
-		w.put(method, 3, "p''%d = w''.parts[%d]", j, j)
-		w.put(method, 2, "assert w''.parts == [%s]", strings.Join(parts, ", "))
-		w.put(method, 2, "assert w''.isOf(text, start, depth, names'')")
+		switch {
+		case !w.shares(p, f.shape):
+			w.put(method, 2, "%s = try take%s'0'%d%s(mut w'', text, names'', start, depth)", f.local(), w.mark, j, w.args)
+		case f.shape.kind == maybeShape:
+			w.put(method, 2, "%s = try %s[%s](mut w'', text, names'', %d, start, depth)", f.local(), w.ofJSON("optional"), w.typed(f.shape.elem, inCode), j)
+		default:
+			w.put(method, 2, "%s = try %s[%s](mut w'', text, names'', %d, start, depth)", f.local(), w.ofJSON("needed"), w.typed(f.shape, inCode), j)
+		}
 	}
 	if sound != "" {
 		is := sound
@@ -555,26 +569,109 @@ func (w *deriver) getsFields(v kept, of form, sound string) {
 		w.put(method, 2, "if not %s:", w.call(is, v, keptField.local))
 		w.put(method, 3, "return None")
 	}
-	w.put(code, 0, "fn end%s'0(w': %s, text': bytes, names': List[string], ghost start': int, ghost depth': int) -> Option[int]:", w.mark, w.ofJSON("Walk"))
-	w.put(code, 1, "require w'.isOf(text', start', depth', names') and names' == %s and len(w'.parts) == %d", names, len(v.fields))
-	w.put(code, 1, "require 0 <= start' <= len(text')")
-	w.put(code, 1, "ensure result is None or %s(text', start', depth', result.value)", w.ofJSON("hasValue"))
-	w.put(code, 1, "ensure result is None or %s(text', start', depth').isRecord()", w.ofJSON("valueIn"))
-	w.put(code, 1, "ensure result is None or all(%s(text', start', depth').part(%s[k']) == Ok(w'.parts[k']) for k' in range(%d))", w.ofJSON("valueIn"), names, len(v.fields))
-	w.put(code, 1, "proof:")
-	w.put(code, 2, "plain%s'0()", w.mark)
-	w.put(code, 1, "return w'.close(text', names')")
-	w.put(method, 2, "end'' = try end%s'0(w'', text, names'', start, depth)", w.mark)
+	w.put(method, 2, "end'' = try w''.finish(text, names'', start, depth)")
 	w.put(method, 2, "proof:")
-	w.put(method, 3, "v'' = %s(text, start, depth)", w.ofJSON("valueIn"))
-	w.put(method, 3, "assert %s(text, start, depth, end'') and v''.isRecord()", w.ofJSON("hasValue"))
-	w.put(method, 3, "whole%s'0%s(%s)", w.mark, w.args, strings.Join(append(append([]string{"v''", "w''.parts"}, parts...), w.locals(v)...), ", "))
-	value := made(keptField.local)
+	w.put(method, 3, "whole%s'0%s(%s)", w.mark, w.args, strings.Join(append([]string{"text", "start", "depth"}, w.locals(v)...), ", "))
+	whole := made(keptField.local)
 	if sound != "" {
 		w.makes(v, sound, made(func(f keptField) string { return f.local() }))
-		value = fmt.Sprintf("made%s'0%s(%s)", w.mark, w.args, strings.Join(w.locals(v), ", "))
+		whole = fmt.Sprintf("made%s'0%s(%s)", w.mark, w.args, strings.Join(w.locals(v), ", "))
 	}
-	w.put(method, 2, "return Some(%s(%s, end''))", w.ofJSON("Read"), value)
+	w.put(method, 2, "return Some(%s(%s, end''))", w.ofJSON("Read"), whole)
+}
+
+// isRead says that x is what a text has for a field, if the record in it can be read.
+func (w *deriver) isRead(j int, f keptField, p form, from, x string) string {
+	at := from + ", " + inQuotes(f.said) + ", " + x
+	switch {
+	case !w.shares(p, f.shape):
+		return fmt.Sprintf("is%s'0'%d%s(%s, %s)", w.mark, j, w.args, from, x)
+	case f.shape.kind == maybeShape:
+		return fmt.Sprintf("%s[%s](%s)", w.ofJSON("isOption"), w.typed(f.shape.elem, inSpec), at)
+	}
+	return fmt.Sprintf("%s[%s](%s)", w.ofJSON("isField"), w.typed(f.shape, inSpec), at)
+}
+
+// getsOwn writes for a field which the library cannot read what does so.
+func (w *deriver) getsOwn(j int, f keptField, p form) {
+	s, at := f.shape, fmt.Sprintf("%s'0'%d", w.mark, j)
+	T, value := w.typed(s, inSpec), w.ofJSON("valueIn")+"(text', start', depth')"
+	part := value + ".part(" + inQuotes(f.said) + ")"
+	var b strings.Builder // gets may write helpers in between
+	w.put(&b, 0, "fn is%s%s(text': bytes, start': int, depth': int, x': %s) -> bool:", at, w.params, T)
+	w.put(&b, 1, "require 0 <= start' <= len(text')")
+	w.put(&b, 1, "return not %s.isRecord() or %s is Err or %s == Ok(x')", value, part, w.reader(0, j, f, value))
+	w.put(&b, 0, "lemma seen%s%s(text': bytes, start': int, depth': int, x': %s):", at, w.params, T)
+	w.put(&b, 1, "require 0 <= start' <= len(text') and is%s%s(text', start', depth', x')", at, w.args)
+	w.put(&b, 1, "require %s.isRecord() and %s(%s, %s)", value, w.ofJSON("areOnce"), value, w.names())
+	w.put(&b, 1, "ensure %s == Ok(x')", w.reader(0, j, f, value))
+	w.put(&b, 1, "%s(text', start', depth', %s, %d)", w.ofJSON("isThereOnce"), w.names(), j)
+	w.put(&b, 0, "lemma stands%s%s(text': bytes, start': int, depth': int, part': Option[%s], x': %s):", at, w.params, w.form(p), T)
+	w.put(&b, 1, "require 0 <= start' <= len(text') and got%s%s(part') == Ok(x')", at, w.args)
+	w.put(&b, 1, "require %s(text', start', depth', %s, part')", w.ofJSON("isFirst"), inQuotes(f.said))
+	w.put(&b, 1, "ensure is%s%s(text', start', depth', x')", at, w.args)
+	w.put(&b, 1, "%s(text', start', depth', %s, part')", w.ofJSON("firstIsRead"), inQuotes(f.said))
+	inner := s
+	if s.kind == maybeShape {
+		inner = s.elem
+	}
+	w.put(&b, 0, "lemma gives%s%s(v': %s, x': %s):", at, w.params, w.form(p), w.typed(inner, inSpec))
+	w.put(&b, 1, "require %s", w.gives(p, inner, "v'", "x'"))
+	if s.kind == maybeShape {
+		w.put(&b, 1, "require not v'.isNone()")
+		w.put(&b, 1, "ensure got%s%s(Some(v')) == Ok(Some(x'))", at, w.args)
+	} else {
+		w.put(&b, 1, "ensure got%s%s(Some(v')) == Ok(x')", at, w.args)
+	}
+	w.put(&b, 1, "pass")
+	w.put(&b, 0, "fn take%s%s(mut w': %s, text': bytes, names': List[string], ghost start': int, depth': int) -> Option[%s]:", at, w.params, w.ofJSON("Walk"), w.typed(s, inCode))
+	w.put(&b, 1, "require w'.isAt(text', start', depth', names', %d) and %d < len(names') and names'[%d] == %s", j, j, j, inQuotes(f.said))
+	w.put(&b, 1, "ensure result is None or w'.isAt(text', start', depth', names', %d)", j+1)
+	w.put(&b, 1, "ensure result is None or is%s%s(text', start', depth', result.value)", at, w.args)
+	w.put(&b, 1, "decreases len(text') - start', 0")
+	w.put(&b, 1, "place' = try w'.seek(text', names', %d, start', depth')", j)
+	w.put(&b, 1, "if place' < 0:")
+	first := func(depth int, part, x string) {
+		w.put(&b, depth, "proof:")
+		w.put(&b, depth+1, "stands%s%s(text', start', depth', %s, %s)", at, w.args, part, x)
+	}
+	if s.kind == maybeShape {
+		first(2, "None", "None")
+		w.put(&b, 2, "return Some(None)")
+		w.put(&b, 1, "match %s(text', place'):", w.ofJSON("isNull"))
+		w.put(&b, 2, "case Some(none'):")
+		w.put(&b, 3, "proof:")
+		w.put(&b, 4, "given' = %s(text', place', depth' - 1)", w.ofJSON("valueIn"))
+		w.put(&b, 4, "%s(text', place', depth' - 1)", w.ofJSON("nullIsRead"))
+		w.put(&b, 3, "isTaken' = w'.hasTaken(text', none', names', %d, start', depth', place')", j)
+		w.put(&b, 3, "if not isTaken':")
+		w.put(&b, 4, "return None")
+		first(3, "Some(given')", "None")
+		w.put(&b, 3, "return Some(None)")
+		w.put(&b, 2, "case None: pass")
+	} else {
+		w.put(&b, 2, "return None")
+	}
+	w.gets(&b, 1, p, inner, "text'", "place'", "depth' - 1")
+	if s.kind == maybeShape {
+		w.put(&b, 1, "proof:")
+		w.put(&b, 2, "%s(text', place', depth' - 1, end')", w.ofJSON("othersAreNotNull"))
+		w.put(&b, 2, "assert not value''.isNone()")
+	} else {
+		w.put(&b, 1, "proof:")
+	}
+	w.put(&b, 2, "gives%s%s(value'', x')", at, w.args)
+	w.put(&b, 1, "isTaken' = w'.hasTaken(text', end', names', %d, start', depth', place')", j)
+	w.put(&b, 1, "if not isTaken':")
+	w.put(&b, 2, "return None")
+	if s.kind == maybeShape {
+		first(1, "Some(value'')", "Some(x')")
+		w.put(&b, 1, "return Some(Some(x'))")
+	} else {
+		first(1, "Some(value'')", "x'")
+		w.put(&b, 1, "return Some(x')")
+	}
+	w.others[inCode].WriteString(b.String())
 }
 
 // makes writes the function that puts a value with an invariant together, where the proof

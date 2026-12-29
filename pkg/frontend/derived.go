@@ -938,6 +938,12 @@ func (w *deriver) record(part, i int, v kept, of *form, x func(keptField) string
 }
 
 func (w *deriver) partOf(part int, p form, f keptField, x string) string {
+	if w.shares(p, f.shape) {
+		if f.shape.kind == maybeShape {
+			return w.ofJSON("optionPart") + "(" + x + ")"
+		}
+		return "Some(" + x + "." + w.a.write + "())"
+	}
 	if f.shape.kind == maybeShape {
 		return w.to(part, f.shape) + w.part(p, f.shape) + "(" + x + ")"
 	}
@@ -947,6 +953,18 @@ func (w *deriver) partOf(part int, p form, f keptField, x string) string {
 // fieldSays gives a condition on a field.
 func (w *deriver) fieldSays(of func(form, *shape, string) string, name string, f keptField, x string) string {
 	p := *w.fieldForm(w.a.form, w.d.Struct)
+	if w.shares(p, f.shape) {
+		if name == "held" && f.shape.kind == truthShape {
+			return "true"
+		}
+		if name == "held" {
+			return x + "." + w.a.held + "()"
+		}
+		if !w.frail(p, f.shape, map[string]bool{}) {
+			return "true"
+		}
+		return x + "." + w.a.sure + "()"
+	}
 	if f.shape.kind != maybeShape {
 		return of(p, f.shape, x)
 	}
@@ -987,6 +1005,9 @@ func (w *deriver) fields(i int, v kept, of form) {
 	w.put(spec, 1, "return [%s]", strings.Join(names, ", "))
 	for j, f := range v.fields {
 		s, step := f.shape, w.field(f.said)
+		if w.shares(p, s) {
+			continue
+		}
 		if s.kind == maybeShape {
 			w.part(p, s)
 		} else {
@@ -998,9 +1019,13 @@ func (w *deriver) fields(i int, v kept, of form) {
 		var bs [2]strings.Builder // reads may write helpers in between
 		for part := range bs {
 			b := &bs[part]
-			w.put(b, 0, "%s at%s'%d'%d%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], w.mark, i, j, w.params, w.form(of), w.typed(s, part), w.enc())
+			end := fmt.Sprintf("%s'%d'%d%s", w.mark, i, j, w.params)
+			gives := fmt.Sprintf("Result[%s, %s.Mismatch]:", w.typed(s, part), w.enc())
+			from := b.Len()
+			w.put(b, 0, "%s at%s(v': %s) -> %s", firsts[part], end, w.form(of), gives)
 			w.put(b, 1, "decreases size(v'), 0")
 			w.put(b, 1, "p' = try v'.part(%s) else why': Err(%s.Mismatch([%s], why'))", inQuotes(f.said), w.enc(), step)
+			head := b.Len() - from
 			if s.kind == maybeShape {
 				w.put(b, 1, "w' = try p' else Ok(None)")
 				if p.method("isNone") != nil {
@@ -1014,6 +1039,11 @@ func (w *deriver) fields(i int, v kept, of form) {
 				w.reads(b, part, 1, p, s, "w'", "x'", step)
 				w.put(b, 1, "return Ok(x')")
 			}
+			if part == inSpec && w.a.gets != "" { // what reads the text knows the part alone
+				rest := b.String()[from+head:]
+				w.put(b, 0, "opaque fn got%s(p': Option[%s]) -> %s", end, w.form(p), gives)
+				b.WriteString(rest)
+			}
 		}
 		spec.WriteString(bs[inSpec].String())
 		code.WriteString(bs[inCode].String())
@@ -1026,7 +1056,7 @@ func (w *deriver) fields(i int, v kept, of form) {
 // readFields writes the end of a reader, which makes a variant of its fields.
 func (w *deriver) readFields(b *strings.Builder, depth, i int, v kept, from, step, sound string) {
 	for j, f := range v.fields {
-		call := fmt.Sprintf("at%s'%d'%d%s(%s)", w.mark, i, j, w.args, from)
+		call := w.reader(i, j, f, from)
 		if step != "" {
 			call += fmt.Sprintf(" else why'': Err(%s.within(%s, why''))", w.enc(), step)
 		}
@@ -1054,9 +1084,9 @@ func (w *deriver) made(b *strings.Builder, depth int, v kept, from, sound string
 	w.put(b, depth, "return Ok(%s)", made)
 }
 
-// joins says that a record has so many truths that the proofs look at what its fields give and
-// not at the truths themselves. Two values are known to be equal from one fact, but two truths
-// are compared by cases, which are twice as many with each further one.
+// joins says that a record has so many truths, or so many fields, that the proofs look at what
+// its fields give and not at the values themselves. Two values are known to be equal from one
+// fact, but two truths are compared by cases, which are twice as many with each further one.
 func (w *deriver) joins(v kept) bool {
 	truths := 0
 	for _, f := range v.fields {
@@ -1064,7 +1094,7 @@ func (w *deriver) joins(v kept) bool {
 			truths++
 		}
 	}
-	return w.d.Struct && truths > 8
+	return w.d.Struct && (truths > 8 || w.a.gets != "" && len(v.fields) > mostStraight)
 }
 
 // joinedBy shows with the lemma of the name what is read from a record of the format.
@@ -1083,8 +1113,8 @@ func (w *deriver) locals(v kept) (names []string) {
 
 // given calls what reads the fields of a record from one of the format.
 func (w *deriver) given(v kept, from string) (calls []string) {
-	for j := range v.fields {
-		calls = append(calls, fmt.Sprintf("at%s'0'%d%s(%s)", w.mark, j, w.args, from))
+	for j, f := range v.fields {
+		calls = append(calls, w.reader(0, j, f, from))
 	}
 	return calls
 }
@@ -1187,8 +1217,8 @@ func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x fu
 	w.put(b, depth, "parts''%d: List[Option[%s]] = [%s]", i, w.form(p), strings.Join(parts, ", "))
 	w.put(b, depth, "assert %s == %s.fromRecord(names%s'%d(), parts''%d)", r, w.form(*of), w.mark, i, i)
 	for j, f := range v.fields {
-		w.put(b, depth, "found%s'%d'%d(parts''%d, %s)", w.mark, i, j, i, x(f))
-		w.put(b, depth, "assert at%s'%d'%d%s(%s) == Ok(%s)", w.mark, i, j, w.args, r, x(f))
+		w.comesOut(b, depth, i, j, f, fmt.Sprintf("parts''%d", i), x(f))
+		w.put(b, depth, "assert %s == Ok(%s)", w.reader(i, j, f, r), x(f))
 	}
 }
 
@@ -1211,15 +1241,20 @@ func (w *deriver) wholeRecord(v kept, of form, sound string) {
 	for j, f := range v.fields {
 		w.put(b, 0, "lemma back%s'0'%d%s(self': %s):", w.mark, j, w.params, w.self)
 		w.put(b, 1, "require self'.%s()", w.a.held)
-		w.put(b, 1, "ensure at%s'0'%d%s(self'.%s()) == Ok(self'.%s)", w.mark, j, w.args, w.a.write, f.name)
+		w.put(b, 1, "ensure %s == Ok(self'.%s)", w.reader(0, j, f, "self'."+w.a.write+"()"), f.name)
 		w.put(b, 1, "decreases size(self'), 0")
-		w.put(b, 1, "parts': List[Option[%s]] = [%s]", w.form(p), strings.Join(parts, ", "))
+		if w.parted {
+			w.put(b, 1, "parts' = parts%s%s(self')", w.mark, w.args)
+			w.put(b, 1, "assert parts'[%d] == %s", j, parts[j])
+		} else {
+			w.put(b, 1, "parts': List[Option[%s]] = [%s]", w.form(p), strings.Join(parts, ", "))
+		}
 		w.put(b, 1, "assert self'.%s() == %s.fromRecord(names%s'0(), parts')", w.a.write, F, w.mark)
-		w.put(b, 1, "found%s'0'%d%s(parts', self'.%s)", w.mark, j, w.args, f.name)
+		w.comesOut(b, 1, 0, j, f, "parts'", "self'."+f.name)
 		w.put(proof, 2, "back%s'0'%d%s(self)", w.mark, j, w.args)
 		n := fmt.Sprintf("x'%d", j)
 		params, names, given = append(params, n+": "+w.typed(f.shape, inSpec)), append(names, n), append(given, "self."+f.name)
-		asks = append(asks, fmt.Sprintf("at%s'0'%d%s(r') == Ok(%s)", w.mark, j, w.args, n))
+		asks = append(asks, fmt.Sprintf("%s == Ok(%s)", w.reader(0, j, f, "r'"), n))
 	}
 	if sound != "" {
 		asks = append(asks, sound+"("+strings.Join(names, ", ")+")")
@@ -1248,6 +1283,9 @@ func (w *deriver) found(i int, v kept, of form) {
 	w.put(b, 0, "lemma apart%s'%d():", w.mark, i)
 	w.put(b, 1, "ensure %s.areApart(%s) and len(%s) == %d", w.enc(), names, names, len(v.fields))
 	for j, f := range v.fields {
+		if w.shares(p, f.shape) {
+			continue
+		}
 		var proof strings.Builder // the steps may write helpers in between
 		held, rank := "", "4"
 		if f.shape.kind == listShape || f.shape.kind == tableShape {

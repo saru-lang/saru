@@ -1788,7 +1788,7 @@ fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
         invariant 0 <= at <= len(s)
         decreases left
         match valueAs[Value](s, at, deepest):
-            case Ok(found): at = afterSpaces(s, found.end)
+            case Ok(found): at = afterBlanks(s, found.end)
             case Err(_): return None
         if byteAt(s, at) != Some(','):
             return None
@@ -1796,6 +1796,25 @@ fn itemFrom(s: bytes, start: int, n: int) -> Option[int]:
         left -= 1
     at = afterSpaces(s, at)
     return Some(at) if at < len(s) and s[at] != ']' else None
+
+fn afterBlanks(s: bytes, at: int) -> int:
+    require 0 <= at <= len(s)
+    ensure result == afterSpaces(s, at) and result <= len(s)
+    if at >= len(s) or not isSpace(s[at]):
+        return at
+    if at + 1 >= len(s) or not isSpace(s[at + 1]):
+        return at + 1
+    if at + 2 >= len(s) or not isSpace(s[at + 2]):
+        return at + 2
+    if at + 3 >= len(s) or not isSpace(s[at + 3]):
+        return at + 3
+    mut i = at
+    while i < len(s) and isSpace(s[i]):
+        invariant at <= i <= len(s)
+        invariant afterSpaces(s, i) == afterSpaces(s, at)
+        decreases len(s) - i
+        i += 1
+    return i
 
 fn fieldFrom(s: bytes, start: int, name: bytes) -> Option[int]:
     require 0 <= start <= len(s)
@@ -1842,13 +1861,7 @@ impl afterSpaces(s: bytes, at: int) -> int:
     ensure result <= len(s) or result == at
     if at < 0 or at >= len(s) or s[at] > ' ':
         return at
-    mut i = at
-    while i < len(s) and isSpace(s[i]):
-        invariant at <= i and i <= len(s)
-        invariant afterSpaces(s, i) == afterSpaces(s, at)
-        decreases len(s) - i
-        i += 1
-    return i
+    return afterBlanks(s, at)
 
 impl afterDigits(s: bytes, at: int) -> int:
     ensure at <= result and result <= len(s)
@@ -1892,12 +1905,28 @@ impl afterExponent(s: bytes, at: int) -> Option[int]:
 
 impl afterNumber(s: bytes, at: int) -> Option[int]:
     ensure result is None or at < result.value and result.value <= len(s)
-    mut start = at
-    if byteAt(s, at) == Some('-'):
-        start = at + 1
-    whole = try afterInteger(s, start)
-    part = try afterFraction(s, whole)
-    return afterExponent(s, part)
+    start = at + 1 if at < len(s) and s[at] == '-' else at
+    mut end = start + 1
+    if start >= len(s) or s[start] != '0':
+        end = afterDigits(s, start)
+        if end == start:
+            return None
+    assert afterInteger(s, start) == Some(end)
+    if end < len(s) and s[end] == '.':
+        part = afterDigits(s, end + 1)
+        if part == end + 1:
+            return None
+        proof:
+            whole = end
+        end = part
+        assert afterFraction(s, whole) == Some(end)
+    if end < len(s) and (s[end] == 'e' or s[end] == 'E'):
+        isSigned = end + 1 < len(s) and (s[end + 1] == '+' or s[end + 1] == '-')
+        first = end + 2 if isSigned else end + 1
+        last = afterDigits(s, first)
+        assert afterExponent(s, end) == (Some(last) if last > first else None)
+        return Some(last) if last > first else None
+    return Some(end)
 
 impl unit(s: bytes, at: int) -> Option[int]:
     ensure result is None or 0 <= result.value and result.value < 65536

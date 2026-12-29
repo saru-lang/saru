@@ -332,6 +332,7 @@ type deriver struct {
 	// fill puts the invariants into the function that has them.
 	fill    func(*fnDecl)
 	helpers map[string]string
+	parted  bool // parts' has the parts of the record
 	// methods and others are the text for the block of the type and for its file,
 	// each for the promises, or else for the code.
 	methods, others [2]strings.Builder
