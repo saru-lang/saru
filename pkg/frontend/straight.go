@@ -72,6 +72,10 @@ func (w *deriver) straight(vs []kept, records []*form, sound string) {
 		return
 	}
 	w.addsFields(vs[0], *records[0])
+	if len(vs[0].fields) > mostTaken {
+		w.getsByTree()
+		return
+	}
 	w.getsFields(vs[0], *records[0], sound)
 }
 
@@ -257,6 +261,11 @@ func (w *deriver) addsFields(v kept, of form) {
 	w.put(method, 3, "assert %s(self.%s()) == \"{\" + %s + \"}\"", w.ofJSON("written"), w.a.write, fields(len(v.fields)))
 }
 
+// mostTaken is how many fields a type may have to be read straight from the text. The function
+// that puts them together has to know of all of them, and the proofs of one with more need
+// more than one check can spend.
+const mostTaken = 24
+
 // together is how many fields one function appends, so that its proofs know of few others.
 const together = 8
 
@@ -345,7 +354,7 @@ func (w *deriver) getter(f form, s *shape) string {
 		w.put(&b, 2, "decreases len(text') - items'.at")
 		w.put(&b, 2, "proof:")
 		w.put(&b, 3, "before' = items'.items")
-		w.put(&b, 3, "done': %s = out'", T[inSpec])
+		w.put(&b, 3, "done' = out'")
 		w.put(&b, 3, "given' = %s(text', items'.at, depth' - 1)", w.ofJSON("valueIn"))
 		w.gets(&b, 2, in, s.elem, "text'", "items'.next()", "depth' - 1")
 		w.put(&b, 2, "isTaken' = items'.hasTaken(text', end')")
@@ -353,28 +362,27 @@ func (w *deriver) getter(f form, s *shape) string {
 		w.put(&b, 3, "return None")
 		w.put(&b, 2, "proof:")
 		w.put(&b, 3, "assert one%s%s(given') == Ok(x')", n, w.args)
-		w.put(&b, 3, "none'': %s = []", T[inSpec])
-		w.put(&b, 3, "more%s%s(before', given', x', 0, none'', done')", n, w.args)
+		w.put(&b, 3, "more%s%s(before', given', x', 0, done'[:0], done')", n, w.args)
 		w.put(&b, 2, "out'.push(x')")
 		w.put(&b, 1, "whole' = items'.close()")
 		w.put(&b, 1, "return Some(%s(out', whole'))", w.ofJSON("Read"))
 	case tableShape:
 		in, M, maps := *w.membersOf(f), w.form(*w.memberOf(f)), w.module(w.c.mods[mapPath])
 		w.one(code, "one"+n, in, s.elem)
-		w.put(code, 0, "lemma more%s%s(items': List[%s], v': %s, x': %s, i': int, done': %s, out': %s):", n, w.params, M, M, w.typed(s.elem, inSpec), T[inSpec], T[inSpec])
+		w.put(code, 0, "lemma more%s%s(items': List[%s], v': %s, i': int, done': %s, out': %s):", n, w.params, M, M, T[inSpec], T[inSpec])
 		w.put(code, 1, "require 0 <= i' <= len(items') and from%s%s(items', i', done') == Ok(out')", n, w.args)
-		w.put(code, 1, "require one%s%s(v'.value) == Ok(x') and not v'.name in out'", n, w.args)
-		w.put(code, 1, "ensure from%s%s(items' + [v'], i', done') == Ok(out' + [%s.Entry(v'.name, x')])", n, w.args, maps)
+		w.put(code, 1, "require one%s%s(v'.value) is Ok and not v'.name in out'", n, w.args)
+		w.put(code, 1, "ensure from%s%s(items' + [v'], i', done') == Ok(out' + [%s.Entry(v'.name, one%s%s(v'.value).value)])", n, w.args, maps, n, w.args)
 		w.put(code, 1, "decreases len(items') - i'")
 		w.put(code, 1, "if i' < len(items'):")
 		w.put(code, 2, "assert (items' + [v'])[i'] == items'[i']")
 		w.put(code, 2, "assert not items'[i'].name in done'")
 		w.put(code, 2, "assert one%s%s(items'[i'].value) is Ok", n, w.args)
 		w.put(code, 2, "y' = one%s%s(items'[i'].value).value", n, w.args)
-		w.put(code, 2, "more%s%s(items', v', x', i' + 1, done' + [%s.Entry(items'[i'].name, y')], out')", n, w.args, maps)
+		w.put(code, 2, "more%s%s(items', v', i' + 1, done' + [%s.Entry(items'[i'].name, y')], out')", n, w.args, maps)
 		w.put(code, 1, "else:")
 		w.put(code, 2, "assert (items' + [v'])[i'] == v'")
-		w.put(code, 2, "next' = done' + [%s.Entry(v'.name, x')]", maps)
+		w.put(code, 2, "next' = done' + [%s.Entry(v'.name, one%s%s(v'.value).value)]", maps, n, w.args)
 		w.put(code, 2, "assert from%s%s(items' + [v'], i' + 1, next') == Ok(next')", n, w.args)
 		w.put(&b, 1, "mut items' = try %s.open(text', start', depth')", w.ofJSON("Pairs"))
 		w.put(&b, 1, "mut out': %s = Map.new()", T[inCode])
@@ -387,7 +395,7 @@ func (w *deriver) getter(f form, s *shape) string {
 		w.put(&b, 3, "return None")
 		w.put(&b, 2, "proof:")
 		w.put(&b, 3, "before' = items'.members")
-		w.put(&b, 3, "done': %s = out'", T[inSpec])
+		w.put(&b, 3, "done' = out'")
 		w.put(&b, 3, "given' = %s(text', items'.place, depth' - 1)", w.ofJSON("valueIn"))
 		w.gets(&b, 2, in, s.elem, "text'", "items'.next()", "depth' - 1")
 		w.put(&b, 2, "isTaken' = items'.hasTaken(text', end')")
@@ -395,8 +403,7 @@ func (w *deriver) getter(f form, s *shape) string {
 		w.put(&b, 3, "return None")
 		w.put(&b, 2, "proof:")
 		w.put(&b, 3, "assert one%s%s(given') == Ok(x')", n, w.args)
-		w.put(&b, 3, "none'': %s = []", T[inSpec])
-		w.put(&b, 3, "more%s%s(before', %s(name', given'), x', 0, none'', done')", n, w.args, M)
+		w.put(&b, 3, "more%s%s(before', %s(name', given'), 0, done'[:0], done')", n, w.args, M)
 		w.put(&b, 2, "out'.add(name', x')")
 		w.put(&b, 1, "whole' = items'.close()")
 		w.put(&b, 1, "return Some(%s(out', whole'))", w.ofJSON("Read"))

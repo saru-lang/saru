@@ -20,6 +20,7 @@ type Value struct {
 	Name    string
 	Variant int
 	Parts   []*Value
+	Hidden  bool // of a field that only proofs know, whose value nobody has
 }
 
 func IntValue(n int64) *Value { return &Value{Kind: core.Int, I: big.NewInt(n)} }
@@ -58,6 +59,9 @@ func (v *Value) Bytes() (string, bool) {
 }
 
 func (v *Value) String() string {
+	if v.Hidden {
+		return "?"
+	}
 	switch v.Kind {
 	case core.Int:
 		return v.I.String()
@@ -103,6 +107,9 @@ func printable(s string) bool {
 }
 
 func (v *Value) equal(w *Value) bool {
+	if v.Hidden || w.Hidden {
+		panic(unknown{what: "a field that only proofs know is compared"})
+	}
 	if v.Kind != w.Kind || v.B != w.B || v.Variant != w.Variant || len(v.Parts) != len(w.Parts) {
 		return false
 	}

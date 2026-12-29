@@ -150,7 +150,8 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	case core.All, core.Any, core.Each:
 		return m.goesOver(e, at)
 	}
-	if e.Kind == core.Make && m.prog.Partial(e.Type) {
+	// The library may go by such a value, as json does by its cursors, and leave it behind.
+	if e.Kind == core.Make && m.prog.Partial(e.Type) && !core.Foreign(e.Pos.File) {
 		unknowable(e, "%s has a field that only proofs know", e.Type.Shown())
 	}
 	if e.Kind == core.Make && m.fixed && isMap(e.Type) && core.Foreign(e.Pos.File) {
@@ -159,6 +160,10 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {
+		if m.prog.Unseen(e, i) {
+			args[i] = &Value{Hidden: true}
+			continue
+		}
 		args[i] = m.run(a, at)
 	}
 	if e.Kind == core.Fit {

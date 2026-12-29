@@ -157,29 +157,6 @@ pub impl countCodes(s: bytes) -> int:
             i += size
     return i - more
 
-fn sizeAt(s: bytes, i: int) -> int:
-    require 0 <= i < len(s) and s[i] >= 0x80
-    ensure result == charAt(s, i).size and i + result <= len(s)
-    if i + 4 > len(s):
-        return charAt(s, i).size
-    first = s[i]
-    second = s[i + 1]
-    if first < 0xc2 or not 0x80 <= second < 0xc0:
-        return 1
-    if first < 0xe0:
-        return 2
-    if not 0x80 <= s[i + 2] < 0xc0:
-        return 1
-    if first < 0xf0:
-        if first == 0xe0 or first == 0xed:
-            return 1 if (second < 0xa0) == (first == 0xe0) else 3
-        return 3
-    if first >= 0xf5 or not 0x80 <= s[i + 3] < 0xc0:
-        return 1
-    if first == 0xf0:
-        return 1 if second < 0x90 else 4
-    return 1 if first == 0xf4 and second >= 0x90 else 4
-
 proof countIsLength(s: bytes):
     countIsLengthFrom(s, 0)
 
@@ -187,145 +164,6 @@ lemma countIsLengthFrom(s: bytes, i: int):
     ensure countCodesFrom(s, i) == len(codesFrom(s, i))
     decreases len(s) - i
     pass
-
-pub impl isUtf8(s: bytes) -> bool:
-    mut i = asciiEnd(s, 0)
-    proof:
-        asciiGoesOn(s, 0, i)
-    if 8 <= len(s) < i + 8 and highBitsAt(s, len(s) - 8) == 0:
-        proof:
-            lastWordIsAscii(s, i)
-        return true
-    while i + 4 <= len(s):
-        invariant 0 <= i <= len(s)
-        invariant isUtf8From(s, i) == isUtf8From(s, 0)
-        decreases len(s) - i
-        first = s[i]
-        if first < 0x80:
-            next = asciiEnd(s, i + 1)
-            proof:
-                asciiGoesOn(s, i, next - i)
-            i = next
-        elif first < 0xe0:
-            if first < 0xc2 or not 0x80 <= s[i + 1] < 0xc0:
-                assert charAt(s, i).size == 1
-                return false
-            assert charAt(s, i).size == 2
-            i += 2
-        elif first < 0xf0:
-            if not isThree(first, s[i + 1], s[i + 2]):
-                assert charAt(s, i).size == 1
-                return false
-            assert charAt(s, i).size == 3
-            i += 3
-        else:
-            if not isFour(first, s[i + 1], s[i + 2], s[i + 3]):
-                assert charAt(s, i).size == 1
-                return false
-            assert charAt(s, i).size == 4
-            i += 4
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant isUtf8From(s, i) == isUtf8From(s, 0)
-        decreases len(s) - i
-        if s[i] < 0x80:
-            i += 1
-        else:
-            size = charAt(s, i).size
-            if size == 1:
-                return false
-            i += size
-    return true
-
-fn isThree(first: u8, second: u8, third: u8) -> bool:
-    require 0xe0 <= first < 0xf0
-    ensure result
-        == (
-            0x80 <= second < 0xc0
-                and 0x80 <= third < 0xc0
-                and (first != 0xe0 or second >= 0xa0)
-                and (first != 0xed or second < 0xa0)
-        )
-    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0:
-        return false
-    if first == 0xe0:
-        return second >= 0xa0
-    if first == 0xed:
-        return second < 0xa0
-    return true
-
-fn isFour(first: u8, second: u8, third: u8, fourth: u8) -> bool:
-    require 0xf0 <= first
-    ensure result
-        == (
-            first < 0xf5
-                and 0x80 <= second < 0xc0
-                and 0x80 <= third < 0xc0
-                and 0x80 <= fourth < 0xc0
-                and (first != 0xf0 or second >= 0x90)
-                and (first != 0xf4 or second < 0x90)
-        )
-    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0 or not 0x80 <= fourth < 0xc0:
-        return false
-    if first == 0xf0:
-        return second >= 0x90
-    if first >= 0xf4:
-        return first == 0xf4 and second < 0x90
-    return true
-
-proof utf8Joins(a: bytes, b: bytes):
-    validJoin(a, b)
-
-lemma validJoin(a: bytes, b: bytes):
-    require isUtf8(a)
-    ensure isUtf8(a + b) == isUtf8(b)
-    decreases len(a)
-    if len(a) == 0:
-        assert a + b == b
-    else:
-        validFirst(a)
-        z = charAt(a, 0).size
-        rest = a[z:]
-        assert charAt(a + b, 0) == charAt(a, 0)
-        assert (a + b)[0] == a[0]
-        assert a + b == a[:z] + (rest + b)
-        validShift(a[:z], rest + b, 0)
-        validJoin(rest, b)
-
-lemma validFirst(a: bytes):
-    require len(a) > 0 and isUtf8(a)
-    ensure charAt(a, 0).size <= len(a)
-    ensure isUtf8(a[charAt(a, 0).size:])
-    ensure encoded(charAt(a, 0).value) == a[:charAt(a, 0).size]
-    ensure charAt(a, 0).size > 1 or 0 <= a[0] < 0x80
-    z = charAt(a, 0).size
-    c = charAt(a, 0).value
-    charAtFits(a, 0)
-    if z == 1:
-        assert c == a[0] and a[:z] == [a[0]]
-    elif z == 2:
-        assert c // 64 == a[0] - 0xc0 and c % 64 == a[1] - 0x80
-        assert a[:z] == [a[0], a[1]]
-    elif z == 3:
-        assert c // 4096 == a[0] - 0xe0 and c // 64 % 64 == a[1] - 0x80 and c % 64 == a[2] - 0x80
-        assert a[:z] == [a[0], a[1], a[2]]
-    else:
-        assert c // 262144 == a[0] - 0xf0 and c // 4096 % 64 == a[1] - 0x80
-        assert c // 64 % 64 == a[2] - 0x80 and c % 64 == a[3] - 0x80
-        assert a[:z] == [a[0], a[1], a[2], a[3]]
-    assert encoded(c) == a[:z]
-    assert a == a[:z] + a[z:]
-    validShift(a[:z], a[z:], 0)
-
-lemma validShift(p: bytes, t: bytes, j: int):
-    require 0 <= j <= len(t)
-    ensure isUtf8From(p + t, len(p) + j) == isUtf8From(t, j)
-    decreases len(t) - j
-    if j < len(t):
-        charAtShift(p, t, j)
-        charAtFits(t, j)
-        assert (p + t)[len(p) + j] == t[j]
-        validShift(p, t, j + charAt(t, j).size)
 
 fn asciiEnd(s: bytes, start: int) -> end: int:
     require 0 <= start <= len(s)
@@ -347,17 +185,6 @@ fn asciiEnd(s: bytes, start: int) -> end: int:
         if marks != 0:
             return i
     return i
-
-lemma lastWordIsAscii(s: bytes, i: int):
-    require 8 <= len(s) < i + 8 and i <= len(s) and all(0 <= byte < 256 for byte in s)
-    require wordFrom(s, len(s) - 8, 8) & highBits(8) == 0
-    ensure isUtf8From(s, i)
-    last = len(s) - 8
-    assert bits.zerosAfter(0, 64) == 64
-    asciiAhead(s, last, 8, 8, 64)
-    assert all(0 <= s[i + k] < 0x80 for k in range(len(s) - i)):
-        assert 0 <= s[last + (i + k - last)] < 0x80
-    asciiGoesOn(s, i, len(s) - i)
 
 fn highBitsAt(s: bytes, at: int) -> marks: u64:
     require 0 <= at and at + 8 <= len(s)
@@ -469,6 +296,179 @@ lemma asciiGoesOn(s: bytes, i: int, n: int):
         asciiGoesOn(s, i, n - 1)
         assert 0 <= s[i + (n - 1)] < 0x80
         assert charAt(s, i + n - 1) == Decoded(s[i + n - 1], 1)
+
+fn sizeAt(s: bytes, i: int) -> int:
+    require 0 <= i < len(s) and s[i] >= 0x80
+    ensure result == charAt(s, i).size and i + result <= len(s)
+    if i + 4 > len(s):
+        return charAt(s, i).size
+    first = s[i]
+    second = s[i + 1]
+    if first < 0xc2 or not 0x80 <= second < 0xc0:
+        return 1
+    if first < 0xe0:
+        return 2
+    if not 0x80 <= s[i + 2] < 0xc0:
+        return 1
+    if first < 0xf0:
+        if first == 0xe0 or first == 0xed:
+            return 1 if (second < 0xa0) == (first == 0xe0) else 3
+        return 3
+    if first >= 0xf5 or not 0x80 <= s[i + 3] < 0xc0:
+        return 1
+    if first == 0xf0:
+        return 1 if second < 0x90 else 4
+    return 1 if first == 0xf4 and second >= 0x90 else 4
+
+pub impl isUtf8(s: bytes) -> bool:
+    mut i = asciiEnd(s, 0)
+    proof:
+        asciiGoesOn(s, 0, i)
+    if 8 <= len(s) < i + 8 and highBitsAt(s, len(s) - 8) == 0:
+        proof:
+            lastWordIsAscii(s, i)
+        return true
+    while i + 4 <= len(s):
+        invariant 0 <= i <= len(s)
+        invariant isUtf8From(s, i) == isUtf8From(s, 0)
+        decreases len(s) - i
+        first = s[i]
+        if first < 0x80:
+            next = asciiEnd(s, i + 1)
+            proof:
+                asciiGoesOn(s, i, next - i)
+            i = next
+        elif first < 0xe0:
+            if first < 0xc2 or not 0x80 <= s[i + 1] < 0xc0:
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 2
+            i += 2
+        elif first < 0xf0:
+            if not isThree(first, s[i + 1], s[i + 2]):
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 3
+            i += 3
+        else:
+            if not isFour(first, s[i + 1], s[i + 2], s[i + 3]):
+                assert charAt(s, i).size == 1
+                return false
+            assert charAt(s, i).size == 4
+            i += 4
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant isUtf8From(s, i) == isUtf8From(s, 0)
+        decreases len(s) - i
+        if s[i] < 0x80:
+            i += 1
+        else:
+            size = charAt(s, i).size
+            if size == 1:
+                return false
+            i += size
+    return true
+
+proof utf8Joins(a: bytes, b: bytes):
+    validJoin(a, b)
+
+lemma validJoin(a: bytes, b: bytes):
+    require isUtf8(a)
+    ensure isUtf8(a + b) == isUtf8(b)
+    decreases len(a)
+    if len(a) == 0:
+        assert a + b == b
+    else:
+        validFirst(a)
+        z = charAt(a, 0).size
+        rest = a[z:]
+        assert charAt(a + b, 0) == charAt(a, 0)
+        assert (a + b)[0] == a[0]
+        assert a + b == a[:z] + (rest + b)
+        validShift(a[:z], rest + b, 0)
+        validJoin(rest, b)
+
+lemma validFirst(a: bytes):
+    require len(a) > 0 and isUtf8(a)
+    ensure charAt(a, 0).size <= len(a)
+    ensure isUtf8(a[charAt(a, 0).size:])
+    ensure encoded(charAt(a, 0).value) == a[:charAt(a, 0).size]
+    ensure charAt(a, 0).size > 1 or 0 <= a[0] < 0x80
+    z = charAt(a, 0).size
+    c = charAt(a, 0).value
+    charAtFits(a, 0)
+    if z == 1:
+        assert c == a[0] and a[:z] == [a[0]]
+    elif z == 2:
+        assert c // 64 == a[0] - 0xc0 and c % 64 == a[1] - 0x80
+        assert a[:z] == [a[0], a[1]]
+    elif z == 3:
+        assert c // 4096 == a[0] - 0xe0 and c // 64 % 64 == a[1] - 0x80 and c % 64 == a[2] - 0x80
+        assert a[:z] == [a[0], a[1], a[2]]
+    else:
+        assert c // 262144 == a[0] - 0xf0 and c // 4096 % 64 == a[1] - 0x80
+        assert c // 64 % 64 == a[2] - 0x80 and c % 64 == a[3] - 0x80
+        assert a[:z] == [a[0], a[1], a[2], a[3]]
+    assert encoded(c) == a[:z]
+    assert a == a[:z] + a[z:]
+    validShift(a[:z], a[z:], 0)
+
+lemma validShift(p: bytes, t: bytes, j: int):
+    require 0 <= j <= len(t)
+    ensure isUtf8From(p + t, len(p) + j) == isUtf8From(t, j)
+    decreases len(t) - j
+    if j < len(t):
+        charAtShift(p, t, j)
+        charAtFits(t, j)
+        assert (p + t)[len(p) + j] == t[j]
+        validShift(p, t, j + charAt(t, j).size)
+
+lemma lastWordIsAscii(s: bytes, i: int):
+    require 8 <= len(s) < i + 8 and i <= len(s) and all(0 <= byte < 256 for byte in s)
+    require wordFrom(s, len(s) - 8, 8) & highBits(8) == 0
+    ensure isUtf8From(s, i)
+    last = len(s) - 8
+    assert bits.zerosAfter(0, 64) == 64
+    asciiAhead(s, last, 8, 8, 64)
+    assert all(0 <= s[i + k] < 0x80 for k in range(len(s) - i)):
+        assert 0 <= s[last + (i + k - last)] < 0x80
+    asciiGoesOn(s, i, len(s) - i)
+
+fn isThree(first: u8, second: u8, third: u8) -> bool:
+    require 0xe0 <= first < 0xf0
+    ensure result
+        == (
+            0x80 <= second < 0xc0
+                and 0x80 <= third < 0xc0
+                and (first != 0xe0 or second >= 0xa0)
+                and (first != 0xed or second < 0xa0)
+        )
+    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0:
+        return false
+    if first == 0xe0:
+        return second >= 0xa0
+    if first == 0xed:
+        return second < 0xa0
+    return true
+
+fn isFour(first: u8, second: u8, third: u8, fourth: u8) -> bool:
+    require 0xf0 <= first
+    ensure result
+        == (
+            first < 0xf5
+                and 0x80 <= second < 0xc0
+                and 0x80 <= third < 0xc0
+                and 0x80 <= fourth < 0xc0
+                and (first != 0xf0 or second >= 0x90)
+                and (first != 0xf4 or second < 0x90)
+        )
+    if not 0x80 <= second < 0xc0 or not 0x80 <= third < 0xc0 or not 0x80 <= fourth < 0xc0:
+        return false
+    if first == 0xf0:
+        return second >= 0x90
+    if first >= 0xf4:
+        return first == 0xf4 and second < 0x90
+    return true
 
 pub impl toUtf8(s: bytes) -> bytes:
     mut out: bytes = []
