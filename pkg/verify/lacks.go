@@ -51,7 +51,10 @@ func ofCode(t *core.Type) *core.Type {
 // lacks says what kind of step may be missing, where that can be told from where the rules for
 // written steps stop.
 func (c *claim) lacks() string {
-	l := prover.Lacks(c.Env, c.all(), c.names...)
+	l, in := prover.Lacks(c.Env, c.all(), c.names...)
+	if says := c.leaving(in); says != "" {
+		return says
+	}
 	if l.Kind == prover.NothingKnown {
 		return ""
 	}
@@ -78,4 +81,34 @@ func (c *claim) lacks() string {
 		return says + ", with if, elif and else"
 	}
 	return ""
+}
+
+// fewCases is how many of the conditions that lead to a case a note names.
+const fewCases = 3
+
+// leaving names the case that is left by the conditions of the ifs that lead there, as far as the
+// user can write them.
+func (c *claim) leaving(path []*kernel.Term) string {
+	var in []string
+	for _, f := range path {
+		if f.Op != kernel.OpAnd || len(f.Args) != 2 || f.Args[1].Op != kernel.OpEq || f.Args[1].Args[0].Op != kernel.OpIte {
+			continue
+		}
+		if f = f.Args[0]; f.Op == kernel.OpAnd || f.Op == kernel.OpOr || f.Op == kernel.OpNot && f.Args[0].Op != kernel.OpForall && f.Args[0].Op != kernel.OpApp {
+			continue
+		}
+		if says := bare(c.reads().write(f)); len(says) <= 80 && !strings.ContainsAny(says, "!'~…#@\"") && !strings.Contains(says, " /") && !slices.Contains(in, says) {
+			in = append(in, says)
+		}
+	}
+	if len(in) == 0 {
+		return ""
+	}
+	in = in[max(0, len(in)-fewCases):]
+	last := len(in) - 1
+	where := strings.Join(in[:last], ", ")
+	if last > 0 {
+		where += " and "
+	}
+	return "nothing shows it where " + where + in[last] + "; assert what the claim needs there, or that this case cannot be"
 }

@@ -277,6 +277,9 @@ func (c *checker) wantedOf(kind core.Kind, over *core.Expr, machine bool) *core.
 	return t
 }
 
+// OfAllNumbers begins what is wrong with code that has all(p(n) for n in int).
+const OfAllNumbers = "this speaks of all numbers there are"
+
 // goesOver checks all, any or a list made with for in code that runs. Code
 // computes what a promise means that says the same, so nothing is left to prove
 // but that each step can be taken.
@@ -289,7 +292,7 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 	}
 	n := len(e.Args) - bodies
 	if n == 0 {
-		core.Fail(e.Pos, "ghost", "this speaks of all numbers there are, so it belongs in promises and proofs, not in code that runs")
+		core.Fail(e.Pos, "ghost", "%s, so it belongs in promises and proofs, not in code that runs", OfAllNumbers)
 	}
 	var meant *core.Type // the type of an element, where nothing else tells it
 	if e.Kind == core.Each && want != nil && want.IsSeq() && isEmpty(e.Args[len(e.Args)-1]) {

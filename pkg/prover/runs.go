@@ -52,7 +52,9 @@ func (s *search) cutParts() map[int]bool {
 // sums notes the defs for a sum or a list that the claim speaks of. What is known of others is
 // left as it is, since a claim may stand among hundreds of facts.
 func (s *search) sums(claim *kernel.Term) {
-	s.summed = map[string]bool{}
+	if s.summed == nil {
+		s.summed = map[string]bool{}
+	}
 	has(claim, func(t *kernel.Term) bool {
 		if d := s.env.Defs[t.Name]; t.Op == kernel.OpApp && d != nil && len(d.Lemmas) > 0 {
 			s.summed[t.Name] = true
@@ -80,16 +82,24 @@ func (s *search) alsoAsked(t, u *kernel.Term) {
 // what the claim is about. An if in what the last round adds is one of the claim, so each of its
 // cases is shown apart.
 func (s *search) sumsUp(call, f *kernel.Term) {
-	if call.Op != kernel.OpApp || !s.goal[call.Key()] {
+	if call.Op != kernel.OpApp || !s.goal[call.Key()] && !s.close {
 		return
 	}
 	for f.Op == kernel.OpOr || f.Op == kernel.OpAnd && len(f.Args) == 1 { // what a lemma requires comes first
 		f = f.Args[len(f.Args)-1]
 	}
 	is := meaning(call, f)
+	if !s.goal[call.Key()] {
+		if s.isRun(is) && s.saysOfPieces(call) {
+			s.leaveAside(is)
+		}
+		return
+	}
 	if s.isRun(is) {
 		// A list is one of its own pieces, so it is only taken apart where what it goes through is.
-		if is.Sort == kernel.Int || s.composed(is.Args[s.goesThrough(is)]) {
+		if list := is.Args[s.goesThrough(is)]; s.close && s.saysOfPieces(call) && !s.isChanged(list) {
+			s.leaveAside(is)
+		} else if is.Sort == kernel.Int || s.composed(list) {
 			s.asks(is)
 		}
 		if s.isSummed(call.Name) && !s.summed[is.Name] {
@@ -192,6 +202,9 @@ func (s *search) inTwo(terms []known, try maker) *result {
 			continue
 		}
 		list := t.Args[0]
+		if s.lemmas[cutUp(list)] {
+			continue
+		}
 		if !cuts[t.Key()] || !s.isRunThrough(list, terms) || !s.isRunThrough(t, terms) || s.eq.find(t.Args[2]) != s.eq.find(kernel.Len(list)) {
 			continue
 		}
@@ -212,6 +225,159 @@ func (s *search) inTwo(terms []known, try maker) *result {
 		}
 	}
 	return nil
+}
+
+// mostCuts is at how many places a list is cut for the parts of what is made from it.
+const mostCuts = 4
+
+// cutAlike cuts a list where the claim cuts what a call makes from it with an element for each of
+// its own, as in ids(xs)[:i]: what the call gives is joined from what it gives of the parts of xs, and
+// each has as many elements as its part.
+func (s *search) cutAlike(terms []known, try maker) *result {
+	cuts := s.cutParts()
+	if len(cuts) == 0 {
+		return nil
+	}
+	been := map[int]bool{}
+	for _, k := range terms {
+		if k.t.Op != kernel.OpSlice || !cuts[k.t.Key()] {
+			continue
+		}
+		made := k.t.Args[0]
+		list := made
+		if at := s.goesThrough(made); at >= 0 && made.Args[at].Sort.Elem() != "" && !s.isRunThrough(made, terms) {
+			list = made.Args[at]
+		} else if !s.isRunThrough(made, terms) {
+			continue
+		}
+		if been[list.Key()] || !s.agreeOn(kernel.Len(made), kernel.Len(list)) {
+			continue
+		}
+		been[list.Key()] = true
+		places := s.placesOfCuts(terms, cuts, made, list)
+		to := kernel.Len(list)
+		for i := len(places) - 1; i >= 0; i-- {
+			first, second := kernel.Slice(list, kernel.Num(0), places[i]), kernel.Slice(list, places[i], to)
+			if r := try(fmt.Sprintf("cut:%d:%d", first.Key(), second.Key()), k.gen, &kernel.Step{Rule: kernel.Adjoin, Terms: []*kernel.Term{first, second}}); r != nil {
+				return r
+			}
+			if i == len(places)-1 {
+				all := kernel.Slice(list, kernel.Num(0), to)
+				if r := try(fmt.Sprintf("%d:%d", kernel.Sliced, all.Key()), k.gen, &kernel.Step{Rule: kernel.Sliced, Terms: []*kernel.Term{all}}); r != nil {
+					return r
+				}
+			}
+			if r := s.oneLong(places[i], to, second, k.gen); r != nil {
+				return r
+			}
+			to = places[i]
+		}
+		if len(places) > 0 {
+			s.once(cutUp(list))
+			if r := s.oneLong(kernel.Num(0), to, kernel.Slice(list, kernel.Num(0), to), k.gen); r != nil {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+// cutUp names that a list was cut at all places where the claim cuts it.
+func cutUp(list *kernel.Term) string { return fmt.Sprintf("cutUp:%d", list.Key()) }
+
+// oneLong says of a part of a list with one element that this is its length, so that what a call gives
+// of it is seen from the element.
+func (s *search) oneLong(from, to, part *kernel.Term, gen int) *result {
+	one := kernel.Num(1)
+	if n := kernel.Constant(simplify(kernel.Sub(to, from))); n == nil || n.Cmp(one.Num) != 0 || !s.once(fmt.Sprintf("one:%d", part.Key())) {
+		return nil
+	}
+	_, end := s.showEqual(kernel.Len(part), one, gen)
+	return end
+}
+
+// placesOfCuts gives the places at which the claim cuts one of two lists of the same length, from the
+// first to the last, as far as it is known which comes first. The ends are none.
+func (s *search) placesOfCuts(terms []known, cuts map[int]bool, a, b *kernel.Term) (places []*kernel.Term) {
+	for _, k := range terms {
+		if k.t.Op != kernel.OpSlice || !cuts[k.t.Key()] || k.t.Args[0].Key() != a.Key() && k.t.Args[0].Key() != b.Key() {
+			continue
+		}
+	next:
+		for _, x := range k.t.Args[1:] {
+			if len(places) == mostCuts || !s.atMost(kernel.Num(0), x) || !s.atMost(x, kernel.Len(b)) || s.agreeOn(x, kernel.Num(0)) || s.agreeOn(x, kernel.Len(b)) {
+				continue
+			}
+			at := 0
+			for _, p := range places {
+				switch {
+				case s.agreeOn(x, p):
+					continue next
+				case s.atMost(p, x):
+					at++
+				case !s.atMost(x, p):
+					continue next
+				}
+			}
+			places = slices.Insert(places, at, x)
+		}
+	}
+	return places
+}
+
+// leaveAside notes a sum or a list of which the lemmas of the call that gives it say all.
+func (s *search) leaveAside(run *kernel.Term) {
+	if key := run.Key(); !s.byPieces[key] {
+		s.byPieces[key] = true
+		s.undo = append(s.undo, func() { delete(s.byPieces, key) })
+	}
+}
+
+// isAside says that nobody needs to look at how a sum or a list is put together: what it gives of a
+// list that is joined is known of the call that gives it, or it stops in the middle of a piece. Each
+// list that is cut in several ways would lead to such calls, for as many rounds as each piece has.
+func (s *search) isAside(t *kernel.Term) bool {
+	if !s.isRun(t) || isFew(kernel.Constant(s.eq.rootOf(t.Args[0]))) {
+		return false
+	}
+	if s.byPieces[t.Key()] {
+		return true
+	}
+	list := t.Args[s.goesThrough(t)]
+	if s.goal[t.Key()] || s.agreeOn(t.Args[0], lengthOf(list)) {
+		return false
+	}
+	return !slices.ContainsFunc(s.eq.group(s.eq.rootOf(list)), func(m *kernel.Term) bool {
+		return (m.Op == kernel.OpPush || m.Op == kernel.OpConcat) && s.agreeOn(t.Args[0], lengthOf(m.Args[0])) || m.Op == kernel.OpSet
+	})
+}
+
+// isJoined says that a sum or a list goes through a list that is joined from others, or has another
+// element somewhere. What its lemmas say of that is all there is to say.
+func (s *search) isJoined(t *kernel.Term) bool {
+	list := t.Args[s.goesThrough(t)]
+	return slices.ContainsFunc(s.eq.group(s.eq.rootOf(list)), func(m *kernel.Term) bool {
+		return m.Op == kernel.OpConcat
+	})
+}
+
+// endsWithOne says that a sum or a list goes through one that is another list and an element. What its
+// last round gives is what it gives of that.
+func (s *search) endsWithOne(t *kernel.Term) bool {
+	return s.isRun(t) && slices.ContainsFunc(s.eq.group(s.eq.rootOf(t.Args[s.goesThrough(t)])), func(m *kernel.Term) bool {
+		return m.Op == kernel.OpPush && s.agreeOn(t.Args[0], lengthOf(m))
+	})
+}
+
+// hasFew says that a call which is no run itself goes through a list of so few elements.
+func (s *search) hasFew(t *kernel.Term) bool {
+	at := s.goesThrough(t)
+	return at >= 0 && t.Args[at].Sort.Elem() != "" && !s.isRun(t) && isFew(kernel.Constant(s.eq.rootOf(kernel.Len(t.Args[at]))))
+}
+
+// addsFew says of a sum that it is known to have so few parts, though its length is not written so.
+func (s *search) addsFew(t *kernel.Term) bool {
+	return t.Sort == kernel.Int && s.isRun(t) && isFew(kernel.Constant(s.eq.rootOf(t.Args[0])))
 }
 
 // goesThrough gives the argument of a call that is the list which a sum or a list made with for goes

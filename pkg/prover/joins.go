@@ -35,6 +35,10 @@ type listStep struct {
 	of   []*kernel.Term
 }
 
+// longestForm is how many pieces or steps the form of a list that two others are joined to may have. A
+// list that is joined to itself again and again would have more than anybody can wait for.
+const longestForm = 256
+
 // joiner finds the forms of lists as long as nothing new is known.
 type joiner struct {
 	s    *search
@@ -149,6 +153,9 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 				continue
 			}
 			for _, b := range j.of(m.Args[1]) {
+				if len(a.pieces)+len(b.pieces) > longestForm || len(a.todo)+len(b.todo) > longestForm {
+					continue
+				}
 				keep(j.together(m.Sort, a, b), true)
 			}
 		}

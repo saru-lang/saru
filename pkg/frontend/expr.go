@@ -615,7 +615,7 @@ func (p *parser) primary() *core.Expr {
 		p.needsText(t.pos)
 	} else if homes[t.text] != nil && t.kind == 'n' && p.is(".") {
 		// List.sortHas(xs, y) names what the home of the type has
-	} else if !t.names() {
+	} else if !t.names() && (foreign[t.text] != "" || !p.meansName(t)) {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q%s", t.text, foreign[t.text])
 	}
 	p.inCode(t)

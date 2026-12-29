@@ -39,21 +39,27 @@ func Written(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) *kernel.
 
 // WrittenOrNot is Written with what is kept from other claims, and says whether it gave up.
 func WrittenOrNot(m *Memory, env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) (step *kernel.Step, gaveUp bool) {
-	step, worked := writtenWithin(m.at(env), env, sq, names, writtenMost)
-	return step, step == nil && worked >= writtenMost
+	s := prepared(m.at(env), env, sq, names)
+	s.most = writtenMost
+	if step = s.goes(); step != nil {
+		return step, false
+	}
+	if s.putsTogether(sq.Goal) {
+		step = writtenAgain(m.at(env), env, sq, names, closeEarly)
+	}
+	return step, step == nil && s.worked() >= writtenMost
+}
+
+// WrittenOfClaim is what WrittenOrNot does with only what is known of the values of the claim, see
+// writtenAgain. It is there for a claim that nothing else has shown.
+func WrittenOfClaim(m *Memory, env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) *kernel.Step {
+	return writtenAgain(m.at(env), env, sq, names, closeMost)
 }
 
 // writtenMost is how many steps Written may take for a claim, counted as a search counts them, so it
 // is the same on every machine. That is some hundredths of a second for most claims, and half a second
 // where hundreds of facts are known. Of 100 claims of the library that it shows, 99 take less.
 const writtenMost = 15000
-
-func writtenWithin(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Term, most int) (step *kernel.Step, worked int) {
-	s := prepared(said, env, sq, names)
-	s.most = most
-	step = s.goes()
-	return step, s.worked()
-}
 
 // nearFirst is how many facts Written looks at first where there are many.
 const nearFirst = 10
@@ -182,7 +188,7 @@ const writtenEffort = 1 << 20
 func (s *search) saysItself(f *kernel.Term) {
 	switch f.Op {
 	case kernel.OpApp:
-		if key := f.Key(); !s.goal[key] {
+		if key := f.Key(); !s.goal[key] && (!s.sayAlike || s.saysAlike(f)) {
 			s.goal[key] = true
 			s.undo = append(s.undo, func() { delete(s.goal, key) })
 		}
@@ -228,7 +234,7 @@ func (s *search) compares(name string) (is bool) {
 func (s *search) decide() *result {
 	mark := len(s.steps)
 	for {
-		if s.tooLong() {
+		if s.tooLong() && !s.goesOn() {
 			return nil
 		}
 		s.arith.left = s.arith.work + max(s.most-s.worked(), 0)*160
@@ -245,6 +251,12 @@ func (s *search) decide() *result {
 		if end == nil && !added {
 			added, end = s.samePlaces()
 		}
+		if s.close && end == nil && !added {
+			if id := s.leftByCase(); id >= 0 {
+				return s.wrapOrNil(mark, s.split(id))
+			}
+			added, end = s.further()
+		}
 		if end != nil {
 			return s.wrap(mark, end)
 		}
@@ -253,6 +265,9 @@ func (s *search) decide() *result {
 		}
 		if r := s.byCases(); r != nil {
 			return s.wrap(mark, r)
+		}
+		if s.goesOn() {
+			continue
 		}
 		if s.tooLong() || s.inCase {
 			return nil

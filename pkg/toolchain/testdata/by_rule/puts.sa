@@ -1,0 +1,144 @@
+use std::collections::sorted
+
+type Stay(parcel: int, locker: int) implements Clone
+
+type Stays = List[sorted.Entry[int, Stay]]
+
+type Waiter(parcel: int, size: int) implements Clone
+
+type Station(
+    now: int,
+    limit: int,
+    free: List[int],
+    waiting: List[Waiter],
+    taken: Stays,
+    lockers: List[int],
+    parcels: List[int],
+    done: List[int]
+)
+
+lemma putHeld(taken: Stays, minute: int, stay: Stay):
+    require sorted.index(taken, minute) is None
+    at = sorted.place(taken, minute, len(taken))
+    ensure held(sorted.put(taken, minute, stay))
+        == held(taken)[:at] + [stay.parcel] + held(taken)[at:]
+    pass
+
+fn held(taken: Stays) -> List[int]:
+    return [e.value.parcel for e in taken]
+
+lemma putHeldInline(taken: Stays, minute: int, stay: Stay):
+    require sorted.index(taken, minute) is None
+    at = sorted.place(taken, minute, len(taken))
+    ensure [e.value.parcel for e in sorted.put(taken, minute, stay)]
+        == [e.value.parcel for e in taken][:at]
+            + [stay.parcel]
+            + [e.value.parcel for e in taken][at:]
+    pass
+
+lemma putHeldReplaced(taken: Stays, minute: int, stay: Stay):
+    require sorted.index(taken, minute) is Some
+    at = sorted.place(taken, minute, len(taken))
+    ensure held(sorted.put(taken, minute, stay))
+        == held(taken)[:at] + [stay.parcel] + held(taken)[at + 1:]
+    pass
+
+lemma putHave(taken: Stays, minute: int, stay: Stay):
+    require haveLockers(taken) and stay.locker >= 0
+    ensure haveLockers(sorted.put(taken, minute, stay))
+    pass
+
+fn haveLockers(taken: Stays) -> bool:
+    return all(e.value.locker >= 0 for e in taken)
+
+lemma putRecent(taken: Stays, minute: int, stay: Stay, now: int, limit: int):
+    require areRecent(taken, now, limit) and 0 <= minute <= now <= minute + limit
+    ensure areRecent(sorted.put(taken, minute, stay), now, limit)
+    pass
+
+fn areRecent(taken: Stays, now: int, limit: int) -> bool:
+    return all(0 <= e.key <= now <= e.key + limit for e in taken)
+
+lemma putCount(taken: Stays, minute: int, stay: Stay, id: int):
+    require sorted.index(taken, minute) is None
+    ensure held(sorted.put(taken, minute, stay)).count(id)
+        == held(taken).count(id) + (1 if stay.parcel == id else 0)
+    pass
+
+lemma removeHeld(taken: Stays, minute: int, at: int):
+    require sorted.index(taken, minute) == Some(at)
+    ensure held(sorted.remove(taken, minute)) == held(taken)[:at] + held(taken)[at + 1:]
+    pass
+
+lemma removeHave(taken: Stays, minute: int):
+    require haveLockers(taken)
+    ensure haveLockers(sorted.remove(taken, minute))
+    pass
+
+lemma removeCount(taken: Stays, minute: int, at: int, id: int):
+    require sorted.index(taken, minute) == Some(at)
+    ensure held(sorted.remove(taken, minute)).count(id)
+        == held(taken).count(id) - (1 if taken[at].value.parcel == id else 0)
+    pass
+
+lemma servedParcels(station: Station, minute: int, locker: int, at: int, id: int):
+    require isSound(station) and 0 <= at < len(station.waiting) and locker >= 0
+    require sorted.index(station.taken, minute) is None
+    require isParcelCounted(station, id)
+    ensure isParcelCounted(serve(station, minute, locker, at), id)
+    pass
+
+fn isSound(station: Station) -> bool:
+    return isTimely(station)
+        and haveLockers(station.taken)
+        and haveSizes(station.waiting, 3)
+        and all(id >= 0 for id in station.free)
+        and all(id >= 0 for id in station.lockers)
+        and all(id >= 0 for id in station.done)
+        and all(id >= 0 for id in station.parcels)
+
+fn isTimely(station: Station) -> bool:
+    return 1 <= station.limit <= 1000
+        and 0 <= station.now <= 1000
+        and areRecent(station.taken, station.now, station.limit)
+
+fn haveSizes(waiting: List[Waiter], most: int) -> bool:
+    return all(0 <= waiter.size <= most and waiter.parcel >= 0 for waiter in waiting)
+
+fn isParcelCounted(station: Station, id: int) -> bool:
+    return awaited(station.waiting).count(id)
+            + held(station.taken).count(id)
+            + station.done.count(id)
+        == (1 if id in station.parcels else 0)
+
+fn awaited(waiting: List[Waiter]) -> List[int]:
+    return [waiter.parcel for waiter in waiting]
+
+fn serve(station: Station, minute: int, locker: int, at: int) -> Station:
+    require 0 <= at < len(station.waiting)
+    return station.with(
+        waiting = station.waiting[:at] + station.waiting[at + 1:],
+        taken = sorted.put(station.taken, minute, Stay(station.waiting[at].parcel, locker))
+    )
+
+lemma vacatedLockers(station: Station, minute: int, at: int, id: int):
+    require isSound(station) and sorted.index(station.taken, minute) == Some(at)
+    require isLockerCounted(station, id) and station.taken[at].value.locker != id
+    ensure isLockerCounted(vacated(station, minute), id)
+    pass
+
+fn isLockerCounted(station: Station, id: int) -> bool:
+    return station.free.count(id) + occupied(station.taken).count(id)
+        == (1 if id in station.lockers else 0)
+
+fn occupied(taken: Stays) -> List[int]:
+    return [e.value.locker for e in taken]
+
+fn vacated(station: Station, minute: int) -> Station:
+    return station.with(taken = sorted.remove(station.taken, minute))
+
+lemma vacatedParcels(station: Station, minute: int, at: int, id: int):
+    require isSound(station) and sorted.index(station.taken, minute) == Some(at)
+    require isParcelCounted(station, id) and held(station.taken)[at] != id
+    ensure isParcelCounted(vacated(station, minute), id)
+    pass

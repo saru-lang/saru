@@ -58,6 +58,10 @@ func stillNeeds(root *frontend.Package, wrong []*core.Diagnostic) (out []ToWrite
 			wrong[i] = d
 		}
 		if w := n.found[place{Pos: d.Pos}]; w != nil && d.Code == unimplemented {
+			if strings.HasPrefix(w.Why, cannotRun+frontend.OfAllNumbers) {
+				wrong[i] = n.called(w)
+				continue
+			}
 			n.asked[w.Name] = true
 		}
 		if d.Code == "private" && strings.Contains(d.Message, hasToKnow) && !always(d) {
@@ -139,6 +143,19 @@ func (n *needed) at(d *core.Diagnostic) *frontend.ToWrite {
 		}
 	}
 	return nil
+}
+
+// called says of a function that speaks of all numbers where code calls it, which nobody can mend by
+// writing an impl.
+func (n *needed) called(w *frontend.ToWrite) *core.Diagnostic {
+	at, by := advice.CodeCalls(n.root.Files, w.Pos.File, w.Name)
+	if at.Line == 0 {
+		at, by = w.Pos, w.Name
+	}
+	if by != w.Name {
+		by += " leads to " + w.Name + ", which"
+	}
+	return &core.Diagnostic{Pos: at, Code: "ghost", Message: fmt.Sprintf("%s speaks of all numbers there are in line %d of %s, so only promises and proofs can call it, and code does here; let code go over a list or a range", by, w.Line, path.Base(w.Pos.File))}
 }
 
 const (

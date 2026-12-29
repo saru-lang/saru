@@ -355,7 +355,7 @@ var operations = map[string]core.Kind{"both": core.BitAnd, "either": core.BitOr,
 
 func (m *machine) quantify(e *core.Expr, in scope) bool {
 	if len(e.Args) == 1 {
-		panic(fault{msg: "an unbounded quantifier cannot run at " + e.Pos.String()})
+		panic(unknown{"something is said of all numbers", e.Pos}) // which nobody can go through
 	}
 	stop := e.Kind == core.Any
 	holds := func(v *Value) bool { return m.eval(e.Args[len(e.Args)-1], in.with(e.Name, v)).B }

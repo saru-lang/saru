@@ -282,10 +282,71 @@ func inHeld(t *kernel.Term, name string) *kernel.Term {
 	return &kernel.Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Num: t.Num, Args: args, Variant: t.Variant, Index: t.Index}
 }
 
+// manyParts is how many pieces of a list are looked at. Of one that has more, as many as are shown are
+// taken at each end.
+const manyParts = 2000
+
+// ends gives the pieces of a list, and says whether these are all.
+func ends(t *kernel.Term) (parts []*kernel.Term, whole bool) {
+	been := map[*kernel.Term]int{}
+	var count func(t *kernel.Term) int
+	count = func(t *kernel.Term) int {
+		n, known := been[t]
+		if !known {
+			switch n = 1; t.Op {
+			case kernel.OpEmpty:
+				n = 0
+			case kernel.OpPush:
+				n += count(t.Args[0])
+			case kernel.OpConcat:
+				n = count(t.Args[0]) + count(t.Args[1])
+			}
+			n = min(n, manyParts+1)
+			been[t] = n
+		}
+		return n
+	}
+	all := count(t)
+	// some takes up to most pieces from one end on.
+	var some func(t *kernel.Term, most int, last bool) []*kernel.Term
+	some = func(t *kernel.Term, most int, last bool) []*kernel.Term {
+		if most == 0 || been[t] == 0 {
+			return nil
+		}
+		second := func(most int) []*kernel.Term {
+			if most == 0 {
+				return nil
+			}
+			return []*kernel.Term{kernel.Push(kernel.Empty(t.Sort), t.Args[1])}
+		}
+		switch t.Op {
+		case kernel.OpConcat:
+			second = func(most int) []*kernel.Term { return some(t.Args[1], most, last) }
+		case kernel.OpPush:
+		default:
+			return []*kernel.Term{t}
+		}
+		if last {
+			end := second(most)
+			return append(some(t.Args[0], most-len(end), last), end...)
+		}
+		start := some(t.Args[0], most, last)
+		return append(start, second(most-len(start))...)
+	}
+	if all <= manyParts {
+		return some(t, all, false), true
+	}
+	return append(some(t, shown, false), some(t, shown, true)...), false
+}
+
 // readable gives a list of bytes that all can be read.
 func readable(t *kernel.Term) (string, bool) {
 	var text []byte
-	for _, p := range kernel.Parts(t) {
+	parts, whole := ends(t)
+	if !whole {
+		return "", false
+	}
+	for _, p := range parts {
 		if p.Op != kernel.OpPush || p.Args[1].Op != kernel.OpNum || !p.Args[1].Num.IsInt64() {
 			return "", false
 		}
@@ -390,7 +451,13 @@ func (e *writer) list(t *kernel.Term) string {
 		}
 		run = nil
 	}
-	for _, p := range kernel.Parts(t) {
+	parts, whole := ends(t)
+	elements := !slices.ContainsFunc(parts, func(p *kernel.Term) bool { return p.Op != kernel.OpPush })
+	for i, p := range parts {
+		if !whole && !elements && i == len(parts)/2 {
+			flush()
+			out = append(out, "...")
+		}
 		if p.Op == kernel.OpPush {
 			run = append(run, p.Args[1])
 			continue

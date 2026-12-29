@@ -2,8 +2,10 @@ package toolchain
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -299,5 +301,219 @@ fn again[R: io.Reader](ghost start: buffered.Reader[R]) -> int:
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
 		t.Error(r.Diagnostics)
+	}
+}
+
+// Where a value has the name of a function, it is not the function: neither in a body of the spec, nor
+// in what a function promises, nor beside the spec.
+func TestValuesHideFunctions(t *testing.T) {
+	t.Parallel()
+	const spec = `type Event = Came(id: int) | Refused(id: int, refusal: int)
+
+fn joined(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn refusal(xs: List[int]) -> int:
+    return len(joined(xs))
+
+fn explain(event: Event) -> string:
+    match event:
+        case Came(id): return f"{id}"
+        case Refused(id, refusal): return f"{id} {shown(refusal)}"
+
+fn shown(n: int) -> string:
+    return "one" if n == 1 else "more"
+
+fn count(refusals: List[int]) -> int:
+    ensure result == len([refusal for refusal in refusals])
+
+law sameLength(xs: List[int]):
+    ensure refusal(xs) == 2 * len(xs)
+`
+	code := func(use string) string {
+		return `proof sameLength(xs: List[int]):
+    assert len(joined(xs)) == 2 * len(xs)
+
+impl count(refusals: List[int]) -> int:
+    return len(refusals)
+
+fn main() -> int:
+    refusal = count([1, 2])
+    text = explain(Refused(refusal, 1))
+    return (1 if text == "1 one" else 0) + ` + use + "\n"
+	}
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code("refusal")}); !r.OK || len(r.ToWrite) > 0 {
+		t.Errorf("%v %v", r.ToWrite, r.Diagnostics)
+	}
+	wrong := strings.Replace(code("nowhere"), "    refusal = count([1, 2])\n", "    other = count([1, 2])\n", 1)
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": strings.Replace(wrong, "Refused(refusal, 1)", "Refused(other, refusal([other]))", 1)})
+	if len(r.ToWrite) != 1 || r.ToWrite[0].Name != "joined" {
+		t.Errorf("what code calls: %v %v", r.ToWrite, r.Diagnostics)
+	}
+}
+
+const countedSpec = `type Shelf(free: List[int], whole: List[int])
+
+fn isCounted(shelf: Shelf, id: int) -> bool:
+    return shelf.free.count(id) == shelf.whole.count(id)
+
+fn areCounted(shelf: Shelf) -> bool:
+    return all(isCounted(shelf, id) for id in int)
+
+fn isReady(shelf: Shelf) -> bool:
+    return len(shelf.free) > 0 and areCounted(shelf)
+
+fn filled(xs: List[int]) -> shelf: Shelf:
+    ensure areCounted(shelf) and shelf.whole == xs
+
+law eachIsCounted(shelf: Shelf, id: int):
+    require areCounted(shelf)
+    ensure shelf.free.count(id) == shelf.whole.count(id)
+`
+
+const countedCode = `impl filled(xs: List[int]) -> shelf: Shelf:
+    return Shelf(xs.clone(), xs.clone())
+
+proof eachIsCounted(shelf: Shelf, id: int):
+    assert isCounted(shelf, id)
+
+`
+
+// A function of a spec can speak of all numbers as long as only promises and proofs call it. What it
+// says is still to be proved, and the call in code is what is wrong otherwise.
+func TestAllNumbersInASpec(t *testing.T) {
+	t.Parallel()
+	const helper = "fn holds(shelf: Shelf) -> bool:\n    return isReady(shelf) or isCounted(shelf, 1)\n\nlemma readyHolds(shelf: Shelf):\n    require isReady(shelf)\n    ensure holds(shelf)\n    pass\n\n"
+	main := func(says string) string {
+		return "fn main() -> int:\n    shelf = filled([1, 2])\n    return " + says + "\n"
+	}
+	r := check(t, map[string]string{"spec.sa": countedSpec, "a.sa": countedCode + helper + main("len(shelf.whole)")})
+	if !r.OK || len(r.ToWrite) > 0 {
+		t.Errorf("only proofs call it: %v %v", r.ToWrite, r.Diagnostics)
+	}
+	wrong := strings.Replace(countedCode, "Shelf(xs.clone(), xs.clone())", "Shelf([], xs.clone())", 1)
+	if r := check(t, map[string]string{"spec.sa": countedSpec, "a.sa": wrong + main("0 * len(shelf.whole)")}); r.OK || r.Diagnostics[0].Code != "unproved" {
+		t.Errorf("a shelf that lacks some: %v", r.Diagnostics)
+	}
+	for call, says := range map[string]string{
+		"1 if areCounted(shelf) else 0": "a.sa:9:17: ghost: areCounted speaks of all numbers there are in line 7 of spec.sa, so only promises and proofs can call it",
+		"1 if isReady(shelf) else 0":    "a.sa:9:17: ghost: isReady leads to areCounted, which speaks of all numbers there are in line 7 of spec.sa",
+	} {
+		r := check(t, map[string]string{"spec.sa": countedSpec, "a.sa": countedCode + main(call)})
+		if len(r.Diagnostics) != 1 || !strings.HasPrefix(r.Diagnostics[0].Error(), says) || slices.ContainsFunc(r.ToWrite, func(w ToWrite) bool { return w.Name == "areCounted" }) {
+			t.Errorf("%s: %v %v", call, r.ToWrite, r.Diagnostics)
+		}
+	}
+}
+
+// A function beside a spec that only proofs call asks for no code of what it calls. One that code calls,
+// be it through another one, does.
+func TestHelpersOfProofs(t *testing.T) {
+	t.Parallel()
+	const spec = `fn doubled(xs: List[int]) -> List[int]:
+    return xs + xs
+
+fn isLong(xs: List[int]) -> bool:
+    return len(doubled(xs)) > 4
+
+fn wrong(n: int) -> int:
+    return nowhere
+
+law longStays(xs: List[int]):
+    require isLong(xs)
+    ensure len(xs) > 2
+`
+	const code = `proof longStays(xs: List[int]):
+    assert isFine(xs)
+
+fn isFine(xs: List[int]) -> bool:
+    return areMany(xs) or isLong(xs)
+
+fn areMany(xs: List[int]) -> bool:
+    return len(doubled(xs)) > 6
+`
+	for _, c := range []struct{ code, asks string }{
+		{code, ""},
+		{code + "\nfn main() -> int:\n    return 1 if isFine([1]) else 0\n", "doubled"},
+	} {
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": c.code})
+		var names []string
+		for _, w := range r.ToWrite {
+			names = append(names, w.Name)
+		}
+		if strings.Join(names, " ") != c.asks {
+			t.Errorf("asks for %v and not for %q: %v", names, c.asks, r.Diagnostics)
+		}
+	}
+}
+
+// A mistake of form that is there many times is told once, and what comes behind it is read.
+func TestFormIsToldOnce(t *testing.T) {
+	t.Parallel()
+	const spec = `use std::collections::sorted
+
+type Queue = sorted.Map[int, Void]
+
+fn joined(queue: Queue, turn: int) -> Queue:
+    return sorted.put(
+        queue, turn, Void
+    )
+
+fn uses(all: int) -> int:
+    return 1
+
+fn shownAll(times: List[int]) -> List[int]:
+    return [shown(use) for use in times]
+
+fn shown(n: int) -> int:
+    return n
+
+law longer(queue: Queue):
+    more = sorted.put(queue, 1, Void)
+    ensure len(more) >= len(quue)
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": "fn main() -> Result[Void, int]:\n    return Ok(Void)\n"})
+	var got []string
+	for _, d := range r.Diagnostics {
+		if d.Code != unimplemented {
+			got = append(got, d.Error())
+		}
+	}
+	for i, want := range []string{
+		"a.sa:2:15: syntax: Void is a type and no value: a Result[Void, E] that went well is Ok alone, and a map of which only the keys matter holds a bool, such as true; it is there as well in lines 7 and 20 of spec.sa",
+		"spec.sa:10:9: syntax: expected a name, found \"all\"; it belongs to the language",
+		"spec.sa:14:19: syntax: expected a name, found \"use\"; it belongs to the language",
+		"spec.sa:21:29: unknown-name: quue is not declared",
+	} {
+		if len(got) != 4 || !strings.HasPrefix(got[i], want) {
+			t.Fatalf("no %q in\n%s", want, strings.Join(got, "\n"))
+		}
+	}
+	for _, name := range []string{"use", "case", "in"} {
+		if r := check(t, map[string]string{"a.sa": "fn f(" + name + ": int) -> int:\n    return " + name + "\n"}); r.OK {
+			t.Errorf("%s can be a name", name)
+		}
+	}
+}
+
+// What is said of a value with many shared parts is written as far as it is shown and no further, and
+// the rules look at no more of it.
+func TestLongSharedValues(t *testing.T) {
+	t.Parallel()
+	for start, shows := range map[string]string{"[n]": "[n, n, ", "[n] + xs": "([n] + xs + "} {
+		var b strings.Builder
+		b.WriteString("fn f(n: int, xs: List[int]) -> int:\n    proof:\n        a0 = " + start + "\n")
+		for i := 1; i <= 40; i++ {
+			fmt.Fprintf(&b, "        a%d = a%d + a%d\n", i, i-1, i-1)
+		}
+		b.WriteString("        assert a40 == []\n    return n\n")
+		began := time.Now()
+		r := check(t, map[string]string{"a.sa": b.String()})
+		if r.OK || !strings.HasPrefix(r.Diagnostics[0].Goal, shows) || !strings.HasSuffix(r.Diagnostics[0].Goal, " == []") || len(r.Diagnostics[0].Goal) > 1000 {
+			t.Errorf("%s: %v", start, r.Diagnostics)
+		}
+		if took := time.Since(began); took > time.Minute {
+			t.Errorf("%s took %v", start, took)
+		}
 	}
 }

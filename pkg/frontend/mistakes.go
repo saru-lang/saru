@@ -5,6 +5,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -73,7 +74,7 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 	slices.SortStableFunc(out, func(a, b *core.Diagnostic) int {
 		return cmp.Or(late(a)-late(b), strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
 	})
-	b.All = out
+	b.All = s.inOne(out)
 	return b
 }
 
@@ -399,10 +400,16 @@ func (p *parser) past(line func()) bool {
 	*p = before
 	p.broken = true
 	var named []string
-	for ahead := true; p.at == before.at || !p.toks[p.at].newline || p.toks[p.at].col > start.col; p.at++ {
+	open := 0 // the brackets, whose last one may stand as far to the left as the line begins
+	for ahead := true; p.at == before.at || !p.toks[p.at].newline || p.toks[p.at].col > start.col || open > 0 && isClosing(p.toks[p.at]); p.at++ {
 		t := p.toks[p.at]
 		if t.kind == 'e' {
 			break
+		}
+		if t.kind == 's' && (t.text == "(" || t.text == "[" || t.text == "{") {
+			open++
+		} else if isClosing(t) {
+			open--
 		}
 		if ahead = ahead && (!reserved[t.text] || t.text == "mut") && t.text != "=" && t.text != ":"; ahead && t.kind == 'n' {
 			named = append(named, t.text)
@@ -411,6 +418,54 @@ func (p *parser) past(line func()) bool {
 	}
 	p.src.mistakes.loses(start.pos, bad.Pos, true, named...)
 	return false
+}
+
+func isClosing(t token) bool {
+	return t.kind == 's' && (t.text == ")" || t.text == "]" || t.text == "}")
+}
+
+// inOne tells the same mistake of form once, at its first place, with the others there.
+func (s *mistakes) inOne(all []*core.Diagnostic) (out []*core.Diagnostic) {
+	first := map[string]int{}
+	more := map[int][]core.Pos{}
+	for _, d := range all {
+		if at, had := first[d.Message]; had && d.Code == "syntax" && s.clear[d.Error()] {
+			if o := out[at].Pos; o.File != d.Pos.File || o.Line != d.Pos.Line {
+				more[at] = append(more[at], d.Pos)
+			}
+			continue
+		}
+		first[d.Message] = len(out)
+		out = append(out, d)
+	}
+	for at, places := range more {
+		d := *out[at]
+		d.Message += "; " + alsoIn(places)
+		out[at] = &d
+	}
+	return out
+}
+
+// alsoIn names more places with a mistake, by the lines of each file.
+func alsoIn(places []core.Pos) string {
+	var in []string
+	for len(places) > 0 {
+		file, lines := places[0].File, []string{}
+		for len(places) > 0 && places[0].File == file {
+			if n := strconv.Itoa(places[0].Line); !slices.Contains(lines, n) {
+				lines = append(lines, n)
+			}
+			places = places[1:]
+		}
+		word := "lines "
+		if len(lines) == 1 {
+			word = "line "
+		} else {
+			lines = append(lines[:len(lines)-2], lines[len(lines)-2]+" and "+lines[len(lines)-1])
+		}
+		in = append(in, word+strings.Join(lines, ", ")+" of "+file)
+	}
+	return "it is there as well in " + strings.Join(in, ", and in ")
 }
 
 // declares lists the names that a declaration between two words of the file brings.

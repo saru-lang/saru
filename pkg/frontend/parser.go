@@ -319,11 +319,28 @@ func (p *parser) name() token {
 		if hint == "" && t.kind == 'n' && (builtinTypes[t.text] != nil || textTypes[t.text]) {
 			hint = "; it is a type, so nothing else can have this name"
 		} else if hint == "" && reserved[t.text] {
-			hint = "; it belongs to the language, as these do: " + strings.Join(wordsOfLanguage(), " ")
+			if p.meansName(t) {
+				return t
+			}
+			hint = ofLanguageItself()
 		}
 		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, hint)
 	}
 	return t
+}
+
+func ofLanguageItself() string {
+	return "; it belongs to the language, as these do: " + strings.Join(wordsOfLanguage(), " ")
+}
+
+// meansName says that a word of the language, which was read just now, stands where only a name can,
+// as use does in f(use) or for use in xs. It is noted as a mistake, and read as that name.
+func (p *parser) meansName(t token) bool {
+	if t.kind != 'n' || !reserved[t.text] || !slices.Contains(wordsOfLanguage(), t.text) || !p.peek().newline && !slices.Contains([]string{")", "]", ",", ".", "=", ":", "in", "for"}, p.peek().text) {
+		return false
+	}
+	p.src.notes(t.pos, "syntax", "expected a name, found %q%s", t.text, ofLanguageItself())
+	return true
 }
 
 // wordsOfLanguage gives the words that nothing can have as a name, without the types.

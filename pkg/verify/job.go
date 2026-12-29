@@ -113,6 +113,16 @@ func (c *claim) spent() int {
 	return n
 }
 
+// gives sets what the search may take back to what it was, and says how much it had spent.
+func (c *claim) gives() int {
+	n := c.spent()
+	c.effort.Left = c.allowed
+	if c.known != nil {
+		c.known.effort.Left = c.allowed
+	}
+	return n
+}
+
 // most is what the search may take in all, if each of its two parts may take limit.
 func (c *claim) most(limit int) int {
 	if c.known != nil {
@@ -462,9 +472,34 @@ func (j *job) within(most int) error {
 			}
 		}
 	}
-	err := j.end(j.spent > most)
+	tooMuch := j.spent > most
+	if err := j.closes(); err != nil {
+		return err
+	}
+	err := j.end(tooMuch && (len(j.open()) > 0 || j.spent > most))
 	j.failures = append(j.faults[:len(j.faults):len(j.faults)], j.failures...)
 	return err
+}
+
+// closes tries narrowly for the claims that nothing else has shown, so no other claim takes longer for
+// it. It counts for no limit, as decide does, and what was sought in vain for a claim that it shows is
+// none of what the function has spent. Where a few fail, the others are left, as in tryFew.
+func (j *job) closes() error {
+	failed := 0
+	for _, c := range j.open() {
+		if failed == j.few() {
+			break
+		}
+		how := narrowly
+		how.all = c.known != nil
+		if err := j.settle(c, how); err != nil {
+			return err
+		}
+		if !c.proved {
+			failed++
+		}
+	}
+	return nil
 }
 
 // failed counts the open claims for which one way was tried in vain.
@@ -568,7 +603,10 @@ func (j *job) end(tooMuch bool) error {
 		alone[f] = f.Message
 		if c.effort.Left <= 0 || tooMuch {
 			f.Message += within
-			f.Note = c.wentInto()
+			_, in := prover.Lacks(c.Env, c.all(), c.names...)
+			if f.Note = c.leaving(in); f.Note == "" {
+				f.Note = c.wentInto()
+			}
 		}
 		if measure, note := c.takesInduction(); note != "" {
 			f.Measure, f.Note = measure, note
@@ -777,12 +815,14 @@ type search struct {
 	all    bool
 	// decides says that it searches for nothing and counts for no limit.
 	decides bool
+	only    bool // and that it takes only what speaks of the values of the claim
 	joins   bool // with an allowance of its own
 	alone   func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step
 	with    func(*kernel.Env, kernel.Sequent, []*prover.Helper, *prover.Effort) *kernel.Step
 }
 
 var (
+	narrowly         = search{called: "narrowly", decides: true, only: true}
 	briefly          = search{called: "briefly", alone: prover.Briefly}
 	ofLists          = search{called: "ofLists", alone: prover.Joined, joins: true}
 	helpedOfLists    = search{called: "helpedOfLists", with: prover.HelpedJoined, joins: true}
@@ -831,6 +871,9 @@ func (j *job) settle(c *claim, how search) error {
 			n.Settle()
 		}
 		find = func() (step *kernel.Step) {
+			if how.only {
+				return prover.WrittenOfClaim(&j.memory, env, sq, c.names...)
+			}
 			step, c.gaveUp = prover.WrittenOrNot(&j.memory, env, sq, c.names...)
 			return step
 		}
@@ -852,6 +895,9 @@ func (j *job) settle(c *claim, how search) error {
 		return nil
 	}
 	c.proved, c.decided = true, how.decides
+	if how.only {
+		j.spent -= c.gives()
+	}
 	j.rests.on(proof)
 	if !c.decided {
 		if err := j.remembers(c, env, sq, proof); err != nil {

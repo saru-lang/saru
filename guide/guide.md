@@ -361,7 +361,7 @@ With `invariant low in xs and high in xs` as the first line of the loop it passe
 5. `to write` lists all that `spec.sa` needs and that is not there yet, also the proofs of the laws of an interface, and how it begins. `cannot run` names a line that a promise may say and code may not, and `runs only if` one that code can run for some inputs alone. Begin a proof with `pass`.
 6. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
 7. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. A note says what was found of the loops ahead of it, where `round` counts the rounds that are done, and `check --json` has all of that under `loops`. What is missing there is an invariant.
-8. Write `assert FACT` for each step that you would write on paper, and see which one fails first. With `within the limit of steps`, move the claim into a `lemma`, whose proof sees only what it requires. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
+8. Write `assert FACT` for each step that you would write on paper, and see which one fails first. A note `nothing shows it where …` names the case that is left: say what holds there, or why it cannot be. With `within the limit of steps`, move the claim into a `lemma`, whose proof sees only what it requires. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length
 
