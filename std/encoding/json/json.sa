@@ -27,13 +27,16 @@ pub impl Value = Null
             case _: return None
 
     pub impl hasFloat(number: f64) -> bool:
-        value = Value.fromFloat(number)
-        if f64.isNan(number):
-            return value.isValid(0) and value.toFloat() == Some(number)
         proof:
-            f64.textComesBack(number)
-            assert value.toFloat() == Some(number)
-        return value.isValid(0)
+            value = Value.fromFloat(number)
+            if number.isFinite():
+                f64.textComesBack(number)
+                plainIsNumber(number.text())
+                assert value.toFloat() == Some(number)
+                assert value.isValid(0)
+            else:
+                nameIsNoNumber(number.text(), number)
+        return number.isFinite()
 
     pub impl fromString(move s: string) -> Value:
         return String(s)
@@ -280,6 +283,105 @@ proof intIsNumber(n: int):
     assert afterFraction(s, len(s)) == Some(len(s))
     assert afterExponent(s, len(s)) == Some(len(s))
     assert afterNumber(s, 0) == Some(len(s))
+
+lemma nameIsNoNumber(s: bytes, x: f64):
+    require f64.isReadAs(s, x) and not x.isFinite()
+    ensure len(s) == 0 or afterNumber(s, 0) != Some(len(s))
+    if len(s) > 0 and afterNumber(s, 0) == Some(len(s)):
+        start = 1 if s[0] == '-' else 0
+        assert s[0:len(s)] == s
+        assert start < len(s):
+            assert afterInteger(s, start) is Some
+        cutHasNumber(s, 0, start, len(s))
+        f64.digitsAreFinite(s, x)
+
+lemma digitsEndAlike(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure afterDigits(s, i) == f64.digitsEnd(s, i)
+    decreases len(s) - i
+    if i < len(s) and bytes.isDigit(s[i]):
+        digitsEndAlike(s, i + 1)
+
+lemma plainIsNumber(s: bytes):
+    require f64.hasPlainForm(s)
+    ensure len(s) > 0 and afterNumber(s, 0) == Some(len(s))
+    isBelow = len(s) > 0 and s[0] == '-'
+    plain = s[1:] if isBelow else s
+    assert len(plain) > 0
+    assert bytes.isDigit(plain[0])
+    assert f64.withoutSign(s) == plain
+    positiveIsNumber(plain)
+    if isBelow:
+        assert ['-'] + plain == s
+        afterIntegerShift(['-'], plain, 0)
+        whole = afterInteger(plain, 0).value
+        afterFractionShift(['-'], plain, whole)
+        afterExponentShift(['-'], plain, afterFraction(plain, whole).value)
+
+lemma positiveIsNumber(plain: bytes):
+    whole = f64.digitsEnd(plain, 0)
+    part = f64.partEnd(plain, whole)
+    require whole > 0 and (whole == 1 or plain[0] != '0') and part != whole + 1
+    require part == len(plain) or plain[part] == 'e' and f64.isExponent(plain[part + 1:])
+    ensure afterInteger(plain, 0) == Some(whole)
+    ensure afterFraction(plain, whole) == Some(part)
+    ensure afterExponent(plain, part) == Some(len(plain))
+    assert bytes.isDigit(plain[0]) and byteAt(plain, 0) == Some(plain[0])
+    digitsEndAlike(plain, 0)
+    if plain[0] == '0':
+        assert afterInteger(plain, 0) == Some(1)
+    else:
+        assert byteAt(plain, 0) != Some('0')
+        assert afterInteger(plain, 0) == Some(whole)
+    if whole < len(plain):
+        assert byteAt(plain, whole) == Some(plain[whole])
+        if plain[whole] == '.':
+            digitsEndAlike(plain, whole + 1)
+            assert afterFraction(plain, whole) == Some(part)
+        else:
+            assert afterFraction(plain, whole) == Some(whole)
+    if part < len(plain):
+        exponentIsRead(plain, part)
+    else:
+        assert byteAt(plain, part) is None
+
+lemma exponentIsRead(plain: bytes, part: int):
+    require 0 <= part < len(plain) and plain[part] == 'e' and f64.isExponent(plain[part + 1:])
+    ensure afterExponent(plain, part) == Some(len(plain))
+    rest = plain[part + 1:]
+    assert byteAt(plain, part) == Some('e')
+    assert len(rest) > 0 and rest[0] == plain[part + 1]
+    assert byteAt(plain, part + 1) == Some(rest[0])
+    if rest[0] == '+' or rest[0] == '-':
+        more = plain[part + 2:]
+        assert rest[1:] == more
+        assert f64.digitsEnd(more, 0) == len(more) and len(more) > 0
+        digitsEndAlike(more, 0)
+        assert plain[:part + 2] + more == plain
+        afterDigitsShift(plain[:part + 2], more, 0)
+        assert afterDigits(plain, part + 2) == len(plain)
+        assert byteAt(plain, part + 1) == Some('+') or byteAt(plain, part + 1) == Some('-')
+        endsBehind(plain, part, part + 2)
+    else:
+        assert f64.digitsEnd(rest, 0) == len(rest)
+        digitsEndAlike(rest, 0)
+        assert plain[:part + 1] + rest == plain
+        afterDigitsShift(plain[:part + 1], rest, 0)
+        assert afterDigits(plain, part + 1) == len(plain)
+        assert byteAt(plain, part + 1) != Some('+') and byteAt(plain, part + 1) != Some('-')
+        endsBehind(plain, part, part + 1)
+
+lemma endsBehind(s: bytes, at: int, start: int):
+    require 0 <= at < start < len(s) and byteAt(s, at) == Some('e')
+    require start
+        == (
+            at + 2
+                if byteAt(s, at + 1) == Some('+') or byteAt(s, at + 1) == Some('-')
+                else at + 1
+        )
+    require afterDigits(s, start) == len(s)
+    ensure afterExponent(s, at) == Some(len(s))
+    pass
 
 lemma digitsAreNumber(n: int):
     require n >= 0
@@ -1043,9 +1145,199 @@ impl f64 implements Coded:
 
     impl readJson(text: bytes, start: int, depth: int) -> Option[Read[f64]]:
         at = afterSpaces(text, start)
+        if at >= len(text) or text[at] != '-' and not bytes.isDigit(text[at]):
+            return None
+        match shortNumber(text, at):
+            case Some(short):
+                number = try f64.nearest(f64.Decimal(short.digits, short.power), text[at] == '-')
+                proof:
+                    numberStep(text, start, depth)
+                    numberIsText(text, at)
+                    digits = text[at:short.end]
+                    f64.parsesNearest(digits)
+                    assert f64.parse(digits) == Ok(number)
+                    assert numberAt(text, at)
+                        == Ok(Found(Number(string.fromValid(digits)), short.end))
+                    assert Number(string.fromValid(digits)).toFloat() == Some(number)
+                    assert valueAt(text, start, depth) == numberAt(text, at)
+                    assert hasValue(text, start, depth, short.end)
+                    assert valueIn(text, start, depth) == Number(string.fromValid(digits))
+                return Some(Read(number, short.end))
+            case None: pass
         end = try numberEnd(text, start, depth)
         number = try f64.parse(text[at:end]) else None
         return Some(Read(number, end))
+
+type Short(digits: int, power: int, end: int)
+
+fn shortNumber(text: bytes, at: int) -> Option[Short]:
+    require 0 <= at < len(text)
+    ensure result is None
+        or at < result.value.end <= len(text)
+            and afterNumber(text, at) == Some(result.value.end)
+            and 0 <= result.value.digits
+            and -18 <= result.value.power <= 0
+    ensure result is None
+        or text[at:result.value.end][0] == text[at]
+            and f64.isDecimal(text[at:result.value.end])
+            and f64.decimalOf(f64.withoutSign(text[at:result.value.end]))
+                == f64.Decimal(result.value.digits, result.value.power)
+    start = at + 1 if text[at] == '-' else at
+    most = min(len(text), start + 18)
+    mut n = 0
+    mut i = start
+    proof:
+        rest = text[start:]
+    while i < most and '0' <= text[i] and text[i] <= '9':
+        invariant start <= i <= most and 0 <= n < tenTo(i - start)
+        invariant n == int.numberFirst(rest, i - start)
+        invariant afterDigits(text, start) == afterDigits(text, i)
+        decreases most - i
+        proof:
+            assert rest[i - start] == text[i]
+            tenIsWithin(i - start)
+        n = n * 10 + (text[i] - '0')
+        i += 1
+    whole = i
+    if whole == start or whole >= most or text[start] == '0' and whole > start + 1:
+        return None
+    if text[whole] != '.':
+        if text[whole] == 'e' or text[whole] == 'E':
+            return None
+        proof:
+            shortIsWhole(text, at, start, whole, n)
+        return Some(Short(n, 0, whole))
+    last = min(len(text), start + 19)
+    i = whole + 1
+    proof:
+        digits = text[start:whole] + text[whole + 1:]
+        sameDigits(rest, digits, whole - start)
+    while i < last and '0' <= text[i] and text[i] <= '9':
+        invariant whole < i <= last and 0 <= n < tenTo(i - 1 - start)
+        invariant n == int.numberFirst(digits, i - 1 - start)
+        invariant afterDigits(text, whole + 1) == afterDigits(text, i)
+        decreases last - i
+        proof:
+            behindPoint(text, start, whole, i)
+            tenIsWithin(i - 1 - start)
+        n = n * 10 + (text[i] - '0')
+        i += 1
+    if i == whole + 1 or i >= last or text[i] == 'e' or text[i] == 'E':
+        return None
+    proof:
+        shortHasPoint(text, at, start, whole, i, n)
+    return Some(Short(n, whole + 1 - i, i))
+
+fn tenTo(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else 10 * tenTo(n - 1)
+
+lemma behindPoint(text: bytes, start: int, whole: int, i: int):
+    require 0 <= start <= whole < i < len(text)
+    ensure (text[start:whole] + text[whole + 1:])[i - 1 - start] == text[i]
+    head = text[start:whole]
+    rest = text[whole + 1:]
+    assert len(head) == whole - start and rest[i - 1 - whole] == text[i]
+    assert (head + rest)[len(head) + (i - 1 - whole)] == rest[i - 1 - whole]
+
+lemma tenIsWithin(n: int):
+    require 0 <= n < 18
+    ensure tenTo(n) <= 100000000000000000 and tenTo(n + 1) == 10 * tenTo(n)
+    assert all(tenTo(k) <= 100000000000000000 for k in range(18))
+
+lemma sameDigits(a: bytes, b: bytes, n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure int.numberFirst(a, n) == int.numberFirst(b, n)
+    decreases n
+    if n > 0:
+        sameDigits(a, b, n - 1)
+
+lemma cutHasNumber(text: bytes, at: int, start: int, end: int):
+    require 0 <= at <= start < end <= len(text) and afterNumber(text, at) == Some(end)
+    require start == (at + 1 if text[at] == '-' else at)
+    s = text[at:end]
+    plain = text[start:end]
+    ensure f64.withoutSign(s) == plain and s[0] == text[at] and len(plain) == end - start
+    ensure bytes.isDigit(plain[0])
+    assert byteAt(text, at) == Some(text[at])
+    assert bytes.isDigit(text[start]):
+        assert afterInteger(text, start) is Some
+        assert byteAt(text, start) == Some(text[start])
+    assert s[0] == text[at] and plain[0] == text[start]
+    if text[at] == '-':
+        assert s[1:] == plain
+    else:
+        assert s == plain
+
+lemma digitsOfCut(text: bytes, start: int, end: int, i: int):
+    require 0 <= start <= i <= end <= len(text)
+    require afterDigits(text, i) <= end
+    ensure f64.digitsEnd(text[start:end], i - start) == afterDigits(text, i) - start
+    decreases end - i
+    if i < end:
+        assert text[start:end][i - start] == text[i]
+        if bytes.isDigit(text[i]):
+            digitsOfCut(text, start, end, i + 1)
+
+lemma digitIsNoName(plain: bytes):
+    require len(plain) > 0 and bytes.isDigit(plain[0]) and f64.withoutSign(plain) == plain
+    ensure f64.canParse(plain) implies f64.isDecimal(plain)
+    pass
+
+lemma shortIsWhole(text: bytes, at: int, start: int, end: int, n: int):
+    require 0 <= at <= start < end < len(text)
+    require start == (at + 1 if text[at] == '-' else at)
+    require afterDigits(text, start) == afterDigits(text, end)
+    require not bytes.isDigit(text[end])
+        and text[end] != '.'
+        and text[end] != 'e'
+        and text[end] != 'E'
+    require text[start] != '0' or end == start + 1
+    require bytes.isDigit(text[start]) and n == int.numberFirst(text[start:], end - start)
+    s = text[at:end]
+    ensure afterNumber(text, at) == Some(end) and s[0] == text[at] and f64.isDecimal(s)
+    ensure f64.decimalOf(f64.withoutSign(s)) == f64.Decimal(n, 0)
+    plain = text[start:end]
+    assert afterDigits(text, end) == end
+    assert byteAt(text, start) == Some(text[start]) and byteAt(text, end) == Some(text[end])
+    assert afterInteger(text, start) == Some(end)
+    assert afterNumber(text, at) == Some(end)
+    cutHasNumber(text, at, start, end)
+    digitsOfCut(text, start, end, start)
+    assert f64.digitsEnd(plain, 0) == len(plain) and f64.partEnd(plain, len(plain)) == len(plain)
+    f64.digitsAreDecimal(s)
+    assert f64.writtenDigits(plain, len(plain), len(plain)) == plain
+    sameDigits(text[start:], plain, len(plain))
+
+lemma shortHasPoint(text: bytes, at: int, start: int, whole: int, end: int, n: int):
+    require 0 <= at <= start < whole < end < len(text) and whole + 1 < end
+    require start == (at + 1 if text[at] == '-' else at)
+    require afterDigits(text, start) == afterDigits(text, whole) and text[whole] == '.'
+    require afterDigits(text, whole + 1) == afterDigits(text, end)
+    require not bytes.isDigit(text[end]) and text[end] != 'e' and text[end] != 'E'
+    require text[start] != '0' or whole == start + 1
+    require bytes.isDigit(text[start])
+    require n == int.numberFirst(text[start:whole] + text[whole + 1:], end - 1 - start)
+    s = text[at:end]
+    ensure afterNumber(text, at) == Some(end) and s[0] == text[at] and f64.isDecimal(s)
+    ensure f64.decimalOf(f64.withoutSign(s)) == f64.Decimal(n, whole + 1 - end)
+    plain = text[start:end]
+    first = whole - start
+    assert afterDigits(text, end) == end and afterDigits(text, whole) == whole
+    assert byteAt(text, start) == Some(text[start]) and byteAt(text, end) == Some(text[end])
+    assert byteAt(text, whole) == Some('.')
+    assert afterInteger(text, start) == Some(whole)
+    assert afterFraction(text, whole) == Some(end)
+    assert afterNumber(text, at) == Some(end)
+    cutHasNumber(text, at, start, end)
+    digitsOfCut(text, start, end, start)
+    digitsOfCut(text, start, end, whole + 1)
+    assert plain[first] == '.'
+    assert f64.digitsEnd(plain, 0) == first and f64.partEnd(plain, first) == len(plain)
+    f64.digitsAreDecimal(s)
+    digits = f64.writtenDigits(plain, first, len(plain))
+    assert digits == text[start:whole] + text[whole + 1:end]
+    sameDigits(text[start:whole] + text[whole + 1:], digits, len(digits))
 
 impl string implements Coded:
     impl toJson(self) -> Value:

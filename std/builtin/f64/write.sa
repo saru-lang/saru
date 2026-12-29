@@ -31,6 +31,7 @@ pub impl appendTo(mut out: bytes, number: f64):
             assert out == old(out) + text
             assert out[len(old(out)):] == text
             wholeComesBack(number, whole.value)
+            decimalIsPlain(whole.value)
         return
     size = f64.bits(number) % negative
     start = len(out)
@@ -52,6 +53,7 @@ pub impl appendTo(mut out: bytes, number: f64):
             assert out[start:] == sign + "0"
             zeroIsRead(sign)
             decimalComesBack(sign + "0", number)
+            assert hasPlainForm("0") and hasPlainForm("-0")
         return
     writeSize(mut out, size)
     proof:
@@ -60,6 +62,31 @@ pub impl appendTo(mut out: bytes, number: f64):
         assert out[start:] == sign + body
         signIsRead(sign, body)
         decimalComesBack(sign + body, number)
+        signKeepsForm(sign, body)
+
+lemma signKeepsForm(sign: bytes, body: bytes):
+    require sign == "" or sign == "-"
+    require hasPlainForm(body) and bytes.isDigit(body[0]) and isDecimal(sign + body)
+    ensure hasPlainForm(sign + body)
+    if sign == "-":
+        assert (sign + body)[1:] == body
+        assert (sign + body)[0] == '-'
+    else:
+        assert sign + body == body
+
+lemma decimalIsPlain(n: int):
+    ensure hasPlainForm(n.decimal())
+    count = -n if n < 0 else n
+    digits = count.digits()
+    digitsAreWhole(count)
+    digitsAreNumber(count)
+    wholeIsRead(digits, "")
+    assert digits + "" == digits
+    assert hasPlainForm(digits)
+    sign: bytes = "-" if n < 0 else ""
+    signIsRead(sign, digits)
+    signKeepsForm(sign, digits)
+    assert n.decimal() == sign + digits
 
 lemma wholeComesBack(x: f64, n: int):
     require x.wholeNumber() == Some(n)
@@ -107,6 +134,8 @@ lemma digitsAreNumber(n: int):
     require 0 <= n
     ensure all(bytes.isDigit(c) for c in n.digits()) and len(n.digits()) > 0
     ensure int.numberFirst(n.digits(), len(n.digits())) == n
+    ensure n < 10 and len(n.digits()) == 1 or n.digits()[0] != '0'
+    ensure n > 0 implies n.digits()[0] != '0'
     decreases n
     if n >= 10:
         head = (n // 10).digits()
@@ -126,6 +155,10 @@ lemma wholeIsRead(whole: bytes, end: bytes):
     ensure isDecimal(whole + end) and withoutSign(whole + end) == whole + end
     ensure decimalOf(whole + end)
         == Decimal(int.numberFirst(whole, len(whole)), powerOf(end[1:]) if end != "" else 0)
+    ensure digitsEnd(whole + end, 0) == len(whole)
+        and partEnd(whole + end, len(whole)) == len(whole)
+    ensure (whole + end)[0] == whole[0]
+    ensure len(whole) == 1 or whole[0] != '0' implies hasPlainForm(whole + end)
     s = whole + end
     n = len(whole)
     assert s[:n] == whole and s[0] == whole[0]
@@ -168,10 +201,19 @@ fn writeSize(mut out: bytes, size: u64):
     ensure isDecimal(out[len(old(out)):])
         and withoutSign(out[len(old(out)):]) == out[len(old(out)):]
     ensure nearestTo(decimalOf(out[len(old(out)):])) == size
+    ensure hasPlainForm(out[len(old(out)):]) and bytes.isDigit(out[len(old(out)):][0])
     start = len(out)
     short = shortest(size)
     if 0 < short.d <= 0x7fffffffffffffff and sizeOfDigits(short.d, short.p) == size:
         n: int = short.d
+        places: int = -short.p
+        if 0 < places < 18 and n >= tens[places]:
+            writePointed(mut out, n, places)
+            proof:
+                digitsAreNumber(n)
+                layoutIsRead(n.digits(), short.p)
+                assert out[start:] == layout(n.digits(), short.p)
+            return
         int.appendTo(mut out, n)
         proof:
             digits = n.digits()
@@ -184,6 +226,9 @@ fn writeSize(mut out: bytes, size: u64):
             assert out[start:] == layout(digits, short.p)
         return
     exact = exactly(size)
+    proof:
+        if exact.digits == 0:
+            nothingIsNear(exact.power)
     long = big.format(exact.digits, 10)
     out.append(long)
     proof:
@@ -193,6 +238,102 @@ fn writeSize(mut out: bytes, size: u64):
     writeLayout(mut out, start, exact.power)
     proof:
         assert out[start:] == layout(long.bytes, exact.power)
+
+const tens = [
+    1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000,
+    100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000,
+    10000000000000000, 100000000000000000
+]
+
+lemma tensAreRaised(n: int):
+    require 0 <= n < 18
+    ensure tens[n] == big.raised(10, n)
+    assert all(tens[k] == big.raised(10, k) for k in range(18))
+
+fn writePointed(mut out: bytes, n: int, places: int):
+    require 0 < places < 18 and tens[places] <= n
+    ensure out == old(out) + layout(n.digits(), -places)
+    ten = tens[places]
+    ahead = n // ten
+    behind = n - ahead * ten
+    proof:
+        tensAreRaised(places)
+        assert behind == n % ten
+    int.appendTo(mut out, ahead)
+    point = len(out)
+    int.appendTo(mut out, ten + behind)
+    proof:
+        digitsPart(n, places)
+        head = ahead.digits()
+        rest = (ten + behind).digits()
+        digitsAreNumber(ahead)
+        assert big.raised(10, 19) == 10000000000000000000
+        digitsAreFew(ahead, 19)
+        assert out == old(out) + head + rest
+        assert n.digits() == head + rest[1:]
+        assert rest == ['1'] + rest[1:]
+        given = old(out) + head
+        assert len(given) == point and out == given + (['1'] + rest[1:])
+        oneIsPoint(given, rest[1:])
+    out[point] = '.'
+    proof:
+        assert out == given + (['.'] + rest[1:])
+        layoutHasPoint(head, rest[1:])
+        assert len(rest[1:]) == places
+
+lemma oneIsPoint(given: bytes, rest: bytes):
+    ensure set(given + (['1'] + rest), len(given), '.') == given + (['.'] + rest)
+    pass
+
+lemma layoutHasPoint(head: bytes, rest: bytes):
+    require 0 < len(head) and 0 < len(rest) < 18 and len(head) + len(rest) <= 39
+    require len(head) <= 21
+    ensure layout(head + rest, -len(rest)) == head + (['.'] + rest)
+    digits = head + rest
+    assert digits[:len(head)] == head and digits[len(head):] == rest
+    assert layout(digits, -len(rest)) == digits[:len(head)] + "." + digits[len(head):]
+
+lemma digitsAreFew(n: int, most: int):
+    require 0 <= n < big.raised(10, most) and 1 <= most
+    ensure len(n.digits()) <= most
+    decreases most
+    if n >= 10:
+        digitsAreFew(n // 10, most - 1)
+
+lemma digitsPart(n: int, places: int):
+    require 0 <= places and big.raised(10, places) <= n
+    ten = big.raised(10, places)
+    rest = (ten + n % ten).digits()
+    ensure ten > 0 and rest[0] == '1' and len(rest) == places + 1
+    ensure n.digits() == (n // ten).digits() + rest[1:]
+    decreases places
+    if places > 0:
+        less = big.raised(10, places - 1)
+        assert ten == 10 * less
+        digitsPart(n // 10, places - 1)
+        cutsAlike(n, less)
+        before = (less + n // 10 % less).digits()
+        assert (ten + n % ten) // 10 == less + n // 10 % less
+        assert (ten + n % ten) % 10 == n % 10
+        assert rest == before + ['0' + n % 10]
+        assert rest[1:] == before[1:] + ['0' + n % 10]
+        assert n.digits() == (n // 10).digits() + ['0' + n % 10]
+
+lemma cutsAlike(n: int, less: int):
+    require 0 < less and 0 <= n
+    ensure n // 10 // less == n // (10 * less)
+    ensure n % (10 * less) == 10 * (n // 10 % less) + n % 10
+    q = n // 10 // less
+    r = n // 10 % less
+    assert n // 10 == q * less + r
+    assert n == q * (10 * less) + (10 * r + n % 10)
+    assert q * (10 * less) == 10 * less * q
+    quotientIsOne(n, 10 * less, q, 10 * r + n % 10)
+
+lemma quotientIsOne(n: int, by: int, q: int, r: int):
+    require by > 0 and n == by * q + r and 0 <= r and r < by
+    ensure n // by == q and n % by == r
+    pass
 
 fn shortest(size: u64) -> Short:
     require 0 < size < infinite
@@ -214,6 +355,8 @@ lemma layoutIsRead(digits: bytes, power: int):
         and withoutSign(layout(digits, power)) == layout(digits, power)
     ensure nearestTo(decimalOf(layout(digits, power)))
         == nearestTo(Decimal(int.numberFirst(digits, len(digits)), power))
+    ensure digits[0] != '0' implies hasPlainForm(layout(digits, power))
+    ensure bytes.isDigit(layout(digits, power)[0])
     point = len(digits) + power
     digitsAreBounded(digits, len(digits))
     if point < -5 or point > 21:
@@ -307,6 +450,10 @@ lemma pointIsRead(whole: bytes, places: bytes, end: bytes):
             int.numberFirst(whole + places, len(whole + places)),
             (powerOf(end[1:]) if end != "" else 0) - len(places)
         )
+    ensure digitsEnd(whole + "." + places + end, 0) == len(whole)
+    ensure partEnd(whole + "." + places + end, len(whole)) == len(whole) + 1 + len(places)
+    ensure (whole + "." + places + end)[0] == whole[0]
+    ensure len(whole) == 1 or whole[0] != '0' implies hasPlainForm(whole + "." + places + end)
     rest = places + end
     s = whole + ("." + rest)
     assert s == whole + "." + places + end
@@ -340,6 +487,8 @@ lemma partsAreRead(s: bytes, whole: bytes, places: bytes, part: int):
             int.numberFirst(whole + places, len(whole + places)),
             (powerOf(s[part + 1:]) if part < len(s) else 0) - len(places)
         )
+    ensure digitsEnd(s, 0) == len(whole) and partEnd(s, len(whole)) == part
+    ensure len(whole) == 1 or whole[0] != '0' implies hasPlainForm(s)
     n = len(whole)
     assert s[0] == whole[0]
     assert all(bytes.isDigit(s[k]) for k in range(0, n)):
@@ -527,6 +676,7 @@ lemma bigDigitsAreNumber(n: int):
     require 0 <= n
     ensure all(bytes.isDigit(c) for c in big.digits(n, 10)) and len(big.digits(n, 10)) > 0
     ensure int.numberFirst(big.digits(n, 10), len(big.digits(n, 10))) == n
+    ensure n > 0 implies big.digits(n, 10)[0] != '0'
     decreases n
     if n >= 10:
         head = big.digits(n // 10, 10)

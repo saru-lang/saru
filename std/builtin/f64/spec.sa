@@ -40,7 +40,7 @@ fn canParse(s: bytes) -> bool:
         return false
     return part == len(plain) or plain[part] in "eE" and isExponent(plain[part + 1:])
 
-fn withoutSign(s: bytes) -> bytes:
+pub fn withoutSign(s: bytes) -> bytes:
     return s[1:] if len(s) > 0 and s[0] in "+-" else s
 
 fn namesInfinity(s: bytes) -> bool:
@@ -51,14 +51,27 @@ fn namesInfinity(s: bytes) -> bool:
 fn namesNan(s: bytes) -> bool:
     return len(s) > 0 and bytes.lowerAscii(s[0]) == 'n' and s.isSameIgnoringAsciiCase("nan")
 
-fn isDecimal(s: bytes) -> bool:
+pub fn hasPlainForm(s: bytes) -> bool:
+    plain = s[1:] if len(s) > 0 and s[0] == '-' else s
+    whole = digitsEnd(plain, 0)
+    part = partEnd(plain, whole)
+    return isDecimal(s)
+        and whole > 0
+        and (whole == 1 or plain[0] != '0')
+        and part != whole + 1
+        and (part == len(plain) or plain[part] == 'e' and isExponent(plain[part + 1:]))
+
+fn isFinite(x: f64) -> bool:
+    return f64.bits(x) % negative < infinite
+
+pub fn isDecimal(s: bytes) -> bool:
     return canParse(s) and not namesInfinity(withoutSign(s)) and not namesNan(withoutSign(s))
 
-fn isExponent(s: bytes) -> bool:
+pub fn isExponent(s: bytes) -> bool:
     plain = s[1:] if len(s) > 0 and s[0] in "+-" else s
     return len(plain) > 0 and digitsEnd(plain, 0) == len(plain)
 
-fn digitsEnd(s: bytes, i: int) -> end: int:
+pub fn digitsEnd(s: bytes, i: int) -> end: int:
     decreases len(s) - i
     ensure end >= i and (end == i or end <= len(s))
     if i < 0 or i >= len(s) or not bytes.isDigit(s[i]):
@@ -73,7 +86,7 @@ pub fn decimalOf(plain: bytes) -> Decimal:
     power = powerOf(plain[part + 1:]) if part < len(plain) else 0
     return Decimal(int.numberFirst(digits, len(digits)), power - places)
 
-fn partEnd(plain: bytes, whole: int) -> end: int:
+pub fn partEnd(plain: bytes, whole: int) -> end: int:
     require 0 <= whole
     ensure whole <= end and (end == whole or end <= len(plain))
     return digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
@@ -105,6 +118,27 @@ fn parse(s: bytes) -> Result[f64, int.Problem]:
     size = nearestTo(decimalOf(plain))
     return Err(int.TooLarge) if size == infinite else Ok(f64.ofBits(size + sign))
 
+fn nearest(decimal: Decimal, isBelow: bool) -> Option[f64]:
+    require 0 <= decimal.digits and -400 <= decimal.power <= 400
+    size = nearestTo(decimal)
+    return None if size >= infinite else Some(f64.ofBits(size + (negative if isBelow else 0)))
+
+pub law parsesNearest(s: bytes):
+    decimal = decimalOf(withoutSign(s))
+    require isDecimal(s) and 0 <= decimal.digits and -400 <= decimal.power <= 400
+    require nearest(decimal, s[0] == '-') is Some
+    ensure parse(s) == Ok(nearest(decimal, s[0] == '-').value)
+
+pub law digitsAreDecimal(s: bytes):
+    plain = withoutSign(s)
+    require len(plain) > 0 and bytes.isDigit(plain[0])
+    require partEnd(plain, digitsEnd(plain, 0)) == len(plain)
+    ensure isDecimal(s)
+
+pub law digitsAreFinite(s: bytes, x: f64):
+    require isReadAs(s, x) and len(withoutSign(s)) > 0 and bytes.isDigit(withoutSign(s)[0])
+    ensure isFinite(x)
+
 pub law textComesBack(x: f64):
     require not f64.isNan(x)
     ensure parse(x.text()) == Ok(x)
@@ -114,6 +148,7 @@ pub law textComesBack(x: f64):
 # 1e21 on.
 fn text(number: f64) -> string:
     ensure isReadAs(result, number)
+    ensure isFinite(number) implies hasPlainForm(result)
     ensure number.wholeNumber() is None or result.bytes == number.wholeNumber().value.decimal()
 
 # What cannot be promised yet: it has so many digits after the point, rounded from the exact value.
@@ -130,6 +165,7 @@ fn formatExponent(number: f64, places: int) -> string:
 fn appendTo(mut out: bytes, number: f64):
     ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
     ensure isReadAs(out[len(old(out)):], number)
+    ensure isFinite(number) implies hasPlainForm(out[len(old(out)):])
     ensure number.wholeNumber() is None
         or out[len(old(out)):] == number.wholeNumber().value.decimal()
 
