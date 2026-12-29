@@ -490,6 +490,8 @@ func (l *lowering) dropper(t *core.Type, h how) string {
 			l.leaves(t, in[0])
 		case t.Kind == core.Atomic:
 			l.closed(t, in[0])
+		case t.Kind == core.Vec:
+			l.dropVec(t, in, h)
 		case l.isEnum(t):
 			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in, h) })
 		default:
@@ -499,15 +501,47 @@ func (l *lowering) dropper(t *core.Type, h how) string {
 	})
 }
 
+func (l *lowering) dropVec(t *core.Type, in []*Value, h how) {
+	elem := t.Elem
+	bytes := l.op(Mul, in[2], l.num(l.spread(elem).stride))
+	if !l.prog.Owns(elem) {
+		l.emit(Free, 0, in[0], bytes)
+		return
+	}
+	has, empty, end := l.block(), l.block(), l.block()
+	l.branch(l.op(Lt, l.num(0), in[1]), has, empty)
+	l.begin(empty)
+	l.emit(Free, 0, in[0], bytes)
+	l.jump(end)
+	l.begin(has)
+	last := l.op(Sub, in[1], l.num(1))
+	memID := l.hold(hold{what: memory, t: elem, vals: []*Value{in[0], in[2]}})
+	l.each(in[0], last, elem, func(at, i *Value) {
+		id := l.hold(hold{what: rest, t: elem, vals: []*Value{in[0], in[1], i}, how: h})
+		l.dropped(elem, l.at(at, elem), h)
+		l.let(id)
+	})
+	tail := l.at(l.element(in[0], last, elem), elem)
+	l.let(memID)
+	l.emit(Free, 0, in[0], bytes)
+	l.dropTail(elem, tail, h)
+	l.jump(end)
+	l.begin(end)
+}
+
 func (l *lowering) dropperOf(which string, t *core.Type, h how) string {
 	if which == rest {
 		return l.rest(h.of("drop"), rest, t, h, func(l *lowering, v []*Value) { l.dropAll(t, v, h) })
 	}
 	return l.define(h.of("drop all")+" "+t.String(), 2, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: all, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
-		l.each(in[0], in[1], t, func(at, i *Value) {
-			id := l.hold(hold{what: rest, t: t, vals: []*Value{in[0], in[1], i}, how: h})
-			l.dropped(t, l.at(at, t), h)
-			l.let(id)
+		l.when(l.op(Lt, l.num(0), in[1]), func() {
+			last := l.op(Sub, in[1], l.num(1))
+			l.each(in[0], last, t, func(at, i *Value) {
+				id := l.hold(hold{what: rest, t: t, vals: []*Value{in[0], in[1], i}, how: h})
+				l.dropped(t, l.at(at, t), h)
+				l.let(id)
+			})
+			l.dropTail(t, l.at(l.element(in[0], last, t), t), h)
 		})
 		return nil
 	})
@@ -540,10 +574,14 @@ func (l *lowering) closerOf(which string, t *core.Type, h how) string {
 		return l.rest(h.of("give up in"), restEnds, t, h, func(l *lowering, v []*Value) { l.giveUpInAll(t, v, h) })
 	}
 	return l.define(h.of("give up in all")+" "+t.String(), 2, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: allEnds, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
-		l.each(in[0], in[1], t, func(at, i *Value) {
-			id := l.hold(hold{what: restEnds, t: t, vals: []*Value{in[0], in[1], i}, how: h})
-			l.giveUpIn(t, l.at(at, t), h)
-			l.let(id)
+		l.when(l.op(Lt, l.num(0), in[1]), func() {
+			last := l.op(Sub, in[1], l.num(1))
+			l.each(in[0], last, t, func(at, i *Value) {
+				id := l.hold(hold{what: restEnds, t: t, vals: []*Value{in[0], in[1], i}, how: h})
+				l.giveUpIn(t, l.at(at, t), h)
+				l.let(id)
+			})
+			l.giveUpIn(t, l.at(l.element(in[0], last, t), t), h)
 		})
 		return nil
 	})

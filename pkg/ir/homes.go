@@ -87,7 +87,7 @@ func (b *builder) homes() {
 	if area == first {
 		return
 	}
-	b.Area = area
+	b.Area, b.Homes = area, true
 	for _, x := range b.Blocks {
 		x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool { return gone[v] })
 		for _, v := range x.Values {

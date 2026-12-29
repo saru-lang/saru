@@ -313,10 +313,13 @@ func (c *Compiler) function(f *ir.Func) {
 		if i+1 < len(order) {
 			next = order[i+1]
 		}
+		jump := tail(f, b)
 		for _, v := range b.Values {
-			c.value(v)
+			if v != jump {
+				c.value(v)
+			}
 		}
-		c.end(b, next)
+		c.end(b, next, jump)
 	}
 	for i := 0; i < len(c.late); i++ {
 		c.late[i]() // which may add more
