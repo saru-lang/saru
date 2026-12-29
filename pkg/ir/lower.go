@@ -496,7 +496,11 @@ func (l *lowering) place(e *core.Expr) place {
 			i = l.value(e.Args[1])[0]
 		}
 		t := e.Args[0].Type.Elem
-		return l.behind(p, l.element(l.getWord(p, 0), i, t), t)
+		ptr := l.getWord(p, 0)
+		if t.Kind == core.U8 {
+			l.lists = append(l.lists, [2]*Value{ptr, l.getWord(p, 1)})
+		}
+		return l.behind(p, l.element(ptr, i, t), t)
 	}
 	vars := l.fresh(l.words(e.Type))
 	l.writes(vars, l.value(e))

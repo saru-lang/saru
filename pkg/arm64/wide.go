@@ -251,7 +251,8 @@ func (l *lane) full() {
 }
 
 // part reads x17 bytes at each address, which are at most sixteen, and others
-// after them. It never reads from a page that the wanted bytes are not on.
+// around them. All that are wanted have to exist: it never reads from a page that
+// none of them is on.
 func (l *lane) part() {
 	for i, b := range l.base {
 		cross, done := l.Unique("cross"), l.Unique("done")
@@ -280,6 +281,18 @@ func (l *lane) crossing(base reg, to string) {
 	l.Andi(15, 16, 4095)
 	l.Cmpi(15, 4080)
 	l.Bcond(hi, to)
+}
+
+// within makes x17 smaller if fewer bytes than that are left on the page of one of
+// the addresses. It changes x16.
+func (l *lane) within() {
+	for _, b := range l.base {
+		l.Add(16, b, l.at)
+		l.emit(0xAA3003E0 | 16<<16 | 16) // mvn x16, x16
+		l.Andi(16, 16, 4095)
+		l.Addi(16, 16, 1)
+		l.smaller(17, 16)
+	}
 }
 
 func (c *compiler) wide(v *ir.Value) {
@@ -354,7 +367,7 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Clz(16, 16)
 	}
 	again, tail, found, end, done := c.Unique("scan"), c.Unique("tail"), c.Unique("found"), c.Unique("end"), c.Unique("done")
-	if v.Shift == 1 {
+	if v.Shift == ir.Guarded {
 		c.Load(l.at, 0)
 		c.B(again)
 		c.After(func() {
@@ -381,12 +394,21 @@ func (c *compiler) scan(v *ir.Value) {
 	}
 	// Most searches end within sixteen bytes, and how far they get is easy to
 	// foresee. A jump by that lets the processor go on before it knows.
-	short, more := c.Unique("short"), c.Unique("more")
+	short, more, near, page := c.Unique("short"), c.Unique("more"), c.Unique("near"), c.Unique("page")
 	c.Cmpi(0, 16)
 	c.Bcond(lt, short)
-	for i, b := range l.base {
-		c.one(quad, l.loads[i], b)
+	// Unless all are there, only the first byte at each address is for sure.
+	first := func(there bool) {
+		for i, b := range l.base {
+			if !there {
+				c.Andi(16, b, 4095)
+				c.Cmpi(16, 4080)
+				c.Bcond(hi, near+" start")
+			}
+			c.one(quad, l.loads[i], b)
+		}
 	}
+	first(v.Shift == ir.Covered)
 	look()
 	c.Cbz(16, more)
 	place()
@@ -403,14 +425,8 @@ func (c *compiler) scan(v *ir.Value) {
 		// of a byte that ends the search.
 		c.Label(short)
 		c.emit(0x8AA0FC00) // bic x0, x0, x0, asr #63, which is at least 0
-		careful := c.Unique("careful")
 		c.Cbz(0, done)
-		for i, b := range l.base {
-			c.Andi(16, b, 4095)
-			c.Cmpi(16, 4080)
-			c.Bcond(hi, careful)
-			c.one(quad, l.loads[i], b)
-		}
+		first(false)
 		look()
 		c.Load(17, 1)
 		c.Lsli(15, 0, 2)
@@ -419,13 +435,26 @@ func (c *compiler) scan(v *ir.Value) {
 		place()
 		c.Lsri(0, 16, 2)
 		c.B(done)
-		c.Label(careful)
-		c.Load(l.at, 0)
-		c.B(again)
+		// From here on the first address is a multiple of sixteen in each round,
+		// so nothing that is read there is on two pages.
 		c.Label(more)
+		c.Andi(16, l.base[0], 15)
 		c.Load(l.at, 16)
+		c.Sub(l.at, l.at, 16)
+		// The spare register has the round where one of the others comes to its next page.
+		c.Label(page)
+		c.Mov(l.spare, 0)
+		for _, b := range l.base[1:] {
+			c.Add(16, b, l.at)
+			c.Andi(16, 16, 4095)
+			c.Sub(16, l.at, 16)
+			c.Addi(16, 16, 4095)
+			c.Addi(16, 16, 1)
+			c.Cmp(l.spare, 16)
+			c.Csel(l.spare, l.spare, 16, lt)
+		}
 		c.Label(again)
-		c.Sub(17, 0, l.at)
+		c.Sub(17, l.spare, l.at)
 		c.Cmpi(17, 16)
 		c.Bcond(lt, tail)
 		l.full()
@@ -434,9 +463,16 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Addi(l.at, l.at, 16)
 		c.B(again)
 		c.Label(tail)
-		c.Cmp(17, zr)
+		if len(l.base) > 1 {
+			c.Cmp(l.spare, 0)
+			c.Bcond(lt, near)
+		}
+		c.Cmpi(17, 0)
 		c.Bcond(le, end)
-		l.part()
+		for _, b := range l.base[1:] {
+			l.crossing(b, near)
+		}
+		l.full()
 		look()
 		c.Cbz(16, end+" full")
 		c.Label(found)
@@ -446,18 +482,52 @@ func (c *compiler) scan(v *ir.Value) {
 		c.finishScan(l.at)
 		c.B(done)
 		c.Label(end + " full")
-		c.Addi(l.at, l.at, 16)
+		c.Mov(l.at, 0)
+		c.B(end)
+		// Where something would be on two pages, a step ends with the first.
+		c.Label(near + " start")
+		c.Load(l.at, 0)
+		c.Label(near)
+		c.Add(16, l.base[0], l.at)
+		c.Andi(16, 16, 15)
+		c.Load(17, 16)
+		c.Sub(17, 17, 16)
+		c.Sub(16, 0, l.at)
+		c.smaller(17, 16)
+		l.within()
+		l.part()
+		look()
+		place()
+		c.Lsri(16, 16, 2)
+		c.Cmp(16, 17)
+		c.Bcond(lo, near+" found")
+		c.Add(l.at, l.at, 17)
+		c.Cmp(l.at, 0)
+		c.Bcond(ge, end)
+		c.Add(16, l.base[0], l.at)
+		c.Andi(16, 16, 15)
+		c.Cbnz(16, near)
+		c.B(page)
+		c.Label(near + " found")
+		c.Add(l.at, l.at, 16)
 		c.B(end)
 	})
 	c.Label(done)
 }
 
 // mask leaves in x0 one bit for each of 64 rounds, or for as many as are left.
+// What is read lies on the page of the first byte at each address, or behind
+// rounds of which none is true. Those that come behind others are said to be true.
 func (c *compiler) mask(v *ir.Value) {
 	l := c.prepare(v)
-	few, again, end, done := c.Unique("few"), c.Unique("again"), c.Unique("end"), c.Unique("done")
+	few, again, rest, end, done := c.Unique("few"), c.Unique("again"), c.Unique("rest"), c.Unique("end"), c.Unique("done")
 	c.Cmpi(0, 64)
 	c.Bcond(lt, few)
+	for _, b := range l.base {
+		c.Andi(16, b, 4095)
+		c.Cmpi(16, 4096-64)
+		c.Bcond(hi, few)
+	}
 	for i := range 4 {
 		for k, b := range l.base {
 			c.near(loadQ, l.loads[k], b, 16*i)
@@ -470,8 +540,11 @@ func (c *compiler) mask(v *ir.Value) {
 	c.rrr(addpB, 12, 12, 12)
 	c.fmovX(0, 12)
 	c.After(func() {
-		// x0 counts the rounds that are left, and the spare register collects.
+		// x0 counts the rounds, and the spare register collects.
 		c.Label(few)
+		c.Load(17, 64)
+		c.Cmp(0, 17)
+		c.Csel(0, 0, 17, lt)
 		c.Load(l.at, 0)
 		c.Load(l.spare, 0)
 		c.Label(again)
@@ -479,20 +552,39 @@ func (c *compiler) mask(v *ir.Value) {
 		c.Bcond(le, end)
 		c.Load(16, 16)
 		c.smaller(17, 16)
+		l.within()
 		l.part()
 		c.rrr(andV, 12, l.run(v.Lane, l.next), l.tables[eight])
 		for range 3 {
 			c.rrr(addpB, 12, 12, 12)
 		}
 		c.fmovX(16, 12)
-		c.Andi(16, 16, 0xFFFF)
+		c.Load(15, ^uint64(0))
+		c.Lsl(15, 15, 17)
+		c.rrr(0x8A200000, 16, 16, 15) // bic
 		c.Lsl(16, 16, l.at)
 		c.Orr(l.spare, l.spare, 16)
-		c.Addi(l.at, l.at, 16)
+		c.Add(l.at, l.at, 17)
+		c.Cbz(l.spare, again)
+		for _, b := range l.base {
+			c.Add(16, b, l.at)
+			c.Andi(16, 16, 4095)
+			c.Cbz(16, rest)
+		}
 		c.B(again)
+		c.Label(rest)
+		c.Cmp(l.at, 0)
+		c.Bcond(ge, end)
+		c.Load(16, ^uint64(0))
+		c.Lsl(16, 16, l.at)
+		c.Orr(l.spare, l.spare, 16)
 		c.Label(end)
+		// Nothing is left of the bits behind the last round, of which there may be 64.
+		c.Load(16, 64)
+		c.Cmp(0, 16)
 		c.Load(16, ^uint64(0))
 		c.Lsl(16, 16, 0)
+		c.Csel(16, zr, 16, ge)
 		c.rrr(0x8A200000, 0, l.spare, 16) // bic
 		c.B(done)
 	})

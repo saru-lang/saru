@@ -7,7 +7,9 @@ import "slices"
 // for them alone.
 //
 // Every round it does run is run as before, tests and all, so what matters is
-// only that no round is left out that would do something.
+// only that no round is left out that would do something. A round may also end the
+// loop, or the program, and then nothing says that the bytes behind it exist. So a
+// Mask does not go on to another page behind a round that does something.
 func (n *induction) sift() bool {
 	end := n.latch.If
 	if end == nil || n.latch.Succs[0] != n.head || n.latch == n.head || len(n.latch.Succs) != 2 {
@@ -130,7 +132,7 @@ func (n *induction) sift() bool {
 	if body == always || body == never || len(l.bases) == 0 {
 		return false
 	}
-	// Only bytes that every round reads are known to be there.
+	// Only bytes that every round reads are known to be there when it begins.
 	for _, b := range l.bases {
 		if b.Block != n.head {
 			return false
