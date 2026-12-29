@@ -132,7 +132,7 @@ lemma charsFromEncoded(c: int, rest: bytes):
 pub impl countCodes(s: bytes) -> int:
     mut more = 0
     mut i = 0
-    while i + 32 <= len(s):
+    while i + 8 <= len(s):
         invariant 0 <= i <= len(s)
         invariant i - more + countCodesFrom(s, i) == countCodesFrom(s, 0)
         decreases len(s) - i
@@ -145,6 +145,10 @@ pub impl countCodes(s: bytes) -> int:
             size = sizeAt(s, i)
             more += size - 1
             i += size
+    if 8 <= len(s) < i + 8 and highBitsAt(s, len(s) - 8) == 0:
+        proof:
+            lastCodes(s, i)
+        return len(s) - more
     while i < len(s):
         invariant 0 <= i <= len(s)
         invariant i - more + countCodesFrom(s, i) == countCodesFrom(s, 0)
@@ -186,45 +190,6 @@ fn asciiEnd(s: bytes, start: int) -> end: int:
             return i
     return i
 
-fn highBitsAt(s: bytes, at: int) -> marks: u64:
-    require 0 <= at and at + 8 <= len(s)
-    ensure marks == wordFrom(s, at, 8) & highBits(8)
-    word: u64 = (
-        s[at]
-            + 256 * s[at + 1]
-            + 0x10000 * s[at + 2]
-            + 0x1000000 * s[at + 3]
-            + 0x100000000 * s[at + 4]
-            + 0x10000000000 * s[at + 5]
-            + 0x1000000000000 * s[at + 6]
-            + 0x100000000000000 * s[at + 7]
-    )
-        % 0x10000000000000000
-    proof:
-        six = s[at + 6] + 256 * s[at + 7]
-        assert wordFrom(s, at + 8, 0) == 0 and wordFrom(s, at + 7, 1) == s[at + 7]
-        assert wordFrom(s, at + 6, 2) == six
-        five = s[at + 5] + 256 * six
-        four = s[at + 4] + 256 * five
-        assert wordFrom(s, at + 5, 3) == five and wordFrom(s, at + 4, 4) == four
-        three = s[at + 3] + 256 * four
-        two = s[at + 2] + 256 * three
-        assert wordFrom(s, at + 3, 5) == three and wordFrom(s, at + 2, 6) == two
-        one = s[at + 1] + 256 * two
-        assert wordFrom(s, at + 1, 7) == one and wordFrom(s, at, 8) == s[at] + 256 * one
-        assert word == s[at] + 256 * one
-        assert highBits(8) == 0x8080808080808080
-    return word & 0x8080808080808080
-
-fn wordFrom(s: bytes, at: int, n: int) -> int:
-    decreases n
-    return s[at] + 256 * wordFrom(s, at + 1, n - 1) if n > 0 and 0 <= at < len(s) else 0
-
-fn highBits(n: int) -> r: int:
-    decreases n
-    ensure 0 <= r
-    return 0x80 + 256 * highBits(n - 1) if n > 0 else 0
-
 lemma asciiAhead(s: bytes, at: int, n: int, k: int, within: int):
     marks = wordFrom(s, at, n) & highBits(n)
     require 0 <= at and at + n <= len(s) and 0 <= k <= n and 8 * k <= within
@@ -248,6 +213,15 @@ lemma asciiAhead(s: bytes, at: int, n: int, k: int, within: int):
         assert all(0 <= s[at + j] < 0x80 for j in range(k)):
             if j > 0:
                 assert 0 <= s[at + 1 + (j - 1)] < 0x80
+
+fn wordFrom(s: bytes, at: int, n: int) -> int:
+    decreases n
+    return s[at] + 256 * wordFrom(s, at + 1, n - 1) if n > 0 and 0 <= at < len(s) else 0
+
+fn highBits(n: int) -> r: int:
+    decreases n
+    ensure 0 <= r
+    return 0x80 + 256 * highBits(n - 1) if n > 0 else 0
 
 lemma wordIsPositive(s: bytes, at: int, n: int):
     require all(0 <= byte < 256 for byte in s)
@@ -319,6 +293,48 @@ fn sizeAt(s: bytes, i: int) -> int:
     if first == 0xf0:
         return 1 if second < 0x90 else 4
     return 1 if first == 0xf4 and second >= 0x90 else 4
+
+fn highBitsAt(s: bytes, at: int) -> marks: u64:
+    require 0 <= at and at + 8 <= len(s)
+    ensure marks == wordFrom(s, at, 8) & highBits(8)
+    word: u64 = (
+        s[at]
+            + 256 * s[at + 1]
+            + 0x10000 * s[at + 2]
+            + 0x1000000 * s[at + 3]
+            + 0x100000000 * s[at + 4]
+            + 0x10000000000 * s[at + 5]
+            + 0x1000000000000 * s[at + 6]
+            + 0x100000000000000 * s[at + 7]
+    )
+        % 0x10000000000000000
+    proof:
+        six = s[at + 6] + 256 * s[at + 7]
+        assert wordFrom(s, at + 8, 0) == 0 and wordFrom(s, at + 7, 1) == s[at + 7]
+        assert wordFrom(s, at + 6, 2) == six
+        five = s[at + 5] + 256 * six
+        four = s[at + 4] + 256 * five
+        assert wordFrom(s, at + 5, 3) == five and wordFrom(s, at + 4, 4) == four
+        three = s[at + 3] + 256 * four
+        two = s[at + 2] + 256 * three
+        assert wordFrom(s, at + 3, 5) == three and wordFrom(s, at + 2, 6) == two
+        one = s[at + 1] + 256 * two
+        assert wordFrom(s, at + 1, 7) == one and wordFrom(s, at, 8) == s[at] + 256 * one
+        assert word == s[at] + 256 * one
+        assert highBits(8) == 0x8080808080808080
+    return word & 0x8080808080808080
+
+lemma lastCodes(s: bytes, i: int):
+    require 8 <= len(s) < i + 8 and 0 <= i <= len(s) and all(0 <= byte < 256 for byte in s)
+    require wordFrom(s, len(s) - 8, 8) & highBits(8) == 0
+    ensure countCodesFrom(s, i) == len(s) - i
+    last = len(s) - 8
+    assert bits.zerosAfter(0, 64) == 64
+    asciiAhead(s, last, 8, 8, 64)
+    assert all(0 <= s[i + k] < 0x80 for k in range(len(s) - i)):
+        assert 0 <= s[last + (i + k - last)] < 0x80
+    asciiGoesOn(s, i, len(s) - i)
+    assert countCodesFrom(s, len(s)) == 0
 
 pub impl isUtf8(s: bytes) -> bool:
     mut i = asciiEnd(s, 0)
