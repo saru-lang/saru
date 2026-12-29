@@ -53,7 +53,7 @@ func (c *checker) found(e *core.Expr) *core.Expr {
 	case core.Var:
 		b := c.lookup(e)
 		if b.ghost {
-			core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
+			core.Fail(e.Pos, "ghost", "%s exists only in proofs", plain(e.Name))
 		}
 		e.Name, e.Type = b.id, b.typ
 	case core.Field:
@@ -110,7 +110,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 				}
 			}
 			if stored && f.Ghost && !c.proof {
-				core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
+				core.Fail(e.Pos, "ghost", "%s exists only in proofs", plain(e.Name))
 			}
 			e.Index, e.Type = i, f.Type
 			return
