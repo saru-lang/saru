@@ -143,6 +143,7 @@ func (c *checker) copyable(pos core.Pos, t *core.Type, seen map[string]bool) {
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	e = c.copied(e)
+	c.withType(e)
 	c.named(e, false)
 	c.applied(e)
 	c.holds(e, want, false)
@@ -507,6 +508,7 @@ func (c *checker) bind(a *core.Arm, fields []core.Param, i int, run func()) {
 
 func (c *checker) proofCall(s *core.Stmt) {
 	e := s.Expr
+	c.withType(e)
 	name, given := e.Name, e.Targs
 	if e.Kind == core.Method {
 		var ok bool

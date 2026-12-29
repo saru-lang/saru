@@ -174,6 +174,7 @@ func (s *search) samePlaces() (added bool, end *result) {
 	type pair struct {
 		a, b *kernel.Term
 		gen  int
+		said bool // to differ, as a claim that they are equal does, and not only read in the same place
 	}
 	var pairs []pair
 	pieces := map[int][]piece{}
@@ -189,7 +190,7 @@ func (s *search) samePlaces() (added bool, end *result) {
 	groups := map[string][]known{}
 	for _, id := range s.differ {
 		if e := s.scope[id].Args[0]; e.Args[0].Sort.Elem() != "" {
-			pairs = append(pairs, pair{e.Args[0], e.Args[1], s.gens[id]})
+			pairs = append(pairs, pair{e.Args[0], e.Args[1], s.gens[id], true})
 		}
 	}
 	for _, k := range s.terms {
@@ -200,7 +201,7 @@ func (s *search) samePlaces() (added bool, end *result) {
 		for _, o := range groups[kind] {
 			for i, a := range k.t.Args {
 				if b := o.t.Args[i]; a.Sort.Elem() != "" && s.eq.find(a) != s.eq.find(b) {
-					pairs = append(pairs, pair{o.t.Args[i], a, max(k.gen, o.gen)})
+					pairs = append(pairs, pair{o.t.Args[i], a, max(k.gen, o.gen), false})
 				}
 			}
 		}
@@ -218,7 +219,7 @@ func (s *search) samePlaces() (added bool, end *result) {
 			if s.lemmas[name] {
 				continue
 			}
-			if added, all, end := s.sameJoined(forms, p.a, p.b, p.gen); added {
+			if added, all, end := s.sameJoined(forms, p.a, p.b, p.gen, p.said); added {
 				if all {
 					s.once(name)
 				}

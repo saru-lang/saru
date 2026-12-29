@@ -170,6 +170,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	if e.Type != nil { // it was checked already
 		return c.fit(peeked(e, want), want)
 	}
+	c.withType(e)
 	c.named(e, true)
 	c.applied(e)
 	c.holds(e, want, true)

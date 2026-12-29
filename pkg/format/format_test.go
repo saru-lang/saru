@@ -245,6 +245,12 @@ func TestNamesBetweenTheClaimsOfALemmaStay(t *testing.T) {
 	expect(t, formatted(t, map[string]string{"spec.sa": "", "a.sa": code}, "a.sa").Text, want)
 }
 
+func TestNamesBetweenTheClaimsOfAFunctionStay(t *testing.T) {
+	const code = "fn f(mut xs:List[int])->int:\n    was=old(xs)\n    require len(was)>1\n    rest=was[1 : ]\n    ensure result==len(rest)\n    ensure xs==rest\n    n = len(xs)-1\n    xs = xs[1:].clone()\n    return n\n"
+	const want = "fn f(mut xs: List[int]) -> int:\n    was = old(xs)\n    require len(was) > 1\n    rest = was[1:]\n    ensure result == len(rest)\n    ensure xs == rest\n    n = len(xs) - 1\n    xs = xs[1:].clone()\n    return n\n"
+	expect(t, formatted(t, map[string]string{"spec.sa": "", "a.sa": code}, "a.sa").Text, want)
+}
+
 func TestTablesOfNumbers(t *testing.T) {
 	src := "fn f() -> List[int]:\n    return [" + strings.Repeat("0x6a09e667, ", 63) + "0x5be0cd19]\n"
 	row := "        " + strings.Repeat("0x6a09e667, ", 3)

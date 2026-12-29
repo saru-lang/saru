@@ -42,9 +42,21 @@ type joiner struct {
 	// done has the forms of the lists by their class, but not where a list that was busy was met.
 	done map[int][]form
 	met  bool
+	// undivided takes a list of which there is a part for one piece, though it is known to be joined.
+	// Of xs = ys + [x] it is known where xs[:i + 1] ends, and not whether that is within ys. divides
+	// says that it would make a difference, and other is the joiner that does it.
+	undivided, divides bool
+	other              *joiner
 }
 
-func newJoiner(s *search) *joiner { return &joiner{s, map[int]bool{}, map[int][]form{}, false} }
+func newJoiner(s *search) *joiner {
+	return &joiner{s: s, busy: map[int]bool{}, done: map[int][]form{}}
+}
+
+// onePiece is the form of a list as one piece.
+func onePiece(l *kernel.Term) form {
+	return form{pieces: []piece{{list: l, from: kernel.Num(0), to: kernel.Len(l)}}}
+}
 
 func (f form) with(ps []piece, todo ...listStep) form {
 	return form{ps, append(f.todo[:len(f.todo):len(f.todo)], todo...)}
@@ -58,7 +70,7 @@ func rule(r kernel.Rule, ts ...*kernel.Term) listStep {
 func (j *joiner) of(t *kernel.Term) []form {
 	s := j.s
 	k, root := s.eq.find(t), s.eq.rootOf(t)
-	itself := []form{{pieces: []piece{{list: root, from: kernel.Num(0), to: kernel.Len(root)}}}}
+	itself := []form{onePiece(root)}
 	if j.busy[k] || s.tooLong() {
 		j.met = true
 		return itself
@@ -123,7 +135,7 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 	case kernel.OpEmpty:
 		return []form{{pieces: []piece{}}}
 	case kernel.OpPush, kernel.OpConcat:
-		if s.whole(m) {
+		if s.whole(m) || s.ofItself(m, s.eq.find(m), nil) {
 			return nil
 		}
 		for _, a := range j.of(m.Args[0]) {
@@ -163,11 +175,48 @@ func (j *joiner) member(m *kernel.Term) (out []form) {
 		if s.whole(m) || !s.cutsWell(m) {
 			return nil
 		}
+		if j.undivided {
+			keep(j.between(m.Args[0], j.asOne(m.Args[0], nil), m.Args[1], m.Args[2]))
+			break
+		}
 		for _, all := range j.of(m.Args[0]) {
+			j.divides = j.divides || len(all.pieces) > 1
 			keep(j.between(m.Args[0], all, m.Args[1], m.Args[2]))
 		}
 	}
 	return out
+}
+
+// asOne gives a list as one piece: a part of the list that it is cut from, or itself.
+func (j *joiner) asOne(l *kernel.Term, above []int) form {
+	s, k := j.s, j.s.eq.find(l)
+	for _, m := range s.eq.group(s.eq.rootOf(l)) {
+		if m.Op != kernel.OpSlice || s.joinedHere[m.Key()] || slices.Contains(above, k) || s.whole(m) || !s.cutsWell(m) {
+			continue
+		}
+		if f, ok := j.between(m.Args[0], j.asOne(m.Args[0], append(above[:len(above):len(above)], k)), m.Args[1], m.Args[2]); ok {
+			return f
+		}
+	}
+	return onePiece(s.eq.rootOf(l))
+}
+
+// ofItself says that nothing is known of t but that it is a part of the list k, or is joined from
+// such parts. That k is a[0:1] + a[1:] says nothing of k. If it counted as a form, then a[1:] would
+// be a part of a or a list of its own, depending on which of the two is asked for first.
+func (s *search) ofItself(t *kernel.Term, k int, above []int) bool {
+	switch t.Op {
+	case kernel.OpConcat:
+		return !slices.ContainsFunc(t.Args, func(part *kernel.Term) bool {
+			of := s.eq.find(part)
+			return of == k || slices.Contains(above, of) || slices.ContainsFunc(s.eq.group(s.eq.rootOf(part)), func(m *kernel.Term) bool {
+				return !s.joinedHere[m.Key()] && !s.ofItself(m, k, append(above[:len(above):len(above)], of))
+			})
+		})
+	case kernel.OpSlice:
+		return s.eq.find(t.Args[0]) == k
+	}
+	return false
 }
 
 // alone is the list with only x. It may be a piece of many lists, so which one of these it is is
@@ -532,7 +581,22 @@ func (j *joiner) alike(sort kernel.Sort, f, g form) (form, form, bool) {
 
 // sameJoined shows that two lists are equal if some way in which the one is joined can be cut
 // into the same pieces as one of the other. It says whether it has added something, and whether that is all.
-func (s *search) sameJoined(j *joiner, a, b *kernel.Term, gen int) (added, all bool, end *result) {
+func (s *search) sameJoined(j *joiner, a, b *kernel.Term, gen int, said bool) (added, all bool, end *result) {
+	if added, all, end = s.sameForms(j, a, b, gen); added || !said || !j.divides {
+		return added, all, end
+	}
+	if j.other == nil {
+		j.other = newJoiner(s)
+		j.other.undivided = true
+	}
+	s.freely(func() bool {
+		added, all, end = s.sameForms(j.other, a, b, gen)
+		return added
+	})
+	return added, all, end
+}
+
+func (s *search) sameForms(j *joiner, a, b *kernel.Term, gen int) (added, all bool, end *result) {
 	for _, f := range j.of(a) {
 		for _, g := range j.of(b) {
 			if s.tooLong() {

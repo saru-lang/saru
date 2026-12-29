@@ -228,7 +228,13 @@ func (s *search) decide() *result {
 		if r := s.byCases(); r != nil {
 			return s.wrap(mark, r)
 		}
-		if s.tooLong() || s.inCase || len(s.later) == 0 {
+		if s.tooLong() || s.inCase {
+			return nil
+		}
+		if len(s.later) == 0 {
+			if id := s.leftByCase(); id >= 0 {
+				return s.wrapOrNil(mark, s.split(id))
+			}
 			return nil
 		}
 		if end := s.learns(); end != nil {
@@ -577,5 +583,42 @@ func (s *search) differs(a, b *kernel.Term) bool {
 		e := s.scope[id].Args[0]
 		p, q := s.eq.find(e.Args[0]), s.eq.find(e.Args[1])
 		return p == x && q == y || p == y && q == x
+	})
+}
+
+// leftByCase is leftOver, where the case that a value is known to be of rules out others. That is
+// asked for last, as what it leads to can take longer than any other way.
+func (s *search) leftByCase() (id int) {
+	s.tagged = true
+	defer func() { s.tagged = false }()
+	s.freely(func() bool { id = s.leftOver(); return id >= 0 })
+	return id
+}
+
+// freely looks for what the rules show only in some claims. If it finds nothing, it leaves the
+// others what they may take, so that no claim lacks the steps for it.
+func (s *search) freely(look func() bool) {
+	looks, work := s.looks, s.arith.work
+	if !look() {
+		s.looks, s.arith.work = looks, work
+	}
+}
+
+// otherCase says that a value is made as one case of its type and another one is known to be of a
+// different case, be it made as that or only said to be.
+func (s *search) otherCase(made, x *kernel.Term) bool {
+	if made.Op != kernel.OpCon {
+		return false
+	}
+	if slices.ContainsFunc(s.eq.group(s.eq.rootOf(x)), func(m *kernel.Term) bool { return m.Op == kernel.OpCon && m.Variant != made.Variant }) {
+		return true
+	}
+	is := kernel.Num(int64(made.Variant))
+	return slices.ContainsFunc(s.eq.users[s.eq.find(x)], func(u known) bool {
+		if u.t.Op != kernel.OpTag {
+			return false
+		}
+		root := s.eq.rootOf(u.t)
+		return root.Op == kernel.OpNum && root.Key() != is.Key() || s.differs(u.t, is)
 	})
 }

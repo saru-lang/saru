@@ -301,6 +301,16 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if e == nil && t.Name == atomicType {
 		return c.atomic(pos, t, machine)
 	}
+	if way := c.ofItsType(t.Name); e == nil && way != "" {
+		words, _ := c.homesWith(t.Name)
+		if len(words) > 1 {
+			core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, way)
+		}
+		c.notes(pos, "unknown-type", "there is no type named %s%s", t.Name, way)
+		of := *t
+		of.Name = words[0] + "." + t.Name
+		return c.resolve(pos, &of, machine)
+	}
 	if e == nil {
 		of, short, _ := strings.Cut(t.Name, ".")
 		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name]+languageNow(t.Name)+c.nowIn(of, short))

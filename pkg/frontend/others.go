@@ -36,6 +36,9 @@ func (b *Broken) Others(wrong []*core.Diagnostic) *core.Program {
 				continue // it is read as it was meant
 			}
 			f := read.functionAt(d.Pos)
+			if f != nil && f.at == d.Pos && strings.HasPrefix(d.Message, "expected ") {
+				continue // the one before ends too early, and is not there at all
+			}
 			if f == nil {
 				if d.Code == unimplemented || slices.ContainsFunc(read.unread, func(o *core.Diagnostic) bool { return o.Pos == d.Pos }) {
 					continue // there is no code, or it is not there at all
@@ -47,11 +50,16 @@ func (b *Broken) Others(wrong []*core.Diagnostic) *core.Program {
 			case nothingOf:
 				return nil
 			case 0:
-				if d.Code != unimplemented {
-					s.without[f.at] = noMeaning
-				} else if s.without[f.at] == 0 {
-					s.without[f.at] = noCode
+				of := noMeaning
+				switch {
+				case d.Code == unimplemented:
+					of = noCode
+				case d.Code != leftAside && read.inPromise(f, d.Pos):
+					// Nobody knows what it promises, so whoever calls it waits. By what is left
+					// of the promise, their claims would fail one by one.
+					of = nothingOf
 				}
+				s.without[f.at] = max(s.without[f.at], of)
 			default:
 				s.without[f.at] = nothingOf
 			}
@@ -90,10 +98,38 @@ func (s *mistakes) functionAt(at core.Pos) (in *function) {
 	return
 }
 
+// inPromise says that a place is in what a function promises: in a claim, or ahead of one, where
+// what has the mistake stands between them.
+func (s *mistakes) inPromise(f *function, at core.Pos) bool {
+	lines := strings.Split(s.files[f.at.File], "\n")
+	if f.at.File != at.File || f.at.Line > len(lines) {
+		return false
+	}
+	in := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	outer, claim := in(lines[f.at.Line-1]), false
+	for i := f.at.Line; i < len(lines); i++ { // of the lines below the first
+		l := lines[i]
+		if l == "" {
+			continue
+		}
+		if in(l) < outer || in(l) == outer && l[outer] != ')' {
+			break
+		}
+		if in(l) == outer+indent {
+			word := strings.TrimSpace(l) + " "
+			claim = slices.Contains([]string{"require", "ensure"}, word[:strings.IndexAny(word, " (")])
+		}
+		if claim && i+1 >= at.Line {
+			return true
+		}
+	}
+	return false
+}
+
 // leftAside is the code of a mistake that comes from one in what is spoken of.
 const leftAside = "left-out"
 
-var unknown = regexp.MustCompile(`^(?:what (\S+) gives is not known|there is no \w+ named (\S+))`)
+var unknown = regexp.MustCompile(`^(?:what (\S+) gives is not known|there is no \w+ named ([^\s;]+))`)
 
 // speaking finds the functions, lemmas and proofs that call one by its name, but for that of a
 // mistake and those that are left out already. So one reading is enough for all of them.

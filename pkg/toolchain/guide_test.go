@@ -228,10 +228,12 @@ func TestStepsOfTheGuideAlwaysPass(t *testing.T) {
 	t.Parallel()
 	text, _ := guide.Source("proofs")
 	all, _ := shownIn("proofs", text)
+	found := 0
 	for _, p := range all {
 		if p.files["steps.sa"] == "" {
 			continue
 		}
+		found++
 		r := check(t, p.files)
 		for _, c := range r.Searched {
 			if verify.IsWritten(c.Function) { // the others show what the compiler says of a sum or a list
@@ -241,7 +243,8 @@ func TestStepsOfTheGuideAlwaysPass(t *testing.T) {
 		if !r.OK {
 			t.Errorf("%s: %v", p.at, r.Diagnostics)
 		}
-		return
 	}
-	t.Error("the steps are not there")
+	if found < 2 {
+		t.Errorf("the steps stand in %d packages", found)
+	}
 }
