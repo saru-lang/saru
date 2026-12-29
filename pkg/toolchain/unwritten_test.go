@@ -268,6 +268,24 @@ func TestFoundInvariantsAreTheSame(t *testing.T) {
 	}
 }
 
+// What it takes to find invariants is counted like all else, and little enough that nobody writes them
+// for the time alone.
+func TestStepsForInvariantsNotWritten(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	all := 0
+	for name, p := range unwritten {
+		files := map[string]string{"spec.sa": p.spec, "a.sa": p.code}
+		first := check(t, files)
+		all += first.Steps
+		if again := check(t, files); first.Steps < 3000 || again.Steps < first.Steps/4 {
+			t.Errorf("%s takes %d steps, and %d with its proofs kept, which leaves out the search", name, first.Steps, again.Steps)
+		}
+	}
+	if t.Logf("%d steps", all); all > 2_000_000 {
+		t.Errorf("%d loops take %d steps", len(unwritten), all)
+	}
+}
+
 // An invariant that would be found may be written, and nothing is said against it.
 func TestWrittenInvariantsAreWelcome(t *testing.T) {
 	t.Parallel()

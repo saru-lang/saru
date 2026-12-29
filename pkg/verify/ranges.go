@@ -41,6 +41,8 @@ type loops struct {
 	// facts is mostly the same.
 	known map[*core.Stmt][]guess
 	found []*Obligation
+	// shown has the claims of all of found if they were proved in the search, or is nil.
+	shown []*claim
 	// by has, for each of found, the loop and which of its ranges it is about.
 	by [][2]int
 	// depth is how many loops are being gone through in the search.
@@ -49,6 +51,13 @@ type loops struct {
 	asking int
 	// following says that what the claims ask of the heads of loops is looked for as well.
 	following bool
+	// asks has the places of the claims that are asked in a brief search, which looks only in ways that
+	// take few steps, or is nil if it is none.
+	asks map[core.Pos]bool
+	// took has the facts that the proofs of questions took, by the key of what was asked.
+	took map[int][]map[int]bool
+	// memory is what the kernel said of the terms that were asked about.
+	memory prover.Memory
 	// patient is how many steps are left for questions that take longer than most.
 	patient int
 	// help has the lemmas that these may rest on though no step calls them.
@@ -65,6 +74,8 @@ type loops struct {
 	// kept says it all in words.
 	kept []Kept
 }
+
+func (l *loops) brief() bool { return l.asks != nil }
 
 // rangesLimit is how many steps the search for the ranges of a function may take.
 const rangesLimit = 250000
@@ -117,7 +128,7 @@ type growth struct {
 // again states the claims of the function once more, in the same order, and
 // with them those about the ranges that it found, or about those that an earlier
 // check noted.
-func (w *way) again(noted *note, of []*claim, following, credulous bool, h *help) (same []*Obligation, l *loops) {
+func (w *way) again(noted *note, of []*claim, following bool, asks map[core.Pos]bool, credulous bool, h *help) (same []*Obligation, l *loops) {
 	g := w.g.apart(w.env)
 	g.ways, g.asks = w.ways, true
 	g.most = math.MaxInt // its facts were counted when it was stated first
@@ -128,12 +139,13 @@ func (w *way) again(noted *note, of []*claim, following, credulous bool, h *help
 	if following {
 		limit = followingLimit
 	}
-	g.loops = &loops{following: following, credulous: credulous, patient: patientLimit, help: h, effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
+	g.loops = &loops{following: following, asks: asks, credulous: credulous, patient: patientLimit, help: h, effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, took: map[int][]map[int]bool{}, grown: map[string]*growth{}}
 	if noted != nil {
 		g.loops.list, g.loops.given = noted.Ranges, true
 	} else if !following {
 		g.loops.about = about(w.fn, of)
 	}
+	g.loops.effort.Memory = &g.loops.memory
 	g.function(w.fn)
 	g.loops.spent = limit - g.loops.effort.Left
 	return g.out, g.loops
@@ -192,8 +204,51 @@ func about(f *core.Fn, claims []*claim) map[string]bool {
 	return out
 }
 
+// unspoken notes the variables that some loop changes and no invariant of it speaks of, so that nothing
+// is known of them at its head.
+func unspoken(b []*core.Stmt, names map[string]bool) {
+	for _, s := range b {
+		if s.Kind == core.While && !s.Ghost {
+			own := map[string]bool{}
+			declares(s.Then, own)
+			eachAssigned(s.Then, func(name string) {
+				is := func(e *core.Expr) bool { return e.Kind == core.Var && e.Name == name }
+				if !own[name] && !slices.ContainsFunc(s.Invariants, func(e *core.Expr) bool { return inside(e, is) }) {
+					names[name] = true
+				}
+			})
+		}
+		unspoken(s.Then, names)
+		unspoken(s.Else, names)
+		for _, a := range s.Arms {
+			unspoken(a.Body, names)
+		}
+	}
+}
+
+// declares notes the variables that begin within some statements.
+func declares(b []*core.Stmt, names map[string]bool) {
+	for _, s := range b {
+		if s.Kind == core.Let {
+			names[s.Name] = true
+		}
+		declares(s.Then, names)
+		declares(s.Else, names)
+		for _, a := range s.Arms {
+			for _, name := range a.Binds {
+				names[name] = true
+			}
+			declares(a.Body, names)
+		}
+	}
+}
+
 func (g *gen) holds(hyps []*kernel.Term, goal *kernel.Term) bool {
-	return prover.Glance(g.env, kernel.Sequent{Hyps: hyps, Goal: goal}, g.loops.effort) != nil
+	sq := kernel.Sequent{Hyps: hyps, Goal: goal}
+	if g.loops.brief() {
+		return g.finds(g.asking(), briefLimit, func(e *prover.Effort) *kernel.Step { return prover.GlanceFirst(g.env, sq, e) }) != nil
+	}
+	return prover.Glance(g.env, sq, g.loops.effort) != nil
 }
 
 // heads gives what is known at the head of each round of a loop if some ranges
@@ -312,7 +367,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads, rest func(*state)) [
 		}
 	}
 	for _, x := range asked {
-		if g.showsAt(start.hyps, r.says(x, start.env), false) {
+		if g.showsAt(start.hyps, r.says(x, start.env), false) && !g.trite(r.says(x, r.at)) {
 			some = append(some, x)
 		}
 	}
@@ -443,7 +498,7 @@ func (r *ranging) needed(some []guess) []guess {
 			}
 		}
 		gone[i] = r.gen.holds(hyps, says[i]) ||
-			says[i].Op != kernel.OpLe && r.gen.showsWithin(kernel.Sequent{Hyps: hyps, Goal: says[i]}, followsLimit)
+			!r.gen.loops.brief() && says[i].Op != kernel.OpLe && r.gen.showsWithin(kernel.Sequent{Hyps: hyps, Goal: says[i]}, r.gen.asking(), followsLimit)
 	}
 	var out []guess
 	for i, x := range some {
@@ -468,7 +523,11 @@ func (r *ranging) round(some []guess, head heads) (env, []*state) {
 	g := r.gen
 	by := g.loops.by
 	out, count, doubts, returns, rounds, found := g.out, g.count, g.doubts, g.returns, g.rounds, g.loops.found
-	at, body, _ := head(r.all(r.needed(some)))
+	few := some
+	if !g.loops.brief() { // to find out takes longer than to do with all of them
+		few = r.needed(some)
+	}
+	at, body, _ := head(r.all(few))
 	g.loops.depth++
 	var ends []*state
 	next := func(st *state) {

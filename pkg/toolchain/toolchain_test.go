@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
-	if tests, some, err := chosen(os.Getenv("TESTS"), os.Getenv("PART"), os.Getenv("CHANGED")); err != nil {
+	if tests, some, err := chosen(os.Getenv("TESTS"), os.Getenv("PART"), os.Getenv("CHANGED"), os.Getenv("TOOK")); err != nil {
 		panic(err)
 	} else if some {
 		if err := flag.Set("test.run", "^("+strings.Join(tests, "|")+")$"); err != nil {
