@@ -9,9 +9,14 @@ import "slices"
 // This goes further than a compiler for C can, because of what proofs and the
 // rules for views give. Sequences never overlap unless they are one, and what
 // lies after the last element of a sequence is never of interest, so it may be
-// overwritten as long as the memory is there. Reading ahead of a proof that an
-// element exists is safe within a page, and the bytes read too much are not
-// used.
+// overwritten as long as the memory is there.
+//
+// Reading is another matter, since a proof only says that an element exists where
+// the loop comes to it. So what is read is memory that the rounds of the loop read
+// for sure, or lies in one page with a byte that they read for sure, and the bytes
+// read too much are not used. The end of a loop is no end of a list: a proof may
+// know that the loop stops ahead of it. A list that another byte guards may be
+// empty, so nothing of it is read before that byte has been looked at.
 
 // Lane is a computation on sixteen bytes at once.
 type Lane struct {
@@ -553,6 +558,77 @@ func (n *induction) smaller(x, y *Value) *Value {
 	return n.emit(Select, 0, n.op(Lt, x, y), x, y)
 }
 
+// What a Scan knows of the bytes that it may read, as its Shift says. Without either, a
+// byte is there if the rounds before it pass.
+const (
+	Guarded = 1 // one at some address may be missing where those at others end the search
+	Covered = 2 // those of all rounds are there
+)
+
+// covered says that the bytes that b reads are there for as many rounds as one of the
+// limits allows, since it compares with the length of the same list.
+func (n *induction) covered(b *Value, limits []*Value) bool {
+	for _, v := range limits {
+		for _, s := range n.lists {
+			// The limit says x < y, or x <= y. If the place in the list is x + c and y is
+			// its length + d, the byte is in the list as long as c + d <= 0.
+			c := linear{off: b.Imm}
+			c.add(b.Args[0], 1)
+			c.add(s[0], -1)
+			c.add(v.Args[0], -1)
+			if len(c.of) > 0 {
+				continue
+			}
+			c.add(v.Args[1], 1)
+			c.add(s[1], -1)
+			if len(c.of) == 0 && c.off+truth(v.Op == Le) <= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// linear is a sum of values, each so many times, and a number. It is right modulo 2^64.
+type linear struct {
+	of    map[*Value]int64
+	off   int64
+	steps int // that it took, since a sum of sums can have any number of terms
+}
+
+func (l *linear) add(v *Value, times int64) {
+	v = find(v)
+	l.steps++
+	switch {
+	case v.Op == Const:
+		l.off += times * v.Imm
+	case l.steps > 100:
+		l.note(v, times)
+	case v.Op == Add && v.Size == 0:
+		l.add(v.Args[0], times)
+		l.add(v.Args[1], times)
+	case v.Op == Sub && v.Size == 0:
+		l.add(v.Args[0], times)
+		l.add(v.Args[1], -times)
+	case v.Op == Shl && v.Size == 0 && find(v.Args[1]).Op == Const:
+		l.add(v.Args[0], times<<uint(find(v.Args[1]).Imm))
+	case v.Op == AddShl && v.Size == 0:
+		l.add(v.Args[0], times)
+		l.add(v.Args[1], times<<uint(v.Imm))
+	default:
+		l.note(v, times)
+	}
+}
+
+func (l *linear) note(v *Value, times int64) {
+	if l.of == nil {
+		l.of = map[*Value]int64{}
+	}
+	if l.of[v] += times; l.of[v] == 0 {
+		delete(l.of, v)
+	}
+}
+
 // scan skips the rounds of a search that find nothing. The loop itself then
 // starts at its last round, which leaves it in the right way.
 func (n *induction) scan() bool {
@@ -641,8 +717,18 @@ func (n *induction) scan() bool {
 		return out
 	}
 	body := goes(n.head, true)
-	if bad || len(l.bases) == 0 || len(limits) == 0 || !l.fits(body, 1) || body == always || body == never {
+	if bad || len(l.bases) == 0 || len(limits) == 0 || !l.fits(body, 2) || body == always || body == never {
 		return false
+	}
+	guarded := false
+	for _, b := range l.bases {
+		if sure[b.Block] {
+			continue
+		}
+		// The bytes before may say that there is nothing to read.
+		if guarded = true; !slices.ContainsFunc(l.bases, func(a *Value) bool { return sure[a.Block] && beside(a, b) }) {
+			return false
+		}
 	}
 	var t *Value
 	for _, v := range limits {
@@ -650,19 +736,27 @@ func (n *induction) scan() bool {
 	}
 	t = l.checked(t)
 	skip := l.launch(Scan, t, nil, body)
-	for _, b := range l.bases {
-		if !sure[b.Block] {
-			// The bytes before may say that there is nothing to read.
-			skip.Shift = 1
-		}
+	if guarded {
+		skip.Shift = Guarded
+	} else if !slices.ContainsFunc(l.bases, func(b *Value) bool { return !n.covered(b, limits) }) {
+		skip.Shift = Covered
 	}
 	for _, p := range n.head.Phis {
 		p.Args[slices.Index(n.head.Preds, n.before)] = n.after(p, skip)
 	}
-	if skip.Shift == 0 && len(l.checks) == 0 {
+	if skip.Shift != Guarded && len(l.checks) == 0 {
 		n.once()
 	}
 	return true
+}
+
+// beside says that two loads read bytes so near to each other that the sixteen
+// from each on have one in common. If both of these pieces are in one page each,
+// it is the same one.
+func beside(a, b *Value) bool {
+	p, m := address(a, 0)
+	q, n := address(b, 0)
+	return slices.Equal(p, q) && m-n < 16 && n-m < 16
 }
 
 // once takes away the way back from a loop that is left in its first round.

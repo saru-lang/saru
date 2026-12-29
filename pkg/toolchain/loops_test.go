@@ -70,7 +70,9 @@ var loops = []struct {
 		}
 		return fmt.Sprint(k)
 	}},
-	{"halves", "scan", `
+	// A byte of the second half is there only if the one of the first is no comma, as far as
+	// the compiler knows, so the loop stays as it is.
+	{"halves", "", `
     n = len(s) // 2
     mut i = 0
     while i < n and s[i] != ',' and s[n + i] == s[i]:
@@ -79,6 +81,18 @@ var loops = []struct {
     int.appendTo(mut out, i)`, func(s []byte) string {
 		i, n := 0, len(s)/2
 		for i < n && s[i] != ',' && s[n+i] == s[i] {
+			i++
+		}
+		return fmt.Sprint(i)
+	}},
+	{"pair", "scan", `
+    mut i = 0
+    while i + 1 < len(s) and s[i] != ',' and s[i + 1] != 'c':
+        decreases len(s) - i
+        i += 1
+    int.appendTo(mut out, i)`, func(s []byte) string {
+		i := 0
+		for i+1 < len(s) && s[i] != ',' && s[i+1] != 'c' {
 			i++
 		}
 		return fmt.Sprint(i)
@@ -365,6 +379,76 @@ var loops = []struct {
 	}},
 }
 
+// Where only a proof says that a loop stops ahead of its end, or that a list is long enough
+// where the loop comes to it, nothing is read that the loop would not come to but what lies
+// in one page with a byte that it reads.
+func TestLoopsReadWhatIsThere(t *testing.T) {
+	t.Parallel()
+	// A list of 1 MB ends where its memory does.
+	list := `
+    mut xs: bytes = []
+    xs.reserve(1048576)
+    for _ in range(1048575):
+        xs.push(1)
+    xs.push(7)`
+	for _, c := range []struct{ name, code string }{
+		{"a guard ahead of an empty list", `
+fn look(xs: bytes, ys: bytes) -> int:
+    for i in range(len(xs)):
+        if xs[i] == 65:
+            return 100 + i
+        if ys[i] == 66:
+            return 3
+    return 4
+
+impl f(n: int) -> int:
+    return look("Abc", [])`},
+		{"an end behind the list", `
+fn look(xs: bytes, most: int) -> int:
+    for i in range(3, most):
+        if xs[i] == 7:
+            return i - 1048475
+    return 1
+
+impl f(n: int) -> int:` + list + `
+    return look(xs, len(xs) + n)`},
+		{"a round that does something and ends the loop", `
+fn look(xs: bytes, most: int) -> int:
+    mut seen: List[int] = []
+    for i in range(3, most):
+        if xs[i] == 7 or xs[i] == 9:
+            seen.push(i)
+            if xs[i] == 7:
+                return seen[0] - 1048475
+    return 1
+
+impl f(n: int) -> int:` + list + `
+    return look(xs, len(xs) + n)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"a.sa": c.code + "\n", "spec.sa": "fn f(n: int) -> int:\n    return n\n"}
+			prog, d := frontend.Load(&frontend.Package{Files: files, Shown: true}, std.Module)
+			if d != nil {
+				t.Fatal(d)
+			}
+			for _, tidy := range []bool{false, true} {
+				code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: tidy, Target: tested(t)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				exe := filepath.Join(t.TempDir(), "f")
+				if err := writeProgram(exe, code); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := exec.Command(exe, "100").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "100" {
+					t.Errorf("got %q, %v", out, err)
+				}
+			}
+		})
+	}
+}
+
 func TestWideLoops(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
@@ -384,8 +468,8 @@ func TestWideLoops(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(list, "= "+l.op+" ") {
-				t.Errorf("the loop does not become a %s:\n%s", l.op, list)
+			if l.op == "" && strings.Contains(list, "= scan ") || l.op != "" && !strings.Contains(list, "= "+l.op+" ") {
+				t.Errorf("the loop does not become a %q:\n%s", l.op, list)
 			}
 			code, err := executable(prog, prog.Fn(l.name), native.Options{CheckMemory: true, Target: target})
 			if err != nil {
@@ -425,14 +509,7 @@ func TestWideLoops(t *testing.T) {
 					if err := os.WriteFile(path, in, 0o644); err != nil {
 						t.Fatal(err)
 					}
-					f, err := os.Open(path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					cmd := exec.Command(exe, "-")
-					cmd.Stdin = f
-					out, err := cmd.Output()
-					f.Close()
+					out, err := exec.Command(exe, path).Output() // not as input, behind which there is more memory
 					if want := l.want(in); err != nil || string(out) != want {
 						t.Fatalf("%d bytes of kind %d: %v, got %.200q, want %.200q", n, kind, err, out, want)
 					}

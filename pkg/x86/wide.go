@@ -153,8 +153,8 @@ func (l *lane) full(behind int) {
 }
 
 // part reads as many bytes at each address as rcx says, which are at most 32,
-// and others after them. It never reads from a page that the wanted bytes are
-// not on.
+// and others around them. All that are wanted have to exist: it never reads from a
+// page that none of them is on.
 func (l *lane) part() {
 	for i, b := range l.base {
 		cross, done := l.Unique("cross"), l.Unique("done")
@@ -181,6 +181,24 @@ func (c *compiler) crossing(from arg, to string) {
 	c.with(0, and, in(r11), 4095)
 	c.with(0, cmp, in(r11), 4096-block)
 	c.Bcond(native.Hi, to)
+}
+
+// within makes rcx smaller if fewer bytes than that are left on the page of one of
+// the addresses. It changes r11.
+func (l *lane) within() {
+	for _, b := range l.base {
+		l.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
+		l.op(wide, 0xF7, 2, in(r11)) // not
+		l.with(0, and, in(r11), 4095)
+		l.with(0, add, in(r11), 1)
+		l.least(rcx, r11)
+	}
+}
+
+// least leaves in d the smaller of two numbers without a sign.
+func (c *compiler) least(d, x hw) {
+	c.op(wide, cmp, d, in(x))
+	c.op(wide, 0x0F47, d, in(x)) // cmova
 }
 
 func (c *compiler) wide(v *ir.Value) {
@@ -241,7 +259,7 @@ func (c *compiler) scan(v *ir.Value) {
 	}
 	first := func(d hw) { c.op(pF3, 0x0FBC, d, in(rcx)) } // tzcnt
 	again, tail, found, end, done := c.Unique("scan"), c.Unique("tail"), c.Unique("found"), c.Unique("end"), c.Unique("done")
-	if v.Shift == 1 {
+	if v.Shift == ir.Guarded {
 		// Nobody has said that there is something to read at all addresses.
 		c.load(l.at, 0)
 		c.Label(again)
@@ -268,12 +286,20 @@ func (c *compiler) scan(v *ir.Value) {
 		c.op(wide, 0x0F47, rdi, in(l.at)) // cmova
 		return
 	}
-	short, none, careful, last, more := c.Unique("short"), c.Unique("none"), c.Unique("careful"), c.Unique("last"), c.Unique("more")
+	const kept = 12
+	short, none, near, more, page := c.Unique("short"), c.Unique("none"), c.Unique("near"), c.Unique("more"), c.Unique("page")
+	// Unless all are there, only the first byte at each address is for sure.
+	begin := func(there bool) {
+		for i, b := range l.base {
+			if !there {
+				c.crossing(at(b, 0), near+" start")
+			}
+			c.vex(loadV|v256, l.loads[i], nothing, at(b, 0))
+		}
+	}
 	c.with(wide, cmp, in(rdi), block)
 	c.Bcond(native.Lt, short)
-	for i, b := range l.base {
-		c.vex(loadV|v256, l.loads[i], nothing, at(b, 0))
-	}
+	begin(v.Shift == ir.Covered)
 	look()
 	c.Bcond(native.Eq, more)
 	first(rdi)
@@ -284,11 +310,7 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Label(short)
 		c.test(in(rdi))
 		c.Bcond(native.Le, none)
-		for i, b := range l.base {
-			c.crossing(at(b, 0), careful)
-			c.vex(loadV|v256, l.loads[i], nothing, at(b, 0))
-		}
-		c.Label(last)
+		begin(false)
 		look()
 		c.op(0, 0x0FAB, rdi, in(rcx)) // bts
 		first(rdi)
@@ -297,17 +319,32 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Label(none)
 		c.load(rdi, 0)
 		c.B(done)
-		c.Label(careful)
-		c.load(l.at, 0)
-		c.move(rcx, in(rdi))
-		l.part()
-		c.B(last)
 
+		// From here on the first address is a multiple of 32 in each round, so
+		// nothing that is read there is on two pages.
 		c.Label(more)
+		c.move(rcx, in(l.base[0]))
+		c.with(0, and, in(rcx), block-1)
 		c.load(l.at, block)
+		c.op(wide, sub, l.at, in(rcx))
+		// limit has the round where one of the others comes to its next page.
+		c.Label(page)
+		limit := rdi
+		if len(l.base) > 1 {
+			limit = home(reg(1 + len(l.base) + 1))
+			c.move(limit, in(rdi))
+			for _, b := range l.base[1:] {
+				c.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
+				c.with(0, and, in(r11), 4095)
+				c.op(wide, 0xF7, 3, in(r11)) // neg
+				c.op(wide, 0x8D, r11, indexed(r11, l.at, 0, 4096))
+				c.op(wide, cmp, limit, in(r11))
+				c.op(wide, 0x0F4F, limit, in(r11)) // cmovg
+			}
+		}
 		c.Label(again)
 		c.op(wide, 0x8D, r11, at(l.at, block))
-		c.op(wide, cmp, r11, in(rdi))
+		c.op(wide, cmp, r11, in(limit))
 		c.Bcond(native.Gt, tail)
 		l.full(0)
 		look()
@@ -315,15 +352,50 @@ func (c *compiler) scan(v *ir.Value) {
 		c.with(wide, add, in(l.at), block)
 		c.B(again)
 		c.Label(tail)
-		// The last bytes come with some that were looked at before.
+		if limit != rdi {
+			c.op(wide, cmp, limit, in(rdi))
+			c.Bcond(native.Lt, near)
+		}
 		c.op(wide, cmp, l.at, in(rdi))
 		c.Bcond(native.Ge, done)
-		c.op(wide, 0x8D, l.at, at(rdi, -block))
+		for _, b := range l.base[1:] {
+			c.crossing(indexed(b, l.at, 0, 0), near)
+		}
 		l.full(0)
 		look()
 		c.Bcond(native.Eq, done)
 		c.Label(found)
 		first(rcx)
+		c.op(wide, add, rcx, in(l.at))
+		c.least(rdi, rcx)
+		c.B(done)
+		// Where something would be on two pages, a step ends with the first.
+		c.Label(near + " start")
+		c.load(l.at, 0)
+		c.Label(near)
+		c.op(wide, 0x8D, r11, indexed(l.base[0], l.at, 0, 0))
+		c.with(0, and, in(r11), block-1)
+		c.load(rcx, block)
+		c.op(wide, sub, rcx, in(r11))
+		c.move(r11, in(rdi))
+		c.op(wide, sub, r11, in(l.at))
+		c.least(rcx, r11)
+		l.within()
+		l.part()
+		c.vex(load4, kept, nothing, in(rcx))
+		look()
+		first(rcx)
+		c.vex(storeX&^vW, kept, nothing, in(r11))
+		c.op(0, cmp, rcx, in(r11))
+		c.Bcond(native.Lo, found+" near")
+		c.op(wide, add, l.at, in(r11))
+		c.op(wide, cmp, l.at, in(rdi))
+		c.Bcond(native.Ge, done)
+		c.op(wide, 0x8D, r11, indexed(l.base[0], l.at, 0, 0))
+		c.with(0, and, in(r11), block-1)
+		c.Bcond(native.Ne, near)
+		c.B(page)
+		c.Label(found + " near")
 		c.op(wide, 0x8D, rdi, indexed(l.at, rcx, 0, 0))
 		c.B(done)
 	})
@@ -331,16 +403,24 @@ func (c *compiler) scan(v *ir.Value) {
 }
 
 // mask leaves in rdi one bit for each of 64 rounds, or for as many as are left.
+// What is read lies on the page of the first byte at each address, or behind
+// rounds of which none is true. Those that come behind others are said to be true.
 func (c *compiler) mask(v *ir.Value) {
-	const kept = 12
+	const kept, count = 12, 13
 	l := c.prepare(v)
-	few, one, none, done := c.Unique("few"), c.Unique("one"), c.Unique("none"), c.Unique("done")
+	few, next, rest, end, done := c.Unique("few"), c.Unique("next"), c.Unique("rest"), c.Unique("end"), c.Unique("done")
 	look := func(d hw) {
 		c.vex(signs|v256, d, nothing, in(l.sure(l.run(v.Lane, l.next), l.next)))
 	}
-	c.load(l.at, 0)
 	c.with(wide, cmp, in(rdi), 2*block)
 	c.Bcond(native.Lt, few)
+	for _, b := range l.base {
+		c.op(0, 0x8B, r11, in(b))
+		c.with(0, and, in(r11), 4095)
+		c.with(0, cmp, in(r11), 4096-2*block)
+		c.Bcond(native.Hi, few)
+	}
+	c.load(l.at, 0)
 	l.full(0)
 	look(rcx)
 	l.full(block)
@@ -349,30 +429,46 @@ func (c *compiler) mask(v *ir.Value) {
 	c.op(wide, or, rdi, in(rcx))
 	c.After(func() {
 		c.Label(few)
-		c.test(in(rdi))
-		c.Bcond(native.Le, none)
+		c.load(rcx, 2*block)
+		c.op(wide, cmp, rdi, in(rcx))
+		c.op(wide, 0x0F4F, rdi, in(rcx)) // cmovg
+		c.load(l.at, 0)
+		c.vex(xorV, kept, kept, in(kept))
+		c.Label(next)
 		c.move(rcx, in(rdi))
-		c.with(wide, cmp, in(rdi), block)
-		c.Bcond(native.Le, one)
-		l.full(0)
-		look(rcx)
-		c.vex(load4, kept, nothing, in(rcx))
-		c.op(wide, 0x8D, rcx, at(rdi, -block))
-		c.load(l.at, block)
+		c.op(wide, sub, rcx, in(l.at))
+		c.Bcond(native.Le, end)
+		c.load(r11, block)
+		c.least(rcx, r11)
+		l.within()
 		l.part()
+		c.vex(load4, count, nothing, in(rcx))
 		look(rcx)
-		c.op(wide, 0xC1, 4, in(rcx), block)
-		c.vex(storeX&^vW, kept, nothing, in(r11))
+		c.vex(storeX&^vW, count, nothing, in(r11))
+		c.vex(cutX, rcx, r11, in(rcx))
+		c.vex(shlX, rcx, l.at, in(rcx))
+		c.op(wide, add, l.at, in(r11))
+		c.vex(storeX, kept, nothing, in(r11))
 		c.op(wide, or, rcx, in(r11))
+		c.vex(loadX, kept, nothing, in(rcx))
+		c.test(in(rcx))
+		c.Bcond(native.Eq, next)
+		for _, b := range l.base {
+			c.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
+			c.with(0, and, in(r11), 4095)
+			c.Bcond(native.Eq, rest)
+		}
+		c.B(next)
+		c.Label(rest)
+		c.op(wide, cmp, l.at, in(rdi))
+		c.Bcond(native.Ge, end)
+		c.load(r11, ^uint64(0))
+		c.vex(shlX, r11, l.at, in(r11))
+		c.op(wide, or, rcx, in(r11))
+		c.vex(loadX, kept, nothing, in(rcx))
+		c.Label(end)
+		c.vex(storeX, kept, nothing, in(rcx))
 		c.vex(cutX, rdi, rdi, in(rcx))
-		c.B(done)
-		c.Label(one)
-		l.part()
-		look(rcx)
-		c.vex(cutX, rdi, rdi, in(rcx))
-		c.B(done)
-		c.Label(none)
-		c.load(rdi, 0)
 		c.B(done)
 	})
 	c.Label(done)
