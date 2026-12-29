@@ -12,29 +12,29 @@ The data of the first table are those of [the command line suite of Blood](https
 
 | Task | What it does | Saru | The tools | Against the fastest | Memory | Smallest other |
 | --- | --- | --- | --- | --- | --- | --- |
-| `word` | lines with a word, in 50 MB, 4 times | 70 ms ± 0% (0.87 G) | ripgrep 21 ms ± 0% (0.33 G) | 0.30x, behind | 109 MB | 3 MB |
+| `word` | lines with a word, in 50 MB, 4 times | 105 ms ± 2% (0.76 G) | ripgrep 37 ms ± 4% (0.33 G) | 0.35x, behind | 57 MB | 3 MB |
 | `expression` | lines that match `svc-(0[0-9]\|1[0-5]).*ms=[89][0-9]{2}`, in 5 MB, a tenth of the log | 1485 ms ± 1% (37.74 G) | ripgrep 7 ms ± 0% (0.06 G) | 0.0045x, behind | 12 MB | 4 MB |
 | `files` | lines with a word, in each of 10,000 files | 107 ms ± 2% (1.96 G) | ripgrep 115 ms ± 2% (2.09 G) | 1.08x | 1 MB | 3 MB |
 | `levels` | `.level` of 100,000 records, twice | 64 ms ± 2% (1.39 G) | jq 460 ms ± 1% (9.96 G), jaq 378 ms ± 2% (4.18 G) | 5.92x | 33 MB | 2 MB |
 | `failures` | `select(.status >= 400) \| {id, level, ms}` of them, twice | 67 ms ± 1% (1.47 G) | jq 532 ms ± 1% (11.52 G), jaq 329 ms ± 0% (5.50 G) | 4.90x | 32 MB | 2 MB |
 | `broken` | `.[] \| select(.status >= 500) \| .id` of one array of 15 MB, twice | 90 ms ± 0% (1.41 G) | jq 460 ms ± 1% (9.50 G), jaq 283 ms ± 1% (4.86 G) | 3.14x | 157 MB | 148 MB |
-| `tabs` | the sum of a column of 500,000 rows of TSV, 4 times | 53 ms ± 0% (1.04 G) | mawk 191 ms ± 1% (4.14 G), awk 1081 ms ± 4% (25.82 G) | 3.59x | 49 MB | 1 MB |
-| `commas` | the same of CSV, twice | 338 ms ± 32% (1.85 G) | mawk 260 ms ± 30% (2.26 G), awk 1871 ms ± 47% (13.06 G) | 0.77x, behind | 186 MB | 1 MB |
-| `lines` | `wc -l` of 50 MB, 10 times | 104 ms ± 1% (0.99 G) | GNU wc 79 ms ± 2% (0.86 G), wc 409 ms ± 1% (4.64 G) | 0.75x, behind | 97 MB | 1 MB |
-| `words` | `wc -w` of 500,000 rows, 10 times | 62 ms ± 0% (1.02 G) | GNU wc 203 ms ± 1% (2.93 G), wc 188 ms ± 1% (6.32 G) | 3.02x | 72 MB | 1 MB |
-| `sort` | 500,000 lines, 50 MB, sorted | 97 ms ± 21% (0.82 G) | GNU sort 186 ms ± 21% (1.30 G), sort 235 ms ± 8% (2.39 G) | 1.92x | 125 MB | 72 MB |
-| `numbers` | 2,000,000 numbers, sorted | 60 ms ± 0% (1.06 G) | GNU sort 738 ms ± 1% (12.43 G), sort 1052 ms ± 2% (13.84 G) | 12.32x | 72 MB | 105 MB |
+| `tabs` | the sum of a column of 500,000 rows of TSV, 4 times | 104 ms ± 9% (1.08 G) | mawk 348 ms ± 15% (4.15 G), awk 2079 ms ± 23% (25.97 G) | 3.34x | 35 MB | 1 MB |
+| `commas` | the same of CSV, twice | 178 ms ± 4% (1.25 G) | mawk 240 ms ± 4% (2.27 G), awk 1299 ms ± 9% (13.10 G) | 1.35x | 141 MB | 1 MB |
+| `lines` | `wc -l` of 50 MB, 10 times | 84 ms ± 5% (0.47 G) | GNU wc 140 ms ± 6% (0.86 G), wc 701 ms ± 5% (4.65 G) | 1.67x | 49 MB | 1 MB |
+| `words` | `wc -w` of 500,000 rows, 10 times | 134 ms ± 3% (1.01 G) | GNU wc 449 ms ± 4% (2.96 G), wc 495 ms ± 8% (6.35 G) | 3.35x | 58 MB | 1 MB |
+| `sort` | 500,000 lines, 50 MB, sorted | 200 ms ± 13% (0.96 G) | GNU sort 306 ms ± 10% (1.31 G), sort 442 ms ± 11% (2.42 G) | 1.53x | 105 MB | 72 MB |
+| `numbers` | 2,000,000 numbers, sorted | 117 ms ± 7% (1.08 G) | GNU sort 1347 ms ± 4% (12.43 G), sort 1588 ms ± 3% (13.85 G) | 11.50x | 69 MB | 105 MB |
 | `digest` | SHA-256 of 50 MB, 4 times | 95 ms ± 0% (0.53 G) | GNU sha256sum 389 ms ± 0% (6.43 G), sha256sum 93 ms ± 0% (0.72 G) | 0.98x | 97 MB | 1 MB |
 
 ### Against Go, Rust and C++
 
 | Task | What it does | Saru | Go | Rust | C++ | Against the fastest | Memory | Smallest other |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `twitter` | twitter.json into types and back, 60 times | 187 ms ± 19% (1.78 G) | 240 ms ± 26% (2.94 G) | 87 ms ± 22% (1.13 G) | 650 ms ± 23% (7.96 G) | 0.46x, behind | 6 MB | 6 MB |
-| `canada` | canada.json, all floats, 10 times | 176 ms ± 1% (3.93 G) | 170 ms ± 2% (4.14 G) | 60 ms ± 1% (1.41 G) | 409 ms ± 1% (9.12 G) | 0.34x, behind | 21 MB | 13 MB |
-| `catalog` | citm_catalog.json, 40 times | 96 ms ± 1% (1.92 G) | 150 ms ± 1% (3.59 G) | 62 ms ± 1% (1.50 G) | 529 ms ± 1% (10.06 G) | 0.64x, behind | 9 MB | 7 MB |
-| `regions` | 1,000,000 rows of CSV, added up by region | 139 ms ± 1% (2.41 G) | 104 ms ± 0% (2.06 G) | 79 ms ± 1% (1.86 G) | 224 ms ± 1% (4.86 G) | 0.57x, behind | 387 MB | 1 MB |
-| `stations` | 10,000,000 of the billion rows | 393 ms ± 0% (5.35 G) | 530 ms ± 0% (7.98 G) | 464 ms ± 1% (7.07 G) | 823 ms ± 1% (16.01 G) | 1.18x | 1 MB | 1 MB |
+| `twitter` | twitter.json into types and back, 60 times | 202 ms ± 3% (1.38 G) | 326 ms ± 6% (2.96 G) | 138 ms ± 5% (1.14 G) | 1019 ms ± 4% (7.94 G) | 0.68x, behind | 6 MB | 12 MB |
+| `canada` | canada.json, all floats, 10 times | 326 ms ± 10% (3.11 G) | 374 ms ± 6% (4.26 G) | 131 ms ± 8% (1.40 G) | 829 ms ± 11% (9.06 G) | 0.40x, behind | 22 MB | 28 MB |
+| `catalog` | citm_catalog.json, 40 times | 144 ms ± 5% (1.74 G) | 292 ms ± 4% (3.58 G) | 115 ms ± 4% (1.50 G) | 927 ms ± 3% (10.04 G) | 0.80x, behind | 8 MB | 15 MB |
+| `regions` | 1,000,000 rows of CSV, added up by region | 129 ms ± 4% (1.44 G) | 195 ms ± 3% (2.07 G) | 147 ms ± 3% (1.86 G) | 415 ms ± 3% (4.86 G) | 1.14x | 1 MB | 1 MB |
+| `stations` | 10,000,000 of the billion rows | 711 ms ± 3% (5.34 G) | 931 ms ± 4% (8.00 G) | 840 ms ± 3% (7.09 G) | 1541 ms ± 4% (16.04 G) | 1.18x | 1 MB | 1 MB |
 | `search` | the task `expression` of above, also in 5 MB | 1485 ms ± 0% (37.74 G) | 20 ms ± 0% (0.50 G) | 7 ms ± 1% (0.09 G) | 570 ms ± 1% (16.89 G) | 0.0048x, behind | 12 MB | 1 MB |
 | `deflate` | two files of Silesia, 16 MB, into zlib streams, at the level that comes nearest in size: 4 in Go, 3 in Rust and C++ | 85 ms ± 2% (1.09 G), 4.97 MB | 110 ms ± 1% (1.25 G), 5.03 MB | 117 ms ± 0% (1.54 G), 4.81 MB | 182 ms ± 0% (1.76 G), 5.01 MB | 1.29x | 39 MB | 16 MB |
 | `inflate` | zlib streams of four, 47 MB | 177 ms ± 6% (1.18 G) | 319 ms ± 3% (2.17 G) | 221 ms ± 7% (0.96 G) | 160 ms ± 6% (0.84 G) | 0.90x, behind | 45 MB | 15 MB |
@@ -42,7 +42,7 @@ The data of the first table are those of [the command line suite of Blood](https
 | `write-png` | and into PNG, with the setting that comes nearest in size: the default in Go and Rust, level 4 in C++ | 296 ms ± 4% (5.07 G), 9.71 MB | 594 ms ± 2% (5.93 G), 10.41 MB | 36 ms ± 1% (0.58 G), 12.07 MB | 831 ms ± 2% (10.21 G), 11.37 MB | 0.12x, behind | 115 MB | 30 MB |
 | `read-jpeg` | the same from JPEG | 35 ms ± 6% (0.78 G) | 48 ms ± 4% (1.10 G) | 16 ms ± 6% (0.15 G) | 17 ms ± 4% (0.14 G) | 0.47x, behind | 35 MB | 26 MB |
 | `write-jpeg` | and into JPEG, quality 85; Rust cannot halve the resolution of the colors as the others do | 79 ms ± 1% (1.08 G), 0.46 MB | 128 ms ± 4% (2.45 G), 0.46 MB | 42 ms ± 1% (0.86 G), 0.58 MB | 66 ms ± 1% (0.83 G), 0.46 MB | 0.53x, behind | 49 MB | 44 MB |
-| `etl` | 200 pages of JSON and 200,000 rows of CSV, joined, into CSV and JSON | 193 ms ± 2% (2.84 G) | 249 ms ± 2% (4.65 G) | 302 ms ± 1% (5.34 G) | 697 ms ± 1% (14.30 G) | 1.29x | 185 MB | 78 MB |
+| `etl` | 200 pages of JSON and 200,000 rows of CSV, joined, into CSV and JSON | 266 ms ± 6% (2.50 G) | 435 ms ± 8% (4.58 G) | 490 ms ± 7% (5.28 G) | 1215 ms ± 4% (14.33 G) | 1.64x | 177 MB | 87 MB |
 
 ### Servers that answer with JSON
 
@@ -59,7 +59,7 @@ These are the best of 5 runs of 2 seconds by the processor time. The servers may
 
 ### How they are measured
 
-These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ripgrep 15.2, jq 1.8.2, jaq 3.2.0, mawk 1.3.4, GNU coreutils 9.11, Go 1.27.5, rustc 1.94.1 and Apple clang 17. `commas`, `sort`, `twitter` and `inflate` differed too much, so their lines are the medians of 15 later runs, which other work on the machine slowed down and which still spread by up to 47%: there the instructions say more than the times.
+These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ripgrep 15.2, jq 1.8.2, jaq 3.2.0, mawk 1.3.4, GNU coreutils 9.11, Go 1.27.5, rustc 1.94.1 and Apple clang 17. All rows but those of the regular expressions, `files`, the three of jq, `digest`, `inflate`, `deflate` and the pictures are the medians of 15 later runs, after changes to the library. Other work slowed the machine down then, and also when `inflate` was measured, so the times of these rows compare with each other and not with those of the rest, and the instructions say more than they do.
 
 - The number in brackets is that of the instructions, in billions, and behind it stands the size of the output where that differs. A small file is given several times, so that a run is long enough to be measured. The two tasks with a regular expression read only a tenth of the log, because Saru would need 18 seconds for all of it, so there most of the time of ripgrep and Rust is that of starting.
 - Each program is written as one writes it in its language: with its library, and with the packages that most people take where it has none. Those are `serde_json`, `csv`, `regex`, `flate2`, `image` and `chrono` in Rust, and nlohmann/json, zlib, libpng and libjpeg-turbo in C++. C++ has no package for CSV that most people take, so its programs cut the lines themselves. All are built at the highest optimisation level for the processor at hand.
@@ -73,55 +73,55 @@ These are the medians of 9 runs by turns on an Apple M4 with macOS 15.8, with ri
 
 | Task | Saru | Rust | Go | C++ | Against the fastest | Million instructions: Saru | Rust | Go | C++ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `map_insert_u64` | 26 ms ± 8% | 153 ms ± 4% | 190 ms ± 5% | 184 ms ± 2% | 5.89x | 381.2 | 1564.3 | 2512.0 | 4198.6 |
-| `bytes_find_any` | 26 ms ± 10% | 116 ms ± 9% | 109 ms ± 6% | 106 ms ± 9% | 4.16x | 226.7 | 478.1 | 562.3 | 474.8 |
-| `hashmap` | 7.5 ms ± 9% | 17 ms ± 13% | 19 ms ± 2% | 38 ms ± 13% | 2.25x | 52.8 | 148.1 | 226.5 | 316.2 |
-| `vec_push` | 2.2 ms ± 5% | 4.4 ms ± 3% | 9.8 ms ± 15% | 4.9 ms ± 4% | 1.96x | 14.9 | 50.1 | 148.0 | 50.6 |
-| `json_parse` | 3.4 ms ± 1% | 13 ms ± 3% | 31 ms ± 7% | 6.0 ms ± 6% | 1.78x | 54.2 | 187.8 | 480.0 | 89.9 |
-| `alloc_churn_mixed` | 25 ms ± 4% | 59 ms ± 4% | 43 ms ± 11% | 68 ms ± 3% | 1.71x | 332.8 | 850.8 | 646.9 | 1002.1 |
-| `nested_map_vec_mut` | 6.5 ms ± 7% | 9.5 ms ± 5% | 16 ms ± 4% | 13 ms ± 3% | 1.47x | 54.0 | 70.1 | 111.3 | 60.4 |
-| `diff_10k` | 1.7 ms ± 2% | 2.9 ms ± 3% | 2.8 ms ± 6% | 2.5 ms ± 2% | 1.44x | 34.7 | 56.3 | 48.6 | 34.2 |
-| `vec_push_pop` | 3.8 ms ± 4% | 7.7 ms ± 10% | 11 ms ± 4% | 5.2 ms ± 2% | 1.39x | 43.0 | 77.3 | 170.6 | 57.1 |
-| `hex_decode` | 2.1 ms ± 6% | 2.8 ms ± 10% | 2.5 ms ± 25% | 2.7 ms ± 9% | 1.19x | 45.0 | 67.6 | 55.6 | 55.0 |
-| `hex_encode` | 1.3 ms ± 3% | 2.4 ms ± 4% | 1.5 ms ± 4% | 2.4 ms ± 3% | 1.15x | 38.2 | 66.6 | 40.7 | 52.2 |
-| `str_join` | 23 ms ± 2% | 26 ms ± 2% | 36 ms ± 3% | 57 ms ± 3% | 1.14x | 239.5 | 231.2 | 300.0 | 595.3 |
-| `fails_propagate` | 2.6 ms ± 2% | 2.9 ms ± 0% | 3.2 ms ± 5% | 3.6 ms ± 0% | 1.12x | 55.7 | 64.2 | 57.0 | 80.2 |
-| `ast_enum_fold` | 3.7 ms ± 9% | 4.1 ms ± 5% | 6.3 ms ± 5% | 4.4 ms ± 2% | 1.10x | 15.7 | 13.3 | 23.3 | 13.8 |
-| `nbody` | 94 ms ± 10% | 100 ms ± 5% | 111 ms ± 7% | 101 ms ± 1% | 1.06x | 1542.1 | 802.2 | 1584.6 | 860.2 |
-| `wire_varint_codec` | 15 ms ± 1% | 15 ms ± 0% | 19 ms ± 0% | 19 ms ± 0% | 1.00x | 86.8 | 63.2 | 99.5 | 94.3 |
-| `service_dispatch` | 8.4 ms ± 0% | 8.4 ms ± 4% | 8.4 ms ± 3% | 8.4 ms ± 4% | 1.00x | 46.0 | 18.0 | 80.2 | 18.1 |
-| `sha256_16mb` | 8.6 ms ± 0% | 64 ms ± 2% | 8.4 ms ± 1% | 62 ms ± 6% | 0.99x | 26.1 | 806.8 | 27.1 | 782.2 |
-| `arena_alloc_20k` | 572 µs ± 5% | 536 µs ± 6% | 580 µs ± 6% | 564 µs ± 5% | 0.94x | 1.6 | 1.1 | 2.1 | 1.0 |
-| `vec_index_write` | 1.6 ms ± 6% | 1.5 ms ± 6% | 1.7 ms ± 5% | 1.4 ms ± 5% | 0.90x | 32.0 | 24.0 | 40.0 | 24.0 |
-| `str_to_u64` | 3.6 ms ± 5% | 3.1 ms ± 6% | 4.5 ms ± 5% | 3.7 ms ± 6% | 0.87x | 31.5 | 23.9 | 63.7 | 45.0 |
-| `f64_parse_and_fmt` | 9.6 ms ± 12% | 11 ms ± 13% | 13 ms ± 5% | 8.1 ms ± 8% | 0.84x | 97.6 | 107.7 | 132.3 | 73.3 |
-| `vec_sort_str` | 3.2 ms ± 6% | 5.7 ms ± 8% | 2.9 ms ± 14% | 2.6 ms ± 9% | 0.81x | 36.9 | 80.3 | 30.5 | 28.0 |
-| `utf8_validate_16mb` | 22 ms ± 5% | 18 ms ± 21% | 19 ms ± 7% | 18 ms ± 17% | 0.81x | 161.3 | 121.2 | 165.9 | 127.3 |
-| `map_count_words` | 25 ms ± 5% | 22 ms ± 6% | 20 ms ± 4% | 27 ms ± 3% | 0.81x | 428.6 | 379.1 | 357.1 | 286.6 |
-| `map_str_insert` | 4.2 ms ± 3% | 3.3 ms ± 4% | 4.2 ms ± 6% | 12 ms ± 3% | 0.79x | 50.5 | 40.3 | 60.0 | 134.6 |
-| `vec_sort_u64` | 4.2 ms ± 3% | 3.1 ms ± 3% | 15 ms ± 5% | 11 ms ± 0% | 0.74x | 46.0 | 30.2 | 63.1 | 25.1 |
-| `str_split_lines` | 3.2 ms ± 11% | 3.2 ms ± 6% | 2.3 ms ± 6% | 2.5 ms ± 6% | 0.72x | 17.7 | 19.7 | 10.5 | 9.1 |
-| `u64_to_str` | 126 ms ± 13% | 175 ms ± 20% | 128 ms ± 26% | 89 ms ± 17% | 0.71x | 1685.9 | 2727.8 | 1697.9 | 962.7 |
-| `bytes_push` | 3.1 ms ± 0% | 2.7 ms ± 1% | 3.3 ms ± 6% | 2.1 ms ± 1% | 0.67x | 44.2 | 37.5 | 62.4 | 28.2 |
-| `heapsort` | 126 ms ± 6% | 92 ms ± 9% | 120 ms ± 4% | 80 ms ± 9% | 0.64x | 424.5 | 530.8 | 562.7 | 378.2 |
-| `particles` | 122 ms ± 6% | 147 ms ± 4% | 102 ms ± 6% | 74 ms ± 5% | 0.61x | 2868.1 | 1311.3 | 2377.4 | 1393.6 |
-| `closure_hof_chain` | 2.1 ms ± 3% | 1.1 ms ± 0% | 1.3 ms ± 2% | 1.1 ms ± 4% | 0.54x | 17.6 | 4.5 | 10.5 | 5.3 |
-| `interner_100k` | 2.9 ms ± 6% | 1.6 ms ± 5% | 2.9 ms ± 12% | 10 ms ± 6% | 0.54x | 35.5 | 17.2 | 46.4 | 112.2 |
-| `bytes_eq` | 548 µs ± 11% | 314 µs ± 17% | 283 µs ± 15% | 302 µs ± 12% | 0.52x | 7.4 | 4.2 | 2.0 | 4.2 |
-| `bitset_and` | 166 µs ± 4% | 79 µs ± 9% | 188 µs ± 21% | 87 µs ± 8% | 0.48x | 2.9 | 0.9 | 3.6 | 0.9 |
-| `str_push` | 1.3 ms ± 0% | 547 µs ± 0% | 716 µs ± 0% | 4.6 ms ± 0% | 0.41x | 19.4 | 12.0 | 16.1 | 68.0 |
-| `vec_sum_i64` | 2.2 ms ± 6% | 603 µs ± 7% | 1.9 ms ± 6% | 602 µs ± 10% | 0.27x | 28.1 | 4.0 | 20.1 | 4.1 |
-| `map_u64_lookup` | 867 µs ± 4% | 1.4 ms ± 2% | 1.6 ms ± 2% | 196 µs ± 0% | 0.23x | 7.5 | 15.6 | 23.0 | 3.8 |
+| `map_insert_u64` | 39 ms ± 5% | 226 ms ± 3% | 316 ms ± 3% | 307 ms ± 4% | 5.85x | 297.1 | 1565.2 | 2527.9 | 4200.0 |
+| `bytes_find_any` | 29 ms ± 6% | 118 ms ± 3% | 118 ms ± 3% | 112 ms ± 2% | 3.83x | 240.4 | 478.2 | 566.4 | 477.4 |
+| `alloc_churn_mixed` | 33 ms ± 4% | 86 ms ± 8% | 81 ms ± 23% | 109 ms ± 13% | 2.44x | 328.6 | 855.8 | 632.8 | 1006.6 |
+| `hashmap` | 9.4 ms ± 32% | 21 ms ± 12% | 29 ms ± 4% | 55 ms ± 5% | 2.21x | 47.3 | 149.5 | 227.3 | 314.7 |
+| `vec_push` | 3.2 ms ± 7% | 6.8 ms ± 8% | 19 ms ± 6% | 6.2 ms ± 5% | 1.94x | 16.2 | 52.3 | 152.6 | 51.6 |
+| `hex_encode` | 2.3 ms ± 21% | 4.7 ms ± 17% | 4.0 ms ± 10% | 4.4 ms ± 19% | 1.74x | 38.3 | 67.0 | 41.2 | 52.6 |
+| `interner_100k` | 1.1 ms ± 56% | 1.8 ms ± 17% | 5.9 ms ± 31% | 14 ms ± 6% | 1.66x | 11.3 | 15.0 | 45.1 | 111.8 |
+| `json_parse` | 4.2 ms ± 8% | 15 ms ± 4% | 40 ms ± 8% | 6.9 ms ± 5% | 1.64x | 53.5 | 191.5 | 486.3 | 90.1 |
+| `nested_map_vec_mut` | 7.5 ms ± 8% | 11 ms ± 2% | 21 ms ± 3% | 17 ms ± 3% | 1.51x | 53.6 | 70.2 | 110.9 | 60.4 |
+| `utf8_validate_16mb` | 10 ms ± 3% | 16 ms ± 4% | 15 ms ± 3% | 15 ms ± 4% | 1.39x | 96.3 | 121.0 | 165.7 | 127.8 |
+| `map_count_words` | 26 ms ± 22% | 43 ms ± 13% | 32 ms ± 7% | 41 ms ± 5% | 1.25x | 240.0 | 379.1 | 357.2 | 287.7 |
+| `hex_decode` | 2.5 ms ± 11% | 3.5 ms ± 16% | 3.3 ms ± 17% | 3.1 ms ± 17% | 1.24x | 45.0 | 67.5 | 54.6 | 55.1 |
+| `str_split_lines` | 2.0 ms ± 6% | 3.3 ms ± 7% | 2.4 ms ± 11% | 2.5 ms ± 11% | 1.20x | 10.9 | 19.6 | 10.5 | 9.0 |
+| `str_join` | 26 ms ± 8% | 30 ms ± 7% | 42 ms ± 8% | 57 ms ± 6% | 1.15x | 240.0 | 231.1 | 299.3 | 592.2 |
+| `ast_enum_fold` | 4.3 ms ± 7% | 4.9 ms ± 1% | 7.7 ms ± 7% | 5.5 ms ± 6% | 1.15x | 15.7 | 13.3 | 19.0 | 13.8 |
+| `vec_push_pop` | 6.0 ms ± 11% | 11 ms ± 18% | 21 ms ± 9% | 6.9 ms ± 14% | 1.15x | 44.3 | 80.7 | 199.5 | 58.7 |
+| `diff_10k` | 3.2 ms ± 29% | 5.2 ms ± 15% | 6.0 ms ± 7% | 3.6 ms ± 17% | 1.13x | 34.2 | 57.0 | 50.0 | 35.1 |
+| `str_to_u64` | 4.0 ms ± 6% | 4.2 ms ± 3% | 6.6 ms ± 3% | 5.5 ms ± 7% | 1.06x | 25.5 | 23.8 | 63.9 | 45.1 |
+| `fails_propagate` | 4.1 ms ± 8% | 4.2 ms ± 25% | 4.7 ms ± 18% | 4.1 ms ± 16% | 1.00x | 55.7 | 64.2 | 57.0 | 80.3 |
+| `vec_sort_str` | 2.8 ms ± 12% | 5.9 ms ± 6% | 3.8 ms ± 6% | 2.8 ms ± 11% | 1.00x | 27.2 | 80.5 | 31.0 | 28.0 |
+| `service_dispatch` | 10 ms ± 4% | 10 ms ± 2% | 10 ms ± 0% | 10 ms ± 1% | 1.00x | 46.0 | 18.0 | 80.2 | 18.0 |
+| `sha256_16mb` | 8.5 ms ± 1% | 68 ms ± 3% | 8.5 ms ± 3% | 66 ms ± 7% | 0.99x | 26.0 | 806.6 | 27.2 | 781.9 |
+| `arena_alloc_20k` | 575 µs ± 4% | 596 µs ± 3% | 599 µs ± 6% | 569 µs ± 2% | 0.99x | 1.6 | 1.2 | 2.0 | 1.1 |
+| `wire_varint_codec` | 15 ms ± 4% | 15 ms ± 3% | 19 ms ± 3% | 20 ms ± 4% | 0.98x | 87.5 | 63.0 | 99.8 | 94.5 |
+| `nbody` | 141 ms ± 5% | 124 ms ± 6% | 142 ms ± 5% | 135 ms ± 5% | 0.88x | 1544.2 | 803.9 | 1585.6 | 861.3 |
+| `map_str_insert` | 5.3 ms ± 42% | 4.7 ms ± 19% | 8.1 ms ± 42% | 22 ms ± 17% | 0.88x | 40.8 | 40.7 | 58.5 | 133.5 |
+| `f64_parse_and_fmt` | 9.1 ms ± 9% | 11 ms ± 5% | 12 ms ± 5% | 7.9 ms ± 5% | 0.87x | 91.1 | 107.7 | 132.3 | 73.3 |
+| `vec_sort_u64` | 5.4 ms ± 8% | 4.3 ms ± 8% | 17 ms ± 2% | 12 ms ± 5% | 0.81x | 46.0 | 30.3 | 63.1 | 25.2 |
+| `bytes_push` | 3.4 ms ± 1% | 3.3 ms ± 6% | 5.8 ms ± 10% | 2.5 ms ± 9% | 0.72x | 44.2 | 37.8 | 65.5 | 28.3 |
+| `u64_to_str` | 179 ms ± 28% | 305 ms ± 15% | 157 ms ± 5% | 122 ms ± 21% | 0.68x | 1003.0 | 2741.7 | 1710.7 | 967.0 |
+| `bytes_eq` | 721 µs ± 10% | 517 µs ± 20% | 499 µs ± 20% | 491 µs ± 22% | 0.68x | 7.4 | 4.3 | 2.0 | 4.3 |
+| `heapsort` | 140 ms ± 2% | 105 ms ± 6% | 148 ms ± 3% | 94 ms ± 12% | 0.67x | 424.3 | 531.6 | 563.9 | 380.5 |
+| `vec_index_write` | 2.5 ms ± 16% | 1.7 ms ± 7% | 2.4 ms ± 17% | 1.6 ms ± 7% | 0.67x | 32.0 | 24.0 | 40.1 | 24.0 |
+| `str_push` | 1.4 ms ± 8% | 894 µs ± 8% | 1.2 ms ± 7% | 6.3 ms ± 2% | 0.62x | 16.0 | 12.0 | 16.2 | 68.1 |
+| `particles` | 185 ms ± 17% | 198 ms ± 11% | 138 ms ± 8% | 97 ms ± 4% | 0.52x | 2868.4 | 1312.4 | 2377.8 | 1393.9 |
+| `closure_hof_chain` | 2.5 ms ± 2% | 1.3 ms ± 0% | 1.5 ms ± 5% | 1.3 ms ± 3% | 0.51x | 17.6 | 4.5 | 10.5 | 5.3 |
+| `bitset_and` | 288 µs ± 16% | 109 µs ± 12% | 325 µs ± 26% | 108 µs ± 23% | 0.38x | 2.9 | 0.9 | 3.6 | 0.9 |
+| `vec_sum_i64` | 3.5 ms ± 7% | 1.1 ms ± 11% | 2.2 ms ± 8% | 965 µs ± 25% | 0.28x | 28.3 | 4.3 | 20.3 | 4.2 |
+| `map_u64_lookup` | 1.4 ms ± 8% | 2.0 ms ± 25% | 2.4 ms ± 18% | 260 µs ± 11% | 0.19x | 7.8 | 15.6 | 23.0 | 3.8 |
 
 | Saru against | Geometric mean |
 | --- | --- |
-| Rust | 1.21x |
-| Go | 1.38x |
-| C++ | 1.31x |
-| Rust with -C overflow-checks=yes | 1.22x |
-| the fastest for each task | 0.94x |
+| Rust | 1.33x |
+| Go | 1.64x |
+| C++ | 1.40x |
+| Rust with -C overflow-checks=yes | 1.35x |
+| the fastest for each task | 1.02x |
 
-These are the medians of 5 rounds by turns, in each of which a program runs a task again and again for about 60 ms, at version 0.7.0 of Saru on an Apple M4 that did other work at the same time, so differences of less than a tenth say little and the instructions say more than the times. The compilers are rustc 1.94.1, Go 1.27.5 and Apple clang 17, each at its highest optimisation for this processor.
+These are the medians of 5 rounds by turns, in each of which a program runs a task again and again for about 60 ms, with Saru after version 0.7.0 on an Apple M4 that did other work at the same time, so differences of less than a tenth say little and the instructions say more than the times. The compilers are rustc 1.94.1, Go 1.27.5 and Apple clang 17, each at its highest optimisation for this processor.
 
 The suite has two tasks more, `blake3` and `zstd_decompress`, for which the library of Saru has nothing. The program in Rust is the one of Blood, except that `hashmap` has a `HashMap` in place of a table made by hand, and `interner_100k` and `map_count_words` use the `entry` of the map in place of two lookups. All four programs sort by hand in `heapsort` and compare texts by hand in `diff_10k`, because these tasks are about such code.
 
@@ -136,10 +136,7 @@ Where Saru is behind, the profile shows these causes:
 - Loops over numbers of 64 bits take them one at a time, where Rust and C++ take several with one instruction: `vec_sum_i64` and `bitset_and`.
 - A record in a list is taken out as a whole and put back, with 35 instructions for each step of a particle, where C++ changes its fields in place with 17: `particles`.
 - `filter` and `map` each make a list, where Rust and C++ pass one element on at a time: `closure_hof_chain`.
-- A text cannot be emptied and keep its memory, so `str_push` starts with a new one each time.
-- `lines` of a text copies each line: `str_split_lines`.
-- A map cannot be told how many entries will come, copies each key that is a text, and searches twice to add to what a key has: `interner_100k`, `map_str_insert` and `map_count_words`.
-- Digits are written into a list that checks its room again and again, and numbers above the largest `int` have no text, so the program joins two: `u64_to_str`.
+- Each `append` to a text is a call, which Rust has inline: `str_push`.
 
 ## Programs against those in C, C++, Rust and Go
 
