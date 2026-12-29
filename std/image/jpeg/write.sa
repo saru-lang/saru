@@ -429,35 +429,82 @@ fn coded(
         bits.bothFits(order[0], 63)
     first = quantized(steps, inv, 0, samples[order[0] & 63])
     number(mut sink, dc, 0, first - last)
-    mut run = 0
-    for g in range(21):
-        invariant 0 <= run <= g * 3 and -1023 <= first <= 1023 and len(samples) == 64
+    mut rest = present(inv, steps, samples, order)
+    mut place = 1
+    while rest != 0:
+        invariant 1 <= place <= 64 and 0 <= rest < bits.two(64 - place)
+        invariant -1023 <= first <= 1023 and len(samples) == 64
         invariant all(-0x40000 <= level <= 0x40000 for level in samples)
-        for j in range(1, 4):
-            invariant 0 <= run <= g * 3 + j - 1 and -1023 <= first <= 1023 and len(samples) == 64
-            invariant all(-0x40000 <= level <= 0x40000 for level in samples)
-            place = g * 3 + j
-            proof:
-                assert 0 <= place and place < 64
-                bits.bothFits(order[place], 63)
-            level = quantized(steps, inv, place, samples[order[place] & 63])
-            if level == 0:
-                run += 1
-            else:
-                while run > 15:
-                    invariant 0 <= run <= place
-                    decreases run
-                    e = ac[0xf0] & 0xffffff
-                    long = e >> 16
-                    sink.put(e & 0xffff, long if long <= 16 else 16)
-                    run -= 16
-                number(mut sink, ac, run, level)
-                run = 0
-    if run > 0:
+        decreases 64 - place
+        mut run = bits.trailingZeros64(rest)
+        proof:
+            passed(rest, run, 64 - place)
+        rest = (rest >> run) >> 1
+        place += run
+        proof:
+            assert 0 <= place and place < 64
+            bits.bothFits(order[place], 63)
+        while run > 15:
+            invariant 0 <= run <= 64
+            decreases run
+            e = ac[0xf0] & 0xffffff
+            long = e >> 16
+            sink.put(e & 0xffff, long if long <= 16 else 16)
+            run -= 16
+        number(mut sink, ac, run, quantized(steps, inv, place, samples[order[place] & 63]))
+        place += 1
+    if place < 64:
         e = ac[0] & 0xffffff
         long = e >> 16
         sink.put(e & 0xffff, long if long <= 16 else 16)
     return first
+
+fn present(inv: List[int], steps: List[int], samples: List[int], order: List[u8]) -> found: int:
+    require len(steps) == 64 and all(1 <= level <= 255 for level in steps)
+    require len(inv) == 64 and all(0 < level <= 0x2000000000 for level in inv)
+    require len(samples) == 64 and all(-0x40000 <= level <= 0x40000 for level in samples)
+    require len(order) == 64
+    ensure 0 <= found < bits.two(63)
+    mut found: u64 = 0
+    for k in range(63):
+        invariant 0 <= found < bits.two(k)
+        proof:
+            bits.bothFits(order[k + 1], 63)
+        x = samples[order[k + 1] & 63]
+        a = -x if x < 0 else x
+        n = a + (steps[k + 1] << 2)
+        proof:
+            assert 0 <= n <= 0x40400
+            assert 0 <= n * inv[k + 1] <= 0x40400 * 0x2000000000
+        here = 1 if n * inv[k + 1] >= 0x10000000000 else 0
+        proof:
+            bits.twoAdds(k, 1)
+            bits.twoGrows(k, 62)
+            bits.twoFits(62)
+            assert bits.two(1) == 2
+            assert here << k == here * bits.two(k)
+        found += here << k
+    return found
+
+lemma passed(rest: int, run: int, n: int):
+    require 0 < rest < bits.two(n) and 0 <= n and n <= 64 and run == bits.zerosAfter(rest, 64)
+    ensure 0 <= run < n and 0 <= (rest >> run) >> 1 < bits.two(n - run - 1)
+    zerosBelow(rest, 64, n)
+    bits.twoAdds(run, n - run - 1)
+    bits.twoAdds(1, n - run - 1)
+    bits.twoAdds(run, n - run)
+    assert rest >> run == rest // bits.two(run)
+    assert bits.two(1) == 2
+    assert rest // bits.two(run) < bits.two(n - run)
+    assert (rest >> run) >> 1 == (rest >> run) // 2
+
+lemma zerosBelow(x: int, n: int, k: int):
+    require 0 < x < bits.two(k) and 0 <= k and k <= n
+    ensure bits.zerosAfter(x, n) < k
+    decreases n
+    if x % 2 == 0:
+        assert bits.two(k) == 2 * bits.two(k - 1)
+        zerosBelow(x // 2, n - 1, k - 1)
 
 fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
     require len(q) == 64 and len(inv) == 64 and all(1 <= a <= 255 for a in q)
