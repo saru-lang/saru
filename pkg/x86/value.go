@@ -233,6 +233,7 @@ func (c *compiler) Value(v *ir.Value) {
 	case ir.Ones:
 		c.out(v, func(d hw) { c.op(wide|pF3, 0x0FB8, d, c.operand(v.Args[0], d)) }) // popcnt
 	case ir.Flip:
+		// The masks come from memory, since r11 is d if the result goes to the frame.
 		c.out(v, func(d hw) {
 			c.move(d, c.operand(v.Args[0], d))
 			c.swap(wide, d)
@@ -240,11 +241,11 @@ func (c *compiler) Value(v *ir.Value) {
 				by   byte
 				mask uint64
 			}{{4, 0x0F0F0F0F0F0F0F0F}, {2, 0x3333333333333333}, {1, 0x5555555555555555}} {
-				c.load(r11, half.mask)
+				mask := text(c.Data(word(half.mask)), 0)
 				c.op(wide, 0x8B, rcx, in(d))
 				c.op(wide, 0xC1, 5, in(rcx), half.by)
-				c.op(wide, and, rcx, in(r11))
-				c.op(wide, and, d, in(r11))
+				c.op(wide, and, rcx, mask)
+				c.op(wide, and, d, mask)
 				c.op(wide, 0xC1, 4, in(d), half.by)
 				c.op(wide, or, d, in(rcx))
 			}
@@ -263,7 +264,8 @@ func (c *compiler) Value(v *ir.Value) {
 		c.out(v, func(d hw) {
 			x, y := c.operand(v.Args[0], r11), c.operand(v.Args[1], rcx)
 			t := d
-			if r, ok := c.Place(v.Args[2]); ok && home(r) == d {
+			// A constant that is added comes to r11, where d may be too.
+			if r, ok := c.Place(v.Args[2]); ok && home(r) == d || d == r11 {
 				t = rcx
 			}
 			c.join(size(v), 0x0FAF, t, x, y)
