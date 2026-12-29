@@ -1239,10 +1239,7 @@ fn emitBlockTokens(
         invariant len(gbits) <= 64 * i
         invariant len(out) <= len(initOut) + 8 * i + 16
         decreases len(packed) - i
-        if i + 3 <= len(packed)
-                and packed[i] < 256
-                and packed[i + 1] < 256
-                and packed[i + 2] < 256:
+        if i + 3 <= len(packed) and packed[i] < 256 and packed[i + 1] < 256 and packed[i + 2] < 256:
             proof:
                 literalCoded(packed, i, lengths, distances, lcodes, codes)
                 literalCoded(packed, i + 1, lengths, distances, lcodes, codes)
@@ -1481,12 +1478,6 @@ fn emitBlockTokens(
         assert len(gbits) <= 64 * len(packed)
         rowBoundEnd(out, last, count, initOut, initLast, initCount, gbits, len(packed))
 
-fn isCoded(p: int) -> bool:
-    return 0 <= p // 65536 <= 15 and 0 <= p % 65536 < bits.two(p // 65536)
-
-fn codedBits(p: int) -> List[int]:
-    return lsbBits(p % 65536, p // 65536)
-
 lemma literalCoded(
     packed: List[int],
     i: int,
@@ -1523,6 +1514,30 @@ lemma literalCoded(
     assert codes[p] % 65536 == lcodes[p] and codes[p] // 65536 == lengths[p]
     lsbBitsLen(lcodes[p], lengths[p])
 
+fn isCoded(p: int) -> bool:
+    return 0 <= p // 65536 <= 15 and 0 <= p % 65536 < bits.two(p // 65536)
+
+fn codedBits(p: int) -> List[int]:
+    return lsbBits(p % 65536, p // 65536)
+
+fn putThree(mut out: bytes, mut last: u64, mut count: int, a: int, b: int, c: int):
+    require isRow(out, last, count) and len(out) < 0x0fffffffffffff00
+    require isCoded(a) and isCoded(b) and isCoded(c)
+    ensure isRow(out, last, count)
+    ensure row(out, last, count)
+        == row(old(out), old(last), old(count)) + (codedBits(a) + codedBits(b) + codedBits(c))
+    first = a // 65536
+    second = first + b // 65536
+    width = second + c // 65536
+    proof:
+        lsbBitsJoin4(a % 65536, first, b % 65536, b // 65536, c % 65536, c // 65536, 0, 0)
+        bits.twoGrows(width, 48)
+        bits.twoFits(48)
+        assert bits.two(48) == 0x1000000000000
+        assert bits.two(0) == 1 and lsbBits(0, 0) == []
+    value = a % 65536 + ((b % 65536) << first) + ((c % 65536) << second)
+    putBits(mut out, mut last, mut count, value, width)
+
 lemma threeCoded(tokens: List[Token], i: int, lengths: List[int], distances: List[int]):
     require 0 <= i and i + 3 <= len(tokens)
     ensure tokensCoded(tokens[:i + 3], lengths, distances)
@@ -1545,23 +1560,29 @@ lemma threeCoded(tokens: List[Token], i: int, lengths: List[int], distances: Lis
     catAssoc3(before, a, b)
     catAssoc3(before, a + b, c)
 
-fn putThree(mut out: bytes, mut last: u64, mut count: int, a: int, b: int, c: int):
-    require isRow(out, last, count) and len(out) < 0x0fffffffffffff00
-    require isCoded(a) and isCoded(b) and isCoded(c)
-    ensure isRow(out, last, count)
-    ensure row(out, last, count)
-        == row(old(out), old(last), old(count)) + (codedBits(a) + codedBits(b) + codedBits(c))
-    first = a // 65536
-    second = first + b // 65536
-    width = second + c // 65536
-    proof:
-        lsbBitsJoin4(a % 65536, first, b % 65536, b // 65536, c % 65536, c // 65536, 0, 0)
-        bits.twoGrows(width, 48)
-        bits.twoFits(48)
-        assert bits.two(48) == 0x1000000000000
-        assert bits.two(0) == 1 and lsbBits(0, 0) == []
-    value = a % 65536 + ((b % 65536) << first) + ((c % 65536) << second)
-    putBits(mut out, mut last, mut count, value, width)
+lemma rowBoundLoose(
+    out: bytes,
+    last: int,
+    count: int,
+    baseOut: bytes,
+    baseLast: int,
+    baseCount: int,
+    bits: List[int],
+    i: int
+):
+    require isRow(out, last, count) and isRow(baseOut, baseLast, baseCount)
+    require row(out, last, count) == row(baseOut, baseLast, baseCount) + bits
+    require baseCount <= 63 and len(bits) <= 64 * i + 64
+    ensure len(out) <= len(baseOut) + 8 * i + 16
+    rowBound(out, last, count, baseOut, baseLast, baseCount, bits)
+    assert 0 <= count
+    assert 8 * len(out) <= 8 * len(baseOut) + baseCount + len(bits)
+    assert baseCount + len(bits) <= 63 + 64 * i + 64
+    assert 63 + 64 * i + 64 <= 8 * (8 * i + 16)
+    if len(out) > len(baseOut) + 8 * i + 16:
+        assert len(out) >= len(baseOut) + 8 * i + 17
+        assert 8 * len(out) >= 8 * (len(baseOut) + 8 * i + 16) + 8
+        assert false
 
 lemma tokenSliceGrow(xs: List[Token], pos: int):
     require 0 <= pos and pos < len(xs)
@@ -1644,30 +1665,6 @@ lemma distanceMoreBound(sym: int):
     else:
         assert distanceMore(sym) == sym // 2 - 1
         assert sym // 2 - 1 <= 13
-
-lemma rowBoundLoose(
-    out: bytes,
-    last: int,
-    count: int,
-    baseOut: bytes,
-    baseLast: int,
-    baseCount: int,
-    bits: List[int],
-    i: int
-):
-    require isRow(out, last, count) and isRow(baseOut, baseLast, baseCount)
-    require row(out, last, count) == row(baseOut, baseLast, baseCount) + bits
-    require baseCount <= 63 and len(bits) <= 64 * i + 64
-    ensure len(out) <= len(baseOut) + 8 * i + 16
-    rowBound(out, last, count, baseOut, baseLast, baseCount, bits)
-    assert 0 <= count
-    assert 8 * len(out) <= 8 * len(baseOut) + baseCount + len(bits)
-    assert baseCount + len(bits) <= 63 + 64 * i + 64
-    assert 63 + 64 * i + 64 <= 8 * (8 * i + 16)
-    if len(out) > len(baseOut) + 8 * i + 16:
-        assert len(out) >= len(baseOut) + 8 * i + 17
-        assert 8 * len(out) >= 8 * (len(baseOut) + 8 * i + 16) + 8
-        assert false
 
 lemma rowBoundEnd(
     out: bytes,

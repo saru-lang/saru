@@ -176,36 +176,85 @@ fn unline(mut out: bytes, above: bytes, raw: bytes, from: int, length: int, step
             pushed(start, out, way, rest, above, step, k, byte)
         out.push(byte)
 
-fn plusHalf(rest: int, left: int, up: int) -> int:
-    require 0 <= rest < 256 and 0 <= left < 256 and 0 <= up < 256
-    ensure result == (rest + (left + up) // 2) % 256 and 0 <= result < 256
-    half = left + up >> 1
-    proof:
-        assert half == (left + up) // 2
-        bits.bothLow(rest + half, 8)
-    return (rest + half) & 255
-
-fn plusNearest(rest: int, left: int, up: int, corner: int) -> int:
-    require 0 <= rest < 256 and 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
-    ensure result == (rest + nearest(left, up, corner)) % 256 and 0 <= result < 256
-    edge = 3 * corner - left - up
-    low = left if left < up else up
-    high = up if left < up else left
-    lower = low if high <= edge else corner
-    guessed = high if edge <= low else lower
-    proof:
-        closest(left, up, corner)
-        bits.bothLow(rest + guessed, 8)
-    return (rest + guessed) & 255
+lemma pushed(
+    start: bytes, out: bytes, way: int, rest: bytes, above: bytes, step: int, k: int, v: int
+):
+    require 0 <= k and 1 <= step and 0 <= v < 256 and out == start + line(way, rest, above, step, k)
+    require v
+        == (
+            byteAt(rest, k)
+                + guess(
+                    way,
+                    byteAt(line(way, rest, above, step, k), k - step),
+                    byteAt(above, k),
+                    byteAt(above, k - step)
+                )
+        )
+            % 256
+    ensure out + [v] == start + line(way, rest, above, step, k + 1)
+    assert line(way, rest, above, step, k + 1) == line(way, rest, above, step, k) + [v]
 
 lemma closest(left: int, up: int, corner: int):
     require 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
     edge = 3 * corner - left - up
     low = left if left < up else up
     high = up if left < up else left
-    ensure nearest(left, up, corner)
-        == (high if edge <= low else low if high <= edge else corner)
+    ensure nearest(left, up, corner) == (high if edge <= low else low if high <= edge else corner)
     pass
+
+lemma sees(
+    start: bytes, out: bytes, way: int, rest: bytes, above: bytes, step: int, k: int, i: int
+):
+    require 0 <= i < k and out == start + line(way, rest, above, step, k)
+    ensure len(line(way, rest, above, step, k)) == k
+    ensure byteAt(line(way, rest, above, step, k), i) == out[len(start) + i]
+    lineLengthOf(way, rest, above, step, k)
+
+lemma lineLengthOf(way: int, rest: bytes, above: bytes, step: int, n: int):
+    require 0 <= n
+    ensure len(line(way, rest, above, step, n)) == n
+    decreases n
+    pass
+
+fn unlineHalves(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int):
+    require 3 <= length <= 0x10000000 and len(above) == length and len(rest) == length
+    require len(out) == len(start) + 3 and len(start) < 0x1000000000000
+    require out == start + line(3, rest, above, 3, 3)
+    ensure len(start) + 3 <= len(out) <= len(start) + length
+    ensure out == start + line(3, rest, above, 3, len(out) - len(start))
+    mut left0 = out[len(out) - 3]
+    mut left1 = out[len(out) - 2]
+    mut left2 = out[len(out) - 1]
+    mut k = 3
+    while k + 3 <= length:
+        invariant 3 <= k <= length and len(out) == len(start) + k
+        invariant out == start + line(3, rest, above, 3, k)
+        invariant left0 == out[len(out) - 3]
+        invariant left1 == out[len(out) - 2]
+        invariant left2 == out[len(out) - 1]
+        decreases length - k
+        proof:
+            before = out
+        left0 = plusHalf(rest[k], left0, above[k])
+        left1 = plusHalf(rest[k + 1], left1, above[k + 1])
+        left2 = plusHalf(rest[k + 2], left2, above[k + 2])
+        proof:
+            halfPushed(start, before, rest, above, 3, k, left0)
+            halfPushed(start, before + [left0], rest, above, 3, k + 1, left1)
+            halfPushed(start, before + [left0] + [left1], rest, above, 3, k + 2, left2)
+        out.append([left0, left1, left2])
+        assert out == before + [left0] + [left1] + [left2]
+        k += 3
+
+lemma halfPushed(
+    start: bytes, out: bytes, rest: bytes, above: bytes, step: int, k: int, value: int
+):
+    require 1 <= step <= k < len(rest) and len(above) == len(rest)
+    require out == start + line(3, rest, above, step, k) and len(out) == len(start) + k
+    require value == (rest[k] + (out[len(out) - step] + above[k]) // 2) % 256
+    ensure out + [value] == start + line(3, rest, above, step, k + 1)
+    sees(start, out, 3, rest, above, step, k, k - step)
+    pushed(start, out, 3, rest, above, step, k, value)
 
 fn unlineThrees(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int):
     require 3 <= length <= 0x10000000 and len(above) == length and len(rest) == length
@@ -247,75 +296,15 @@ fn unlineThrees(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, l
         corner2 = up2
         k += 3
 
-fn unlineFours(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int):
-    require 4 <= length <= 0x10000000 and len(above) == length and len(rest) == length
-    require len(out) == len(start) + 4 and len(start) < 0x1000000000000
-    require out == start + line(4, rest, above, 4, 4)
-    ensure len(start) + 4 <= len(out) <= len(start) + length
-    ensure out == start + line(4, rest, above, 4, len(out) - len(start))
-    mut left0 = out[len(out) - 4]
-    mut left1 = out[len(out) - 3]
-    mut left2 = out[len(out) - 2]
-    mut left3 = out[len(out) - 1]
-    mut k = 4
-    while k + 4 <= length:
-        invariant 4 <= k <= length and len(out) == len(start) + k
-        invariant out == start + line(4, rest, above, 4, k)
-        invariant left0 == out[len(out) - 4] and left1 == out[len(out) - 3]
-        invariant left2 == out[len(out) - 2] and left3 == out[len(out) - 1]
-        decreases length - k
-        proof:
-            before = out
-        left0 = plusNearest(rest[k], left0, above[k], above[k - 4])
-        left1 = plusNearest(rest[k + 1], left1, above[k + 1], above[k - 3])
-        left2 = plusNearest(rest[k + 2], left2, above[k + 2], above[k - 2])
-        left3 = plusNearest(rest[k + 3], left3, above[k + 3], above[k - 1])
-        proof:
-            onePushed(start, before, rest, above, 4, k, left0)
-            onePushed(start, before + [left0], rest, above, 4, k + 1, left1)
-            onePushed(start, before + [left0] + [left1], rest, above, 4, k + 2, left2)
-            onePushed(
-                start, before + [left0] + [left1] + [left2], rest, above, 4, k + 3, left3
-            )
-        out.append([left0, left1, left2, left3])
-        assert out == before + [left0] + [left1] + [left2] + [left3]
-        k += 4
+lemma onePushed(start: bytes, out: bytes, rest: bytes, above: bytes, step: int, k: int, value: int):
+    require 1 <= step <= k < len(rest) and len(above) == len(rest)
+    require out == start + line(4, rest, above, step, k) and len(out) == len(start) + k
+    require value == (rest[k] + nearest(out[len(out) - step], above[k], above[k - step])) % 256
+    ensure out + [value] == start + line(4, rest, above, step, k + 1)
+    sees(start, out, 4, rest, above, step, k, k - step)
+    pushed(start, out, 4, rest, above, step, k, value)
 
-fn unlineHalves(
-    mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int
-):
-    require 3 <= length <= 0x10000000 and len(above) == length and len(rest) == length
-    require len(out) == len(start) + 3 and len(start) < 0x1000000000000
-    require out == start + line(3, rest, above, 3, 3)
-    ensure len(start) + 3 <= len(out) <= len(start) + length
-    ensure out == start + line(3, rest, above, 3, len(out) - len(start))
-    mut left0 = out[len(out) - 3]
-    mut left1 = out[len(out) - 2]
-    mut left2 = out[len(out) - 1]
-    mut k = 3
-    while k + 3 <= length:
-        invariant 3 <= k <= length and len(out) == len(start) + k
-        invariant out == start + line(3, rest, above, 3, k)
-        invariant left0 == out[len(out) - 3]
-        invariant left1 == out[len(out) - 2]
-        invariant left2 == out[len(out) - 1]
-        decreases length - k
-        proof:
-            before = out
-        left0 = plusHalf(rest[k], left0, above[k])
-        left1 = plusHalf(rest[k + 1], left1, above[k + 1])
-        left2 = plusHalf(rest[k + 2], left2, above[k + 2])
-        proof:
-            halfPushed(start, before, rest, above, 3, k, left0)
-            halfPushed(start, before + [left0], rest, above, 3, k + 1, left1)
-            halfPushed(start, before + [left0] + [left1], rest, above, 3, k + 2, left2)
-        out.append([left0, left1, left2])
-        assert out == before + [left0] + [left1] + [left2]
-        k += 3
-
-fn unlineHalvesOfFour(
-    mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int
-):
+fn unlineHalvesOfFour(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int):
     require 4 <= length <= 0x10000000 and len(above) == length and len(rest) == length
     require len(out) == len(start) + 4 and len(start) < 0x1000000000000
     require out == start + line(3, rest, above, 4, 4)
@@ -349,66 +338,59 @@ fn unlineHalvesOfFour(
         assert out == before + [left0] + [left1] + [left2] + [left3]
         k += 4
 
-lemma onePushed(
-    start: bytes, out: bytes, rest: bytes, above: bytes, step: int, k: int, value: int
-):
-    require 1 <= step <= k < len(rest) and len(above) == len(rest)
-    require out == start + line(4, rest, above, step, k) and len(out) == len(start) + k
-    require value == (rest[k] + nearest(out[len(out) - step], above[k], above[k - step])) % 256
-    ensure out + [value] == start + line(4, rest, above, step, k + 1)
-    sees(start, out, 4, rest, above, step, k, k - step)
-    pushed(start, out, 4, rest, above, step, k, value)
+fn unlineFours(mut out: bytes, ghost start: bytes, above: bytes, rest: bytes, length: int):
+    require 4 <= length <= 0x10000000 and len(above) == length and len(rest) == length
+    require len(out) == len(start) + 4 and len(start) < 0x1000000000000
+    require out == start + line(4, rest, above, 4, 4)
+    ensure len(start) + 4 <= len(out) <= len(start) + length
+    ensure out == start + line(4, rest, above, 4, len(out) - len(start))
+    mut left0 = out[len(out) - 4]
+    mut left1 = out[len(out) - 3]
+    mut left2 = out[len(out) - 2]
+    mut left3 = out[len(out) - 1]
+    mut k = 4
+    while k + 4 <= length:
+        invariant 4 <= k <= length and len(out) == len(start) + k
+        invariant out == start + line(4, rest, above, 4, k)
+        invariant left0 == out[len(out) - 4] and left1 == out[len(out) - 3]
+        invariant left2 == out[len(out) - 2] and left3 == out[len(out) - 1]
+        decreases length - k
+        proof:
+            before = out
+        left0 = plusNearest(rest[k], left0, above[k], above[k - 4])
+        left1 = plusNearest(rest[k + 1], left1, above[k + 1], above[k - 3])
+        left2 = plusNearest(rest[k + 2], left2, above[k + 2], above[k - 2])
+        left3 = plusNearest(rest[k + 3], left3, above[k + 3], above[k - 1])
+        proof:
+            onePushed(start, before, rest, above, 4, k, left0)
+            onePushed(start, before + [left0], rest, above, 4, k + 1, left1)
+            onePushed(start, before + [left0] + [left1], rest, above, 4, k + 2, left2)
+            onePushed(start, before + [left0] + [left1] + [left2], rest, above, 4, k + 3, left3)
+        out.append([left0, left1, left2, left3])
+        assert out == before + [left0] + [left1] + [left2] + [left3]
+        k += 4
 
-lemma halfPushed(
-    start: bytes, out: bytes, rest: bytes, above: bytes, step: int, k: int, value: int
-):
-    require 1 <= step <= k < len(rest) and len(above) == len(rest)
-    require out == start + line(3, rest, above, step, k) and len(out) == len(start) + k
-    require value == (rest[k] + (out[len(out) - step] + above[k]) // 2) % 256
-    ensure out + [value] == start + line(3, rest, above, step, k + 1)
-    sees(start, out, 3, rest, above, step, k, k - step)
-    pushed(start, out, 3, rest, above, step, k, value)
+fn plusHalf(rest: int, left: int, up: int) -> int:
+    require 0 <= rest < 256 and 0 <= left < 256 and 0 <= up < 256
+    ensure result == (rest + (left + up) // 2) % 256 and 0 <= result < 256
+    half = left + up >> 1
+    proof:
+        assert half == (left + up) // 2
+        bits.bothLow(rest + half, 8)
+    return (rest + half) & 255
 
-lemma pushed(
-    start: bytes, out: bytes, way: int, rest: bytes, above: bytes, step: int, k: int, v: int
-):
-    require 0 <= k and 1 <= step and 0 <= v < 256 and out == start + line(way, rest, above, step, k)
-    require v
-        == (
-            byteAt(rest, k)
-                + guess(
-                    way,
-                    byteAt(line(way, rest, above, step, k), k - step),
-                    byteAt(above, k),
-                    byteAt(above, k - step)
-                )
-        )
-            % 256
-    ensure out + [v] == start + line(way, rest, above, step, k + 1)
-    assert line(way, rest, above, step, k + 1) == line(way, rest, above, step, k) + [v]
-
-lemma sees(
-    start: bytes, out: bytes, way: int, rest: bytes, above: bytes, step: int, k: int, i: int
-):
-    require 0 <= i < k and out == start + line(way, rest, above, step, k)
-    ensure len(line(way, rest, above, step, k)) == k
-    ensure byteAt(line(way, rest, above, step, k), i) == out[len(start) + i]
-    lineLengthOf(way, rest, above, step, k)
-
-lemma lineLengthOf(way: int, rest: bytes, above: bytes, step: int, n: int):
-    require 0 <= n
-    ensure len(line(way, rest, above, step, n)) == n
-    decreases n
-    pass
-
-lemma thirds(n: int):
-    require 0 <= n and n % 3 == 0
-    ensure 3 + ((n - 3) // 3) * 3 == n
-    assert n == (n // 3) * 3
-    assert 0 <= n // 3
-    if n >= 3:
-        assert n - 3 == (n // 3 - 1) * 3
-        assert (n - 3) // 3 == n // 3 - 1
+fn plusNearest(rest: int, left: int, up: int, corner: int) -> int:
+    require 0 <= rest < 256 and 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
+    ensure result == (rest + nearest(left, up, corner)) % 256 and 0 <= result < 256
+    edge = 3 * corner - left - up
+    low = left if left < up else up
+    high = up if left < up else left
+    lower = low if high <= edge else corner
+    guessed = high if edge <= low else lower
+    proof:
+        closest(left, up, corner)
+        bits.bothLow(rest + guessed, 8)
+    return (rest + guessed) & 255
 
 lemma lineNoAbove(way: int, rest: bytes, a: bytes, b: bytes, step: int, n: int):
     require all(byteAt(a, i) == 0 for i in range(len(a))) and b == ""
@@ -434,3 +416,12 @@ lemma linesLength(raw: bytes, at: int, length: int, step: int, n: int):
             length
         )
         assert n * length == (n - 1) * length + length
+
+lemma thirds(n: int):
+    require 0 <= n and n % 3 == 0
+    ensure 3 + ((n - 3) // 3) * 3 == n
+    assert n == (n // 3) * 3
+    assert 0 <= n // 3
+    if n >= 3:
+        assert n - 3 == (n // 3 - 1) * 3
+        assert (n - 3) // 3 == n // 3 - 1

@@ -1,6 +1,14 @@
 use std::math::big
 use std::math::bits
 
+const tens = [
+    1, 10, 100, 1000,
+    10000, 100000, 1000000, 10000000,
+    100000000, 1000000000, 10000000000, 100000000000,
+    1000000000000, 10000000000000, 100000000000000, 1000000000000000,
+    10000000000000000, 100000000000000000
+]
+
 type Exact(digits: big.Int, power: int)
 
 proof textComesBack(x: f64):
@@ -63,30 +71,6 @@ pub impl appendTo(mut out: bytes, number: f64):
         signIsRead(sign, body)
         decimalComesBack(sign + body, number)
         signKeepsForm(sign, body)
-
-lemma signKeepsForm(sign: bytes, body: bytes):
-    require sign == "" or sign == "-"
-    require hasPlainForm(body) and bytes.isDigit(body[0]) and isDecimal(sign + body)
-    ensure hasPlainForm(sign + body)
-    if sign == "-":
-        assert (sign + body)[1:] == body
-        assert (sign + body)[0] == '-'
-    else:
-        assert sign + body == body
-
-lemma decimalIsPlain(n: int):
-    ensure hasPlainForm(n.decimal())
-    count = -n if n < 0 else n
-    digits = count.digits()
-    digitsAreWhole(count)
-    digitsAreNumber(count)
-    wholeIsRead(digits, "")
-    assert digits + "" == digits
-    assert hasPlainForm(digits)
-    sign: bytes = "-" if n < 0 else ""
-    signIsRead(sign, digits)
-    signKeepsForm(sign, digits)
-    assert n.decimal() == sign + digits
 
 lemma wholeComesBack(x: f64, n: int):
     require x.wholeNumber() == Some(n)
@@ -168,6 +152,20 @@ lemma wholeIsRead(whole: bytes, end: bytes):
         assert s[n] == 'e' and s[n + 1:] == end[1:]
     digitsEndStops(s, 0, n)
 
+lemma decimalIsPlain(n: int):
+    ensure hasPlainForm(n.decimal())
+    count = -n if n < 0 else n
+    digits = count.digits()
+    digitsAreWhole(count)
+    digitsAreNumber(count)
+    wholeIsRead(digits, "")
+    assert digits + "" == digits
+    assert hasPlainForm(digits)
+    sign: bytes = "-" if n < 0 else ""
+    signIsRead(sign, digits)
+    signKeepsForm(sign, digits)
+    assert n.decimal() == sign + digits
+
 lemma infinityComesBack(sign: bytes, x: f64):
     require not f64.isNan(x) and f64.bits(x) % negative == infinite
     require sign == ("-" if f64.bits(x) >= negative else "")
@@ -239,16 +237,19 @@ fn writeSize(mut out: bytes, size: u64):
     proof:
         assert out[start:] == layout(long.bytes, exact.power)
 
-const tens = [
-    1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000,
-    100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000,
-    10000000000000000, 100000000000000000
-]
-
-lemma tensAreRaised(n: int):
-    require 0 <= n < 18
-    ensure tens[n] == big.raised(10, n)
-    assert all(tens[k] == big.raised(10, k) for k in range(18))
+fn shortest(size: u64) -> Short:
+    require 0 < size < infinite
+    ensure -400 <= result.p <= 400
+    whole = size % unit + (unit if size >= unit else 0)
+    power: int = size // unit if size >= unit else 1
+    width = bits.bitLength64(whole)
+    proof:
+        bits.len64Bounds(whole)
+        assert 1 <= width <= 64
+    high = (whole << 64 - width) % word
+    found = shortFloat(high, power - 1075 - (64 - width))
+    trimmed = trimDecimal(found.d, found.p)
+    return Short(trimmed.d, trimmed.p)
 
 fn writePointed(mut out: bytes, n: int, places: int):
     require 0 < places < 18 and tens[places] <= n
@@ -281,24 +282,10 @@ fn writePointed(mut out: bytes, n: int, places: int):
         layoutHasPoint(head, rest[1:])
         assert len(rest[1:]) == places
 
-lemma oneIsPoint(given: bytes, rest: bytes):
-    ensure set(given + (['1'] + rest), len(given), '.') == given + (['.'] + rest)
-    pass
-
-lemma layoutHasPoint(head: bytes, rest: bytes):
-    require 0 < len(head) and 0 < len(rest) < 18 and len(head) + len(rest) <= 39
-    require len(head) <= 21
-    ensure layout(head + rest, -len(rest)) == head + (['.'] + rest)
-    digits = head + rest
-    assert digits[:len(head)] == head and digits[len(head):] == rest
-    assert layout(digits, -len(rest)) == digits[:len(head)] + "." + digits[len(head):]
-
-lemma digitsAreFew(n: int, most: int):
-    require 0 <= n < big.raised(10, most) and 1 <= most
-    ensure len(n.digits()) <= most
-    decreases most
-    if n >= 10:
-        digitsAreFew(n // 10, most - 1)
+lemma tensAreRaised(n: int):
+    require 0 <= n < 18
+    ensure tens[n] == big.raised(10, n)
+    assert all(tens[k] == big.raised(10, k) for k in range(18))
 
 lemma digitsPart(n: int, places: int):
     require 0 <= places and big.raised(10, places) <= n
@@ -335,19 +322,24 @@ lemma quotientIsOne(n: int, by: int, q: int, r: int):
     ensure n // by == q and n % by == r
     pass
 
-fn shortest(size: u64) -> Short:
-    require 0 < size < infinite
-    ensure -400 <= result.p <= 400
-    whole = size % unit + (unit if size >= unit else 0)
-    power: int = size // unit if size >= unit else 1
-    width = bits.bitLength64(whole)
-    proof:
-        bits.len64Bounds(whole)
-        assert 1 <= width <= 64
-    high = (whole << 64 - width) % word
-    found = shortFloat(high, power - 1075 - (64 - width))
-    trimmed = trimDecimal(found.d, found.p)
-    return Short(trimmed.d, trimmed.p)
+lemma digitsAreFew(n: int, most: int):
+    require 0 <= n < big.raised(10, most) and 1 <= most
+    ensure len(n.digits()) <= most
+    decreases most
+    if n >= 10:
+        digitsAreFew(n // 10, most - 1)
+
+lemma oneIsPoint(given: bytes, rest: bytes):
+    ensure set(given + (['1'] + rest), len(given), '.') == given + (['.'] + rest)
+    pass
+
+lemma layoutHasPoint(head: bytes, rest: bytes):
+    require 0 < len(head) and 0 < len(rest) < 18 and len(head) + len(rest) <= 39
+    require len(head) <= 21
+    ensure layout(head + rest, -len(rest)) == head + (['.'] + rest)
+    digits = head + rest
+    assert digits[:len(head)] == head and digits[len(head):] == rest
+    assert layout(digits, -len(rest)) == digits[:len(head)] + "." + digits[len(head):]
 
 lemma layoutIsRead(digits: bytes, power: int):
     require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
@@ -548,6 +540,16 @@ lemma beforeZeros(digits: bytes, rest: bytes, n: int):
         beforeZeros(digits, rest, n - 1)
         assert (digits + rest)[len(digits) + n - 1] == rest[n - 1]
 
+fn layout(digits: bytes, power: int) -> bytes:
+    point = len(digits) + power
+    if point < -5 or point > 21:
+        return digits[:1] + ("." + digits[1:] if len(digits) > 1 else "") + powerText(point - 1)
+    if point <= 0:
+        return "0." + zeros(-point) + digits
+    if power >= 0:
+        return digits + zeros(power)
+    return digits[:point] + "." + digits[point:]
+
 fn writeLayout(mut out: bytes, start: int, power: int):
     require 0 <= start < len(out) and -0x10000000000 <= power <= 0x10000000000
     ensure out == old(out)[:start] + layout(old(out)[start:], power)
@@ -633,16 +635,6 @@ lemma layoutHasZeros(digits: bytes, power: int, point: int):
     ensure layout(digits, power) == "0." + zeros(-point) + digits
     pass
 
-fn layout(digits: bytes, power: int) -> bytes:
-    point = len(digits) + power
-    if point < -5 or point > 21:
-        return digits[:1] + ("." + digits[1:] if len(digits) > 1 else "") + powerText(point - 1)
-    if point <= 0:
-        return "0." + zeros(-point) + digits
-    if power >= 0:
-        return digits + zeros(power)
-    return digits[:point] + "." + digits[point:]
-
 fn exactly(size: u64) -> Exact:
     require 0 < size < infinite
     ensure 0 <= result.digits and -1100 <= result.power <= 0
@@ -689,6 +681,16 @@ lemma signIsRead(sign: bytes, body: bytes):
     ensure isDecimal(sign + body) and withoutSign(sign + body) == body
     if sign == "-":
         assert (sign + body)[1:] == body
+
+lemma signKeepsForm(sign: bytes, body: bytes):
+    require sign == "" or sign == "-"
+    require hasPlainForm(body) and bytes.isDigit(body[0]) and isDecimal(sign + body)
+    ensure hasPlainForm(sign + body)
+    if sign == "-":
+        assert (sign + body)[1:] == body
+        assert (sign + body)[0] == '-'
+    else:
+        assert sign + body == body
 
 pub impl wholeNumber(number: f64) -> Option[int]:
     written = f64.bits(number)

@@ -8,7 +8,11 @@ const unit = 0x10000000000000
 
 const beyond = 0x43e0000000000000
 
-pub type Decimal(digits: int, power: int) implements Clone
+pub type Decimal(digits: int, power: int) implements Clone:
+    fn nearest(self, isBelow: bool) -> Option[f64]:
+        require 0 <= self.digits and -400 <= self.power <= 400
+        size = nearestTo(self)
+        return None if size >= infinite else Some(f64.ofBits(size + (negative if isBelow else 0)))
 
 fn wholePart(code: int) -> int:
     size = code % negative
@@ -40,9 +44,6 @@ fn canParse(s: bytes) -> bool:
         return false
     return part == len(plain) or plain[part] in "eE" and isExponent(plain[part + 1:])
 
-pub fn withoutSign(s: bytes) -> bytes:
-    return s[1:] if len(s) > 0 and s[0] in "+-" else s
-
 fn namesInfinity(s: bytes) -> bool:
     return len(s) > 0
         and bytes.lowerAscii(s[0]) == 'i'
@@ -50,6 +51,9 @@ fn namesInfinity(s: bytes) -> bool:
 
 fn namesNan(s: bytes) -> bool:
     return len(s) > 0 and bytes.lowerAscii(s[0]) == 'n' and s.isSameIgnoringAsciiCase("nan")
+
+pub fn withoutSign(s: bytes) -> bytes:
+    return s[1:] if len(s) > 0 and s[0] in "+-" else s
 
 pub fn hasPlainForm(s: bytes) -> bool:
     plain = s[1:] if len(s) > 0 and s[0] == '-' else s
@@ -61,8 +65,8 @@ pub fn hasPlainForm(s: bytes) -> bool:
         and part != whole + 1
         and (part == len(plain) or plain[part] == 'e' and isExponent(plain[part + 1:]))
 
-fn isFinite(x: f64) -> bool:
-    return f64.bits(x) % negative < infinite
+fn isFinite(number: f64) -> bool:
+    return f64.bits(number) % negative < infinite
 
 pub fn isDecimal(s: bytes) -> bool:
     return canParse(s) and not namesInfinity(withoutSign(s)) and not namesNan(withoutSign(s))
@@ -91,6 +95,12 @@ pub fn partEnd(plain: bytes, whole: int) -> end: int:
     ensure whole <= end and (end == whole or end <= len(plain))
     return digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
 
+pub law digitsAreDecimal(s: bytes):
+    plain = withoutSign(s)
+    require len(plain) > 0 and bytes.isDigit(plain[0])
+    require partEnd(plain, digitsEnd(plain, 0)) == len(plain)
+    ensure isDecimal(s)
+
 pub fn writtenDigits(plain: bytes, whole: int, part: int) -> bytes:
     require 0 <= whole
     return plain[:whole] + plain[whole + 1:part] if part > whole else plain[:whole]
@@ -118,30 +128,15 @@ fn parse(s: bytes) -> Result[f64, int.Problem]:
     size = nearestTo(decimalOf(plain))
     return Err(int.TooLarge) if size == infinite else Ok(f64.ofBits(size + sign))
 
-fn nearest(decimal: Decimal, isBelow: bool) -> Option[f64]:
-    require 0 <= decimal.digits and -400 <= decimal.power <= 400
-    size = nearestTo(decimal)
-    return None if size >= infinite else Some(f64.ofBits(size + (negative if isBelow else 0)))
+pub law textComesBack(x: f64):
+    require not f64.isNan(x)
+    ensure parse(x.text()) == Ok(x)
 
 pub law parsesNearest(s: bytes):
     decimal = decimalOf(withoutSign(s))
     require isDecimal(s) and 0 <= decimal.digits and -400 <= decimal.power <= 400
-    require nearest(decimal, s[0] == '-') is Some
-    ensure parse(s) == Ok(nearest(decimal, s[0] == '-').value)
-
-pub law digitsAreDecimal(s: bytes):
-    plain = withoutSign(s)
-    require len(plain) > 0 and bytes.isDigit(plain[0])
-    require partEnd(plain, digitsEnd(plain, 0)) == len(plain)
-    ensure isDecimal(s)
-
-pub law digitsAreFinite(s: bytes, x: f64):
-    require isReadAs(s, x) and len(withoutSign(s)) > 0 and bytes.isDigit(withoutSign(s)[0])
-    ensure isFinite(x)
-
-pub law textComesBack(x: f64):
-    require not f64.isNan(x)
-    ensure parse(x.text()) == Ok(x)
+    require decimal.nearest(s[0] == '-') is Some
+    ensure parse(s) == Ok(decimal.nearest(s[0] == '-').value)
 
 # What cannot be promised yet: no shorter text comes back as number, of several that are as
 # short this is the one nearest to it, and it has a power of ten only below 0.000001 and from
@@ -191,6 +186,10 @@ pub fn isReadAs(s: bytes, number: f64) -> bool:
     return f64.isNan(parse(s).value)
         if f64.isNan(number)
         else f64.bits(parse(s).value) == f64.bits(number)
+
+pub law digitsAreFinite(s: bytes, x: f64):
+    require isReadAs(s, x) and len(withoutSign(s)) > 0 and bytes.isDigit(withoutSign(s)[0])
+    ensure isFinite(x)
 
 # Taken for granted: the processor makes a float of a whole number as IEEE 754 says, which is the
 # nearest one, and of two that are as near the even one.

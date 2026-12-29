@@ -459,6 +459,45 @@ fn coded(
         sink.put(e & 0xffff, long if long <= 16 else 16)
     return first
 
+fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
+    require len(q) == 64 and len(inv) == 64 and all(1 <= a <= 255 for a in q)
+    require all(0 < a <= 0x2000000000 for a in inv) and 0 <= k < 64
+    require -0x40000 <= x <= 0x40000
+    ensure -1023 <= v <= 1023
+    a = -x if x < 0 else x
+    n = a + (q[k] << 2)
+    proof:
+        assert 0 <= a <= 0x40000 and 0 <= q[k] * 4 <= 1020
+        assert 0 <= n <= 0x40400
+        assert 0 <= n * inv[k] <= 0x40400 * 0x2000000000
+    qv = (n * inv[k]) >> 40
+    mut rounded = -qv if x < 0 else qv
+    if rounded < -1023:
+        rounded = -1023
+    elif rounded > 1023:
+        rounded = 1023
+    return rounded
+
+fn number(mut sink: Sink, codes: List[int], run: int, x: int):
+    require len(codes) == 256 and 0 <= run <= 15 and -2047 <= x <= 2047
+    positive = -x if x < 0 else x
+    size = magBits(positive)
+    e = codes[(run * 16 + size) & 255] & 0xffffff
+    long = e >> 16
+    v = x - 1 if x < 0 else x
+    sink.put2(e & 0xffff, long if long <= 16 else 16, v & ((1 << size) - 1) & 0xffff, size)
+
+fn magBits(number: int) -> size: int:
+    require 0 <= number <= 2047
+    ensure 0 <= size <= 11
+    if number >= 64:
+        if number >= 512:
+            return 11 if number >= 1024 else 10
+        return 9 if number >= 256 else 8 if number >= 128 else 7
+    if number >= 8:
+        return 6 if number >= 32 else 5 if number >= 16 else 4
+    return 3 if number >= 4 else 2 if number >= 2 else 1 if number >= 1 else 0
+
 fn present(inv: List[int], steps: List[int], samples: List[int], order: List[u8]) -> found: int:
     require len(steps) == 64 and all(1 <= level <= 255 for level in steps)
     require len(inv) == 64 and all(0 < level <= 0x2000000000 for level in inv)
@@ -505,45 +544,6 @@ lemma zerosBelow(x: int, n: int, k: int):
     if x % 2 == 0:
         assert bits.two(k) == 2 * bits.two(k - 1)
         zerosBelow(x // 2, n - 1, k - 1)
-
-fn quantized(q: List[int], inv: List[int], k: int, x: int) -> v: int:
-    require len(q) == 64 and len(inv) == 64 and all(1 <= a <= 255 for a in q)
-    require all(0 < a <= 0x2000000000 for a in inv) and 0 <= k < 64
-    require -0x40000 <= x <= 0x40000
-    ensure -1023 <= v <= 1023
-    a = -x if x < 0 else x
-    n = a + (q[k] << 2)
-    proof:
-        assert 0 <= a <= 0x40000 and 0 <= q[k] * 4 <= 1020
-        assert 0 <= n <= 0x40400
-        assert 0 <= n * inv[k] <= 0x40400 * 0x2000000000
-    qv = (n * inv[k]) >> 40
-    mut rounded = -qv if x < 0 else qv
-    if rounded < -1023:
-        rounded = -1023
-    elif rounded > 1023:
-        rounded = 1023
-    return rounded
-
-fn number(mut sink: Sink, codes: List[int], run: int, x: int):
-    require len(codes) == 256 and 0 <= run <= 15 and -2047 <= x <= 2047
-    positive = -x if x < 0 else x
-    size = magBits(positive)
-    e = codes[(run * 16 + size) & 255] & 0xffffff
-    long = e >> 16
-    v = x - 1 if x < 0 else x
-    sink.put2(e & 0xffff, long if long <= 16 else 16, v & ((1 << size) - 1) & 0xffff, size)
-
-fn magBits(number: int) -> size: int:
-    require 0 <= number <= 2047
-    ensure 0 <= size <= 11
-    if number >= 64:
-        if number >= 512:
-            return 11 if number >= 1024 else 10
-        return 9 if number >= 256 else 8 if number >= 128 else 7
-    if number >= 8:
-        return 6 if number >= 32 else 5 if number >= 16 else 4
-    return 3 if number >= 4 else 2 if number >= 2 else 1 if number >= 1 else 0
 
 fn copyBlock(from: List[int], mut samples: List[int]):
     require len(from) == 64 and len(samples) == 64 and all(0 <= v <= 255 for v in from)
