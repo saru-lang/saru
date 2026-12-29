@@ -58,11 +58,11 @@ func writtenWithin(said *said, env *kernel.Env, sq kernel.Sequent, names []*kern
 // nearFirst is how many facts Written looks at first where there are many.
 const nearFirst = 10
 
-// inParts gives the facts in the order in which Written looks at them. Where there are many, most
-// proofs need the few that are nearest, and all others take time. What follows from some follows from
-// all, so it is no matter which come first, and what these have led to is still known when the next
-// ones come.
-func inParts(as []*kernel.Term) (parts [][]int) {
+// inParts gives the facts in the order in which Written looks at them. Where there are many,
+// most proofs need the few that are nearest, and all others take time. What follows from some
+// follows from all, so it is no matter which come first, and what these have led to is still known
+// when the next ones come.
+func (n *said) inParts(as []*kernel.Term) (parts [][]int) {
 	all := make([]int, len(as))
 	for i := range all {
 		all[i] = i
@@ -70,7 +70,7 @@ func inParts(as []*kernel.Term) (parts [][]int) {
 	if len(as) <= mostNear { // to find out which are near takes longer than to look at all
 		return [][]int{all}
 	}
-	near := nearest(as, nil, mostNear)
+	near := n.nearest(as, nil, mostNear)
 	first := slices.Clone(near[:min(nearFirst, len(near))])
 	rest := slices.DeleteFunc(all, func(i int) bool { return slices.Contains(near, i) })
 	for _, part := range [][]int{first, near[len(first):], rest} {
@@ -100,7 +100,7 @@ func prepared(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Te
 	s.claimed, s.truths, s.joinedHere = map[int]bool{}, map[int]int{}, map[int]bool{}
 	s.claims(sq.Goal)
 	s.next, s.givens = len(as), len(as)
-	s.facts, s.later, s.calls = as, inParts(as), names
+	s.facts, s.later, s.calls = as, said.inParts(as), names
 	return s
 }
 

@@ -215,6 +215,34 @@ func TestWrittenEnds(t *testing.T) {
 	}
 }
 
+// These claims of the library were lost to the search when Written was changed, though most of them
+// are shown in a fraction of its limit. They stand for the functions that a setting broke, which only a
+// proof of all of std shows otherwise:
+//
+//   - compressNamed, windowTable and clean-129 where the nearest of 40 to 100 facts did not come first
+//   - clean-120 and poolSend where the cases of a claim got too few steps before all facts were there
+//   - countFacts where each term with a part that takes too long to compute was paid for in full
+func TestWrittenKeepsToItsLimit(t *testing.T) {
+	files, err := filepath.Glob("testdata/tight/*.claim")
+	if err != nil || len(files) == 0 {
+		t.Fatal("no claims", err)
+	}
+	for _, f := range files {
+		t.Run(strings.TrimSuffix(filepath.Base(f), ".claim"), func(t *testing.T) {
+			t.Parallel()
+			env, sq, _ := readClaim(t, f)
+			p, worked := writtenWithin(newSaid(), env, sq, nil, writtenMost)
+			if p == nil {
+				t.Fatalf("not shown after %d of %d steps, with %d facts", worked, writtenMost, len(sq.Hyps))
+			}
+			if err := kernel.Check(env, sq, p); err != nil {
+				t.Error(err)
+			}
+			t.Log(worked, "steps")
+		})
+	}
+}
+
 func TestWrittenGivesUp(t *testing.T) {
 	env, sq, _ := readClaim(t, "testdata/ends/m0184-3.claim")
 	if p, worked := writtenWithin(newSaid(), env, sq, nil, 5); p != nil || worked < 5 || worked > 5000 {

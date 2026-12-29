@@ -285,10 +285,27 @@ func TestWhatIsNoTest(t *testing.T) {
 			t.Error(r.Diagnostics)
 		}
 	})
-	t.Run("a check does not read them", func(t *testing.T) {
+	t.Run("a check says only what keeps them from being read", func(t *testing.T) {
 		t.Parallel()
-		if r := check(t, map[string]string{"main.sa": program["main.sa"], "tests/a.sa": "this is wrong"}); !r.OK {
-			t.Error(r.Diagnostics)
+		of := func(text string) *Result {
+			return check(t, map[string]string{"main.sa": program["main.sa"], "tests/a.sa": text})
+		}
+		for text, want := range map[string]string{
+			"this is wrong": "syntax",
+			"use std::test\n\nfn adds():\n    done = test.run([])\n    test.equal(done.status, \"0\")\n": "type",
+		} {
+			if r := of(text); r.OK || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != want || r.Diagnostics[0].Pos.File != "tests/a.sa" {
+				t.Errorf("not refused with one mistake of %s: %v", want, r.Diagnostics)
+			}
+		}
+		// What is not proved there, and a test that starts nothing, are for saru test to say.
+		for _, text := range []string{
+			"use std::test\n\nfn adds():\n    done = test.run([])\n    lines = done.output.split(\"\\n\")\n    test.equal(lines[1], \"\")\n",
+			"use std::test\n\nfn adds():\n    test.equal(1 + 1, 2)\n",
+		} {
+			if r := of(text); !r.OK {
+				t.Errorf("a check says %v", r.Diagnostics)
+			}
 		}
 	})
 }

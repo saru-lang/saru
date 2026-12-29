@@ -52,6 +52,7 @@ type said struct {
 	nots    map[*kernel.Term]*kernel.Term
 	plains  map[*kernel.Term]bool // which speak of arithmetic alone
 	follows map[premise][]*kernel.Term
+	about   map[*kernel.Term][]int // the terms that a fact speaks of, or none if it tells nothing
 	// ofAllLists has the laws of lists, see showLaw.
 	ofAllLists map[int]shownLaw
 }
@@ -65,7 +66,7 @@ type shownLaw struct {
 func newSaid() *said {
 	return &said{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, ofAllLists: map[int]shownLaw{},
+		follows: map[premise][]*kernel.Term{}, about: map[*kernel.Term][]int{}, ofAllLists: map[int]shownLaw{},
 	}
 }
 

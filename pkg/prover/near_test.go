@@ -60,7 +60,7 @@ func TestFactsNearTheGoalComeFirst(t *testing.T) {
 func TestNearestLeavesOutWhatTellsNothing(t *testing.T) {
 	a, b, c, d := Var("a", Int), Var("b", Int), Var("c", Int), Var("d", Int)
 	facts := []*Term{Le(d, d), Eq(a, a), Le(c, d), Le(b, c), Le(a, b), Le(a, b), Not(Le(a, c))}
-	if got, want := fmt.Sprint(nearest(facts, nil, 4)), "[6 3 5 2]"; got != want && got != "[6 5 3 2]" {
+	if got, want := fmt.Sprint(newSaid().nearest(facts, nil, 4)), "[6 3 5 2]"; got != want && got != "[6 5 3 2]" {
 		t.Errorf("the nearest are %s, want %s in some order of the middle two", got, want)
 	}
 }
