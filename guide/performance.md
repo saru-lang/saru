@@ -103,7 +103,7 @@ lemma isNotSooner(waiting: List[Job], job: Job):
 
 ## Copies
 
-- A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` is for a value that two owners need.
+- A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` makes no copy if nobody needs the original afterwards, or if the copy is only read while the original stays as it is. What costs is to keep an old value while the new one changes: a loop with `kept = row.clone()` that reads `kept` after a change of `row` copies all of `row` in each round.
 - An `impl` can give back a view where the promise says `T`.
 - `reserve(n)` ahead of a loop that adds `n` elements to a list or a `Map` saves the copies that growing takes.
 - A list, `bytes` or a `string` that a loop fills again each time is made once ahead of it and emptied with `clear()`, which keeps its memory.

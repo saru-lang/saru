@@ -28,7 +28,7 @@ type laid struct {
 
 // constant gives the words of what a constant is, or of the view of it.
 func (l *lowering) constant(f *core.Fn) []*Value {
-	v, err := interp.Constant(l.prog, f)
+	v, err := interp.Constant(l.written, l.written.Fn(f.Name))
 	if err != nil {
 		unsupported("%s", interp.Unfixed(f, err))
 	}

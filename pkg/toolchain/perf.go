@@ -162,7 +162,11 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 // copies runs a program that counts the copies of what a Shared has. That one is made only for
 // this, so the times are those of a program that counts nothing.
 func copies(prog *core.Program, f *core.Fn, tmp string, args []string, in []byte) ([]Copied, error) {
-	code, made, err := image(prog, f, native.Options{Target: Host(), Copies: true})
+	return copiesWith(prog, f, tmp, args, in, ir.Trial{})
+}
+
+func copiesWith(prog *core.Program, f *core.Fn, tmp string, args []string, in []byte, trial ir.Trial) ([]Copied, error) {
+	code, made, err := image(prog, f, native.Options{Target: Host(), Copies: true, Trial: trial})
 	if err != nil {
 		return nil, err
 	}
