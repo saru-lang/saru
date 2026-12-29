@@ -1,4 +1,44 @@
+use std::errors
+use std::io
+use std::io::buffered
+
 pub type SyntaxError(at: int) implements Clone
+
+pub type Problem = Malformed(at: int) | TooLong | Failed(why: errors.Problem) implements Clone
+
+type Reader[R: io.Reader](from: buffered.Reader[R], separator: char, most: int):
+    invariant isSeparator(self.separator) and 0 <= self.most
+
+    fn new(from: R, separator: char, most: int) -> Reader[R]:
+        require isSeparator(separator) and 0 <= most
+        ensure result == Reader(buffered.Reader(from, "", ""), separator, most)
+
+    fn readRow(mut self, mut row: List[string]) -> Result[bool, Problem]:
+        given = givenSince(self.from, old(self).from)
+        ensure self.separator == old(self).separator and self.most == old(self).most
+        ensure result is Err and result.why is Failed
+            or self.from.hasGiven(old(self).from, effects, given)
+        ensure result is Ok
+            implies parse(given, self.separator) == Ok([row] if result.value else [])
+                and (wholeRows(given) == given or self.from.from.isOver(effects))
+        ensure result == Ok(false) implies row == [] and self.from.isOver(effects)
+        ensure result is Err
+            implies isReason(result.why, given, self.from.ahead, self.separator, self.most)
+
+fn givenSince[R: io.Reader](now: buffered.Reader[R], was: buffered.Reader[R]) -> bytes:
+    given = was.ahead + now.taken[len(was.taken):]
+    return given[:len(given) - len(now.ahead)]
+
+fn isReason(why: Problem, given: bytes, ahead: bytes, separator: char, most: int) -> bool:
+    match why:
+        case Malformed(at):
+            return parse(given, separator) == Ok([])
+                and parse(ahead, separator) == Err(SyntaxError(at))
+        case TooLong:
+            return parse(given, separator) == Ok([])
+                and len(ahead) > most
+                and wholeRows(ahead[:most]) == ""
+        case Failed(why): return why.isPossible()
 
 fn isSeparator(separator: char) -> bool:
     return separates(separator.code)
@@ -86,6 +126,15 @@ pub law readsInPieces(s: bytes, separator: char):
     ensure parse(wholeRows(s), separator) is Ok and parse(s[len(wholeRows(s)):], separator) is Ok
     ensure parse(s, separator).value
         == parse(wholeRows(s), separator).value + parse(s[len(wholeRows(s)):], separator).value
+
+pub law readsJoined(a: bytes, b: bytes, separator: char):
+    require isSeparator(separator) and parse(a, separator) is Ok and wholeRows(a) == a
+    ensure parse(a + b, separator)
+        == (
+            Ok(parse(a, separator).value + parse(b, separator).value)
+                if parse(b, separator) is Ok
+                else Err(SyntaxError(len(a) + parse(b, separator).why.at))
+        )
 
 fn rowsEnd(s: bytes, n: int) -> end: int:
     decreases n

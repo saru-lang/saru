@@ -1129,6 +1129,9 @@ func (c *checker) steadyFor(pos core.Pos, each string, run func()) {
 		if c.changed[h.Name] {
 			mut = "mut "
 		}
+		if h.Kind == core.Let && h.Expr.Kind == core.Call && strings.HasPrefix(h.Expr.Name, listOfViews+"[") {
+			made += ".views()"
+		}
 		if each != "" && h.Expr.Reads(each) {
 			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name, and each %[1]s has another one: write a function that takes %[1]s and begins with %[2]svalue = %[3]s, and call it here", plain(each), mut, made)
 		}

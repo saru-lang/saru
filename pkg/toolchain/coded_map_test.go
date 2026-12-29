@@ -35,6 +35,9 @@ type B(m: Map[string, int]) implements json.Coded`,
 type A(a: Box[int], b: Box[Map[string, bool]], c: List[Box[List[string]]]) implements json.Coded`,
 		"with an invariant": `type A(m: Map[string, int], n: int) implements json.Coded:
     invariant len(self.m) < self.n`,
+		"with itself in it":           "type A(name: string, below: Map[string, A]) implements json.Coded",
+		"next to itself":              "type A(below: List[A], m: Map[string, int], x: Option[A], y: Map[string, Map[string, List[A]]]) implements json.Coded",
+		"in a choice that has itself": "type A = One(n: f64) | Two(m: Map[string, A], more: List[A]) | Three implements json.Coded",
 	} {
 		for _, file := range []string{"a.sa", "spec.sa"} {
 			t.Run(name+" in "+file, func(t *testing.T) {
@@ -100,8 +103,6 @@ func TestMapsThatJSONCannotHold(t *testing.T) {
 		{"its field x has an Option in an Option", record("Map[string, Option[Option[int]]]")},
 		{"its field x is a Set, which does not implement json.Coded", record("Map[string, Set[int]]")},
 		{"its field x is a Map.Entry, which does not implement json.Coded", record("List[Map.Entry[string, int]]")},
-		{"A: it contains itself and a Map", record("Map[string, A]")},
-		{"A: it contains itself and a Map", use + "type A(below: List[A], x: Map[string, int]) implements json.Coded\n"},
 		{"int does not implement StringKey", reads("Map[int, int]")},
 		{"bytes does not implement StringKey", reads("Map[bytes, int]")},
 		{"bytes does not implement Coded; " + advice, reads("Map[string, bytes]")},
@@ -138,6 +139,8 @@ const mapsInJSON = `use std::encoding::json
 
 type Shop(name: string, stock: Map[string, u16], notes: Option[Map[string, List[string]]]) implements json.Coded
 
+type Tree(name: string, below: Map[string, Tree]) implements json.Coded
+
 fn again[T: json.Coded](mut out: bytes, text: bytes):
     match json.decode[T](text):
         case Ok(x):
@@ -160,6 +163,8 @@ impl run(n: int) -> bytes:
     again[Shop](mut out, "{\"name\": \"s\", \"stock\": {\"z\": 1, \"y\": 65536}}")
     again[Shop](mut out, "{\"name\": \"s\", \"stock\": {\"z\": 1, \"\\u007a\": 2}}")
     again[Shop](mut out, "{\"name\": \"s\", \"stock\": [1]}")
+    again[Tree](mut out, "{\"name\": \"a\", \"below\": {\"x\": {\"name\": \"b\", \"below\": {}}, \"w\": {\"name\": \"c\", \"below\": {}}}}")
+    again[Tree](mut out, "{\"name\": \"a\", \"below\": {\"x\": {\"name\": \"b\", \"below\": 3}}}")
     out.append(json.encode({"ann": n, "bob": 25}))
     odd = {"x": 0.0 / 0.0}
     out.append(" bad" if odd.hasJson() else " no JSON")
@@ -178,6 +183,8 @@ at 27: [2].y[1] is not a whole number
 at 37: stock.y is not a whole number from 0 to 65535
 at 42: stock.z is there more than once
 at 23: stock is not an object
+{"name":"a","below":{"x":{"name":"b","below":{}},"w":{"name":"c","below":{}}}}
+at 52: below.x.below is not an object
 {"ann":7,"bob":25} no JSON`
 
 func TestMapsInJSONRun(t *testing.T) {

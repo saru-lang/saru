@@ -990,6 +990,9 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		if a.Type == nil {
 			c.named(a, true)
 		}
+		if views := c.asViews(a, want); views != nil {
+			return views
+		}
 		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
 			return c.value(a, want)
 		}
@@ -1004,7 +1007,7 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		}
 		if a = c.value(a, as); a.Type.Kind == core.Vec {
 			a = c.hoist(a)
-			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
+			return c.lend(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
 		return c.fit(a, want)
 	}
@@ -1021,6 +1024,39 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		core.Fail(a.Pos, "type", "expected %s, found %s", want, a.Type)
 	}
 	return &core.Expr{Kind: core.Borrow, Pos: a.Pos, Type: want, Args: []*core.Expr{a}}
+}
+
+// listOfViews is the function of the library that makes a list of views.
+const listOfViews = "List.views"
+
+// asViews lends a list of values where a list of views of them is wanted, which has other words
+// in memory. List.views makes that ahead of the statement.
+func (c *checker) asViews(a *core.Expr, want *core.Type) *core.Expr {
+	if !want.Elem.IsView() || a.Kind != core.Var && a.Kind != core.Field && a.Kind != core.Index {
+		return nil
+	}
+	of := behind(c.spot(a))
+	t := of.Type
+	if !t.IsSeq() || t.Elem.IsView() || !core.Same(viewed(t.Elem), want.Elem) {
+		return nil
+	}
+	f := c.fn(c.fns[listOfViews], []*core.Type{t.Elem})
+	from := &core.Expr{Kind: core.Borrow, Pos: a.Pos, Type: &core.Type{Kind: core.Slice, Elem: t.Elem}, Args: []*core.Expr{of}}
+	if t.Kind == core.Slice {
+		from = of
+	}
+	c.alive(from)
+	c.called = append(c.called, f.Name)
+	made := c.hoist(&core.Expr{Kind: core.Call, Pos: a.Pos, Name: f.Name, Index: resolved, Type: f.Result, Args: []*core.Expr{from}})
+	return &core.Expr{Kind: core.Borrow, Pos: a.Pos, Type: want, Args: []*core.Expr{made}}
+}
+
+// viewed is the type of a view of one value of type t.
+func viewed(t *core.Type) *core.Type {
+	if t.Kind == core.Vec {
+		return &core.Type{Kind: core.Slice, Elem: t.Elem}
+	}
+	return &core.Type{Kind: core.Lent, Elem: t}
 }
 
 // borrow checks mut place against a parameter type.
@@ -1120,6 +1156,10 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		// is a T, also where that is a view.
 		if e.Type = t; t.Kind == core.Slice && !c.unknown(t) {
 			e.Type = &core.Type{Kind: core.Vec, Elem: t.Elem}
+		}
+		if r.Kind == core.Shown && c.unknown(r.Args[0].Type) {
+			e.Type = r.Args[0].Type
+			e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Type: e.Type, Args: r.Args}
 		}
 	}
 	c.alive(r)

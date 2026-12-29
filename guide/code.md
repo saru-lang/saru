@@ -83,12 +83,12 @@ fn host(address: bytes) -> bytes:
 ```
 
 - `string.fromValid(b)` gives a string without a test where `string.isText(b)` is proved. `char.from(n)` and `char.fromValid(n)` do for a number what those of `string` do for `bytes`, and `c.code` is the number of a `char`.
-- Being given where `bytes` are wanted holds for one `string` and not within another value: a `List[string]` is no `List[bytes]`.
+- Being given where `bytes` are wanted holds for one `string` and not within another value: a `List[string]` is no `List[bytes]`. A `List[bytes]` can be given where a `List[view bytes]` is wanted.
 - `f"{{"` is one brace. `bytes` stand only in an `f"…"` that is `bytes` itself. A float has no one way to be written, so write `x.text()`, the shortest that reads back as `x`, or `x.formatFixed(2)`.
 - What gives a place, as `find`, is there for `bytes` alone: `s.bytes.find("x")`. What has `Ascii` in its name changes and compares the letters of ASCII alone, as protocols want it: `s.toLowerAscii()`, `s.isSameIgnoringAsciiCase(t)`.
 - `mut out: string = ""` grows with `out.append(text)`, `out.push('c')` and `out.appendInt(n)`.
 - Promises know a string by `s.bytes`, and a `law` for all strings that needs them to be valid says `require string.isText(s.bytes)`.
-- `int.parse(s)` gives an `Ok`, or an `Err` with `int.TooLarge` or `int.NotNumber`; `f64.parse` and `bool.parse` are alike. `n.format(16)` writes to another base.
+- `int.parse(s)` gives an `Ok`, or an `Err` with `int.TooLarge` or `int.NotNumber`; `f64.parse` and `bool.parse` are alike, and `int.parseUnsigned(s)` reads what a `u64` holds. `n.format(16)` writes to another base.
 
 ## Lists
 

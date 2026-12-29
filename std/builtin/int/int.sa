@@ -1,3 +1,5 @@
+const pairs: bytes = [digitInPairs(at) for at in range(200)]
+
 pub impl decimal(n: int) -> bytes:
     mut out: bytes = []
     appendTo(mut out, n)
@@ -155,73 +157,18 @@ pub impl worth(c: int) -> int:
 pub impl parse(s: bytes, base: int) -> Result[int, Problem]:
     if len(s) == 0:
         return Err(NotNumber)
-    mut start: int = 0
-    mut negative = false
-    if s[0] == '-' or s[0] == '+':
-        negative = s[0] == '-'
-        start = 1
+    isNegative = s[0] == '-'
+    start = 1 if isNegative or s[0] == '+' else 0
     if start == len(s):
         return Err(NotNumber)
-    plain = s[start:]
-    if base == 10 and len(plain) <= 18:
-        mut v = 0
-        for i, x in plain:
-            invariant all(worth(plain[k]) < 10 for k in range(i))
-            invariant v == valueFirst(plain, 10, i) and 0 <= v < power10(i)
-            c = x
-            if c < '0' or c > '9':
-                return Err(NotNumber)
-            d = c - '0'
-            proof:
-                assert worth(c) == d and d < 10
-                power10Grows(i, 17)
-            v = v * 10 + d
-            proof:
-                assert valueFirst(plain, 10, i + 1) == valueFirst(plain, 10, i) * 10 + d
-        proof:
-            power10Grows(len(plain), 18)
-            assert power10(18) == 1000000000000000000
-            assert all(worth(c) < 10 for c in plain)
-            assert v <= 999999999999999999
-            if negative:
-                assert -v >= -9223372036854775808 and -v <= 0
-                assert parse(s, base) == Ok(-v)
-            else:
-                assert parse(s, base) == Ok(v)
-        if negative:
-            return Ok(-v)
-        return Ok(v)
-    b: u64 = base
-    mut limit: u64 = 0x7fffffffffffffff
-    if negative:
-        limit = 0x8000000000000000
-    lq = limit // b
-    lr = limit % b
-    mut n: u64 = 0
-    mut overflow = false
-    for i, y in plain:
-        invariant all(worth(plain[k]) < base for k in range(i))
-        invariant not overflow and n == valueFirst(plain, base, i) and n <= limit
-            or overflow and valueFirst(plain, base, i) > limit
-        d = worth(y)
-        if d >= base:
-            return Err(NotNumber)
-        du: u64 = d
-        if not overflow:
-            if n > lq or (n == lq and du > lr):
-                overflow = true
-            else:
-                n = n * b + du
-        assert valueFirst(plain, base, i + 1) == valueFirst(plain, base, i) * base + d
-    if overflow:
-        return Err(TooLarge)
-    if negative:
-        if n == limit:
-            return Ok(-9223372036854775807 - 1)
-        v: int = n
-        return Ok(-v)
-    v: int = n
-    return Ok(v)
+    limit: u64 = 0x8000000000000000 if isNegative else 0x7fffffffffffffff
+    n = try readValue(s[start:], base, limit)
+    if not isNegative:
+        return Ok(n)
+    if n == 0x8000000000000000:
+        return Ok(-9223372036854775807 - 1)
+    size: int = n
+    return Ok(-size)
 
 proof readsSignsAndBases():
     pass
@@ -301,36 +248,107 @@ lemma parseNegative(d: bytes, base: int, m: int):
             )
     )
 
+fn readValue(plain: bytes, base: int, limit: u64) -> Result[u64, Problem]:
+    require 2 <= base <= 36 and len(plain) > 0
+    ensure result == valueWithin(plain, base, limit)
+    if base == 10 and len(plain) <= 19:
+        n = try readDecimal(plain) else Err(NotNumber)
+        return Ok(n) if n <= limit else Err(TooLarge)
+    b: u64 = base
+    most = limit // b
+    rest = limit % b
+    mut n: u64 = 0
+    mut isOver = false
+    for i, byte in plain:
+        invariant all(worth(plain[k]) < base for k in range(i))
+        invariant not isOver and n == valueFirst(plain, base, i) and n <= limit
+            or isOver and valueFirst(plain, base, i) > limit
+        digit = worth(byte)
+        if digit >= base:
+            return Err(NotNumber)
+        more: u64 = digit
+        if not isOver:
+            if n > most or n == most and more > rest:
+                isOver = true
+            else:
+                n = n * b + more
+        assert valueFirst(plain, base, i + 1) == valueFirst(plain, base, i) * base + digit
+    return Err(TooLarge) if isOver else Ok(n)
+
+fn valueWithin(plain: bytes, base: int, limit: int) -> Result[int, Problem]:
+    if not all(worth(c) < base for c in plain):
+        return Err(NotNumber)
+    n = valueFirst(plain, base, len(plain))
+    return Ok(n) if n <= limit else Err(TooLarge)
+
+fn readDecimal(plain: bytes) -> Option[u64]:
+    require 0 < len(plain) <= 19
+    ensure (result is Some) == all(worth(c) < 10 for c in plain)
+    ensure result is None or result.value == valueFirst(plain, 10, len(plain))
+    mut n: u64 = 0
+    for i, byte in plain:
+        invariant all(worth(plain[k]) < 10 for k in range(i))
+        invariant n == valueFirst(plain, 10, i) and 0 <= n < power10(i)
+        if byte < '0' or byte > '9':
+            return None
+        proof:
+            assert worth(byte) == byte - '0'
+            power10Grows(i, 18)
+            assert power10(18) == 1000000000000000000
+        digit: u64 = byte - '0'
+        n = n * 10 + digit
+        assert valueFirst(plain, 10, i + 1) == valueFirst(plain, 10, i) * 10 + digit
+    return Some(n)
+
+pub impl parseUnsigned(s: bytes, base: int) -> Result[u64, Problem]:
+    if len(s) == 0:
+        return Err(NotNumber)
+    return readValue(s, base, 0xffffffffffffffff)
+
+proof unsignedFits(s: bytes, base: int):
+    valueIsNotNegative(s, base, len(s))
+
+lemma valueIsNotNegative(s: bytes, base: int, n: int):
+    require 2 <= base and 0 <= n <= len(s)
+    ensure 0 <= valueFirst(s, base, n)
+    decreases n
+    if n > 0:
+        valueIsNotNegative(s, base, n - 1)
+        productIsNotNegative(valueFirst(s, base, n - 1), base)
+        assert 0 <= worth(s[n - 1])
+
+proof unsignedGoesFurther():
+    pass
+
 pub impl appendTo(mut out: bytes, n: int):
     if n >= 0:
         appendDigits(mut out, n)
         return
     out.push('-')
-    if n > -9223372036854775807:
-        appendDigits(mut out, -n)
-        return
-    if n == -9223372036854775807:
-        appendDigits(mut out, 9223372036854775807)
-        return
-    appendDigits(mut out, 922337203685477580)
-    out.push('8')
+    below: u64 = -(n + 1)
+    appendDigits(mut out, below + 1)
 
-fn appendDigits(mut out: bytes, n: int):
-    require 0 <= n <= 9223372036854775807
+fn appendDigits(mut out: bytes, n: u64):
     ensure out == old(out) + digits(n)
     if n < 10000:
         appendFew(mut out, n)
         return
     proof:
         was = out
-    if n >= 100000000:
-        appendNext(mut out, n // 10000000000000000, was)
-        assert n // 1000000000000 // 10000 == n // 10000000000000000
-        appendNext(mut out, n // 1000000000000, was)
+    if n < 100000000:
+        appendFew(mut out, n // 10000)
+    else:
+        out.reserve(20)
+        if n >= 1000000000000:
+            if n >= 10000000000000000:
+                appendFew(mut out, n // 10000000000000000)
+            assert n // 1000000000000 // 10000 == n // 10000000000000000
+            appendNext(mut out, n // 1000000000000, was)
         assert n // 100000000 // 10000 == n // 1000000000000
         appendNext(mut out, n // 100000000, was)
-    assert n // 10000 // 10000 == n // 100000000
-    appendNext(mut out, n // 10000, was)
+        assert n // 10000 // 10000 == n // 100000000
+        appendTwice(mut out, n, was)
+        return
     appendNext(mut out, n, was)
 
 fn appendFew(mut out: bytes, n: int):
@@ -339,25 +357,76 @@ fn appendFew(mut out: bytes, n: int):
     if n < 10:
         out.push('0' + n)
     elif n < 100:
-        out.append(['0' + n // 10, '0' + n % 10])
-    elif n < 1000:
-        out.append(['0' + n // 100, '0' + n // 10 % 10, '0' + n % 10])
+        proof:
+            pairIsDigits(n)
+        out.append([pairs[2 * n], pairs[2 * n + 1]])
     else:
-        out.append(['0' + n // 1000, '0' + n // 100 % 10, '0' + n // 10 % 10, '0' + n % 10])
+        high = n // 100
+        low = n % 100
+        proof:
+            fewInPairs(n)
+        if n < 1000:
+            out.append(['0' + high, pairs[2 * low], pairs[2 * low + 1]])
+        else:
+            out.append([pairs[2 * high], pairs[2 * high + 1], pairs[2 * low], pairs[2 * low + 1]])
 
-fn appendNext(mut out: bytes, n: int, ghost was: bytes):
+lemma pairIsDigits(k: int):
+    require 0 <= k < 100
+    ensure pairs[2 * k] == '0' + k // 10 and pairs[2 * k + 1] == '0' + k % 10
+    pairAt(2 * k)
+    pairAt(2 * k + 1)
+    assert 2 * k % 2 == 0 and 2 * k // 20 == k // 10
+    assert (2 * k + 1) % 2 == 1 and (2 * k + 1) // 2 == k
+
+lemma pairAt(at: int):
+    require 0 <= at < 200
+    ensure pairs[at] == digitInPairs(at)
+    assert pairs == [digitInPairs(i) for i in range(200)]
+
+fn digitInPairs(at: int) -> int:
+    return '0' + at // 20 if at % 2 == 0 else '0' + at // 2 % 10
+
+lemma fewInPairs(n: int):
+    require 100 <= n < 10000
+    high = n // 100
+    low = n % 100
+    ensure digits(n) == digits(high) + [pairs[2 * low], pairs[2 * low + 1]]
+    ensure high >= 10 implies digits(high) == [pairs[2 * high], pairs[2 * high + 1]]
+    pairIsDigits(high)
+    pairIsDigits(low)
+    assert n // 10 // 10 == high and n // 10 % 10 == low // 10 and n % 10 == low % 10
+    assert digits(n) == digits(n // 10) + ['0' + low % 10]
+    assert digits(n // 10) == digits(high) + ['0' + low // 10]
+    if high >= 10:
+        assert digits(high // 10) == ['0' + high // 10]
+        assert digits(high) == digits(high // 10) + ['0' + high % 10]
+
+fn appendNext(mut out: bytes, n: u64, ghost was: bytes):
     require 0 <= n and out == soFar(was, n // 10000)
     ensure out == soFar(was, n)
     if n >= 10000:
+        high: int = n // 100 % 100
+        low: int = n % 100
         proof:
-            lastFourDigits(n)
-        low = n % 10000
-        out.append(['0' + low // 1000, '0' + low // 100 % 10, '0' + low // 10 % 10, '0' + low % 10])
+            lastPairs(n)
+        out.append([pairs[2 * high], pairs[2 * high + 1], pairs[2 * low], pairs[2 * low + 1]])
     elif n > 0:
         appendFew(mut out, n)
 
 fn soFar(was: bytes, n: int) -> bytes:
     return was + digits(n) if n > 0 else was
+
+lemma lastPairs(n: int):
+    require n >= 10000
+    high = n // 100 % 100
+    low = n % 100
+    ensure digits(n)
+        == digits(n // 10000)
+            + [pairs[2 * high], pairs[2 * high + 1], pairs[2 * low], pairs[2 * low + 1]]
+    lastFourDigits(n)
+    fourInPairs(n)
+    pairIsDigits(high)
+    pairIsDigits(low)
 
 lemma lastFourDigits(n: int):
     require n >= 10000
@@ -384,6 +453,61 @@ lemma lastFourDigits(n: int):
     assert digits(n // 10) == digits(n // 10 // 10) + ['0' + c]
     assert digits(n // 10 // 10) == digits(n // 10 // 10 // 10) + ['0' + b]
     assert digits(n // 10 // 10 // 10) == digits(q) + ['0' + a]
+
+lemma fourInPairs(n: int):
+    require 0 <= n
+    ensure n % 10000 // 1000 == n // 100 % 100 // 10
+        and n % 10000 // 100 % 10 == n // 100 % 100 % 10
+    ensure n % 10000 // 10 % 10 == n % 100 // 10 and n % 10000 % 10 == n % 100 % 10
+    pass
+
+fn appendTwice(mut out: bytes, n: u64, ghost was: bytes):
+    require n >= 100000000 and out == soFar(was, n // 100000000)
+    ensure out == soFar(was, n)
+    a: int = n // 1000000 % 100
+    b: int = n // 10000 % 100
+    c: int = n // 100 % 100
+    d: int = n % 100
+    proof:
+        eightInPairs(n)
+    out.append(
+        [
+            pairs[2 * a],
+            pairs[2 * a + 1],
+            pairs[2 * b],
+            pairs[2 * b + 1],
+            pairs[2 * c],
+            pairs[2 * c + 1],
+            pairs[2 * d],
+            pairs[2 * d + 1]
+        ]
+    )
+
+lemma eightInPairs(n: int):
+    require n >= 100000000
+    a = n // 1000000 % 100
+    b = n // 10000 % 100
+    c = n // 100 % 100
+    d = n % 100
+    ensure digits(n)
+        == digits(n // 100000000)
+            + [
+                pairs[2 * a],
+                pairs[2 * a + 1],
+                pairs[2 * b],
+                pairs[2 * b + 1],
+                pairs[2 * c],
+                pairs[2 * c + 1],
+                pairs[2 * d],
+                pairs[2 * d + 1]
+            ]
+    m = n // 10000
+    assert m // 10000 == n // 100000000 and m // 100 == n // 1000000
+    lastPairs(m)
+    lastPairs(n)
+
+pub impl appendUnsigned(mut out: bytes, n: u64):
+    appendDigits(mut out, n)
 
 pub impl parseStart(s: bytes) -> Leading:
     mut n = 0

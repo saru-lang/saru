@@ -1,3 +1,5 @@
+use std::math::bits
+
 pub impl isCode(code: int) -> bool:
     return 0 <= code and code < 0xd800 or 0xe000 <= code and code < 0x110000
 
@@ -157,13 +159,24 @@ pub impl isUtf8(s: bytes) -> bool:
         invariant 0 <= i <= len(s)
         invariant isUtf8From(s, i) == isUtf8From(s, 0)
         decreases len(s) - i
-        b = s[i]
-        if b < 0x80:
+        while i + 8 <= len(s) and isAsciiWord(s, i):
+            invariant 0 <= i <= len(s)
+            invariant isUtf8From(s, i) == isUtf8From(s, 0)
+            decreases len(s) - i
             proof:
-                assert charAt(s, i) == Decoded(s[i], 1)
-                assert isUtf8From(s, i) == isUtf8From(s, i + 1)
+                asciiGoesOn(s, i, 8)
+            i += 8
+        while i < len(s) and s[i] < 0x80:
+            invariant 0 <= i <= len(s)
+            invariant isUtf8From(s, i) == isUtf8From(s, 0)
+            decreases len(s) - i
+            proof:
+                asciiGoesOn(s, i, 1)
             i += 1
-        elif b < 0xc2:
+        if i == len(s):
+            return true
+        b = s[i]
+        if b < 0xc2:
             proof:
                 assert charAt(s, i).size == 1
                 assert not isUtf8From(s, i)
@@ -293,6 +306,80 @@ lemma validShift(p: bytes, t: bytes, j: int):
         charAtFits(t, j)
         assert (p + t)[len(p) + j] == t[j]
         validShift(p, t, j + charAt(t, j).size)
+
+fn isAsciiWord(s: bytes, at: int) -> bool:
+    require 0 <= at and at + 8 <= len(s)
+    ensure result implies all(0 <= s[at + k] < 0x80 for k in range(8))
+    word: u64 = (
+        s[at]
+            + 256 * s[at + 1]
+            + 0x10000 * s[at + 2]
+            + 0x1000000 * s[at + 3]
+            + 0x100000000 * s[at + 4]
+            + 0x10000000000 * s[at + 5]
+            + 0x1000000000000 * s[at + 6]
+            + 0x100000000000000 * s[at + 7]
+    )
+        % 0x10000000000000000
+    isAscii = word & 0x8080808080808080 == 0
+    proof:
+        if isAscii:
+            six = s[at + 6] + 256 * s[at + 7]
+            five = s[at + 5] + 256 * six
+            four = s[at + 4] + 256 * five
+            three = s[at + 3] + 256 * four
+            two = s[at + 2] + 256 * three
+            one = s[at + 1] + 256 * two
+            assert word == s[at] + 256 * one
+            lowIsAscii(s[at], one, 0x80808080808080)
+            lowIsAscii(s[at + 1], two, 0x808080808080)
+            lowIsAscii(s[at + 2], three, 0x8080808080)
+            lowIsAscii(s[at + 3], four, 0x80808080)
+            lowIsAscii(s[at + 4], five, 0x808080)
+            lowIsAscii(s[at + 5], six, 0x8080)
+            lowIsAscii(s[at + 6], s[at + 7], 0x80)
+            lowIsAscii(s[at + 7], 0, 0)
+    return isAscii
+
+lemma lowIsAscii(low: int, rest: int, mask: int):
+    require 0 <= low < 256 and 0 <= rest and 0 <= mask
+    require (low + 256 * rest) & (0x80 + 256 * mask) == 0
+    ensure low < 0x80 and rest & mask == 0
+    a = low + 256 * rest
+    b = 0x80 + 256 * mask
+    noneInHalves(a, b)
+    assert a // 2 & b // 2 == 0
+    noneInHalves(a // 2, b // 2)
+    assert a // 4 & b // 4 == 0
+    noneInHalves(a // 4, b // 4)
+    assert a // 8 & b // 8 == 0
+    noneInHalves(a // 8, b // 8)
+    assert a // 16 & b // 16 == 0
+    noneInHalves(a // 16, b // 16)
+    assert a // 32 & b // 32 == 0
+    noneInHalves(a // 32, b // 32)
+    assert a // 64 & b // 64 == 0
+    noneInHalves(a // 64, b // 64)
+    assert a // 128 & b // 128 == 0
+    noneInHalves(a // 128, b // 128)
+    assert a // 128 == low // 128 + 2 * rest and b // 128 == 1 + 2 * mask
+    bits.divided(a // 128, 2, rest, low // 128)
+    bits.divided(b // 128, 2, mask, 1)
+
+lemma noneInHalves(a: int, b: int):
+    require 0 <= a and 0 <= b and a & b == 0
+    ensure a // 2 & b // 2 == 0 and (a % 2 == 0 or b % 2 == 0)
+    bits.bothStep(a, b)
+    bits.bothFits(a // 2, b // 2)
+
+lemma asciiGoesOn(s: bytes, i: int, n: int):
+    require 0 <= i and 0 <= n and i + n <= len(s) and all(0 <= s[i + k] < 0x80 for k in range(n))
+    ensure isUtf8From(s, i) == isUtf8From(s, i + n)
+    decreases n
+    if n > 0:
+        asciiGoesOn(s, i, n - 1)
+        assert 0 <= s[i + (n - 1)] < 0x80
+        assert charAt(s, i + n - 1) == Decoded(s[i + n - 1], 1)
 
 pub impl toUtf8(s: bytes) -> bytes:
     mut out: bytes = []

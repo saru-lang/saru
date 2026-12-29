@@ -272,8 +272,8 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		if !machine {
 			a = a.Logic()
 		}
-		if a.Kind == core.Slice && !a.Given {
-			a = &core.Type{Kind: core.Slice, Elem: a.Elem, Given: true}
+		if a.IsView() && !a.Given {
+			a = &core.Type{Kind: a.Kind, Elem: a.Elem, Given: true}
 		}
 		return a
 	}

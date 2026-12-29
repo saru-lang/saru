@@ -1,86 +1,179 @@
+use std::errors
+use std::io
+use std::io::buffered
 use std::math::bits
 
-type Plain(end: int, quote: bool, isAscii: bool)
+pub impl Reader[R: io.Reader]:
+    from: buffered.Reader[R]
+    separator: char
+    most: int
 
-type Quoted(end: int, isAscii: bool)
+    pub impl new(move from: R, separator: char, most: int) -> Reader[R]:
+        return Reader(buffered.Reader.new(from), separator, most)
 
-pub impl isSeparator(separator: char) -> bool
-
-pub impl parse(s: bytes, separator: char) -> Result[List[List[string]], SyntaxError]:
-    apart = separator.code
-    mut rows: List[List[string]] = []
-    mut row: List[string] = []
-    mut i: int = 0
-    while true:
-        invariant 0 <= i <= len(s)
-        invariant table(s, apart, i, rows, row) == table(s, apart, 0, [], [])
-        decreases len(s) - i
-        if row == [] and i >= len(s):
+    pub impl readRow(mut self, mut row: List[string]) -> Result[bool, Problem]:
+        proof:
+            start = self.from
+            start.gaveNone()
+            mut blank: bytes = ""
+        while true:
+            invariant self.separator == old(self).separator and self.most == old(self).most
+            invariant self.from.hasGiven(old(self).from, effects, blank)
+            invariant wholeRows(blank) == blank and parse(blank, self.separator) == Ok([])
             proof:
-                tableAtEnd(s, apart, i, rows, row)
-            return Ok(rows)
-        if row == [] and breakAtOf(s, i) > 0:
-            b = breakAtOf(s, i)
+                before = self.from
+                did = effects
+                givenIs(self.from, start, effects, blank)
+            sized = self.rowSize()
             proof:
-                tableSkipBreak(s, apart, i, rows, row)
-            i += b
-        else:
+                now = effects[len(did):]
+                assert effects == did + now
+                if sized is Ok or sized.why is TooLong:
+                    self.from.gaveMore(start, before, did, blank, now, "")
+                    assert blank + "" == blank
+                    givenIs(self.from, start, effects, blank)
+                self.from.from.overAfter(did, now)
+                whole = self.from
+            size = try sized
+            if size == 0:
+                row.clear()
+                return Ok(false)
+            text = self.from.buffered()[:size]
             proof:
-                oldRows = rows
-                oldRow = row
-            quoted = i < len(s) and s[i] == '"'
-            mut e: int = 0
-            mut isAscii = false
-            mut held: bytes = []
-            if quoted:
-                match quotedScan(s, i + 1, mut held):
-                    case Some(found):
-                        e = found.end
-                        isAscii = found.isAscii
-                    case None:
-                        return Err(SyntaxError(i))
-            else:
-                plain = plainScan(s, i, apart)
-                e = plain.end
-                if plain.quote:
-                    assert '"' in s[i:e]
-                    return Err(SyntaxError(i))
-                held = s[i:e].clone()
-                isAscii = plain.isAscii
-            field = try fieldOf(held, isAscii) else Err(SyntaxError(i))
-            mut next = e
-            if quoted:
-                next = e + 1
-            if quoted:
+                taken = blank + text
+                assert text == whole.ahead[:size]
+                frontKeeps(whole.ahead, size)
+                readsJoined(blank, text, self.separator)
+                passedOver(whole, start, effects, blank, size)
+            if text[0] == '\n' or breakAtOf(text, 0) == 2:
                 proof:
-                    tableQuotedOk(s, apart, i, oldRows, oldRow, e, field, next)
-            else:
+                    blankIsNoRow(text, self.separator.code)
+                    wholeJoined(blank, text)
+                    blank = taken
+                self.from.skip(size)
                 proof:
-                    tablePlainOk(s, apart, i, oldRows, oldRow, e, field, next)
-            row.push(field)
-            if next >= len(s):
-                rows.push(row)
-                return Ok(rows)
-            if s[next] == apart:
-                i = next + 1
+                    assert self.from == whole.with(ahead = whole.ahead[size:])
             else:
-                b = breakAtOf(s, next)
-                if b == 0:
-                    return Err(SyntaxError(i))
-                rows.push(row)
-                row = []
-                i = next + b
+                filled = fillRow(text, self.separator.code, mut row)
+                if filled is Err:
+                    proof:
+                        errorStays(whole.ahead, size, self.separator.code)
+                        assert parse(self.from.ahead, self.separator)
+                            == Err(SyntaxError(filled.why.at))
+                        assert isReason(
+                            Malformed(filled.why.at),
+                            blank,
+                            self.from.ahead,
+                            self.separator,
+                            self.most
+                        )
+                    return Err(Malformed(filled.why.at))
+                proof:
+                    assert [] + [row] == [row]
+                    if isCut(text, len(text)):
+                        wholeJoined(blank, text)
+                self.from.skip(size)
+                proof:
+                    assert self.from == whole.with(ahead = whole.ahead[size:])
+                    givenIs(self.from, start, effects, taken)
+                return Ok(true)
 
-proof emptyLinesAreNoRows():
-    pass
+    fn rowSize(mut self) -> Result[int, Problem]:
+        ensure self.separator == old(self).separator and self.most == old(self).most
+        ensure result is Ok or result.why is TooLong or result.why is Failed
+        ensure result is Err and result.why is Failed
+            or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or 0 <= result.value <= len(self.from.ahead)
+        ensure result is Err
+            or result.value > 0
+            or self.from.ahead == "" and self.from.from.isOver(effects)
+        ensure result is Err
+            or result.value == 0
+            or hasNoCut(self.from.ahead, result.value - 1)
+                and (
+                    isCut(self.from.ahead, result.value)
+                        or result.value == len(self.from.ahead) and self.from.from.isOver(effects)
+                )
+        ensure result is Err and result.why is TooLong
+            implies len(self.from.ahead) > self.most
+                and wholeRows(self.from.ahead[:self.most]) == ""
+        ensure result is Err and result.why is Failed implies result.why.why.isPossible()
+        proof:
+            start = self.from
+            start.gaveNone()
+        mut at = 0
+        mut isInside = false
+        while true:
+            invariant self.separator == old(self).separator and self.most == old(self).most
+            invariant 0 <= at <= len(self.from.ahead) and at <= self.most
+            invariant isInside == (quotes(self.from.ahead, at) % 2 == 1)
+            invariant hasNoCut(self.from.ahead, at)
+            invariant self.from.hasGiven(old(self).from, effects, "")
+            count = self.from.len()
+            end = min(count, self.most)
+            found = scanRow(self.from.buffered(), at, end, isInside)
+            if found.at < end:
+                return Ok(found.at + 1)
+            proof:
+                noneBefore(self.from.ahead, end)
+            if end < count:
+                return Err(TooLong)
+            proof:
+                before = self.from
+                did = effects
+            came = try self.from.fill(count + 1) else why: Err(Failed(why))
+            proof:
+                now = effects[len(did):]
+                assert effects == did + now
+                self.from.gaveMore(start, before, did, "", now, "")
+                self.from.from.overAfter(did, now)
+                grownKeeps(before.ahead, self.from.ahead, end)
+            if not came:
+                proof:
+                    assert self.from.ahead == before.ahead
+                return Ok(count)
+            at = end
+            isInside = found.isInside
 
-proof quotesHoldAnything():
-    pass
+lemma givenIs[R: io.Reader](
+    now: buffered.Reader[R], was: buffered.Reader[R], did: List[effects.Effect], given: bytes
+):
+    require now.hasGiven(was, did, given)
+    ensure givenSince(now, was) == given
+    whole = was.ahead + now.taken[len(was.taken):]
+    assert whole == given + now.ahead
+    assert len(whole) - len(now.ahead) == len(given)
+    assert (given + now.ahead)[:len(given)] == given
 
-lemma tableAtEnd(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]):
-    require row == [] and i >= len(s)
-    ensure table(s, separator, i, rows, row) == Ok(rows)
-    pass
+lemma frontKeeps(s: bytes, n: int):
+    require 0 <= n <= len(s) and hasNoCut(s, n - 1)
+    ensure hasNoCut(s[:n], n - 1) and isCut(s[:n], n) == isCut(s, n)
+    quotesOfFront(s, n, n)
+    assert all(not isCut(s[:n], k) for k in range(n)):
+        if k > 0:
+            quotesOfFront(s, n, k)
+            assert s[:n][k - 1] == s[k - 1]
+            assert not isCut(s, k)
+
+lemma quotesOfFront(s: bytes, cut: int, n: int):
+    require 0 <= n <= cut <= len(s)
+    ensure quotes(s[:cut], n) == quotes(s, n)
+    decreases n
+    if n > 0:
+        quotesOfFront(s, cut, n - 1)
+        assert s[:cut][n - 1] == s[n - 1]
+
+lemma passedOver[R: io.Reader](
+    now: buffered.Reader[R],
+    was: buffered.Reader[R],
+    did: List[effects.Effect],
+    given: bytes,
+    n: int
+):
+    require now.hasGiven(was, did, given) and 0 <= n <= len(now.ahead)
+    ensure now.with(ahead = now.ahead[n:]).hasGiven(was, did, given + now.ahead[:n])
+    assert now.ahead == now.ahead[:n] + now.ahead[n:]
+    assert given + (now.ahead[:n] + now.ahead[n:]) == (given + now.ahead[:n]) + now.ahead[n:]
 
 fn breakAtOf(s: bytes, i: int) -> int:
     ensure result == breakAt(s, i)
@@ -93,16 +186,184 @@ fn breakAtOf(s: bytes, i: int) -> int:
         return 2
     return 0
 
+lemma blankIsNoRow(s: bytes, separator: int):
+    require len(s) > 0 and breakAt(s, 0) > 0 and hasNoCut(s, len(s) - 1)
+    ensure table(s, separator, 0, [], []) == Ok([]) and isCut(s, len(s))
+    quotesOverBreak(s, 0)
+    assert isCut(s, breakAt(s, 0))
+    assert breakAt(s, 0) == len(s)
+    tableSkipBreak(s, separator, 0, [], [])
+    tableAtEnd(s, separator, len(s), [], [])
+
+lemma quotesOverBreak(s: bytes, i: int):
+    require 0 <= i < len(s) and breakAt(s, i) > 0
+    ensure quotes(s, i + breakAt(s, i)) == quotes(s, i)
+    assert quotes(s, i + 1) == quotes(s, i)
+
 lemma tableSkipBreak(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]):
     require row == [] and breakAt(s, i) > 0
     ensure table(s, separator, i, rows, row) == table(s, separator, i + breakAt(s, i), rows, [])
     pass
 
-fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[Quoted]:
-    require 0 <= start <= len(s)
-    require field == ""
+lemma tableAtEnd(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]):
+    require row == [] and i >= len(s)
+    ensure table(s, separator, i, rows, row) == Ok(rows)
+    pass
+
+lemma wholeJoined(a: bytes, b: bytes):
+    require wholeRows(a) == a and isCut(b, len(b))
+    ensure wholeRows(a + b) == a + b
+    wholeIsCut(a)
+    quotesOfFront(a + b, len(a), len(a))
+    assert (a + b)[:len(a)] == a
+    quotesTogether(a, b, len(b))
+    evenTogether(quotes(a, len(a)), quotes(b, len(b)))
+    assert (a + b)[len(a + b) - 1] == b[len(b) - 1]
+    assert rowsEnd(a + b, len(a + b)) == len(a + b)
+
+lemma wholeIsCut(s: bytes):
+    require wholeRows(s) == s
+    ensure s == "" or isCut(s, len(s))
+    rowsEndIsCut(s, len(s))
+    assert len(s[:rowsEnd(s, len(s))]) == rowsEnd(s, len(s))
+
+lemma rowsEndIsCut(s: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure rowsEnd(s, n) == 0 or isCut(s, rowsEnd(s, n))
+    decreases n
+    pass
+
+lemma quotesTogether(a: bytes, b: bytes, n: int):
+    require 0 <= n <= len(b)
+    ensure quotes(a + b, len(a) + n) == quotes(a, len(a)) + quotes(b, n)
+    decreases n
+    if n == 0:
+        quotesOfFront(a + b, len(a), len(a))
+        assert (a + b)[:len(a)] == a
+    else:
+        quotesTogether(a, b, n - 1)
+        assert (a + b)[len(a) + n - 1] == b[n - 1]
+
+lemma evenTogether(a: int, b: int):
+    require a % 2 == 0 and b % 2 == 0
+    ensure (a + b) % 2 == 0
+    bits.divided(a + b, 2, a // 2 + b // 2, 0)
+
+fn fillRow(s: bytes, separator: u8, mut row: List[string]) -> Result[Void, SyntaxError]:
+    require separates(separator) and len(s) > 0 and breakAt(s, 0) == 0
+    require hasNoCut(s, len(s) - 1)
+    ensure result is Ok implies table(s, separator, 0, [], []) == Ok([row])
+    ensure result is Err implies table(s, separator, 0, [], []) == Err(result.why)
+    mut n = 0
+    mut i = 0
+    while true:
+        invariant 0 <= i <= len(s) and 0 <= n <= len(row) and (n > 0 or i == 0)
+        invariant table(s, separator, i, [], row[:n]) == table(s, separator, 0, [], [])
+        invariant quotes(s, i) % 2 == 0
+        decreases len(s) - i
+        proof:
+            had = row[:n]
+            assert (had == []) == (n == 0)
+        mut held: bytes = []
+        if n < len(row):
+            was = row[n].replace("")
+            held = was.toBytes()
+            held.clear()
+        cell = try cellAt(s, i, separator, mut held) else Err(SyntaxError(i))
+        proof:
+            quotesOfCell(s, i, cell.end, cell.next, separator)
+        field = try fieldOf(held, cell.isAscii) else Err(SyntaxError(i))
+        proof:
+            tableOfCell(s, separator, i, [], had, cell.end, field, cell.next)
+        if n < len(row):
+            row[n] = field
+        else:
+            row.push(field)
+        n += 1
+        proof:
+            assert row[:n] == had + [field]
+        if cell.next >= len(s):
+            row.truncate(n)
+            assert [] + [row] == [row]
+            return Ok
+        if s[cell.next] == separator:
+            proof:
+                assert quotes(s, cell.next + 1) == quotes(s, cell.next)
+            i = cell.next + 1
+        else:
+            size = breakAtOf(s, cell.next)
+            if size == 0:
+                return Err(SyntaxError(i))
+            proof:
+                quotesOverBreak(s, cell.next)
+                assert isCut(s, cell.next + size)
+                assert cell.next + size == len(s)
+                tableAtEnd(s, separator, len(s), [had + [field]], [])
+            row.truncate(n)
+            assert [] + [row] == [row]
+            return Ok
+
+fn cellAt(s: bytes, i: int, separator: u8, mut held: bytes) -> Option[Cell]:
+    require 0 <= i <= len(s) and held == ""
+    ensure result is None implies isBroken(s, i, separator)
+    ensure result is Some
+        implies isCell(s, i, separator, result.value.end, result.value.next)
+            and held == textOf(s, i, result.value.end)
+    ensure result is Some and result.value.isAscii implies all(0 <= c < 0x80 for c in held)
+    if i < len(s) and s[i] == '"':
+        return quotedCell(s, i + 1, mut held)
+    mut j = i
+    while j < len(s)
+            and s[j] != separator
+            and s[j] != '"'
+            and s[j] < 0x80
+            and s[j] != '\n'
+            and s[j] != '\r':
+        invariant i <= j <= len(s)
+        invariant plainEnd(s, j, separator) == plainEnd(s, i, separator)
+        invariant all(s[k] != '"' and 0 <= s[k] < 0x80 for k in range(i, j))
+        decreases len(s) - j
+        j += 1
+    mut isAscii = true
+    while j < len(s) and s[j] != separator and breakAtOf(s, j) == 0:
+        invariant i <= j <= len(s)
+        invariant plainEnd(s, j, separator) == plainEnd(s, i, separator)
+        invariant all(s[k] != '"' for k in range(i, j))
+        invariant isAscii implies all(0 <= s[k] < 0x80 for k in range(i, j))
+        decreases len(s) - j
+        if s[j] == '"':
+            proof:
+                plainEndGoesOn(s, j, separator)
+                assert s[i:plainEnd(s, i, separator)][j - i] == '"'
+            return None
+        if s[j] >= 0x80:
+            isAscii = false
+        j += 1
+    assert plainEnd(s, j, separator) == j
+    assert not '"' in s[i:j]
+    held.append(s[i:j])
+    assert held == s[i:j]
+    return Some(Cell(j, j, isAscii))
+
+fn isBroken(s: bytes, i: int, separator: int) -> bool:
+    quoted = i < len(s) and s[i] == '"'
+    return closing(s, i + 1) is None if quoted else '"' in s[i:plainEnd(s, i, separator)]
+
+fn isCell(s: bytes, i: int, separator: int, end: int, next: int) -> bool:
+    if isBroken(s, i, separator):
+        return false
+    if i < len(s) and s[i] == '"':
+        return closing(s, i + 1) == Some(end) and next == end + 1 and i < end < len(s)
+    return plainEnd(s, i, separator) == end and next == end and i <= end <= len(s)
+
+fn textOf(s: bytes, i: int, end: int) -> bytes:
+    return undoubled(s[i + 1:end]) if i < len(s) and s[i] == '"' else s[i:end]
+
+fn quotedCell(s: bytes, start: int, mut field: bytes) -> Option[Cell]:
+    require 0 < start <= len(s) and field == ""
     ensure closing(s, start) == (Some(result.value.end) if result is Some else None)
-    ensure result is None or start <= result.value.end < len(s)
+    ensure result is None
+        or start <= result.value.end < len(s) and result.value.next == result.value.end + 1
     ensure result is None or field == undoubled(s[start:result.value.end])
     ensure result is Some and result.value.isAscii implies all(0 <= c < 0x80 for c in field)
     mut j = start
@@ -114,6 +375,17 @@ fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[Quoted]:
         invariant field == undoubled(s[start:j])
         invariant isAscii implies all(0 <= c < 0x80 for c in field)
         decreases len(s) - j
+        from = j
+        while j < len(s) and s[j] != '"' and s[j] < 0x80:
+            invariant from <= j <= len(s) and closing(s, j) == closing(s, start)
+            invariant all(s[k] != '"' and 0 <= s[k] < 0x80 for k in range(from, j))
+            decreases len(s) - j
+            j += 1
+        proof:
+            plainRun(s, start, from, j)
+        field.append(s[from:j])
+        if j == len(s):
+            return None
         if s[j] == '"':
             if j + 1 < len(s) and s[j + 1] == '"':
                 assert s[start:j + 2] == s[start:j] + ['"', '"']
@@ -123,15 +395,14 @@ fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[Quoted]:
                 field.push('"')
                 j += 2
             else:
-                return Some(Quoted(j, isAscii))
+                return Some(Cell(j, j + 1, isAscii))
         else:
             assert s[start:j + 1] == s[start:j] + [s[j]]
             proof:
                 pairedAddPlain(s[start:j], s[j])
                 undoubledAdd(s[start:j], [s[j]])
             assert undoubled([s[j]]) == [s[j]]
-            if s[j] >= 0x80:
-                isAscii = false
+            isAscii = false
             field.push(s[j])
             j += 1
     return None
@@ -145,6 +416,20 @@ fn paired(s: bytes) -> bool:
             return false
         return paired(s[2:])
     return paired(s[1:])
+
+lemma plainRun(s: bytes, start: int, from: int, end: int):
+    require 0 <= start <= from <= end <= len(s) and paired(s[start:from])
+    require all(s[k] != '"' for k in range(from, end))
+    ensure paired(s[start:end])
+    ensure undoubled(s[start:end]) == undoubled(s[start:from]) + s[from:end]
+    decreases end - from
+    if from < end:
+        plainRun(s, start, from, end - 1)
+        assert s[start:end] == s[start:end - 1] + [s[end - 1]]
+        pairedAddPlain(s[start:end - 1], s[end - 1])
+        undoubledAdd(s[start:end - 1], [s[end - 1]])
+        assert undoubled([s[end - 1]]) == [s[end - 1]]
+        assert s[from:end] == s[from:end - 1] + [s[end - 1]]
 
 lemma pairedAddPair(x: bytes):
     require paired(x)
@@ -186,27 +471,51 @@ lemma pairedAddPlain(x: bytes, c: int):
         assert x + [c] == [x[0]] + (x[1:] + [c])
         pairedAddPlain(x[1:], c)
 
-fn plainScan(s: bytes, i: int, separator: int) -> Plain:
-    require 0 <= i <= len(s)
-    ensure result.end == plainEnd(s, i, separator)
-    ensure i <= result.end <= len(s)
-    ensure result.quote == any(s[k] == '"' for k in range(i, result.end))
-    ensure result.isAscii implies all(0 <= s[k] < 0x80 for k in range(i, result.end))
-    mut j = i
-    mut quote = false
-    mut isAscii = true
-    while j < len(s) and s[j] != separator and breakAtOf(s, j) == 0:
-        invariant i <= j <= len(s)
-        invariant plainEnd(s, j, separator) == plainEnd(s, i, separator)
-        invariant quote == any(s[k] == '"' for k in range(i, j))
-        invariant isAscii implies all(0 <= s[k] < 0x80 for k in range(i, j))
-        decreases len(s) - j
-        if s[j] == '"':
-            quote = true
-        if s[j] >= 0x80:
-            isAscii = false
-        j += 1
-    return Plain(j, quote, isAscii)
+lemma plainEndGoesOn(s: bytes, j: int, separator: int):
+    require 0 <= j < len(s) and s[j] != separator and breakAt(s, j) == 0
+    ensure j < plainEnd(s, j, separator) <= len(s)
+    pass
+
+lemma quotesOfCell(s: bytes, i: int, end: int, next: int, separator: int):
+    require separates(separator) and 0 <= i <= len(s) and quotes(s, i) % 2 == 0
+    require isCell(s, i, separator, end, next)
+    ensure quotes(s, next) % 2 == 0 and i <= next <= len(s)
+    if i < len(s) and s[i] == '"':
+        flips(quotes(s, i))
+        assert quotes(s, i + 1) == quotes(s, i) + 1
+        closingIsEven(s, i + 1)
+    else:
+        noQuotes(s, i, end)
+
+lemma flips(n: int):
+    ensure ((n + 1) % 2 == 1) == (n % 2 == 0) and (n % 2 == 0 or n % 2 == 1)
+    if n % 2 == 0:
+        bits.divided(n + 1, 2, n // 2, 1)
+    else:
+        bits.divided(n + 1, 2, n // 2 + 1, 0)
+
+lemma closingIsEven(s: bytes, i: int):
+    require 0 <= i <= len(s) and quotes(s, i) % 2 == 1 and closing(s, i) is Some
+    ensure quotes(s, closing(s, i).value + 1) % 2 == 0
+    decreases len(s) - i
+    assert i < len(s)
+    assert quotes(s, i + 1) == quotes(s, i) + (1 if s[i] == '"' else 0)
+    if s[i] != '"':
+        closingIsEven(s, i + 1)
+    else:
+        flips(quotes(s, i))
+        if i + 1 < len(s) and s[i + 1] == '"':
+            assert quotes(s, i + 2) == quotes(s, i) + 2
+            closingIsEven(s, i + 2)
+
+lemma noQuotes(s: bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s) and not '"' in s[i:end]
+    ensure quotes(s, end) == quotes(s, i)
+    decreases end - i
+    if i < end:
+        assert s[i:end - 1] == s[i:end][:end - 1 - i]
+        noQuotes(s, i, end - 1)
+        assert s[end - 1] == s[i:end][end - 1 - i]
 
 fn fieldOf(move held: bytes, isAscii: bool) -> Option[string]:
     require isAscii implies all(0 <= c < 0x80 for c in held)
@@ -216,6 +525,37 @@ fn fieldOf(move held: bytes, isAscii: bool) -> Option[string]:
             string.asciiIsText(held)
         return Some(string.fromValid(held))
     return string.from(held)
+
+lemma tableOfCell(
+    s: bytes,
+    separator: int,
+    i: int,
+    rows: List[List[string]],
+    row: List[string],
+    end: int,
+    field: string,
+    next: int
+):
+    require 0 <= i <= len(s) and isCell(s, i, separator, end, next)
+    require string.from(textOf(s, i, end)) == Some(field)
+    require not (row == [] and i >= len(s)) and not (row == [] and breakAt(s, i) > 0)
+    ensure table(s, separator, i, rows, row)
+        == afterField(s, separator, rows, row + [field], next, i)
+    if i < len(s) and s[i] == '"':
+        tableQuotedOk(s, separator, i, rows, row, end, field, next)
+    else:
+        tablePlainOk(s, separator, i, rows, row, end, field, next)
+
+fn afterField(
+    s: bytes, separator: int, rows: List[List[string]], now: List[string], next: int, i: int
+) -> Result[List[List[string]], SyntaxError]:
+    if next >= len(s):
+        return Ok(rows + [now])
+    if s[next] == separator:
+        return table(s, separator, next + 1, rows, now)
+    if breakAt(s, next) == 0:
+        return Err(SyntaxError(i))
+    return table(s, separator, next + breakAt(s, next), rows + [now], [])
 
 lemma tableQuotedOk(
     s: bytes,
@@ -237,17 +577,6 @@ lemma tableQuotedOk(
         == afterField(s, separator, rows, row + [field], next, i)
     pass
 
-fn afterField(
-    s: bytes, separator: int, rows: List[List[string]], now: List[string], next: int, i: int
-) -> Result[List[List[string]], SyntaxError]:
-    if next >= len(s):
-        return Ok(rows + [now])
-    if s[next] == separator:
-        return table(s, separator, next + 1, rows, now)
-    if breakAt(s, next) == 0:
-        return Err(SyntaxError(i))
-    return table(s, separator, next + breakAt(s, next), rows + [now], [])
-
 lemma tablePlainOk(
     s: bytes,
     separator: int,
@@ -268,6 +597,257 @@ lemma tablePlainOk(
     require next == e
     ensure table(s, separator, i, rows, row)
         == afterField(s, separator, rows, row + [field], next, i)
+    pass
+
+lemma errorStays(s: bytes, n: int, separator: int):
+    require separates(separator) and 0 < n <= len(s) and (n == len(s) or isCut(s, n))
+    require table(s[:n], separator, 0, [], []) is Err
+    ensure table(s, separator, 0, [], []) == table(s[:n], separator, 0, [], [])
+    if n == len(s):
+        assert s[:n] == s
+    else:
+        frontIsCut(s, n)
+        assert s[:n] + s[n:] == s
+        cutApart(s[:n], s[n:], separator, 0, [], [])
+
+lemma frontIsCut(s: bytes, cut: int):
+    require isCut(s, cut)
+    ensure isCut(s[:cut], len(s[:cut]))
+    quotesOfFront(s, cut, cut)
+
+lemma cutApart(
+    front: bytes, tail: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]
+):
+    require separates(separator) and isCut(front, len(front))
+    require 0 <= i <= len(front) and quotes(front, i) % 2 == 0 and (i < len(front) or row == [])
+    ensure table(front + tail, separator, i, rows, row)
+        == goesOn(front + tail, separator, len(front), table(front, separator, i, rows, row))
+    decreases 2 * (len(front) - i) + 1
+    s = front + tail
+    if i == len(front):
+        return
+    breakBefore(front, tail, i)
+    if row == [] and breakAt(s, i) > 0:
+        quotesOverBreak(front, i)
+        cutApart(front, tail, separator, i + breakAt(front, i), rows, [])
+    elif s[i] == '"':
+        closingBefore(front, tail, i + 1)
+        end = closing(front, i + 1).value
+        assert s[i + 1:end] == front[i + 1:end]
+        field = string.from(undoubled(front[i + 1:end]))
+        if field is None:
+            tableNoText(s, separator, i, rows, row, undoubled(front[i + 1:end]))
+            tableNoText(front, separator, i, rows, row, undoubled(front[i + 1:end]))
+        else:
+            tableQuotedOk(s, separator, i, rows, row, end, field.value, end + 1)
+            tableQuotedOk(front, separator, i, rows, row, end, field.value, end + 1)
+            cutAfterField(front, tail, separator, i, rows, row + [field.value], end + 1)
+    else:
+        plainEndBefore(front, tail, i, separator)
+        end = plainEnd(front, i, separator)
+        assert s[i:end] == front[i:end]
+        field = string.from(front[i:end])
+        if '"' in front[i:end]:
+            tablePlainBad(s, separator, i, rows, row, end)
+            tablePlainBad(front, separator, i, rows, row, end)
+        elif field is None:
+            tableNoText(s, separator, i, rows, row, front[i:end])
+            tableNoText(front, separator, i, rows, row, front[i:end])
+        else:
+            noQuotes(front, i, end)
+            tablePlainOk(s, separator, i, rows, row, end, field.value, end)
+            tablePlainOk(front, separator, i, rows, row, end, field.value, end)
+            cutAfterField(front, tail, separator, i, rows, row + [field.value], end)
+
+fn goesOn(
+    s: bytes, separator: int, at: int, front: Result[List[List[string]], SyntaxError]
+) -> Result[List[List[string]], SyntaxError]:
+    return front if front is Err else table(s, separator, at, front.value, [])
+
+lemma breakBefore(front: bytes, tail: bytes, i: int):
+    require isCut(front, len(front)) and 0 <= i < len(front)
+    ensure breakAt(front + tail, i) == breakAt(front, i) and (front + tail)[i] == front[i]
+    pass
+
+lemma closingBefore(front: bytes, tail: bytes, i: int):
+    require isCut(front, len(front)) and 0 <= i <= len(front) and quotes(front, i) % 2 == 1
+    ensure closing(front + tail, i) == closing(front, i) and closing(front, i) is Some
+    ensure quotes(front, closing(front, i).value + 1) % 2 == 0
+    ensure closing(front, i).value + 1 < len(front)
+    decreases len(front) - i
+    assert i < len(front)
+    assert (front + tail)[i] == front[i]
+    assert quotes(front, i + 1) == quotes(front, i) + (1 if front[i] == '"' else 0)
+    if front[i] != '"':
+        assert quotes(front, i + 1) == quotes(front, i)
+        closingBefore(front, tail, i + 1)
+    else:
+        assert i + 1 < len(front) and (front + tail)[i + 1] == front[i + 1]
+        assert quotes(front, i + 1) == quotes(front, i) + 1
+        if front[i + 1] == '"':
+            assert quotes(front, i + 2) == quotes(front, i) + 2
+            closingBefore(front, tail, i + 2)
+
+lemma tableNoText(
+    s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], held: bytes
+):
+    require 0 <= i <= len(s) and string.from(held) is None
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require held == undoubled(s[i + 1:closing(s, i + 1).value]) and closing(s, i + 1) is Some
+        if i < len(s) and s[i] == '"'
+        else held == s[i:plainEnd(s, i, separator)]
+    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
+    pass
+
+lemma cutAfterField(
+    front: bytes,
+    tail: bytes,
+    separator: int,
+    i: int,
+    rows: List[List[string]],
+    now: List[string],
+    next: int
+):
+    require separates(separator) and isCut(front, len(front))
+    require 0 <= i <= next < len(front) and quotes(front, next) % 2 == 0
+    ensure afterField(front + tail, separator, rows, now, next, i)
+        == goesOn(
+            front + tail, separator, len(front), afterField(front, separator, rows, now, next, i)
+        )
+    decreases 2 * (len(front) - next)
+    breakBefore(front, tail, next)
+    if front[next] == separator:
+        assert quotes(front, next + 1) == quotes(front, next)
+        assert next + 1 < len(front)
+        cutApart(front, tail, separator, next + 1, rows, now)
+    elif breakAt(front, next) > 0:
+        quotesOverBreak(front, next)
+        cutApart(front, tail, separator, next + breakAt(front, next), rows + [now], [])
+
+lemma plainEndBefore(front: bytes, tail: bytes, i: int, separator: int):
+    require isCut(front, len(front)) and 0 <= i < len(front)
+    ensure plainEnd(front + tail, i, separator) == plainEnd(front, i, separator) < len(front)
+    decreases len(front) - i
+    breakBefore(front, tail, i)
+    if i + 1 < len(front):
+        plainEndBefore(front, tail, i + 1, separator)
+
+lemma tablePlainBad(
+    s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], e: int
+):
+    require 0 <= i <= len(s)
+    require not (i < len(s) and s[i] == '"')
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require e == plainEnd(s, i, separator)
+    require '"' in s[i:e]
+    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
+    pass
+
+fn isCut(s: bytes, n: int) -> bool:
+    return 0 < n <= len(s) and s[n - 1] == '\n' and quotes(s, n) % 2 == 0
+
+fn hasNoCut(s: bytes, n: int) -> bool:
+    return all(not isCut(s, k) for k in range(n + 1))
+
+fn scanRow(s: bytes, start: int, end: int, wasInside: bool) -> Scan:
+    require 0 <= start <= end <= len(s) and hasNoCut(s, start)
+    require wasInside == (quotes(s, start) % 2 == 1)
+    ensure start <= result.at <= end and hasNoCut(s, result.at)
+    ensure result.at == end or isCut(s, result.at + 1)
+    ensure result.at < end or result.isInside == (quotes(s, end) % 2 == 1)
+    mut isInside = wasInside
+    mut i = start
+    while i < end:
+        invariant start <= i <= end and hasNoCut(s, i)
+        invariant isInside == (quotes(s, i) % 2 == 1)
+        decreases end - i
+        if s[i] == '"':
+            proof:
+                flips(quotes(s, i))
+            isInside = not isInside
+        elif s[i] == '\n':
+            if not isInside:
+                assert isCut(s, i + 1)
+                return Scan(i, isInside)
+        i += 1
+    return Scan(end, isInside)
+
+lemma noneBefore(s: bytes, n: int):
+    require 0 <= n <= len(s) and hasNoCut(s, n)
+    ensure wholeRows(s[:n]) == ""
+    end = rowsEnd(s[:n], n)
+    rowsEndIsCut(s[:n], n)
+    if end > 0:
+        quotesOfFront(s, n, end)
+        assert s[:n][end - 1] == s[end - 1]
+        assert isCut(s, end)
+
+lemma grownKeeps(s: bytes, more: bytes, n: int):
+    require 0 <= n <= len(s) <= len(more) and more[:len(s)] == s and hasNoCut(s, n)
+    ensure hasNoCut(more, n) and quotes(more, n) == quotes(s, n)
+    quotesOfFront(more, len(s), n)
+    assert all(not isCut(more, k) for k in range(n + 1)):
+        if k > 0:
+            quotesOfFront(more, len(s), k)
+            assert more[:len(s)][k - 1] == more[k - 1]
+            assert not isCut(s, k)
+
+type Cell(end: int, next: int, isAscii: bool)
+
+type Scan(at: int, isInside: bool)
+
+pub impl isSeparator(separator: char) -> bool
+
+pub impl parse(s: bytes, separator: char) -> Result[List[List[string]], SyntaxError]:
+    apart = separator.code
+    mut rows: List[List[string]] = []
+    mut row: List[string] = []
+    mut i: int = 0
+    while true:
+        invariant 0 <= i <= len(s)
+        invariant table(s, apart, i, rows, row) == table(s, apart, 0, [], [])
+        decreases len(s) - i
+        if row == [] and i >= len(s):
+            proof:
+                tableAtEnd(s, apart, i, rows, row)
+            return Ok(rows)
+        if row == [] and breakAtOf(s, i) > 0:
+            b = breakAtOf(s, i)
+            proof:
+                tableSkipBreak(s, apart, i, rows, row)
+            i += b
+        else:
+            proof:
+                oldRows = rows
+                oldRow = row
+            mut held: bytes = []
+            cell = try cellAt(s, i, apart, mut held) else Err(SyntaxError(i))
+            field = try fieldOf(held, cell.isAscii) else Err(SyntaxError(i))
+            next = cell.next
+            proof:
+                tableOfCell(s, apart, i, oldRows, oldRow, cell.end, field, next)
+            row.push(field)
+            if next >= len(s):
+                rows.push(row)
+                return Ok(rows)
+            if s[next] == apart:
+                i = next + 1
+            else:
+                b = breakAtOf(s, next)
+                if b == 0:
+                    return Err(SyntaxError(i))
+                width = len(row)
+                rows.push(row)
+                row = []
+                row.reserve(width)
+                i = next + b
+
+proof emptyLinesAreNoRows():
+    pass
+
+proof quotesHoldAnything():
     pass
 
 proof errorsAreWhereFieldsStart(s: bytes, separator: char):
@@ -326,28 +906,6 @@ proof readsInPieces(s: bytes, separator: char):
         frontIsCut(s, cut)
         tableOfPieces(s[:cut], s[cut:], separator.code)
 
-lemma rowsEndIsCut(s: bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure rowsEnd(s, n) == 0 or isCut(s, rowsEnd(s, n))
-    decreases n
-    pass
-
-fn isCut(s: bytes, n: int) -> bool:
-    return 0 < n <= len(s) and s[n - 1] == '\n' and quotes(s, n) % 2 == 0
-
-lemma frontIsCut(s: bytes, cut: int):
-    require isCut(s, cut)
-    ensure isCut(s[:cut], len(s[:cut]))
-    quotesOfFront(s, cut, cut)
-
-lemma quotesOfFront(s: bytes, cut: int, n: int):
-    require 0 <= n <= cut <= len(s)
-    ensure quotes(s[:cut], n) == quotes(s, n)
-    decreases n
-    if n > 0:
-        quotesOfFront(s, cut, n - 1)
-        assert s[:cut][n - 1] == s[n - 1]
-
 lemma tableOfPieces(front: bytes, tail: bytes, separator: int):
     require separates(separator) and isCut(front, len(front))
     require table(front + tail, separator, 0, [], []) is Ok
@@ -359,152 +917,6 @@ lemma tableOfPieces(front: bytes, tail: bytes, separator: int):
     tableLater(front, tail, separator, 0, rows, [])
     rowsBefore(tail, separator, 0, rows, [], [])
     assert rows + [] == rows
-
-lemma cutApart(
-    front: bytes, tail: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]
-):
-    require separates(separator) and isCut(front, len(front))
-    require 0 <= i <= len(front) and quotes(front, i) % 2 == 0 and (i < len(front) or row == [])
-    require table(front + tail, separator, i, rows, row) is Ok
-    ensure table(front, separator, i, rows, row) is Ok
-    ensure table(front + tail, separator, i, rows, row)
-        == table(
-            front + tail, separator, len(front), table(front, separator, i, rows, row).value, []
-        )
-    decreases 2 * (len(front) - i) + 1
-    s = front + tail
-    if i == len(front):
-        return
-    breakBefore(front, tail, i)
-    if row == [] and breakAt(s, i) > 0:
-        quotesOverBreak(front, i)
-        cutApart(front, tail, separator, i + breakAt(front, i), rows, [])
-    elif s[i] == '"':
-        closingBefore(front, tail, i + 1)
-        end = closing(front, i + 1).value
-        assert s[i + 1:end] == front[i + 1:end]
-        field = string.from(undoubled(front[i + 1:end]))
-        if field is None:
-            tableNoText(s, separator, i, rows, row, undoubled(front[i + 1:end]))
-        else:
-            tableQuotedOk(s, separator, i, rows, row, end, field.value, end + 1)
-            tableQuotedOk(front, separator, i, rows, row, end, field.value, end + 1)
-            cutAfterField(front, tail, separator, i, rows, row + [field.value], end + 1)
-    else:
-        plainEndBefore(front, tail, i, separator)
-        end = plainEnd(front, i, separator)
-        assert s[i:end] == front[i:end]
-        field = string.from(front[i:end])
-        if '"' in front[i:end]:
-            tablePlainBad(s, separator, i, rows, row, end)
-        elif field is None:
-            tableNoText(s, separator, i, rows, row, front[i:end])
-        else:
-            noQuotes(front, i, end)
-            tablePlainOk(s, separator, i, rows, row, end, field.value, end)
-            tablePlainOk(front, separator, i, rows, row, end, field.value, end)
-            cutAfterField(front, tail, separator, i, rows, row + [field.value], end)
-
-lemma breakBefore(front: bytes, tail: bytes, i: int):
-    require isCut(front, len(front)) and 0 <= i < len(front)
-    ensure breakAt(front + tail, i) == breakAt(front, i) and (front + tail)[i] == front[i]
-    pass
-
-lemma quotesOverBreak(s: bytes, i: int):
-    require 0 <= i < len(s) and breakAt(s, i) > 0
-    ensure quotes(s, i + breakAt(s, i)) == quotes(s, i)
-    assert quotes(s, i + 1) == quotes(s, i)
-
-lemma closingBefore(front: bytes, tail: bytes, i: int):
-    require isCut(front, len(front)) and 0 <= i <= len(front) and quotes(front, i) % 2 == 1
-    ensure closing(front + tail, i) == closing(front, i) and closing(front, i) is Some
-    ensure quotes(front, closing(front, i).value + 1) % 2 == 0
-    ensure closing(front, i).value + 1 < len(front)
-    decreases len(front) - i
-    assert i < len(front)
-    assert (front + tail)[i] == front[i]
-    assert quotes(front, i + 1) == quotes(front, i) + (1 if front[i] == '"' else 0)
-    if front[i] != '"':
-        assert quotes(front, i + 1) == quotes(front, i)
-        closingBefore(front, tail, i + 1)
-    else:
-        assert i + 1 < len(front) and (front + tail)[i + 1] == front[i + 1]
-        assert quotes(front, i + 1) == quotes(front, i) + 1
-        if front[i + 1] == '"':
-            assert quotes(front, i + 2) == quotes(front, i) + 2
-            closingBefore(front, tail, i + 2)
-
-lemma tableNoText(
-    s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], held: bytes
-):
-    require 0 <= i <= len(s) and string.from(held) is None
-    require not (row == [] and i >= len(s))
-    require not (row == [] and breakAt(s, i) > 0)
-    require held == undoubled(s[i + 1:closing(s, i + 1).value]) and closing(s, i + 1) is Some
-        if i < len(s) and s[i] == '"'
-        else held == s[i:plainEnd(s, i, separator)]
-    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
-    pass
-
-lemma cutAfterField(
-    front: bytes,
-    tail: bytes,
-    separator: int,
-    i: int,
-    rows: List[List[string]],
-    now: List[string],
-    next: int
-):
-    require separates(separator) and isCut(front, len(front))
-    require 0 <= i <= next < len(front) and quotes(front, next) % 2 == 0
-    require afterField(front + tail, separator, rows, now, next, i) is Ok
-    ensure afterField(front, separator, rows, now, next, i) is Ok
-    ensure afterField(front + tail, separator, rows, now, next, i)
-        == table(
-            front + tail,
-            separator,
-            len(front),
-            afterField(front, separator, rows, now, next, i).value,
-            []
-        )
-    decreases 2 * (len(front) - next)
-    breakBefore(front, tail, next)
-    if front[next] == separator:
-        assert quotes(front, next + 1) == quotes(front, next)
-        assert next + 1 < len(front)
-        cutApart(front, tail, separator, next + 1, rows, now)
-    else:
-        quotesOverBreak(front, next)
-        cutApart(front, tail, separator, next + breakAt(front, next), rows + [now], [])
-
-lemma plainEndBefore(front: bytes, tail: bytes, i: int, separator: int):
-    require isCut(front, len(front)) and 0 <= i < len(front)
-    ensure plainEnd(front + tail, i, separator) == plainEnd(front, i, separator) < len(front)
-    decreases len(front) - i
-    breakBefore(front, tail, i)
-    if i + 1 < len(front):
-        plainEndBefore(front, tail, i + 1, separator)
-
-lemma tablePlainBad(
-    s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], e: int
-):
-    require 0 <= i <= len(s)
-    require not (i < len(s) and s[i] == '"')
-    require not (row == [] and i >= len(s))
-    require not (row == [] and breakAt(s, i) > 0)
-    require e == plainEnd(s, i, separator)
-    require '"' in s[i:e]
-    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
-    pass
-
-lemma noQuotes(s: bytes, i: int, end: int):
-    require 0 <= i <= end <= len(s) and not '"' in s[i:end]
-    ensure quotes(s, end) == quotes(s, i)
-    decreases end - i
-    if i < end:
-        assert s[i:end - 1] == s[i:end][:end - 1 - i]
-        noQuotes(s, i, end - 1)
-        assert s[end - 1] == s[i:end][end - 1 - i]
 
 lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[string]], row: List[string]):
     require 0 <= i <= len(t)
@@ -673,12 +1085,25 @@ lemma rowsBefore(
     elif breakAt(s, next) > 0:
         rowsBefore(s, separator, next + breakAt(s, next), before, rows + [now], [])
 
-lemma flips(n: int):
-    ensure ((n + 1) % 2 == 1) == (n % 2 == 0) and (n % 2 == 0 or n % 2 == 1)
-    if n % 2 == 0:
-        bits.divided(n + 1, 2, n // 2, 1)
+proof readsJoined(a: bytes, b: bytes, separator: char):
+    apart = separator.code
+    wholeIsCut(a)
+    if a == "":
+        assert a + b == b
+        assert table(a, apart, 0, [], []) == Ok([])
+        shiftedZero(table(b, apart, 0, [], []))
+        if parse(b, separator) is Ok:
+            assert [] + parse(b, separator).value == parse(b, separator).value
     else:
-        bits.divided(n + 1, 2, n // 2 + 1, 0)
+        cutApart(a, b, apart, 0, [], [])
+        rows = table(a, apart, 0, [], []).value
+        tableLater(a, b, apart, 0, rows, [])
+        rowsBefore(b, apart, 0, rows, [], [])
+        assert rows + [] == rows
+
+lemma shiftedZero(t: Result[List[List[string]], SyntaxError]):
+    ensure shifted(t, 0) == t
+    pass
 
 pub impl format(rows: List[List[string]], separator: char) -> string:
     apart = separator.code
@@ -917,10 +1342,6 @@ lemma tableRowsTail(rows: List[List[string]], sep: int, n: int, tail: bytes):
         tableRowText(last, sep, tail, rows[:n - 1])
         assert rows[:n - 1] + [last] == rows[:n]
         shiftedShifted(t, len(p), len(r))
-
-lemma shiftedZero(t: Result[List[List[string]], SyntaxError]):
-    ensure shifted(t, 0) == t
-    pass
 
 lemma tableRowText(row: List[string], sep: int, tail: bytes, rowsPrefix: List[List[string]]):
     require separates(sep)
