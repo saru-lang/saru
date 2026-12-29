@@ -622,6 +622,9 @@ func (a *allocation) color(fixed map[Reg][]span) {
 		if l.float {
 			choices = [][]Reg{l.beside(), floats}
 		}
+		if n := a.traits.spills; n > 0 && l.value.ID%n == 0 {
+			choices = nil
+		}
 		for _, rs := range choices {
 			for _, r := range rs {
 				if free(l, r) {
