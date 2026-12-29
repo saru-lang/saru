@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/saru-lang/saru/bench/measure"
 )
 
 // A record is what one run of the suite found. Those of a machine are the lines
@@ -28,12 +30,12 @@ type record struct {
 	Runs      int               `json:"runs"`
 	Compilers map[string]string `json:"compilers"`
 	// Programs has the figures by the names of the program and the language.
-	Programs map[string]map[string]figure `json:"programs"`
+	Programs map[string]map[string]measure.Figure `json:"programs"`
 }
 
 func newRecord(built string, mb, runs int) (*record, error) {
 	r := &record{Date: time.Now().UTC().Format(time.DateOnly), Built: built, MB: mb, Runs: runs,
-		Compilers: map[string]string{}, Programs: map[string]map[string]figure{}}
+		Compilers: map[string]string{}, Programs: map[string]map[string]measure.Figure{}}
 	for name, command := range map[string][]string{
 		"clang": {"clang++", "--version"}, "rustc": {"rustc", "--version"}, "go": {"go", "env", "GOVERSION"},
 	} {
@@ -118,7 +120,7 @@ func (r *record) save() error {
 		spreads = append(spreads, figures[names[saru]].Spread)
 	}
 	slices.Sort(spreads)
-	if s := quantile(spreads, 0.5); s > steady {
+	if s := measure.Quantile(spreads, 0.5); s > steady {
 		return fmt.Errorf("the machine is too busy to save results: runs of the same program differ by %.0f%%", 100*s)
 	}
 	line, err := json.Marshal(r)
@@ -159,12 +161,12 @@ func (r *record) slower(old *record) []string {
 }
 
 // speed says how fast Saru is beside all others together.
-func speed(figures map[string]figure) float64 {
+func speed(figures map[string]measure.Figure) float64 {
 	var ratios []float64
 	for name, f := range figures {
 		if name != names[saru] {
 			ratios = append(ratios, f.Ms/figures[names[saru]].Ms)
 		}
 	}
-	return mean(ratios)
+	return measure.Mean(ratios)
 }

@@ -1,0 +1,65 @@
+use std::encoding::csv
+use std::encoding::json
+use std::errors
+use std::fs
+use std::os
+use std::time
+
+const names = ["email", "plan", "spend_cents", "last_seen", "segment"]
+
+fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
+    if len(args) != 2:
+        return Err(errors.Invalid)
+    users = try readUsers(args[0])
+    known = plans(users)
+    rows = withoutDoubles(try readRows(try fs.read(f"{args[0]}/accounts.csv")))
+    single = len(rows)
+    accounts = joined(rows, known)
+    try fs.write(f"{args[1]}/accounts.csv", table(accounts))
+    if not accounts.hasJson():
+        return Err(errors.Malformed)
+    try fs.write(f"{args[1]}/accounts.json", json.encode(accounts))
+    return os.stdout().write(f"{len(known)} users, {single} accounts, {len(accounts)} in both\n")
+
+fn readUsers(place: bytes) -> Result[List[User], errors.Problem]:
+    mut users: List[User] = []
+    mut next: string = "1"
+    while true:
+        text = try fs.read(f"{place}/pages/{next}.json")
+        page = try json.decode[Page](text) else Err(errors.Malformed)
+        for user in move page.data:
+            users.push(user)
+        match page.next:
+            case Some(name): next = name.clone()
+            case None: return Ok(users)
+
+fn readRows(text: bytes) -> Result[List[Row], errors.Problem]:
+    table = try csv.parse(text, ',') else Err(errors.Malformed)
+    mut rows: List[Row] = []
+    for i, cells in table:
+        if i > 0:
+            rows.push(try readRow(cells) else Err(errors.Malformed))
+    return Ok(rows)
+
+fn readRow(cells: List[string]) -> Option[Row]:
+    if len(cells) != 4:
+        return None
+    cents = try int.parse(cells[1].trim()) else None
+    if not 0 <= cents <= mostCents:
+        return None
+    seen = try time.parseTime(cells[2].trim())
+    return Some(Row(normal(cells[0]), cents, seen, normal(cells[3])))
+
+fn table(accounts: List[Account]) -> string:
+    mut rows = [names.clone()]
+    for one in accounts:
+        rows.push(
+            [
+                one.email.clone(),
+                one.plan.clone(),
+                f"{one.cents}",
+                f"{one.seen}",
+                one.segment.clone()
+            ]
+        )
+    return csv.format(rows, ',')

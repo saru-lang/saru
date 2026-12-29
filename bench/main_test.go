@@ -2,18 +2,14 @@ package main
 
 import (
 	"bytes"
-	"math"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"testing"
-	"time"
 
+	"github.com/saru-lang/saru/bench/measure"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
@@ -66,23 +62,9 @@ func countInstructions(t *testing.T, p program, limit float64) {
 		}
 	}
 	p.n = p.few
-	least := math.Inf(1)
-	for range 5 {
-		var report bytes.Buffer
-		cmd := exec.Command("/usr/bin/time", append([]string{"-l", exe}, p.arguments(saru, in)...)...)
-		cmd.Stderr = &report
-		if err := cmd.Run(); err != nil {
-			t.Fatal(err)
-		}
-		m := regexp.MustCompile(`(\d+)\s+instructions retired`).FindSubmatch(report.Bytes())
-		if m == nil {
-			t.Fatalf("no count of instructions in %s", report.Bytes())
-		}
-		n, err := strconv.ParseFloat(string(m[1]), 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		least = min(least, n/1e6)
+	least, err := measure.Instructions(5, exe, p.arguments(saru, in)...)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Logf("%.1f million instructions", least)
 	if least > limit {
@@ -90,23 +72,13 @@ func countInstructions(t *testing.T, p program, limit float64) {
 	}
 }
 
-func TestSumUp(t *testing.T) {
-	var runs []run
-	for _, ms := range []int{50, 10, 20, 40, 30} {
-		runs = append(runs, run{took: time.Duration(ms) * time.Millisecond, memory: int64(ms) << 20})
-	}
-	if f := sumUp(runs); f.Ms != 30 || f.MB != 30 || f.Spread != 20.0/30 {
-		t.Error(f)
-	}
-}
-
 func TestSlower(t *testing.T) {
-	of := func(own, other, spread float64) map[string]map[string]figure {
-		return map[string]map[string]figure{"p": {"Saru": {Ms: own, Spread: spread}, "C++": {Ms: other}}}
+	of := func(own, other, spread float64) map[string]map[string]measure.Figure {
+		return map[string]map[string]measure.Figure{"p": {"Saru": {Ms: own, Spread: spread}, "C++": {Ms: other}}}
 	}
 	for _, c := range []struct {
 		name      string
-		now, then map[string]map[string]figure
+		now, then map[string]map[string]measure.Figure
 		slower    []string
 	}{
 		{"the same", of(100, 200, 0), of(100, 200, 0), nil},

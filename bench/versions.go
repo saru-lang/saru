@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/saru-lang/saru/bench/measure"
 	"github.com/saru-lang/saru/bench/versions"
 )
 
@@ -67,17 +68,17 @@ func oneProgram(r *versions.Report, dir string, p program, old, new *versions.Ve
 	var sum *[32]byte
 	timed := func(exe string) func() (float64, error) {
 		return func() (float64, error) {
-			one, err := measure(exe, p.arguments(saru, input))
+			one, err := measure.Once(exe, p.arguments(saru, input))
 			if err != nil {
 				return 0, err
 			}
 			if sum == nil {
-				sum = &one.sum
+				sum = &one.Sum
 			}
-			if *sum != one.sum {
+			if *sum != one.Sum {
 				return 0, versions.ErrOther
 			}
-			return one.took.Seconds() * 1000, nil
+			return one.Took.Seconds() * 1000, nil
 		}
 	}
 	return r.Row(name, pairs, func(ms float64) string { return fmt.Sprintf("%.0f ms", ms) }, timed(was), timed(is))
