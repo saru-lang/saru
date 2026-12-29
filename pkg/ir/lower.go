@@ -79,6 +79,10 @@ type lowering struct {
 	comparing []string
 	// changed is what the code made so far changes.
 	changed stores
+	// home is the caller's memory for the words of a helper that takes more than
+	// fit in registers, with how many words it has.
+	home      *Value
+	homeWords int
 }
 
 // frame is one activation of a function that is being lowered.
@@ -1804,8 +1808,13 @@ func (l *lowering) use(name string, n int, words ...*Value) []*Value {
 	var given []*Value
 	used := int64(0)
 	if in {
-		home := l.emit(Slot, used)
-		used += int64(8 * len(words))
+		var home *Value
+		if n == 0 && l.home != nil && len(words) <= l.homeWords {
+			home = l.home
+		} else {
+			home = l.emit(Slot, used)
+			used += int64(8 * len(words))
+		}
 		for k, v := range words {
 			l.store(8, v, home, int64(8*k))
 		}
@@ -1867,6 +1876,9 @@ func (l *lowering) code(name string, many, n int, changes stores, body func(l *l
 			state := m.emit(Start, 0)
 			state.State = true
 			home := regs[0]
+			if n == 0 {
+				m.home, m.homeWords = home, many
+			}
 			regs = nil
 			for k := range many {
 				regs = append(regs, m.load(8, home, int64(8*k), state))
@@ -1945,6 +1957,14 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 	case l.isShared(t):
 		l.unshares(t, v[0], h)
 	case t.Kind == core.Vec:
+		if !l.prog.Owns(t.Elem) {
+			l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
+			return
+		}
+		if l.nests(t.Elem) {
+			l.use(l.dropper(t, h), 0, v...)
+			return
+		}
 		id := l.hold(hold{what: memory, t: t.Elem, vals: []*Value{v[0], v[2]}})
 		l.dropAll(t.Elem, v, h)
 		l.let(id)
@@ -1975,20 +1995,123 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 	}
 }
 
+// dropTail drops v at the end of a helper, keeping enum variants in place when
+// the value would otherwise go through a slot in the frame.
+func (l *lowering) dropTail(t *core.Type, v []*Value, h how) {
+	if l.isEnum(t) && l.words(t) > Registers-1 {
+		h.given = h.given && l.prog.Ends(t)
+		l.variants(t, v[0], func(k int) { l.dropFields(t, k, v, h) })
+		return
+	}
+	l.dropped(t, v, h)
+}
+
+// dropOrder gives the order in which the fields of a variant are given up. A
+// field through which the type can reach itself goes last if nothing behind it
+// has an effect that can be seen.
+func (l *lowering) dropOrder(t *core.Type, variant int) []int {
+	fields := l.prog.Type(t.Name).Machine[variant].Fields
+	order := upTo(len(fields))
+	effect := func(f core.Param) bool { return f.Mode != core.Ref && !l.graph.quiet(f.Type) }
+	for i := len(fields) - 1; i >= 0; i-- {
+		f := fields[i]
+		if f.Mode == core.Ref || !l.prog.Owns(f.Type) && !f.Boxed || !l.reaches(f.Type, t.Name) {
+			continue
+		}
+		if effect(f) && slices.ContainsFunc(fields[i+1:], effect) {
+			continue
+		}
+		return append(append(order[:i], order[i+1:]...), i)
+	}
+	return order
+}
+
+// nests says that a value of type t, or an element of it, can hold another one of its type,
+// and so be as deep as one likes.
+func (l *lowering) nests(t *core.Type) bool {
+	for t.Elem != nil {
+		t = t.Elem
+	}
+	return t.Kind == core.Named && l.contains(t, t.Name, map[string]bool{})
+}
+
+// reaches says that a value of type t can hold one of the named type target.
+func (l *lowering) reaches(t *core.Type, target string) bool {
+	return l.reachesIn(t, target, map[string]bool{})
+}
+
+func (l *lowering) reachesIn(t *core.Type, target string, seen map[string]bool) bool {
+	if t == nil || t.IsView() || t.Kind == core.Sender {
+		return false
+	}
+	if t.Elem != nil {
+		return l.reachesIn(t.Elem, target, seen)
+	}
+	if t.Kind != core.Named {
+		return false
+	}
+	if t.Name == target {
+		return true
+	}
+	if seen[t.Name] {
+		return false
+	}
+	seen[t.Name] = true
+	return l.contains(t, target, seen)
+}
+
+// contains says that something in a value of type t can be or hold one of the type target.
+func (l *lowering) contains(t *core.Type, target string, seen map[string]bool) bool {
+	if slices.ContainsFunc(t.Args, func(a *core.Type) bool { return l.reachesIn(a, target, seen) }) {
+		return true
+	}
+	d := l.prog.Type(t.Name)
+	if d == nil {
+		return false
+	}
+	for _, v := range d.Machine {
+		if slices.ContainsFunc(v.Fields, func(f core.Param) bool {
+			return f.Mode != core.Ref && l.reachesIn(f.Type, target, seen)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // dropFields drops the parts of a value. Those that it has not come to yet are
 // still held.
 func (l *lowering) dropFields(t *core.Type, variant int, v []*Value, h how) {
 	h.bare = false
 	fields := l.prog.Type(t.Name).Machine[variant].Fields
-	ids := make([]int, len(fields))
-	for i, f := range slices.Backward(fields) {
+	order := l.dropOrder(t, variant)
+	ids := make([]int, len(order))
+	for pos := len(order) - 1; pos >= 0; pos-- {
+		i := order[pos]
+		f := fields[i]
 		if of, words := l.piece(t, variant, i, v); f.Mode != core.Ref && l.prog.Owns(of) {
-			ids[i] = l.hold(hold{t: of, vals: words, how: h})
+			ids[pos] = l.hold(hold{t: of, vals: words, how: h})
 		}
 	}
-	for i := range fields {
+	for pos, i := range order {
+		f := fields[i]
+		l.let(ids[pos])
+		if f.Mode == core.Ref {
+			continue
+		}
+		if f.Boxed {
+			box := pick(v, l.shape(t).fields[variant][i])[0]
+			var inner []*Value
+			if l.prog.Owns(f.Type) {
+				inner = l.at(box, f.Type)
+			}
+			l.emit(Free, 0, box, l.num(l.spread(f.Type).stride))
+			if l.prog.Owns(f.Type) {
+				l.dropped(f.Type, inner, h)
+			}
+			continue
+		}
 		of, words := l.piece(t, variant, i, v)
-		l.let(ids[i])
 		l.dropped(of, words, h)
 	}
 }

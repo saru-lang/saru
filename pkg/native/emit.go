@@ -311,7 +311,81 @@ func (c *Compiler) Pass(v *ir.Value, run func()) {
 	c.moves(ms)
 }
 
-func (c *Compiler) end(b, next *ir.Block) {
+// tail gives the call that b ends with when it can be a jump instead of a call.
+func tail(f *ir.Func, b *ir.Block) *ir.Value {
+	if f.Coroutine || f.Homes || f.Name == mourns {
+		return nil
+	}
+	var out []*ir.Value
+	switch len(b.Succs) {
+	case 0:
+		out = b.Out
+	case 1:
+		prev, s := b, b.Succs[0]
+		for range 100 {
+			if len(s.Values) > 0 || len(s.Phis) > 0 || len(s.Succs) != 1 || s.Succs[0] == s {
+				break
+			}
+			prev, s = s, s.Succs[0]
+		}
+		if len(s.Succs) != 0 || len(s.Values) != 0 {
+			return nil
+		}
+		out = s.Out
+		if len(s.Phis) > 0 {
+			at := slices.Index(s.Preds, prev)
+			out = slices.Clone(s.Out)
+			for i, v := range out {
+				if v.Op == ir.Phi && v.Block == s {
+					out[i] = v.Args[at]
+				}
+			}
+		}
+	default:
+		return nil
+	}
+	var call *ir.Value
+	for i := len(b.Values) - 1; i >= 0; i-- {
+		if v := b.Values[i]; v.Op != ir.Result {
+			call = v
+			break
+		}
+	}
+	if call == nil || call.Op != ir.Call || call.Sym[0] == '.' || call.Held != nil || call.Imm != 0 {
+		return nil
+	}
+	for i := len(b.Values) - 1; b.Values[i] != call; i-- {
+		if b.Values[i].Args[0] != call {
+			return nil
+		}
+	}
+	for i, v := range out {
+		if v.Op != ir.Result || v.Args[0] != call || v.Imm != int64(i) {
+			return nil
+		}
+	}
+	return call
+}
+
+func (c *Compiler) end(b, next *ir.Block, jump *ir.Value) {
+	if jump != nil {
+		if jump.Place != nil {
+			c.mark(*jump.Place)
+		}
+		var ms []move
+		for i, a := range jump.Given() {
+			ms = append(ms, move{out: Reg(i), from: none, value: a})
+		}
+		c.moves(ms)
+		c.Keep(c.saved, (c.frame+7)/8, true)
+		c.Adjust(c.size())
+		to := "fn " + jump.Sym
+		if looks(c.f) && looks(c.funcs[jump.Sym]) {
+			to += looked
+		}
+		c.B(to)
+		return
+	}
 	switch len(b.Succs) {
 	case 0:
 		var ms []move

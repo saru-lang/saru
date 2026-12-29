@@ -186,8 +186,15 @@ func (l *lowering) giveUpInFields(t *core.Type, variant int, v []*Value, h how) 
 	}
 	for i := range fields {
 		if mine(i) {
-			of, words := l.piece(t, variant, i, v)
 			l.let(ids[i])
+			if f := fields[i]; f.Boxed {
+				if l.prog.Ends(f.Type) {
+					box := pick(v, l.shape(t).fields[variant][i])[0]
+					l.giveUpIn(f.Type, l.at(box, f.Type), h)
+				}
+				continue
+			}
+			of, words := l.piece(t, variant, i, v)
 			l.giveUpIn(of, words, h)
 		}
 	}

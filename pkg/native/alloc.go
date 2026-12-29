@@ -172,6 +172,9 @@ func (a *allocation) some(v *ir.Value, from, to int, visit func(*ir.Value)) {
 // ends lists what the end of a block uses: the condition or the words that go
 // to the caller or to the phis that follow.
 func (a *allocation) ends(b *ir.Block, visit func(*ir.Value)) {
+	if tail(a.f, b) != nil {
+		return
+	}
 	if b.If != nil {
 		if a.fused[b.If.ID] {
 			a.reads(b.If, visit)
@@ -260,6 +263,9 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 	}
 	leaving := func(i int) {
 		clear(live)
+		if tail(a.f, f.Blocks[i]) != nil {
+			return
+		}
 		for _, s := range f.Blocks[i].Succs {
 			for k, w := range entering[s.Order()] {
 				live[k] |= w
@@ -325,9 +331,14 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 		}
 		// A value that goes to a phi is needed until the block is left.
 		a.ends(b, func(v *ir.Value) { use(v, starts[i+1]) })
+		jump := tail(f, b)
 		for k := len(b.Values) - 1; k >= 0; k-- {
 			v := b.Values[k]
 			at := starts[i] + 2*k + 2
+			if v == jump {
+				a.some(v, 0, len(v.Given()), func(x *ir.Value) { use(x, at) })
+				continue
+			}
 			switch v.Op {
 			case ir.Result:
 				continue

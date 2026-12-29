@@ -260,6 +260,9 @@ type Func struct {
 	// Area is how many bytes at the bottom of the frame Slots and what calls
 	// are given take.
 	Area int64
+	// Homes says that some allocations live in the frame, so a call at the end
+	// cannot give up the frame ahead of it.
+	Homes bool
 
 	// lists has the memory of lists of bytes whose elements the program asks for, each
 	// with the length that it has there: so many bytes are in that memory.

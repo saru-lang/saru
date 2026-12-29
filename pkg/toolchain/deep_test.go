@@ -109,6 +109,189 @@ func TestMemoryThatRunsOutIsSaid(t *testing.T) {
 	}
 }
 
+// Giving up a long chain jumps to the last part instead of calling it, so the stack does not
+// grow with the chain.
+func TestLongChainsAreGivenUp(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		code   string
+		opts   native.Options
+		memory bool
+	}{
+		"chain": {
+			code: `type Chain = End
+    | Link(n: int, next: Chain)
+
+fn main(args: List[bytes]) -> int:
+    mut chain: Chain = End
+    for i in range(20_000_000):
+        chain = Link(i, chain)
+    return 0 if chain is Link else 1
+`,
+		},
+		"shared": {
+			code: `type Env = Bottom
+    | Passed(home: Shared[Env])
+
+fn main(args: List[bytes]) -> int:
+    mut env: Env = Bottom
+    for _ in range(20_000_000):
+        env = Passed(Shared.new(env))
+    return 0 if env is Passed else 1
+`,
+		},
+		"first field": {
+			memory: true,
+			code: `type Chain = End
+    | Link(next: Chain, text: bytes)
+
+fn work() -> int:
+    mut chain: Chain = End
+    for _ in range(500_000):
+        chain = Link(chain, "x".clone())
+    return 0 if chain is Link else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+		"shared first field": {
+			memory: true,
+			code: `type Env = Bottom
+    | Passed(home: Shared[Env], text: bytes)
+
+fn work() -> int:
+    mut env: Env = Bottom
+    for _ in range(500_000):
+        env = Passed(Shared.new(env), "x".clone())
+    return 0 if env is Passed else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+		"option": {
+			memory: true,
+			code: `type Node(next: Option[Node], text: bytes)
+
+fn work() -> int:
+    mut node = Node(None, "")
+    for _ in range(500_000):
+        node = Node(Some(node), "x".clone())
+    return 0 if node.next is Some else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+		"list of one": {
+			memory: true,
+			code: `type Tree(kids: List[Tree], text: bytes)
+
+fn work() -> int:
+    mut tree = Tree([], "")
+    for _ in range(500_000):
+        tree = Tree([tree], "x".clone())
+    return 0 if len(tree.kids) == 1 else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+		"wide": {
+			memory: true,
+			code: `type Wide = End
+    | Link(
+        a: int,
+        b: int,
+        c: int,
+        d: int,
+        e: int,
+        f: int,
+        g: int,
+        h: int,
+        i: int,
+        j: int,
+        k: int,
+        l: int,
+        m: int,
+        n: int,
+        next: Wide
+    )
+
+fn work() -> int:
+    mut w: Wide = End
+    for x in range(500_000):
+        w = Link(x, x, x, x, x, x, x, x, x, x, x, x, x, x, w)
+    return 0 if w is Link else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+		"guarded": {
+			memory: true,
+			code: `type Node = End
+    | Link(next: Option[Shared[List[Node]]], text: bytes)
+
+fn work() -> int:
+    mut node: Node = End
+    for _ in range(500_000):
+        node = Link(Some(Shared.new([node])), "x".clone())
+    return 0 if node is Link else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    match t.result():
+        case Ok(x):
+            return x
+        case Err(_):
+            return 2
+`,
+		},
+		"spilled": {
+			memory: true,
+			opts:   native.Options{Spills: 1},
+			code: `type Chain = End
+    | Link(next: Chain, text: bytes)
+
+fn work() -> int:
+    mut chain: Chain = End
+    for _ in range(500_000):
+        chain = Link(chain, "x".clone())
+    return 0 if chain is Link else 1
+
+fn main(args: List[bytes]) -> int:
+    t = spawn work()
+    return t.wait()
+`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exe := filepath.Join(t.TempDir(), "chain")
+			opts := c.opts
+			opts.CheckMemory = c.memory
+			opts.Target = tested(t)
+			r, err := Build(write(t, map[string]string{"main.sa": c.code}), "main", exe, opts)
+			if err != nil || !r.OK {
+				t.Fatal(err, r)
+			}
+			var said bytes.Buffer
+			cmd := exec.Command(exe)
+			cmd.Stderr = &said
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("ends with %v and says %q", err, said.String())
+			}
+		})
+	}
+}
+
 const asleep = `use std::time
 
 fn main(args: List[bytes]):

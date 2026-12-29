@@ -22,8 +22,6 @@ var publishing = []string{"newest", "join", "part", "publish", "supplant", "with
 // close to it.
 const placeSize = 128
 
-var aByte = &core.Type{Kind: core.U8} // takes one byte
-
 func (l *lowering) isShared(t *core.Type) bool {
 	return t.Kind == core.Named && l.prog.Type(t.Name).Shared
 }
@@ -92,10 +90,14 @@ func (l *lowering) freer(t *core.Type, h how) string {
 	owned := func(in []*Value) hold { return hold{what: orphan, t: t, vals: in, how: h} }
 	return l.define(h.of("free shared")+" "+t.String(), 1, 0, l.graph.ending(t), owned, func(l *lowering, in []*Value) []*Value {
 		size := l.num(l.owners(t) + 8)
-		id := l.hold(hold{what: memory, t: aByte, vals: []*Value{in[0], size}})
-		l.dropped(t, l.at(in[0], t), h)
-		l.let(id)
+		var v []*Value
+		if l.prog.Owns(t) {
+			v = l.at(in[0], t)
+		}
 		l.emit(Free, 0, in[0], size)
+		if l.prog.Owns(t) {
+			l.dropTail(t, v, h)
+		}
 		return nil
 	})
 }
