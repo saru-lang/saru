@@ -205,45 +205,71 @@ func forget(prog *core.Program) {
 	}
 }
 
+// forgetFields does so for the fields of types, and gives each that stays its place among
+// those: where it is read, where a value is made, and where a match takes one apart.
 func forgetFields(prog *core.Program) {
 	type field struct {
 		at    int // where it is among those that stay
 		ghost bool
 	}
-	changed := map[string][]field{}
+	changed := map[string][][]field{}
 	for _, d := range prog.Types {
-		if !d.Struct || d.Machine == nil || !slices.ContainsFunc(d.Machine[0].Fields, func(f core.Param) bool { return f.Ghost }) {
+		if !slices.ContainsFunc(d.Machine, func(v core.Variant) bool {
+			return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return f.Ghost })
+		}) {
 			continue
 		}
-		v := core.Variant{Name: d.Machine[0].Name}
-		for _, f := range d.Machine[0].Fields {
-			changed[d.Name] = append(changed[d.Name], field{len(v.Fields), f.Ghost})
-			if !f.Ghost {
-				v.Fields = append(v.Fields, f)
+		cases, places := slices.Clone(d.Machine), make([][]field, len(d.Machine))
+		for i := range cases {
+			all := cases[i].Fields
+			cases[i].Fields = nil
+			for _, f := range all {
+				places[i] = append(places[i], field{len(cases[i].Fields), f.Ghost})
+				if !f.Ghost {
+					cases[i].Fields = append(cases[i].Fields, f)
+				}
 			}
 		}
-		d.Machine = []core.Variant{v}
+		d.Machine, changed[d.Name] = cases, places
 	}
 	if len(changed) == 0 {
 		return
 	}
-	done := map[*core.Expr]bool{}
+	done, apart := map[*core.Expr]bool{}, map[*core.Arm]bool{}
 	for _, f := range prog.Fns {
-		statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) {
+		statements(f.Body, func(s *core.Stmt) {
+			if s.Kind != core.Match {
+				return
+			}
+			places := changed[s.Expr.Type.Name]
+			for _, a := range s.Arms {
+				if places == nil || apart[a] {
+					continue
+				}
+				apart[a] = true
+				var binds []string
+				for i, n := range a.Binds {
+					if !places[a.Variant][i].ghost {
+						binds = append(binds, n)
+					}
+				}
+				a.Binds = binds
+			}
+		}, func(e *core.Expr) {
 			if done[e] {
 				return
 			}
 			done[e] = true
 			switch e.Kind {
 			case core.Field:
-				if fields := changed[e.Args[0].Type.Name]; fields != nil {
-					e.Index = fields[e.Index].at
+				if places := changed[e.Args[0].Type.Name]; places != nil {
+					e.Index = places[e.Variant][e.Index].at
 				}
 			case core.Make:
-				if fields := changed[e.Type.Name]; fields != nil {
+				if places := changed[e.Type.Name]; places != nil {
 					var args []*core.Expr
 					for i, a := range e.Args {
-						if !fields[i].ghost {
+						if !places[e.Variant][i].ghost {
 							args = append(args, a)
 						}
 					}

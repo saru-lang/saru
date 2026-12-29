@@ -250,6 +250,7 @@ type column struct {
 	name  string
 	typ   *core.Type
 	moves bool
+	ghost bool // it has no value when the program runs
 }
 
 // road is one step to find the case for a value.
@@ -452,6 +453,9 @@ func (m *matching) plan(rows []*row, cols []column, root string) *road {
 		return &q
 	}
 	pat := first.pats[at]
+	if on.ghost {
+		core.Fail(pat.Pos, "ghost", "this field exists only in proofs, so code cannot choose a case by what it has; write _ or a name in its place")
+	}
 	if pat.Kind == core.Equal {
 		return m.equal(rows, cols, at, root, without)
 	}
@@ -610,7 +614,8 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 		again := node(core.Make, m.pos)
 		again.Type, again.Variant = on.typ, v
 		for i, f := range fields {
-			col := column{unwanted, seenAs(f.Type), on.moves}
+			ghost := m.machine && f.Ghost
+			col := column{unwanted, seenAs(f.Type), on.moves && !ghost, ghost}
 			if whole || slices.ContainsFunc(here, func(r *row) bool { q := r.pats[at+i]; return q.Kind != core.Anything || q.Name != "" }) {
 				col.name = m.nameFor(here, at+i)
 			}
@@ -824,7 +829,7 @@ func (c *checker) subject(s *core.Stmt, e *core.Expr) (column, *core.Stmt) {
 	}
 	t = seenAs(t)
 	if e.Kind == core.Var && c.scope[e.Name] != nil {
-		return column{e.Name, t, s.Move}, nil
+		return column{name: e.Name, typ: t, moves: s.Move}, nil
 	}
 	if s.Move {
 		core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
