@@ -1,0 +1,174 @@
+use std::crypto::sha256
+use std::encoding::binary
+use std::encoding::hex
+use std::encoding::json
+use std::errors
+
+type Record(tag: u8, a: u64, b: u64, c: u64, data: int, size: int) implements Clone:
+    invariant 0 <= self.data <= 0x100000000 and 0 <= self.size < 16
+
+type Batch(records: List[Record], data: bytes)
+
+type Encoded(data: bytes) implements Task:
+    fn run(mut self) -> u64:
+        text = hex.encode(self.data)
+        mut sum: u64 = text.countBytes()
+        mut i = 0
+        while i < len(text.bytes):
+            invariant 0 <= i
+            decreases len(text.bytes) - i
+            sum = fold(sum, text.bytes[i])
+            i += 97
+        return sum
+
+type Decoded(text: string) implements Task:
+    fn run(mut self) -> u64:
+        match hex.decode(self.text):
+            case None: return 0
+            case Some(data):
+                mut sum: u64 = len(data)
+                for c in data:
+                    sum = (sum + c) % word
+                return sum
+
+type Parsed(text: string) implements Task:
+    fn run(mut self) -> u64:
+        match json.parse(self.text):
+            case Err(_): return 0
+            case Ok(value): return foldJson(0, value)
+
+fn foldJson(sum: u64, value: json.Value) -> u64:
+    decreases size(value)
+    match value:
+        case Null: return fold(sum, 0x11)
+        case Bool(isTrue): return fold(sum, 0x22 if isTrue else 0x33)
+        case Number(digits): return fold(sum, 0x44 + digits.countBytes())
+        case String(text): return fold(sum, 0x55 + text.countBytes())
+        case Array(items):
+            mut whole = fold(sum, 0x66 + len(items))
+            for item in items:
+                whole = foldJson(whole, item)
+            return whole
+        case Object(members):
+            mut whole = fold(sum, 0x77 + len(members))
+            for member in members:
+                whole = foldJson(fold(whole, 0x88 + member.name.countBytes()), member.value)
+            return whole
+
+type Wire(batch: Batch) implements Task:
+    fn run(mut self) -> u64:
+        wire = written(self.batch)
+        mut sum = fold(start, len(wire))
+        mut at = 0
+        for _ in self.batch.records:
+            invariant 0 <= at <= len(wire)
+            match readRecord(wire, at):
+                case None: return 0
+                case Some(read):
+                    sum = fold(sum, read.sum)
+                    at = read.end
+        return fold(sum, at)
+
+fn written(batch: Batch) -> bytes:
+    mut wire: bytes = []
+    wire.reserve(20 * min(len(batch.records), most))
+    for record in batch.records:
+        wire.push(record.tag)
+        binary.appendVarint(mut wire, record.a)
+        binary.appendVarint(mut wire, record.b)
+        binary.appendVarint(mut wire, record.c)
+        binary.appendVarint(mut wire, record.size)
+        if record.data + record.size <= len(batch.data):
+            wire.append(batch.data[record.data:record.data + record.size])
+    return wire
+
+fn readRecord(wire: bytes, start: int) -> Option[Taken]:
+    require 0 <= start <= len(wire)
+    ensure result is None or 0 <= result.value.end <= len(wire)
+    if start == len(wire):
+        return None
+    mut sum: u64 = 0
+    mut at = start + 1
+    for _ in range(3):
+        invariant 0 <= at <= len(wire)
+        match binary.readVarint(wire[at:]):
+            case Found(number, size) if 0 <= size <= len(wire) - at:
+                sum = sum ^ number
+                at += size
+            case _: return None
+    match binary.readVarint(wire[at:]):
+        case Found(count, size) if 0 <= size <= len(wire) - at:
+            at += size
+            if count > len(wire) - at:
+                return None
+            if count > 0:
+                sum = sum ^ wire[at] ^ wire[at + count - 1] << 8
+            return Some(Taken(sum ^ wire[start] ^ (count << 16) % word, at + count))
+        case _: return None
+
+type Taken(sum: u64, end: int)
+
+type Hashed(data: bytes) implements Task:
+    fn run(mut self) -> u64:
+        hash = sha256.sha256(self.data)
+        mut sum: u64 = start
+        for i in range(4):
+            sum = fold(sum, binary.readLittle64(hash, 8 * i))
+        return sum
+
+fn runFormat(name: bytes, times: int) -> Option[Result[Void, errors.Problem]]:
+    match name:
+        case "hex_encode":
+            return Some(measure(Encoded(makeBytes(2097152)), times))
+        case "hex_decode":
+            return Some(measure(Decoded(hex.encode(makeBytes(2097152))), times))
+        case "json_parse":
+            return Some(measure(Parsed(makeJson(20000)), times))
+        case "wire_varint_codec":
+            return Some(measure(Wire(makeBatch(250000)), times))
+        case "sha256_16mb":
+            return Some(measure(Hashed(makeBytes(16777216)), times))
+        case _:
+            return None
+
+fn makeJson(n: int) -> string:
+    require 0 <= n <= most
+    mut out: string = "["
+    for i in range(n):
+        if i > 0:
+            out.push(',')
+        id = mix(i) % 1000000
+        user = mix(i + 1) % 10000
+        isGood = mix(i + 2) % 2 == 0
+        value = mix(i + 3) % 100000000
+        out.append(f"{{\"id\":{id},\"name\":\"user{user}\",\"ok\":{isGood},\"v\":{value}}}")
+    out.push(']')
+    return out
+
+fn makeBatch(n: int) -> Batch:
+    require 0 <= n <= 1000000
+    mut records: List[Record] = []
+    mut data: bytes = []
+    for i in range(n):
+        invariant len(data) <= 16 * i
+        first = mix(3 * i)
+        second = mix(3 * i + 1)
+        third = mix(3 * i + 2)
+        size = (first >> 56) % 16
+        records.push(
+            Record(first % 32, skewed(first), skewed(second), skewed(third), len(data), size)
+        )
+        for k in range(size):
+            invariant len(data) <= 16 * i + k
+            data.push((third >> k % 8 * 8 ^ k) % 256)
+    return Batch(records, data)
+
+fn skewed(h: u64) -> u64:
+    part = h % 100
+    if part < 50:
+        return h % 0x80
+    if part < 75:
+        return 0x80 + ((h >> 8) & 0x3f7f)
+    if part < 90:
+        return 0x4000 + (h >> 8) % 0x10000000
+    return h % 0x100000000000000

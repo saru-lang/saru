@@ -1,0 +1,113 @@
+type Failure = DivisionByZero(at: int) | Overflow(code: int) | OutOfRange(number: u64)
+
+type Failing(n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        mut sum: u64 = start
+        for i in range(self.n):
+            number = (i * 0x9e3779b97f4a7c15 + 17) % word
+            got: u64 = match descend(8, number, i % 50 == 0, i):
+                case Ok(value): value
+                case Err(DivisionByZero(at)): at ^ 0x1111
+                case Err(Overflow(code)): code ^ 0x2222
+                case Err(OutOfRange(value)): value ^ 0x3333
+            sum = fold(sum, got)
+        return sum
+
+fn descend(depth: int, number: u64, fails: bool, tag: int) -> Result[u64, Failure]:
+    require 0 <= depth <= 1000 and 0 <= tag <= most
+    ensure result is Err and result.why is DivisionByZero implies result.why.at >= 0
+    ensure result is Err and result.why is Overflow implies result.why.code >= 0
+    decreases depth
+    if depth == 0:
+        if not fails:
+            return Ok((number ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9 % word)
+        match tag % 3:
+            case 0: return Err(DivisionByZero(tag))
+            case 1: return Err(Overflow(tag + 1))
+            case _: return Err(OutOfRange(number))
+    next: u64 = (number + depth * 0x517cc1b7) % word ^ number >> 13
+    inner = try descend(depth - 1, next, fails, tag)
+    return Ok(((inner ^ next) + depth * 0x100000001b3) % word)
+
+interface Scorer:
+    fn score(self, sum: u64, number: u64) -> u64
+
+type Mixer(bias: u64) implements Scorer:
+    fn score(self, sum: u64, number: u64) -> u64:
+        return scored(sum, number, self.bias)
+
+fn scored(sum: u64, number: u64, bias: u64) -> u64:
+    t = ((sum ^ number * bias % word) + 0x517cc1b727220a95) % word
+    return (t ^ t >> 27) * 0x94d049bb133111eb % word
+
+type Other(bias: u64) implements Scorer:
+    fn score(self, sum: u64, number: u64) -> u64:
+        return scored(sum, number, self.bias) ^ 0x123456789abcdef0
+
+type Scored(n: int) implements Task:
+    invariant 0 <= self.n <= most
+
+    fn run(mut self) -> u64:
+        if self.n % 2 == 0:
+            return scoreAll(Mixer(0x9e3779b97f4a7c15), self.n)
+        return scoreAll(Other(0xbf58476d1ce4e5b9), self.n)
+
+fn scoreAll[S: Scorer](scorer: S, n: int) -> u64:
+    require 0 <= n <= most
+    mut sum: u64 = start
+    for i in range(n):
+        sum = scorer.score(sum, (i + (sum >> 33)) % word)
+    return sum
+
+type Slot(numbers: List[u64], label: string, left: List[u64], right: List[u64])
+
+type Churned(steps: int) implements Task:
+    invariant 0 <= self.steps <= most
+
+    fn run(mut self) -> u64:
+        mut ring: List[Slot] = []
+        for i in range(256):
+            invariant len(ring) == i
+            ring.push(makeSlot(i))
+        mut sum: u64 = start
+        for i in range(self.steps):
+            invariant len(ring) == 256
+            sum = fold(sum, digest(ring[i % 256]))
+            ring[i % 256] = makeSlot(i + 256)
+        for slot in ring:
+            sum = fold(sum, digest(slot))
+        return sum
+
+fn makeSlot(step: int) -> Slot:
+    require 0 <= step <= 2 * most
+    h = mix(step + 0x243f6a8885a308d3)
+    rest = h >> 2
+    size = match h % 4:
+        case 0 | 1: 4 + rest % 29
+        case 2: 33 + rest % 96
+        case _: 129 + rest % 128
+    mut numbers: List[u64] = []
+    numbers.reserve(size)
+    for k in range(size):
+        numbers.push(h ^ k * 0x9e3779b9)
+    letters = 8 + (h >> 12) % 57
+    mut label: bytes = []
+    label.reserve(letters)
+    for k in range(letters):
+        invariant all(c < 0x80 for c in label)
+        label.push('a' + (h + k) % word % 16)
+    proof:
+        string.asciiIsText(label)
+    return Slot(numbers, string.fromValid(label), [h, h ^ step], [(h + 1) % word, step])
+
+fn digest(slot: Slot) -> u64:
+    n = len(slot.numbers)
+    size = len(slot.label.bytes)
+    if n == 0 or size == 0 or len(slot.left) < 2 or len(slot.right) < 2:
+        return 0
+    numbers: u64 = slot.numbers[0] ^ slot.numbers[n // 2] ^ slot.numbers[n - 1] ^ n
+    letters: u64 = size ^ slot.label.bytes[0] << 8 ^ slot.label.bytes[size - 1] << 16
+    pairs: u64 = slot.left[0] ^ slot.left[1] ^ slot.right[0] ^ slot.right[1]
+    return (numbers + letters + pairs) % word
