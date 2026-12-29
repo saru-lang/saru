@@ -237,6 +237,16 @@ fn clock() -> int:
 fn add(mut xs: List[int], x: int):
     ensure xs == old(xs) + [x]
 
+fn doubled[T: Sized](x: T) -> Result[
+    int, string
+]:
+    return Ok(2 * x.count())
+
+pub interface Sized:
+    fn count(self) -> int
+
+    fn show(self, mut out: bytes)
+
 pub law even(n: int):
     ensure twice(n) % 2 == 0
 `,
@@ -258,6 +268,11 @@ pub impl clock() -> int:
 
 pub impl add(mut xs: List[int], x: int):
     xs.push(x)
+
+pub impl doubled[T: Sized](x: T) -> Result[int, string]:
+    mut out: bytes = []
+    x.show(mut out)
+    return Ok(2 * x.count())
 
 proof even(n: int):
     pass
@@ -288,6 +303,9 @@ pub impl Pair:
 		{Name: "twice", Kind: "impl", Text: "# Twice n.\npub impl twice(n: u32) -> int:\n    require 0 <= n < 1000\n    ensure result < 2000\n    return 2 * n"},
 		{Name: "clock", Kind: "impl", Text: "# It may give something else each time.\npub impl clock() -> int:\n    ensure result >= 0", Varies: true},
 		{Name: "add", Kind: "impl", Text: "pub impl add(mut xs: List[int], x: int):\n    ensure xs == old(xs) + [x]"},
+		// The body says what it gives, whatever a type does.
+		{Name: "doubled", Kind: "impl", Text: "pub impl doubled[T: Sized](x: T) -> Result[int, string]:\n    return Ok(2 * x.count())"},
+		{Name: "Sized", Kind: "interface", Text: "pub interface Sized:\n    fn count(self) -> int\n\n    fn show(self, mut out: bytes)"},
 		{Name: "even", Kind: "law", Text: "pub law even(n: int):\n    ensure twice(n) % 2 == 0"},
 	}
 	r, err := Doc(dir, "lib")
