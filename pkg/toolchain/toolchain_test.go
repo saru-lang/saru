@@ -1392,14 +1392,16 @@ fn work(n: int) -> int:
         KEEP
     return 1 if kept == row else 0
 `
+	each := strings.Replace(kept, "KEEP", "if kept == row:\n            return 2\n        kept = row.clone()", 1)
 	alone := strings.NewReplacer("    mut kept = row.clone()\n", "", "        KEEP\n", "", "1 if kept == row else 0", "0").Replace(kept)
 	// The list of round i has i numbers of 8 bytes, and the Shared three words and the count.
 	for name, c := range map[string]struct {
 		code         string
 		times, bytes int64
 	}{
-		"a clone in each round": {strings.Replace(kept, "KEEP", "kept = row.clone()", 1), 1000, 1000*32 + 8*999*1000/2},
+		"a clone in each round": {each, 1000, 1000*32 + 8*999*1000/2},
 		"one at the beginning":  {strings.Replace(kept, "KEEP", "pass", 1), 1, 32},
+		"one that nobody reads": {strings.Replace(kept, "KEEP", "kept = row.clone()", 1), 0, 0},
 		"none":                  {alone, 0, 0},
 	} {
 		r, f, err := proved(write(t, map[string]string{"spec.sa": code, "a.sa": c.code}), "work")
@@ -1417,7 +1419,7 @@ fn work(n: int) -> int:
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	_, p, err := Perf(write(t, map[string]string{"spec.sa": code, "a.sa": strings.Replace(kept, "KEEP", "kept = row.clone()", 1)}), "work", []string{"1000"}, nil)
+	_, p, err := Perf(write(t, map[string]string{"spec.sa": code, "a.sa": each}), "work", []string{"1000"}, nil)
 	if err != nil || len(p.Copies) != 1 || p.Copies[0].Text != "self.s.value.push(x)" {
 		t.Error(err, p)
 	}

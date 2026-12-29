@@ -213,18 +213,39 @@ func (l *lowering) pieceOf(t *core.Type, i int, vars []int) (*core.Type, []int) 
 // itself from now on.
 func (l *lowering) movedPart(e *core.Expr, p place) {
 	in := e.Args[0]
-	if f := l.prog.Type(in.Type.Name).Machine[0].Fields[e.Index]; f.Boxed {
+	if f := l.prog.Type(in.Type.Name).Machine[e.Variant].Fields[e.Index]; f.Boxed {
 		l.emit(Free, 0, p.base, l.num(l.spread(f.Type).stride))
 	}
 	if !l.guards {
 		return
 	}
-	way := []*core.Expr{e}
-	for ; in.Kind == core.Field; in = in.Args[0] {
-		way = append(way, in)
+	way := []int{e.Index}
+	if !l.prog.Type(in.Type.Name).Struct { // it is all that the value has, which goes with it
+		if in.Kind == core.Var {
+			l.moved(l.frame.vars[in.Name])
+			return
+		}
+		way, in = []int{in.Index}, in.Args[0]
 	}
-	t, vars := in.Type, l.frame.vars[in.Name]
-	for _, step := range slices.Backward(way) {
+	for ; in.Kind == core.Field; in = in.Args[0] {
+		way = append(way, in.Index)
+	}
+	slices.Reverse(way)
+	t, vars := l.apartOn(in.Type, l.frame.vars[in.Name], way)
+	l.held = slices.DeleteFunc(slices.Clone(l.held), func(h hold) bool { return h.of(t, vars) })
+}
+
+// split has each part of a variable held by itself that lies beside the one with this name.
+func (l *lowering) split(name string) {
+	if root, way, _ := l.prog.Part(l.fn, name); l.guards && len(way) > 0 {
+		l.apartOn(l.fn.Locals[root].Type, l.frame.vars[root], way)
+	}
+}
+
+// apartOn has the fields held by themselves of each record on the way to a part of a value, and
+// gives that part.
+func (l *lowering) apartOn(t *core.Type, vars []int, way []int) (*core.Type, []int) {
+	for _, step := range way {
 		if at := slices.IndexFunc(l.held, func(h hold) bool { return h.of(t, vars) }); at >= 0 {
 			h := l.held[at]
 			l.held = slices.Delete(slices.Clone(l.held), at, at+1)
@@ -234,9 +255,9 @@ func (l *lowering) movedPart(e *core.Expr, p place) {
 				}
 			}
 		}
-		t, vars = l.pieceOf(t, step.Index, vars)
+		t, vars = l.pieceOf(t, step, vars)
 	}
-	l.held = slices.DeleteFunc(slices.Clone(l.held), func(h hold) bool { return h.of(t, vars) })
+	return t, vars
 }
 
 // of says that h is what a variable of type t has.

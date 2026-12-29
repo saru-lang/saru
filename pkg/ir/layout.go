@@ -181,7 +181,7 @@ func graph(prog *core.Program, entry *core.Fn, target string, forgets string) *c
 			case e.Kind == core.Call:
 				g.calls[f.Name] = append(g.calls[f.Name], e.Name)
 				g.sites[e.Name]++
-			case e.Kind == core.Builtin && (e.Name == "push" || e.Name == "append" || e.Name == "swap" || e.Name == core.Turned):
+			case e.Kind == core.Builtin && (e.Name == "push" || e.Name == "append" || e.Name == "swap" || e.Name == core.Turned || e.Name == takeOut):
 				t := e.Args[0].Args[0].Type.Elem
 				g.writes[f.Name][t.String()] = t
 				size += 6

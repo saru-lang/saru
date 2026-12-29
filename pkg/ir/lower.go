@@ -50,6 +50,10 @@ type compiler struct {
 	more  map[string]stores
 	lacks bool
 	trial Trial
+	// written is the program before spare, and names has what the functions were called of which
+	// that made others.
+	written *core.Program
+	names   map[string]string
 }
 
 // stores is of which types the elements are that some code may change, in memory that was there
@@ -116,11 +120,19 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, trial
 	guarded, breaks := leads(prog, entry, guards), fragile(prog)
 	forget(prog)
 	prog = decided(prog, entry, target)
-	entry = prog.Fn(entry.Name)
+	text, main := *prog, prog.Main != nil && prog.Main.Name == entry.Name
+	text.Index() // a constant is worked out by the functions as they are written
+	var names map[string]string
+	if !trial.Copies {
+		prog, names = spare(prog, prog.Fn(entry.Name))
+	}
+	if entry = prog.Fn(entry.Name); main {
+		prog.Main = entry
+	}
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
 		graph:   graph(prog, entry, target, trial.Forgets), target: target, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks, copies: copies,
-		more: map[string]stores{}, trial: trial,
+		more: map[string]stores{}, trial: trial, written: &text, names: names,
 	}
 	for c.lacks = true; c.lacks; {
 		c.lowered(entry, made)
@@ -131,9 +143,12 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, trial
 // Trial is what tests want otherwise. Bare does all by the code of the library, as a processor
 // without the instructions in Skilled does. Forgets is a function, or the kind of a piece of code,
 // of which nothing is said that it changes, and Repairs has that found and added also with
-// Careful.
+// Careful. Copies has each value copied and given up as the program text says, and Clones counts
+// each clone() among the copies of what a Shared has.
 type Trial struct {
 	Bare    bool
+	Copies  bool
+	Clones  bool
 	Forgets string
 	Repairs bool
 }
@@ -605,6 +620,8 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		vs := l.value(e.Args[0])
 		if e.Type != nil && e.Type.Kind == core.Slice {
 			vs = vs[:2]
+		} else if e.Type != nil && e.Type.Kind == core.Vec && len(vs) == 2 {
+			vs = append(slices.Clone(vs), vs[1]) // a list that is only read has no more room
 		}
 		return vs
 	case core.SliceOf:
@@ -968,7 +985,7 @@ func (l *lowering) lower(b []*core.Stmt) {
 
 func (l *lowering) stmt(s *core.Stmt) {
 	outer := l.here
-	l.here = &Place{l.fn.Name, s.Pos}
+	l.here = &Place{l.called(l.fn.Name), s.Pos}
 	defer func() { l.here = outer }()
 	switch s.Kind {
 	case core.Let:
@@ -977,7 +994,9 @@ func (l *lowering) stmt(s *core.Stmt) {
 			return
 		}
 		l.bind(s.Name, s.Type, l.value(s.Expr))
-		l.owns(s.Type, l.frame.vars[s.Name], false)
+		if l.fn.Locals[s.Name].Mode == core.Own {
+			l.owns(s.Type, l.frame.vars[s.Name], false)
+		}
 	case core.Assign:
 		vs := l.value(s.Expr)
 		id := l.keep(s.Place.Type, vs)
@@ -1024,7 +1043,11 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.drops(s.Drops)
 	case core.Break:
 		l.drops(s.Drops)
-		l.jump(l.loops[len(l.loops)-1].end)
+		r := l.loops[len(l.loops)-1]
+		if !l.dead() {
+			r.left = l.held
+		}
+		l.jump(r.end)
 		l.begin(l.block())
 	case core.Continue:
 		l.drops(s.Drops)
@@ -1120,6 +1143,7 @@ func (l *lowering) drops(names []string) {
 		return
 	}
 	for _, n := range names {
+		l.split(n)
 		t, vars := l.owner(n)
 		vs := l.reads(vars)
 		l.moved(vars)
@@ -1151,18 +1175,25 @@ func (l *lowering) finish(s *core.Stmt) {
 
 // round is a loop whose body is lowered. Its next block, which comes before the
 // next round, is only there when a continue leads to it.
-type round struct{ next, end *Block }
+type round struct {
+	next, end *Block
+	left      []hold // what is held where a break leads out
+}
 
 // while tests its condition before the loop and again at the end of each
 // round, so that a round takes one jump.
 func (l *lowering) while(s *core.Stmt) {
 	before, body, end := l.block(), l.block(), l.block()
 	held := l.held
+	done := end // where the condition leads out
+	if len(s.Else) > 0 {
+		done = l.block()
+	}
 	again := func(to *Block) {
 		if s.Expr.Endless() {
 			l.jump(to)
 		} else {
-			l.cond(s.Expr, to, end)
+			l.cond(s.Expr, to, done)
 		}
 	}
 	again(before)
@@ -1183,7 +1214,13 @@ func (l *lowering) while(s *core.Stmt) {
 	l.begin(back)
 	l.jump(body)
 	l.seal(body)
-	l.held = held
+	if l.held = held; s.Expr.Endless() {
+		l.held = r.left
+	} else if done != end {
+		l.begin(done)
+		l.lower(s.Else)
+		l.jump(end)
+	}
 	l.begin(end)
 }
 
@@ -1221,6 +1258,14 @@ func (l *lowering) match(s *core.Stmt) {
 		l.begin(next)
 	}
 	l.meet(w, end)
+}
+
+// called gives the name that the program text has for a function.
+func (c *compiler) called(name string) string {
+	if of := c.names[name]; of != "" {
+		return of
+	}
+	return name
 }
 
 func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
@@ -1642,7 +1687,11 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	}
 	if e.Name == "clone" {
 		a := e.Args[0].Args[0]
-		return l.clone(a.Type, l.value(a), e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
+		v := l.value(a)
+		if l.trial.Clones {
+			l.copies.count(l, func() *Value { return l.weight(e.Type, v) })
+		}
+		return l.clone(a.Type, v, e.Type.Kind == core.Vec && a.Type.Kind == core.Slice)
 	}
 	if e.Name == "append" && e.Args[1].Kind == core.ListOf {
 		l.appendAll(e)
@@ -1737,6 +1786,15 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	case core.Turned:
 		l.surely("turn", t, stores{t.String(): t}, func(l *lowering, in []*Value) { l.turn(t, in[0], in[1]) }, v[0], v[1])
 		return nil
+	case takeOut:
+		at := func(i *Value) place {
+			return place{t: t, base: l.element(v[0], i, t), elem: t, at: upTo(l.words(t))}
+		}
+		n := l.op(Sub, v[1], l.num(1))
+		out, last := l.get(at(given[0])), l.get(at(n))
+		l.set(at(given[0]), last)
+		l.set(p, []*Value{v[0], n, v[2]})
+		return out
 	case "pop", core.Taken:
 		v[1] = l.op(Sub, v[1], l.num(1))
 		l.set(p, v)

@@ -130,6 +130,11 @@ const (
 )
 
 func (c *Copies) copied(l *lowering, t *core.Type, box *Value) {
+	c.count(l, func() *Value { return l.op(Add, l.num(l.owners(t)+8), l.weight(t, l.at(box, t))) })
+}
+
+// count adds one to the copies that are made here, and what size gives to their bytes.
+func (c *Copies) count(l *lowering, size func() *Value) {
 	if l.here == nil {
 		return
 	}
@@ -143,8 +148,7 @@ func (c *Copies) copied(l *lowering, t *core.Type, box *Value) {
 	}
 	at := l.num(CopiesAt + 16*int64(i))
 	l.onWord("add", at, 0, l.num(1))
-	size := l.op(Add, l.num(l.owners(t)+8), l.weight(t, l.at(box, t)))
-	l.onWord("add", l.num(CopiesAt+16*int64(i)+8), 0, size)
+	l.onWord("add", l.num(CopiesAt+16*int64(i)+8), 0, size())
 }
 
 // weight gives how many bytes a clone of a value takes, besides the words of the value itself.
