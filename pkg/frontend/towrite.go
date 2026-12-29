@@ -50,7 +50,7 @@ type Needs struct {
 // StillNeeds reads a package and goes on past each mistake. It reads each function that spec.sa
 // says as code, also one that nothing uses.
 func StillNeeds(root *Package, lib Library) *Needs {
-	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, needs: &Needs{Has: map[string]map[string]bool{}, Code: map[core.Pos]string{}}}
+	s := &mistakes{clear: map[string]bool{}, meant: map[core.Pos]bool{}, files: root.Files, unused: map[string][]*core.Diagnostic{}, needs: &Needs{Has: map[string]map[string]bool{}, Code: map[core.Pos]string{}}}
 	s.needs.Program = s.collect(root, lib, nil)
 	for _, d := range s.left {
 		if d.Code != unimplemented {

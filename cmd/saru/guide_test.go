@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/guide"
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/toolchain"
+	"github.com/saru-lang/saru/pkg/verify"
 )
 
 var (
@@ -179,5 +182,42 @@ func TestDocNamesThePageOfAType(t *testing.T) {
 	}
 	if r, err := toolchain.Doc("List", ""); err != nil || r.Guide != "" {
 		t.Errorf("%v, %v", r, err)
+	}
+}
+
+// A method is listed as one calls it, and what is called by the name of the type with that name.
+func TestDocListsWhatCallsLookLike(t *testing.T) {
+	t.Parallel()
+	r, err := toolchain.Doc("Map", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for _, e := range r.Exports {
+		text.WriteString(e.Text + "\n")
+	}
+	for _, want := range []string{"(map: Map[K, V]).has[", "Map.findFirst[", "Map.new()"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("saru doc Map does not have %q", want)
+		}
+	}
+	if strings.Contains(text.String(), "Map.has[") {
+		t.Error("saru doc Map lists has as Map.has")
+	}
+}
+
+// Check names the functions whose steps are not written, the costliest first and ten at most.
+func TestSearchedNamesFunctions(t *testing.T) {
+	t.Parallel()
+	var claims []verify.Claim
+	for i := range 12 {
+		claims = append(claims, verify.Claim{Function: fmt.Sprintf("f%d", i), Pos: core.Pos{File: "a.sa", Line: i + 1}, Steps: i})
+	}
+	claims = append(claims, verify.Claim{Function: "f3", Pos: core.Pos{File: "a.sa", Line: 40}, Steps: 100}, verify.Claim{Function: "sum(a[i]) 4", Steps: 1000})
+	var out strings.Builder
+	searched(&out, claims)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 12 || lines[1] != "  f3: a.sa lines 4, 40" || lines[2] != "  f11: a.sa line 12" || !strings.HasPrefix(lines[11], "  and 2 more") {
+		t.Errorf("got:\n%s", out.String())
 	}
 }

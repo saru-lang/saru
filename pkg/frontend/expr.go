@@ -514,6 +514,10 @@ func (p *parser) unary() *core.Expr {
 }
 
 func (p *parser) primary() *core.Expr {
+	if t := p.peek(); t.newline && t.col <= 1 && p.at > 0 && p.toks[p.at-1].kind == 's' {
+		// Else the next declaration would be taken for a part of this one.
+		core.Fail(p.toks[p.at-1].pos, "syntax", "a value has to stand behind %q", p.toks[p.at-1].text)
+	}
 	t := p.next()
 	named := func(k core.Kind, name string, args ...*core.Expr) *core.Expr {
 		e := node(k, t.pos, args...)

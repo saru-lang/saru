@@ -900,6 +900,7 @@ func (c *checker) definable(mods []*module) {
 		t := c.typeAhead(m, in, e.Args[0]).typ
 		return t != nil && t.Kind == core.Named && (t.Name == senderType || t.Name == receiverType || t.Name == atomicType) || !meets(m, given[e.Name])
 	}
+	var meant bool // whether the function at hand is read past a mistake of form
 	var plain func(m *module, in receivers, e *core.Expr) bool
 	plain = func(m *module, in receivers, e *core.Expr) bool {
 		switch e.Kind {
@@ -913,7 +914,9 @@ func (c *checker) definable(mods []*module) {
 		case core.Method:
 			// What another module declares has nothing to do with the methods of
 			// the same name.
-			if of := e.Args[0]; of.Kind == core.Var && m.seen[of.Name] != nil && c.fns[m.seen[of.Name].full(e.Name)] != nil {
+			if of := e.Args[0]; meant && of.Kind == core.Var && len(e.Args) > 1 && c.isTheirsIn(m, e) {
+				break
+			} else if of.Kind == core.Var && m.seen[of.Name] != nil && c.fns[m.seen[of.Name].full(e.Name)] != nil {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
@@ -965,7 +968,7 @@ func (c *checker) definable(mods []*module) {
 					if !is[f] || f.spec {
 						continue
 					}
-					if asked = asks(m, f); !plain(m, receiversOf(m, f), f.pure) {
+					if asked, meant = asks(m, f), c.pastForm[f.Pos]; !plain(m, receiversOf(m, f), f.pure) {
 						is[f], again = false, true
 					}
 				}

@@ -99,6 +99,7 @@ func prepared(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Te
 	}
 	s.claimed, s.truths, s.joinedHere = map[int]bool{}, map[int]int{}, map[int]bool{}
 	s.claims(sq.Goal)
+	s.sums(sq.Goal)
 	s.next, s.givens = len(as), len(as)
 	s.facts, s.later, s.calls = as, said.inParts(as), names
 	return s
@@ -247,7 +248,11 @@ const casesEarly = 1000
 func (s *search) byCases() *result {
 	if !s.inCase && len(s.later) > 0 {
 		most := s.most
-		s.most = min(most, s.worked()+casesEarly)
+		early := casesEarly
+		if s.byPlace {
+			early *= 4
+		}
+		s.most = min(most, s.worked()+early)
 		defer func() { s.most = most }()
 	}
 	was := s.inCase
@@ -396,9 +401,15 @@ func (s *search) oneOpen(cases []*kernel.Term) bool {
 }
 
 // nextPlace takes the next number for which the claim has to be shown apart, where it is about
-// each of a few.
+// each of a few, or about each place of a list of which some elements are replaced.
 func (s *search) nextPlace() *kernel.Step {
 	for _, r := range s.ranges {
+		for _, at := range changedAt(r.all) {
+			is := kernel.Eq(r.any, at)
+			if !s.refuted(is) && !s.refuted(s.not(is)) && s.eq.find(r.any) != s.eq.find(at) && s.once(fmt.Sprintf("changed:%d", is.Key())) {
+				return &kernel.Step{Rule: kernel.IteCases, Terms: []*kernel.Term{kernel.Ite(is, kernel.Num(1), kernel.Num(0))}}
+			}
+		}
 		from, to := s.between(r.all)
 		for n := from; n < to-1; n++ {
 			at := kernel.Num(n)

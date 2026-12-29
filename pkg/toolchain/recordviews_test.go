@@ -137,7 +137,7 @@ func TestViewsOfRecordsEnd(t *testing.T) {
 	for _, x := range []struct{ code, says string }{
 		{"mut ts: List[Tree] = [Leaf(1)]\n    kid: view Tree = ts[0]\n    ts.push(Leaf(2))\n    if kid is Leaf:\n        return []", "was changed"},
 		{"mut t = Fork(\"x\", [Leaf(1)])\n    kid = first(t)\n    t = Leaf(2)\n    if kid is Leaf:\n        return []", "was changed"},
-		{"t = Fork(\"x\", [Leaf(1)])\n    ts: List[Tree] = [first(t)]\n    if len(ts) > 0:\n        return []", "write .clone() behind it"},
+		{"t = Fork(\"x\", [Leaf(1)])\n    ts: List[Tree] = [first(t)]\n    if len(ts) > 0:\n        return []", "write first(t).clone()"},
 		{"t = Fork(\"x\", [Leaf(1)])\n    mut kid = first(t)\n    kid = Fork(\"y\", [])\n    if kid is Leaf:\n        return []", "expected view"},
 		{"mut t = Box(\"x\", 1)\n    mut b: view Box = t\n    b.n = 5\n    if b.n == 5:\n        return []", "only for reading"},
 	} {

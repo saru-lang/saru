@@ -881,7 +881,7 @@ func (p *Program) Fn(name string) *Fn         { return p.fns[name] }
 func (p *Program) Sure(f *Fn) bool { return p.sure(f, map[string]bool{}) }
 
 func (p *Program) sure(f *Fn, seen map[string]bool) bool {
-	if f.Extern && !f.Known || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(q Param) bool { return q.Type.Coroutines() }) {
+	if f.Extern && !f.Known && !f.Mistaken || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(q Param) bool { return q.Type.Coroutines() }) {
 		return false
 	}
 	seen[f.Name] = true
@@ -1148,6 +1148,8 @@ type Diagnostic struct {
 	Require *Edit `json:"-"`
 	// Write is how what is missing begins, such as the impl of a function.
 	Write string `json:"write,omitempty"`
+	// Ahead has lines that settle what is wrong if they stand ahead of the line at Pos.
+	Ahead string `json:"ahead,omitempty"`
 	// Edits are lines that make the package pass, together with those of the others.
 	Edits []Edit `json:"edits,omitempty"`
 }

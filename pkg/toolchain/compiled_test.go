@@ -11,7 +11,7 @@ import (
 
 var (
 	compiledType   = regexp.MustCompile(`^pub type ((\w+)\[T\])`)
-	compiledMethod = regexp.MustCompile(`^    fn (\w+)\((.*?)\)( -> .*)?:$`)
+	compiledMethod = regexp.MustCompile(`^    fn (?:[A-Z]\w*\.)?(\w+)\((.*?)\)( -> .*)?:$`)
 	parameterOf    = regexp.MustCompile(`(\w+):`)
 )
 

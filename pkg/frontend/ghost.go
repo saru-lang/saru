@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"math/big"
 	"slices"
 	"strings"
@@ -336,7 +337,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			elem = want.Elem
 		}
 		if elem == nil && len(e.Args) == 0 {
-			core.Fail(e.Pos, "type", "the element type of [] is not known here")
+			core.Fail(e.Pos, "type", "the element type of [] is not known here; write none: List[int] = [] in a line of its own ahead of this, with the type of its elements, and none here")
 		}
 		if elem == nil {
 			elem = c.followsAll(e.Args, false)
@@ -579,6 +580,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		case c.specs[full] != nil:
 			return c.unsaid(e, c.specs[full], want)
 		case c.fns[full] != nil:
+			c.behindEntriesIn(c.fns[full])
 			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}
 		if of, name, ok := strings.Cut(e.Name, "."); ok && len(e.Args) > 0 && c.declaredFor(of, name) {
@@ -614,6 +616,7 @@ func (c *checker) ofCode(d *core.Def) bool {
 
 // ghostMethod turns a method call in a spec or a proof into a plain call.
 func (c *checker) ghostMethod(e *core.Expr) {
+	c.behindEntries(e)
 	if name, given, ok := c.method(e); ok {
 		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
 		return
@@ -647,6 +650,14 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		t = c.stands(t)
 	}
 	if c.meansAtHome(e, t) {
+		return
+	}
+	if word := c.takesIt(e, t); word != "" {
+		if f := c.fns[c.making]; f != nil && !f.spec && c.fnc == nil {
+			c.joinsViews(e, t, word) // it may be meant for code as well
+		}
+		c.notes(e.Pos, "unknown-name", "%s is a function of %s and no method: write %s", e.Name, word, cmp.Or(c.at.mod.aheadOf(e.Pos, word), word+"."+e.Name+"(...)"))
+		e.Kind, e.Name = core.Call, word+"."+e.Name
 		return
 	}
 	name, _ := c.ownerOf(t, e.Name, false)

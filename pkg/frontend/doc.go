@@ -38,6 +38,13 @@ func Exports(root *Package, use string, lib Library) (out []Export, diag *core.D
 	return exportsIn(prog, root, use, lib)
 }
 
+// AsCalled writes what Exports gives for a home of a type of the language as programs call it.
+func AsCalled(word string, home *Package, es []Export) {
+	m := &module{pkg: home, path: home.Path}
+	m.parse(home.Module(""))
+	m.asCalled(word, es)
+}
+
 var ofLanguage = regexp.MustCompile(`(?m)^impl ([\w, ]+) implements (\w+):$`)
 
 // Implements says which interfaces a type of the language implements in code of the library alone,

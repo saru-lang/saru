@@ -46,7 +46,7 @@ impl run(n: int) -> bytes:
 type Pair(one: Held)
 `
 	refusals(t, []refusal{
-		{"moved: h is borrowed, so it cannot be moved; use clone", held + `fn f(h: Held) -> bytes:
+		{"moved: h is borrowed, so it cannot be moved; write h.clone()", held + `fn f(h: Held) -> bytes:
     ensure true
     return h.into()
 `},

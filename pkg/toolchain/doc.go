@@ -54,6 +54,9 @@ func Doc(dir, module string) (*Documented, error) {
 	return r, nil
 }
 
+// usePathOf writes the path of a module as use lines have it.
+func usePathOf(path string) string { return strings.ReplaceAll(path, "/", "::") }
+
 // docOfType has what a type of the language can do, or nil if there is no such type.
 func docOfType(word string) *Documented {
 	var r *Documented
@@ -61,12 +64,15 @@ func docOfType(word string) *Documented {
 		if std.Module(path) == nil {
 			continue
 		}
-		of, err := Doc("std"+strings.ReplaceAll(strings.TrimPrefix(path, "std"), "/", "::"), "")
+		of, err := Doc(usePathOf(path), "")
 		if err != nil {
 			continue
 		}
 		if r == nil {
 			r = &Documented{Exports: []frontend.Export{}, Diagnostics: []*core.Diagnostic{}, Guide: pageOfType[word]}
+		}
+		if home, err := library(usePathOf(path)); err == nil && len(of.Diagnostics) == 0 {
+			frontend.AsCalled(word, home, of.Exports)
 		}
 		r.Exports, r.Diagnostics = append(r.Exports, of.Exports...), append(r.Diagnostics, of.Diagnostics...)
 	}

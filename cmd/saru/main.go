@@ -150,6 +150,7 @@ func run(args []string) error {
 			r, err = toolchain.CheckWith(rest[0], o)
 			if w.end(); err == nil {
 				err = sum(os.Stdout, r)
+				searched(os.Stdout, r.Searched)
 			}
 		}
 		if err != nil {
@@ -484,6 +485,7 @@ func sum(w io.Writer, r *toolchain.Result) error {
 	}
 	for _, n := range r.NotCode {
 		fmt.Fprintf(w, "not code: %s cannot run, and no proof uses it: %s:%d:%d: %s\n", n.Function, n.Why.Pos.File, n.Why.Pos.Line, n.Why.Pos.Col, n.Why.Message)
+		ahead(w, n.Why)
 	}
 	for _, h := range r.Style {
 		fmt.Fprintln(w, h)

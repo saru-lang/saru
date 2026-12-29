@@ -493,7 +493,7 @@ func (c *checker) moves(e *core.Expr) {
 		if c.onlyMoves(e.Pos, e.Type, "this is a view, so it cannot be moved") {
 			return
 		}
-		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write .clone() behind it to copy the value")
+		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write %s to copy the value", c.cloneOf(e.Pos))
 	}
 	if e.Kind != core.Var {
 		c.movesPart(e)
@@ -507,7 +507,7 @@ func (c *checker) moves(e *core.Expr) {
 		if of := b.declared(); c.clones(of, map[string]bool{}) != nil {
 			core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved, and a %s has one owner; take it with move %s", plain(e.Name), of.Shown(), plain(e.Name))
 		}
-		core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
+		core.Fail(e.Pos, "moved", "%[1]s is borrowed, so it cannot be moved; write %[1]s.clone()", plain(e.Name))
 	}
 	if b.frozen {
 		core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))
@@ -553,9 +553,10 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 	if want.IsInt() && e.Type.IsInt() {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
 	}
-	if e.Type.Kind == core.Lent && core.Same(e.Type.Elem, want) {
-		core.Fail(e.Pos, "type", "expected %s, found a view of one; write .clone() behind it to copy the value", want)
+	if e.Type.Kind == core.Lent && core.Same(e.Type.Elem, want) || e.Type.Kind == core.Slice && want.Kind == core.Vec && core.Same(e.Type.Elem, want.Elem) {
+		core.Fail(e.Pos, "type", "expected %s, found a view of one; write %s to copy the value", want, c.cloneOf(e.Pos))
 	}
+	c.wantsViews(e.Pos, e.Type, want, "")
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil
 }
@@ -785,6 +786,9 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	if !commonly(e) {
 		c.noText(e, t)
 	}
+	if word := c.takesIt(e, t); word != "" && !builtins[e.Name] {
+		c.joinsViews(e, t, word)
+	}
 	if !builtins[e.Name] {
 		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s%s", t, e.Name, former[e.Name], c.nowOf(t, e.Name)+c.behind(e))
 	}
@@ -833,6 +837,12 @@ func (c *checker) goesOn(e, r *core.Expr, fresh *binding) {
 func (c *checker) callOn(e, r *core.Expr, f *core.Fn) {
 	switch f.Params[0].Mode {
 	case core.MutRef:
+		if r.Kind == core.Var && strings.HasPrefix(r.Name, ".held") {
+			if c.changed == nil {
+				c.changed = map[string]bool{}
+			}
+			c.changed[r.Name] = true
+		}
 		if k := r.Kind; k != core.Var && k != core.Field && k != core.Index && k != core.Shown {
 			core.Fail(e.Pos, "immutable", "%s changes what it is called on, and this is only a view of what somebody owns; clone it first, as in x.clone().%s(...)", e.Name, e.Name)
 		}
@@ -981,6 +991,9 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		}
 		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
 			return c.value(a, want)
+		}
+		if a.Kind == core.Each && a.Type == nil && c.prog.Views(want.Elem) {
+			c.lendsViews(a, want)
 		}
 		var as *core.Type
 		if isBytes(want) && c.wording(a, true) {

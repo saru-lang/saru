@@ -33,6 +33,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 - `assert FACT` proves a step and makes it known afterwards. `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it.
 - `lemma name(…):` is a claim that a call `name(…)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction.
+- Among the claims of a law or a lemma, `rest = xs[1:]` gives a value a name for the claims behind it and for the proof. Whoever calls the lemma knows its claims with the value in place.
 - A proof speaks of all values, also of numbers that no `int` holds. What a function says with `return` or `ensure result == …` is known of all of them. What else its `ensure` lines promise, such as `result > 0`, is known only of values that code can have, so a law or a lemma that calls `half(n)` may need `require 0 <= n < 1000` for it. A `note` says where that is so.
 - `proof:` in code begins a block of steps, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
@@ -43,7 +44,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 ## Steps that always pass
 
-`check` first decides each claim by the rules below, before it searches. A step that keeps to them passes at once, whatever its names are, however long the proof is and whatever else is known. It may use all that is known at its line. Only where that is hundreds of facts can it be too much, and then the search takes over. `check` counts the proofs that needed a search, and `check --json` lists them under `searched`: those may fail after a change elsewhere, until their steps are written.
+`check` first decides each claim by the rules below, before it searches. A step that keeps to them passes at once, whatever its names are, however long the proof is and whatever else is known. It may use all that is known at its line. Only where that is hundreds of facts can it be too much, and then the search takes over. `check` names the functions that needed one, the costliest first, and `check --json` lists each of their claims under `searched`: those may fail after a change elsewhere, until their steps are written. The message then says what the search went by.
 
 1. **A call stands for what it returns, once.** That goes for each call in the claim, and for each known fact that is a call or is made of calls with `and`, `or` and `not`. The calls inside of what it returns stay as they are.
 2. **Equals take each other's place**, also within calls, values and lists, and along a chain `a == b == c`.
@@ -52,8 +53,9 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 5. **A claim in parts.** Each side of an `and`, both directions of an equality of truths, and each case where one side of the claim is an `if` or a `match`.
 6. **Induction** by a call of the lemma itself for something smaller, below `decreases`.
 7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known.
-8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is.
-9. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
+8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is, or if the same places are replaced, in any order.
+9. **What goes through a list** goes through its pieces: `sum`, `all`, `any`, `[f(x) for x in xs if p(x)]`, and a function that returns one of these. So for `xs + [x]`, `a + b`, `xs[:k + 1]` and `xs[1:]` it is what the pieces give, joined, and for `set(xs, i, x)` a sum or a list without `if` changes by that element.
+10. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
 
 ```python spec.sa
 type Shape = Dot | Line(length: int) | Box(width: int, height: int)
@@ -69,6 +71,15 @@ fn sides(shape: Shape) -> int:
         case Dot: return 0
         case Line(length): return length
         case Box(width, height): return width + height
+
+fn added(xs: List[int]) -> int:
+    return sum(x for x in xs)
+
+fn doubled(xs: List[int]) -> List[int]:
+    return [2 * x for x in xs]
+
+fn arePositive(xs: List[int]) -> bool:
+    return all(x > 0 for x in xs)
 ```
 
 ```python steps.sa
@@ -116,6 +127,28 @@ lemma samePieces(a: List[int], b: List[int]):
     ensure (a + b)[1:] == a[1:] + b
     pass
 
+lemma sameChanges(xs: List[int], i: int, j: int):
+    require 0 <= i < len(xs) and 0 <= j < len(xs) and i != j
+    ensure set(set(xs, i, 1), j, 2) == set(set(xs, j, 2), i, 1)
+    pass
+
+lemma oneMore(xs: List[int], x: int):
+    ensure added(xs + [x]) == added(xs) + x
+    ensure doubled(xs + [x]) == doubled(xs) + [2 * x]
+    ensure arePositive(xs + [x]) == (arePositive(xs) and x > 0)
+    pass
+
+lemma firstAndRest(xs: List[int]):
+    require len(xs) > 0
+    ensure added(xs) == xs[0] + added(xs[1:])
+    pass
+
+lemma oneReplaced(xs: List[int], i: int, x: int):
+    require 0 <= i < len(xs)
+    ensure added(set(xs, i, x)) == added(xs) - xs[i] + x
+    ensure doubled(set(xs, i, x)) == set(doubled(xs), i, 2 * x)
+    pass
+
 lemma computed():
     ensure total([1, 2, 3]) == 6
     pass
@@ -125,8 +158,9 @@ No rule does these, so write them:
 
 | What the step needs | What to write |
 | --- | --- |
-| A call that a call returns | an `assert` ahead of it that says what the inner one is, as in `openedOnce` |
+| A call that a call returns | an `assert` ahead of it that says what the inner one is, as in `openedOnce`. For `xs.sortBy(f)` that is `xs.map(f)` |
 | One of several cases that are all possible | `if`, `elif` and `else`, or `match`, with the steps of each |
+| Lists with replaced elements that are equal by more than that | `assert all(a[k] == b[k] for k in range(len(a))):` with `if k == i:`, `elif k == j:` and `else:` in its block, for each place that is replaced |
 | A lemma, a law, or what an interface promises | a call of it with its values |
 | Something smaller of the same kind | a call of the lemma itself |
 | A known `all(…)` or a claimed `any(…)` for a term that nothing names yet | an `assert` that says it of this term, such as `assert xs[i] >= 1` |

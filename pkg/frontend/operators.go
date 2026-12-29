@@ -406,7 +406,11 @@ func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, bot
 					e.Args[1], both = x, true
 				}
 			}
-			want = c.beside(e.Args[0], e.Args[1])
+			if want = c.beside(e.Args[0], e.Args[1]); want == nil && e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 {
+				if t, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && t.IsSeq() {
+					want = t // the elements of what stands behind + tell those of []
+				}
+			}
 		}
 	}
 	e.Args[0] = c.meaning(e.Args[0], want)

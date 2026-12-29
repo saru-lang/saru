@@ -253,7 +253,7 @@ func (c *checker) each(e *core.Expr, t *core.Type, owned bool, run func()) {
 	c.declare(e.Pos, name, &binding{typ: t})
 	e.Name = c.scope[name].id
 	before := maps.Clone(c.live)
-	c.steady(e.Pos, run)
+	c.steadyFor(e.Pos, e.Name, run)
 	if owned {
 		maps.DeleteFunc(before, func(n string, _ bool) bool { return strings.Split(n, partOfIt)[0] == e.Name })
 		maps.DeleteFunc(c.live, func(n string, _ bool) bool { return strings.Split(n, partOfIt)[0] == e.Name })
@@ -349,7 +349,11 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 	})
 	if e.Kind == core.Each {
 		if t := e.Args[last].Type; c.prog.Views(t) {
-			core.Fail(e.Args[last].Pos, "type", "the new list would hold views; write a copy of each, as in [x.clone() for x in xs]")
+			var elem *core.Type
+			if want != nil && want.IsSeq() {
+				elem = want.Elem
+			}
+			c.holdsViews(e, elem)
 		}
 		if of, t := e.Args[last].Type, means[len(means)-1].Type; !core.Same(c.stands(of), t) && !core.Same(of.Logic(), t) {
 			core.Fail(e.Pos, "type", "code gives %s for each element, and promises that say the same would give %s", of, t)

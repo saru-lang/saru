@@ -1365,35 +1365,16 @@ func (p *parser) law() {
 		of := p.path()
 		s.about = &of
 	}
-	// Names given to values hold for all that follows them.
-	var named []*core.Expr
+	var named []*core.Stmt
 	p.enter()
 	p.block(at.col, func() {
 		switch {
 		case p.accept("require"):
-			s.Requires = append(s.Requires, p.expr())
+			s.Requires = append(s.Requires, knowing(named, p.expr()))
 		case p.accept("ensure"):
-			e := p.expr()
-			for i := len(named) - 1; i >= 0; i-- {
-				in := duplicate(named[i])
-				in.Args[1] = e
-				e = in
-			}
-			s.Checks = append(s.Checks, e)
-		case p.takesApart():
-			for _, part := range p.takeApart() {
-				named = append(named, letting(part, part.Expr, nil))
-			}
+			s.Checks = append(s.Checks, knowing(named, p.expr()))
 		default:
-			n := p.fresh()
-			s := &core.Stmt{Pos: n.pos, Name: n.text}
-			if p.accept(":") {
-				s.Type = p.typ()
-			}
-			p.expect("=")
-			named = append(named, letting(s, p.expr(), nil))
-			named[len(named)-1].Name = n.text
-			p.know(n, false)
+			named = append(named, onlyNames(p.stmt())...)
 		}
 	})
 	p.leave()
@@ -1403,9 +1384,44 @@ func (p *parser) law() {
 	p.src.specs = append(p.src.specs, s)
 }
 
+// Names that stand between the claims of a law or a lemma hold for all that follows them. A claim
+// has their values in it, so that whoever goes by it needs no names. The proof of a lemma begins
+// with them.
+func knowing(named []*core.Stmt, claim *core.Expr) *core.Expr {
+	for _, s := range slices.Backward(named) {
+		claim = letting(s, duplicate(s.Expr), claim)
+	}
+	return claim
+}
+
+func onlyNames(b []*core.Stmt) []*core.Stmt {
+	for _, s := range b {
+		if s.Kind != core.Let || s.Mut {
+			core.Fail(s.Pos, "syntax", "only claims, and names for values, stand ahead of the last claim")
+		}
+	}
+	return b
+}
+
+// namesAhead says that a name comes next, and a claim after it in the same block.
+func (p *parser) namesAhead() bool {
+	if t := p.peek(); !t.names() || p.ahead(1).kind != 's' || !slices.Contains([]string{"=", ":", ","}, p.ahead(1).text) {
+		return false
+	}
+	for _, t := range p.toks[p.at:] {
+		if t.newline && t.col < p.col || t.kind == 'e' {
+			return false
+		}
+		if t.newline && t.col == p.col && t.kind == 'n' && slices.Contains([]string{"require", "ensure", "decreases"}, t.text) {
+			return true
+		}
+	}
+	return false
+}
+
 // function reads a fn, an impl, a proof or a lemma.
 func (p *parser) function() *fnDecl {
-	at := p.peek()
+	at, start := p.peek(), p.at
 	p.tries, p.asides = 0, 0
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Result: nothing}, spec: p.spec}
 	proof := false
@@ -1531,13 +1547,19 @@ func (p *parser) function() *fnDecl {
 		p.reached(f)
 		return f
 	}
+	if t := p.peek(); proof && p.accept("for") {
+		p.path()
+		p.src.notes(t.pos, "syntax", "only a law names with for what it is about, and what proves it does not: write %s:", spelt(p.toks[start:slices.IndexFunc(p.toks, func(o token) bool { return o.pos == t.pos })]))
+	}
+	var named []*core.Stmt // between the claims of a lemma
+	first := core.Pos{}    // of the steps
 	p.block(at.col, func() {
 		t := p.peek()
 		switch {
 		case f.Body == nil && p.accept("require"):
-			f.Requires = append(f.Requires, p.expr())
+			f.Requires = append(f.Requires, knowing(named, p.expr()))
 		case f.Body == nil && p.accept("ensure"):
-			f.Ensures = append(f.Ensures, naming(p.expr(), answer))
+			f.Ensures = append(f.Ensures, knowing(named, naming(p.expr(), answer)))
 		case p.spec && f.Body != nil && p.accept("ensure"):
 			// It speaks of the names before it.
 			e := p.expr()
@@ -1552,21 +1574,38 @@ func (p *parser) function() *fnDecl {
 			}
 			f.Ensures = append(f.Ensures, naming(e, answer))
 		case f.lemma && f.Body != nil && p.is("ensure"):
-			core.Fail(t.pos, "syntax", "ensure comes ahead of the first step; write there what the names stand for, since those of a step are not known outside")
+			p.next()
+			p.src.notes(t.pos, "syntax", "ensure comes ahead of the first step, which is in line %d; names for values can stand between the claims", first.Line)
+			f.Ensures = append(f.Ensures, knowing(named, p.expr()))
 		case f.Extern && t.kind == 'n' && !reserved[t.text]:
 			p.entry(f)
 		case f.Body == nil && p.accept("decreases"):
-			f.Decreases = p.exprs()
+			for _, e := range p.exprs() {
+				f.Decreases = append(f.Decreases, knowing(named, e))
+			}
+		case f.lemma && f.Body == nil && p.namesAhead():
+			named = append(named, onlyNames(p.statement())...)
+			for _, s := range named {
+				if l := p.bound(s.Name); l != nil && p.shown {
+					l.read = true // the steps that may read it are passed by
+				}
+			}
 		case bare:
 			core.Fail(t.pos, "syntax", "this says what a function does, not how, so it has require and ensure lines only")
 		case p.shown && f.Proof && len(f.params) == 0:
 			p.pass(at.col)
 		default:
+			if f.Body == nil {
+				first = t.pos
+			}
 			f.Body = append(f.Body, p.statement()...)
 		}
 	})
 	p.leave()
 	p.abandons()
+	if !p.shown {
+		f.Body = append(slices.Clip(named), f.Body...)
+	}
 	f.silent = f.lemma && len(f.Ensures) == 0 && !p.broken
 	f.Body = p.tried(f.Body)
 	if p.loose {

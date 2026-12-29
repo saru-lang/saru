@@ -59,6 +59,8 @@ type Claim struct {
 	Pos      core.Pos `json:"position"`
 	Function string   `json:"function"`
 	What     string   `json:"what"`
+	// Steps is what the search for its proof took.
+	Steps int `json:"steps,omitempty"`
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -199,7 +201,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 				r.GaveUp++
 			}
 			if c.proved && !c.decided && (opt.Std || !core.Foreign(c.Pos.File)) {
-				r.Searched = append(r.Searched, Claim{c.Pos, j.fn, c.What})
+				r.Searched = append(r.Searched, Claim{c.Pos, j.fn, c.What, c.took})
 			}
 		}
 		if slices.ContainsFunc(j.claims, func(c *claim) bool { return c.reused || c.noted != nil }) {

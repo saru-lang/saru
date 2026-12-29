@@ -132,7 +132,7 @@ xyz<2><4><8>______
     for x in xs:
         x = 3
 `},
-		{`a.sa:6:13: moved: this is a view, so it cannot be moved; write .clone() behind it to copy the value`, `type P(name: bytes)
+		{`a.sa:6:13: moved: this is a view, so it cannot be moved; write p.clone() to copy the value`, `type P(name: bytes)
 fn eat(move p: P):
     pass
 fn f(xs: List[P]):
@@ -434,7 +434,7 @@ fn f(move p: P):
             pass
         case _: pass
 `},
-		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(move p: bytes):
+		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; write t.clone()`, `fn eat(move p: bytes):
     pass
 fn f(p: Option[bytes]):
     match p:
