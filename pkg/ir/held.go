@@ -534,6 +534,14 @@ func (l *lowering) dropperOf(which string, t *core.Type, h how) string {
 		return l.rest(h.of("drop"), rest, t, h, func(l *lowering, v []*Value) { l.dropAll(t, v, h) })
 	}
 	return l.define(h.of("drop all")+" "+t.String(), 2, 0, l.graph.ending(t), func(in []*Value) hold { return hold{what: all, t: t, vals: in, how: h} }, func(l *lowering, in []*Value) []*Value {
+		if !l.nests(t) {
+			l.each(in[0], in[1], t, func(at, i *Value) {
+				id := l.hold(hold{what: rest, t: t, vals: []*Value{in[0], in[1], i}, how: h})
+				l.dropped(t, l.at(at, t), h)
+				l.let(id)
+			})
+			return nil
+		}
 		l.when(l.op(Lt, l.num(0), in[1]), func() {
 			last := l.op(Sub, in[1], l.num(1))
 			l.each(in[0], last, t, func(at, i *Value) {

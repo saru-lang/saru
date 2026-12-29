@@ -1961,7 +1961,14 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 			l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 			return
 		}
-		l.use(l.dropper(t, h), 0, v...)
+		if l.nests(t.Elem) {
+			l.use(l.dropper(t, h), 0, v...)
+			return
+		}
+		id := l.hold(hold{what: memory, t: t.Elem, vals: []*Value{v[0], v[2]}})
+		l.dropAll(t.Elem, v, h)
+		l.let(id)
+		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
 	case !l.prog.Type(t.Name).Struct:
 		l.use(l.dropper(t, h), 0, v...)
 	case l.closes(t, h):
@@ -2019,6 +2026,15 @@ func (l *lowering) dropOrder(t *core.Type, variant int) []int {
 	return order
 }
 
+// nests says that a value of type t, or an element of it, can hold another one of its type,
+// and so be as deep as one likes.
+func (l *lowering) nests(t *core.Type) bool {
+	for t.Elem != nil {
+		t = t.Elem
+	}
+	return t.Kind == core.Named && l.contains(t, t.Name, map[string]bool{})
+}
+
 // reaches says that a value of type t can hold one of the named type target.
 func (l *lowering) reaches(t *core.Type, target string) bool {
 	return l.reachesIn(t, target, map[string]bool{})
@@ -2041,6 +2057,11 @@ func (l *lowering) reachesIn(t *core.Type, target string, seen map[string]bool) 
 		return false
 	}
 	seen[t.Name] = true
+	return l.contains(t, target, seen)
+}
+
+// contains says that something in a value of type t can be or hold one of the type target.
+func (l *lowering) contains(t *core.Type, target string, seen map[string]bool) bool {
 	if slices.ContainsFunc(t.Args, func(a *core.Type) bool { return l.reachesIn(a, target, seen) }) {
 		return true
 	}
