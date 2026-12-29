@@ -115,6 +115,44 @@ func (a *asm) Loop(n int, _ bool) {
 
 const line = 64
 
+// ahead gives the room for the loop behind gap i, which would else begin at a place: the
+// least with which it takes no more lines than it has to, and none of its jumps crosses or
+// ends at a multiple of 32 bytes. Processors of the Skylake family decode such a jump anew
+// each time, with all that is around it, and a compare is one with the jump behind it.
+func (a *asm) ahead(i, at int) int {
+	const window, compare = 32, 4 // which most compares do not exceed
+	g := a.gaps[i]
+	lines := func(room int) int { return ((at+room)%line + g.long + line - 1) / line }
+	least := (g.long + line - 1) / line
+	for room := range line {
+		if lines(room) > least {
+			continue
+		}
+		fits, moved := true, room
+		for _, j := range a.gaps[i+1:] {
+			if j.at-g.at > g.long || !fits {
+				break
+			}
+			if !j.isRoom() {
+				from := at + j.at - g.at + moved
+				to := from + j.size
+				if j.form == 'c' {
+					from -= compare
+				}
+				fits = from/window == to/window
+			}
+			moved += j.size
+		}
+		if fits {
+			return room
+		}
+	}
+	if lines(0) == least {
+		return 0
+	}
+	return -at & (line - 1)
+}
+
 // idle has what does nothing for so many bytes and one, as the makers of the processors
 // advise.
 var idle = []string{
@@ -162,8 +200,8 @@ func (a *asm) Finish() ([]byte, func(int) int, error) {
 			g := &a.gaps[i]
 			if g.isRoom() {
 				at := g.at + moved[i]
-				if g.size = -at & (g.to - 1); g.form == 'n' && (at%line+g.long+line-1)/line == (g.long+line-1)/line {
-					g.size = 0
+				if g.size = -at & (g.to - 1); g.form == 'n' {
+					g.size = a.ahead(i, at)
 				}
 			}
 			moved[i+1] = moved[i] + g.size

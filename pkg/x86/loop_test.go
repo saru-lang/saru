@@ -39,3 +39,31 @@ func TestLoopsBeginAtAMultiple(t *testing.T) {
 		}
 	}
 }
+
+// No jump of a small loop crosses or ends at a multiple of 32 bytes together with the
+// compare ahead of it, wherever the loop begins, if there is a place where none does.
+func TestJumpsOfLoopsStayInTheirLines(t *testing.T) {
+	const compare, jump = 4, 2
+	for n := range 70 {
+		a := &asm{labels: map[string]place{}}
+		a.bytes(bytes.Repeat([]byte{0xF4}, n)...)
+		a.Loop(8, false)
+		a.Label("loop")
+		var jumps []int // how far behind the beginning
+		for _, ahead := range []int{11, 13} {
+			a.bytes(bytes.Repeat([]byte{0xC3}, ahead+compare)...)
+			a.gaps = append(a.gaps, gap{at: len(a.code), form: 'c', cc: 0x4, label: "loop"})
+			jumps = append(jumps, len(a.code)-n+jump*len(jumps))
+		}
+		code, _, err := a.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		begin := bytes.IndexByte(code, 0xC3)
+		for _, j := range jumps {
+			if from, to := begin+j-compare, begin+j+jump; from/32 != to/32 {
+				t.Errorf("behind %d bytes a jump is at %d to %d", n, from, to)
+			}
+		}
+	}
+}
