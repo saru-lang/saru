@@ -105,7 +105,10 @@ lemma isNotSooner(waiting: List[Job], job: Job):
 
 - A parameter that the `impl` keeps is `move`, and one that it only reads needs nothing. `clone()` is for a value that two owners need.
 - An `impl` can give back a view where the promise says `T`.
-- `reserve(n)` ahead of a loop that pushes `n` elements saves the copies that growing takes.
+- `reserve(n)` ahead of a loop that adds `n` elements to a list or a `Map` saves the copies that growing takes.
+- A list, `bytes` or a `string` that a loop fills again each time is made once ahead of it and emptied with `clear()`, which keeps its memory.
+- `s.lines()` and `s.split(",")` copy each part of a `string`. `s.bytes.lines()` and `s.bytes.split(",")` give views, and `csv.Reader` reads a file row by row into one list.
+- `counts.indexOrAdd(word, 0)` looks a key of a `Map` up once, adds it with a copy of the key if it is missing, and gives its place. A key can be a view too: a `Map[view string, int]` copies none.
 
 ## Measure
 

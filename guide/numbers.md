@@ -24,7 +24,7 @@ impl checksum(data: bytes) -> int:
 
 - Code can store numbers as `u64`, `u32`, `u16` and `u8`, which are never negative, and `bytes` is a list of `u8`. A number becomes one of another type where it is proved to fit. `spec.sa` cannot use these types: it says the range with `require`, or an `invariant`.
 - Arithmetic is done in `u64` if one of its two numbers has that type or is written out and too large for an `int`.
-- Arithmetic modulo 2^64 is written `(EXPRESSION) % 0x10000000000000000`, or with a `const` of that value. The sums, differences, products and `<<` inside may then have any size, and all numbers in it are of type `u64`. The upper half of a product is `a * b >> 64`, and turning is `x >> n | (x << 64 - n) % 0x10000000000000000`. Each takes one instruction.
+- Arithmetic modulo 2^64 is written `(EXPRESSION) % 0x10000000000000000`, or with a `const` of that value. The sums, differences, products and `<<` inside may then have any size, and all numbers in it are of type `u64`. A number that may be negative goes into such an expression as `bits.wrap64(n)`. The upper half of a product is `a * b >> 64`, and turning is `x >> n | (x << 64 - n) % 0x10000000000000000`. Each takes one instruction.
 - A shift in code is by 0 to 62 bits, or to 63 for a `u64`. `a << n` doubles `a` `n` times and has to fit, and `a >> n` halves it `n` times and rounds down, for an `a` of at least 0. There is no sign for a power: that of 2 is `1 << n`. The laws of `std::math::bits` relate the operations on bits to arithmetic.
 - Whole numbers of any size are `big.Int` of `std::math::big`.
 

@@ -1,9 +1,38 @@
 package toolchain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+// The proofs for a type do not take twice as long with each truth among its fields.
+func TestTypesWithManyTruthsAreCoded(t *testing.T) {
+	t.Parallel()
+	var truths strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&truths, ", has%d: bool", i)
+	}
+	for _, format := range []string{"encoding::json", "encoding::xml", "cli", "sql"} {
+		module := format[strings.LastIndex(format, ":")+1:]
+		for name, code := range map[string]string{
+			"fields alone":      "type A(name: string" + truths.String() + ") implements " + module + ".Coded",
+			"with an invariant": "type A(least: int, most: int" + truths.String() + ") implements " + module + ".Coded:\n    invariant self.least <= self.most\n    invariant self.has1 or not self.has2",
+		} {
+			t.Run(name+" in "+module, func(t *testing.T) {
+				t.Parallel()
+				accepted(t, map[string]string{"spec.sa": "use std::" + format + "\n\n" + code + "\n"})
+			})
+		}
+	}
+	t.Run("with a number that has less room", func(t *testing.T) {
+		t.Parallel()
+		accepted(t, map[string]string{
+			"spec.sa": "use std::encoding::json\n\ntype A(port: int" + truths.String() + ") implements json.Coded:\n    invariant self.port > 0\n",
+			"a.sa":    "impl A:\n    port: u16" + strings.ReplaceAll(truths.String(), ", ", "\n    ") + "\n",
+		})
+	})
+}
 
 // Types that say no more than that they implement json.Coded. The law that they come
 // back is one of the claims.
