@@ -328,94 +328,42 @@ func (c *compiler) scan(v *ir.Value) {
 		c.load(rdi, 0)
 		c.B(done)
 
-		// From here on the first address is a multiple of 32 in each round, so
-		// nothing that is read there is on two pages. If all bytes are there, it goes on
-		// from where it is, and the last step reads some for the second time.
 		covered := v.Shift == ir.Covered
 		c.Label(more)
 		c.load(l.at, block)
-		others := l.base[1:]
-		if covered {
-			others = nil
-		} else {
-			c.move(rcx, in(l.base[0]))
-			c.with(0, and, in(rcx), block-1)
-			c.op(wide, sub, l.at, in(rcx))
-		}
-		// limit has the round where one of the others comes to its next page.
-		c.Label(page)
+		var others []hw
 		limit := rdi
-		if len(others) > 0 {
-			limit = home(reg(1 + len(l.base) + 1))
-			c.move(limit, in(rdi))
-			for _, b := range others {
-				c.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
-				c.with(0, and, in(r11), 4095)
-				c.op(wide, 0xF7, 3, in(r11)) // neg
-				c.op(wide, 0x8D, r11, indexed(r11, l.at, 0, 4096))
-				c.op(wide, cmp, limit, in(r11))
-				c.op(wide, 0x0F4F, limit, in(r11)) // cmovg
-			}
-		}
-		c.Label(again)
-		c.op(wide, 0x8D, r11, at(l.at, block))
-		c.op(wide, cmp, r11, in(limit))
-		c.Bcond(native.Gt, tail)
-		l.full(0)
-		look()
-		c.Bcond(native.Ne, found)
-		c.with(wide, add, in(l.at), block)
 		if covered {
-			// After some steps it is worth it to have what is read in one line of the
-			// cache.
-			c.with(wide, cmp, in(l.at), 16*block)
-			c.Bcond(native.Ne, again)
+			l.farther(body, not, look, first, found, tail, done)
+		} else {
+			// The first address is a multiple of 32 in each round, so nothing that is read
+			// there is on two pages.
+			others = l.base[1:]
 			c.move(rcx, in(l.base[0]))
 			c.with(0, and, in(rcx), block-1)
 			c.op(wide, sub, l.at, in(rcx))
-		}
-		if covered && body.Far() {
-			// A search that gets this far is a long one, and takes four steps at once.
-			blocks := c.Unique("blocks")
-			c.Label(blocks)
-			c.op(wide, 0x8D, r11, at(l.at, 4*block))
-			c.op(wide, cmp, r11, in(rdi))
-			c.Bcond(native.Gt, again)
-			for i := range 4 {
-				l.full(i * block)
-				r := l.run(body, l.next)
-				switch {
-				case i == 0:
-					c.vex(loadV|v256, kept, nothing, r)
-				case not:
-					c.vex(andV|v256, kept, kept, r)
-				default:
-					c.vex(orV|v256, kept, kept, r)
+			// limit has the round where one of the others comes to its next page.
+			c.Label(page)
+			if len(others) > 0 {
+				limit = home(reg(1 + len(l.base) + 1))
+				c.move(limit, in(rdi))
+				for _, b := range others {
+					c.op(wide, 0x8D, r11, indexed(b, l.at, 0, 0))
+					c.with(0, and, in(r11), 4095)
+					c.op(wide, 0xF7, 3, in(r11)) // neg
+					c.op(wide, 0x8D, r11, indexed(r11, l.at, 0, 4096))
+					c.op(wide, cmp, limit, in(r11))
+					c.op(wide, 0x0F4F, limit, in(r11)) // cmovg
 				}
 			}
-			c.with(wide, add, in(l.at), 4*block)
-			c.vex(signs|v256, rcx, nothing, in(kept))
-			if not {
-				c.with(0, xor, in(rcx), -1)
-			} else {
-				c.op(0, 0x85, rcx, in(rcx))
-			}
-			c.Bcond(native.Eq, blocks)
-			// Which of the four it is nobody can guess, so all are looked at again, and
-			// the first place comes last.
-			back := c.Unique("back")
-			c.op(wide, 0x8D, r11, at(l.at, -4*block))
-			c.Label(back)
-			c.with(wide, sub, in(l.at), block)
+			c.Label(again)
+			c.op(wide, 0x8D, r11, at(l.at, block))
+			c.op(wide, cmp, r11, in(limit))
+			c.Bcond(native.Gt, tail)
 			l.full(0)
 			look()
-			first(rcx)
-			c.op(wide, 0x8D, rcx, indexed(rcx, l.at, 0, 0))
-			c.op(wide, 0x0F43, rdi, in(rcx)) // cmovae, if there was any
-			c.op(wide, cmp, l.at, in(r11))
-			c.Bcond(native.Ne, back)
-			c.B(done)
-		} else {
+			c.Bcond(native.Ne, found)
+			c.with(wide, add, in(l.at), block)
 			c.B(again)
 		}
 		c.Label(tail)
@@ -474,6 +422,85 @@ func (c *compiler) scan(v *ir.Value) {
 		c.B(done)
 	})
 	c.Label(done)
+}
+
+// farther goes on with a search that found nothing in 32 rounds, and knows that all bytes
+// are there. It does so from where it is, and the last step reads some for the second time.
+// When it gets to done, rdi has the round where the search ends.
+func (l *lane) farther(body *ir.Lane, not bool, look func(), first func(hw), found, tail, done string) {
+	c, step, behind := l.compiler, l.Unique("step"), l.Unique("behind")
+	const kept, long = 12, 16 * block      // rounds, after which it is worth it to do more
+	last := home(reg(1 + len(l.base) + 1)) // the last round that a step can begin with
+	c.op(wide, 0x8D, last, at(rdi, -block))
+	c.load(rcx, long-block)
+	c.op(wide, cmp, last, in(rcx))
+	c.op(wide, 0x0F4F, last, in(rcx)) // cmovg
+	c.op(wide, cmp, l.at, in(last))
+	c.Bcond(native.Gt, behind)
+	c.Loop(6+body.Nodes(), false)
+	c.Label(step)
+	l.full(0)
+	look()
+	c.Bcond(native.Ne, found)
+	c.with(wide, add, in(l.at), block)
+	c.op(wide, cmp, l.at, in(last))
+	c.Bcond(native.Le, step)
+	c.Label(behind)
+	c.op(wide, 0x8D, r11, at(l.at, block))
+	c.op(wide, cmp, r11, in(rdi))
+	c.Bcond(native.Gt, tail)
+	// From here on it reads from one line of the cache at a time.
+	c.move(rcx, in(l.base[0]))
+	c.with(0, and, in(rcx), block-1)
+	c.op(wide, sub, l.at, in(rcx))
+	if body.Far() {
+		// Four steps are taken at once.
+		rest := c.Unique("rest")
+		blocks := c.Unique("blocks")
+		c.Label(blocks)
+		c.op(wide, 0x8D, r11, at(l.at, 4*block))
+		c.op(wide, cmp, r11, in(rdi))
+		c.Bcond(native.Gt, rest)
+		for i := range 4 {
+			l.full(i * block)
+			r := l.run(body, l.next)
+			switch {
+			case i == 0:
+				c.vex(loadV|v256, kept, nothing, r)
+			case not:
+				c.vex(andV|v256, kept, kept, r)
+			default:
+				c.vex(orV|v256, kept, kept, r)
+			}
+		}
+		c.with(wide, add, in(l.at), 4*block)
+		c.vex(signs|v256, rcx, nothing, in(kept))
+		if not {
+			c.with(0, xor, in(rcx), -1)
+		} else {
+			c.op(0, 0x85, rcx, in(rcx))
+		}
+		c.Bcond(native.Eq, blocks)
+		// Which of the four it is nobody can guess, so all are looked at again, and
+		// the first place comes last.
+		back := c.Unique("back")
+		c.op(wide, 0x8D, r11, at(l.at, -4*block))
+		c.Label(back)
+		c.with(wide, sub, in(l.at), block)
+		l.full(0)
+		look()
+		first(rcx)
+		c.op(wide, 0x8D, rcx, indexed(rcx, l.at, 0, 0))
+		c.op(wide, 0x0F43, rdi, in(rcx)) // cmovae, if there was any
+		c.op(wide, cmp, l.at, in(r11))
+		c.Bcond(native.Ne, back)
+		c.B(done)
+		c.Label(rest)
+	}
+	c.op(wide, 0x8D, last, at(rdi, -block))
+	c.op(wide, cmp, l.at, in(last))
+	c.Bcond(native.Le, step)
+	c.B(tail)
 }
 
 // mask leaves in rdi one bit for each of 64 rounds, or for as many as are left.

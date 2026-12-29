@@ -128,6 +128,11 @@ type Instructions interface {
 	// everywhere, and behind the last one with the size of what follows.
 	Settle(size int)
 	Align() // comes ahead of a function, for processors that like them in some places
+	// Loop comes ahead of a small loop of about n instructions, whose speed would else depend
+	// on where it lies: it moves the loop to where that takes no more lines of the cache than
+	// it has to. What it adds runs once, when the loop begins, which happens again and again
+	// if the loop is in another one.
+	Loop(n int, again bool)
 
 	B(to string)
 	Bl(to string)

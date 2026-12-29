@@ -225,6 +225,7 @@ type Block struct {
 	Out    []*Value
 	Cold   bool // seldom reached
 	Depth  int  // how many loops it is in
+	Tight  int  // if a small loop with no other one in it begins here, how many instructions it has
 
 	facts  []fact // what a proof says of its values
 	idom   *Block

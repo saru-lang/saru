@@ -21,18 +21,13 @@ const (
 )
 
 // Address says where in memory the code of a program begins.
-func Address(machine Machine) uint64 { return base + uint64(start(machine)) }
+func Address(Machine) uint64 { return base + start }
 
-func start(machine Machine) int {
-	if machine == X86 {
-		return (header + 31) &^ 31 // the code has places that are multiples of 32
-	}
-	return header
-}
+// The code has places that are multiples of 64.
+const start = (header + 63) &^ 63
 
 // Executable wraps position-independent code that begins at its entry.
 func Executable(code []byte, machine Machine) []byte {
-	start := start(machine)
 	var b bytes.Buffer
 	put := func(vs ...any) {
 		for _, v := range vs {
