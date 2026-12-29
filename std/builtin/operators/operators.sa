@@ -40,10 +40,31 @@ impl f64 implements Ordered:
 impl bytes implements Ordered:
     impl before(self, b: bytes) -> bool:
         n = ifLess(len(self), len(b))
-        for i in range(n):
-            invariant self.before(b) == self[i:].before(b[i:])
-            if self[i] != b[i]:
-                return self[i] < b[i]
+        mut at = 0
+        if n >= 8:
+            one = wordAt(self, 0)
+            other = wordAt(b, 0)
+            proof:
+                assert self[0:] == self and b[0:] == b
+                assert all(0 <= self[k] < 256 for k in range(len(self)))
+                assert all(0 <= b[k] < 256 for k in range(len(b)))
+                wordsTell(self, b, 8)
+                self.oneWay(b)
+            if one != other:
+                return one < other
+            proof:
+                sameAhead(self, b, 8)
+            at = 8
+        while at < n and self[at] == b[at]:
+            invariant 0 <= at <= n and self.before(b) == self[at:].before(b[at:])
+            decreases n - at
+            proof:
+                sameAhead(self[at:], b[at:], 1)
+                assert self[at:][1:] == self[at + 1:] and b[at:][1:] == b[at + 1:]
+            at += 1
+        if at < n:
+            assert self[at:][0] == self[at] and b[at:][0] == b[at]
+            return self[at] < b[at]
         return len(self) < len(b)
 
     proof oneWay(self, b: bytes):
@@ -69,6 +90,70 @@ fn ifLess(a: int, b: int) -> int:
     if a < b:
         return a
     return b
+
+fn wordAt(s: bytes, at: int) -> u64:
+    require 0 <= at and at + 8 <= len(s)
+    ensure result == firstBytes(s[at:], 8)
+    proof:
+        rest = s[at:]
+        assert all(rest[k] == s[at + k] for k in range(8))
+        assert firstBytes(rest, 2) == s[at] * 0x100 + s[at + 1]
+        assert firstBytes(rest, 4) == firstBytes(rest, 2) * 0x10000 + s[at + 2] * 0x100 + s[at + 3]
+        assert firstBytes(rest, 6) == firstBytes(rest, 4) * 0x10000 + s[at + 4] * 0x100 + s[at + 5]
+        assert firstBytes(rest, 8) == firstBytes(rest, 6) * 0x10000 + s[at + 6] * 0x100 + s[at + 7]
+    return (
+        s[at] * 0x100000000000000
+            + s[at + 1] * 0x1000000000000
+            + s[at + 2] * 0x10000000000
+            + s[at + 3] * 0x100000000
+            + s[at + 4] * 0x1000000
+            + s[at + 5] * 0x10000
+            + s[at + 6] * 0x100
+            + s[at + 7]
+    )
+        % 0x10000000000000000
+
+fn firstBytes(s: bytes, n: int) -> int:
+    decreases n
+    return 0 if n <= 0 else firstBytes(s, n - 1) * 256 + s[n - 1]
+
+lemma wordsTell(a: bytes, b: bytes, n: int):
+    require 0 <= n <= len(a) and n <= len(b)
+    require all(0 <= c < 256 for c in a) and all(0 <= c < 256 for c in b)
+    ensure firstBytes(a, n) < firstBytes(b, n) implies a.before(b)
+    ensure firstBytes(b, n) < firstBytes(a, n) implies b.before(a)
+    ensure firstBytes(a, n) == firstBytes(b, n) implies all(a[k] == b[k] for k in range(n))
+    decreases n
+    if n > 0:
+        wordsTell(a, b, n - 1)
+        assert 0 <= a[n - 1] < 256 and 0 <= b[n - 1] < 256
+        if firstBytes(a, n - 1) == firstBytes(b, n - 1):
+            if a[n - 1] < b[n - 1]:
+                differsAt(a, b, n - 1)
+            elif b[n - 1] < a[n - 1]:
+                differsAt(b, a, n - 1)
+        elif firstBytes(a, n - 1) < firstBytes(b, n - 1):
+            assert firstBytes(a, n) < firstBytes(b, n)
+        else:
+            assert firstBytes(b, n) < firstBytes(a, n)
+
+lemma differsAt(a: bytes, b: bytes, i: int):
+    require 0 <= i < len(a) and i < len(b) and a[i] < b[i] and all(a[k] == b[k] for k in range(i))
+    ensure a.before(b)
+    decreases i
+    if i > 0:
+        differsAt(a[1:], b[1:], i - 1)
+
+lemma sameAhead(a: bytes, b: bytes, n: int):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure a.before(b) == a[n:].before(b[n:])
+    decreases n
+    if n > 0:
+        assert all(a[1:][k] == b[1:][k] for k in range(n - 1)):
+            assert a[k + 1] == b[k + 1]
+        sameAhead(a[1:], b[1:], n - 1)
+        assert a[1:][n - 1:] == a[n:] and b[1:][n - 1:] == b[n:]
+        assert a[0] == b[0]
 
 lemma sameParts(a: bytes, b: bytes):
     require len(a) > 0 and len(b) > 0 and a[0] == b[0] and a[1:] == b[1:]

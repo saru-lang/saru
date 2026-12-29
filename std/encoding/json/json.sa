@@ -3,8 +3,6 @@ use std::encoding::hex
 use std::internal::keys
 use std::time
 
-const plainAscii: List[bool] = [isPlainAscii(code) for code in range(256)]
-
 pub impl Value = Null
         | Bool(value: bool)
         | Number(digits: string)
@@ -30,7 +28,12 @@ pub impl Value = Null
 
     pub impl hasFloat(number: f64) -> bool:
         value = Value.fromFloat(number)
-        return value.isValid(0) and value.toFloat() == Some(number)
+        if f64.isNan(number):
+            return value.isValid(0) and value.toFloat() == Some(number)
+        proof:
+            f64.textComesBack(number)
+            assert value.toFloat() == Some(number)
+        return value.isValid(0)
 
     pub impl fromString(move s: string) -> Value:
         return String(s)
@@ -69,6 +72,7 @@ pub impl Value = Null
             given = parts
         mut left = parts
         mut members: List[Member] = []
+        members.reserve(len(names))
         for i in range(len(names)):
             invariant len(left) == len(given)
                 and all(left[k] == given[k] for k in range(i, len(given)))
@@ -84,10 +88,15 @@ pub impl Value = Null
     pub impl part(self, name: string) -> Result[Option[view Value], encoding.Reason] from self:
         match self:
             case Object(members):
+                size = name.countBytes()
+                last = name.bytes[size - 1] if size > 0 else 0
                 mut found: Option[view Value] = None
                 for i in range(len(members)):
                     invariant named(members, name, i) == Ok(found)
-                    if members[i].name == name:
+                    other: view bytes = members[i].name
+                    if len(other) == size
+                            and (size == 0 or other[size - 1] == last)
+                            and other == name:
                         if found is Some:
                             proof:
                                 staysTwice(members, name, i + 1, len(members))
@@ -505,6 +514,7 @@ impl Option[T: Coded] implements Coded:
 impl List[T: Coded] implements Coded:
     impl toJson(self) -> Value:
         mut out: List[Value] = []
+        out.reserve(len(self))
         for i in range(len(self)):
             invariant out == [x.toJson() for x in self[:i]]
             out.push(self[i].toJson())
@@ -513,6 +523,7 @@ impl List[T: Coded] implements Coded:
     impl fromJson(value: Value) -> Result[List[T], encoding.Mismatch]:
         items = try value.toList() else Err(encoding.Mismatch([], encoding.Unlike("an array")))
         mut out: List[T] = []
+        out.reserve(len(items))
         for i in range(len(items)):
             invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
             item = try T.fromJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
@@ -718,13 +729,12 @@ fn readText(s: bytes, at: int) -> Result[Said, SyntaxError]:
             from = i
             assert before + s[from:from] == before
             mut j = i
-            while j < len(s) and plainAscii[s[j]]:
+            while j < len(s) and s[j] >= ' ' and s[j] < 0x80 and s[j] != '"' and s[j] != '\\':
                 invariant from <= j and j <= len(s)
                 invariant quoted(s, from, before) == quoted(s, j, before + s[from:j])
                 invariant isAscii implies all(0 <= c < 0x80 for c in before + s[from:j])
                 decreases len(s) - j
                 proof:
-                    plainIsKnown(s[j])
                     assert 0 <= s[j] < 0x80
                     quotedPlain(s, j, before + s[from:j])
                 assert before + s[from:j] + [s[j]] == before + s[from:j + 1]
@@ -789,14 +799,6 @@ fn appendEscape(mut out: bytes, s: bytes, at: int) -> Option[int]:
     code = utf8(cp)
     out.append(code)
     return Some(6)
-
-lemma plainIsKnown(code: int):
-    require 0 <= code < 256
-    ensure plainAscii[code] == isPlainAscii(code)
-    assert plainAscii == [isPlainAscii(other) for other in range(256)]
-
-fn isPlainAscii(code: int) -> bool:
-    return ' ' <= code < 0x80 and code != '"' and code != '\\'
 
 lemma quotedPlain(s: bytes, at: int, done: bytes):
     require 0 <= at and at < len(s)
@@ -1030,7 +1032,7 @@ impl isSpace(code: int) -> bool:
 impl afterSpaces(s: bytes, at: int) -> int:
     ensure result >= at
     ensure result <= len(s) or result == at
-    if at < 0 or at >= len(s):
+    if at < 0 or at >= len(s) or s[at] > ' ':
         return at
     mut i = at
     while i < len(s) and isSpace(s[i]):
@@ -2869,9 +2871,23 @@ fn appendMembers(mut out: bytes, members: List[Member]):
 pub impl appendQuoted(mut out: bytes, s: string):
     text: view bytes = s
     out.push('"')
-    for i, byte in text:
-        invariant out == old(out) + "\"" + inQuotes(text, i)
-        appendInString(mut out, byte)
+    mut i = 0
+    while i < len(text):
+        invariant 0 <= i <= len(text) and out == old(out) + "\"" + inQuotes(text, i)
+        decreases len(text) - i
+        from = i
+        while i < len(text) and text[i] >= ' ' and text[i] != '"' and text[i] != '\\':
+            invariant from <= i <= len(text)
+            invariant inQuotes(text, i) == inQuotes(text, from) + text[from:i]
+            decreases len(text) - i
+            proof:
+                assert inString(text[i]) == [text[i]]
+                assert text[from:i + 1] == text[from:i] + [text[i]]
+            i += 1
+        out.append(text[from:i])
+        if i < len(text):
+            appendInString(mut out, text[i])
+            i += 1
     out.push('"')
     proof:
         quotesAreText(s)
