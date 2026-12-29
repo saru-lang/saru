@@ -23,7 +23,7 @@ type Idle struct {
 // of their defs, whether code could call them. Reading them as code would make them a
 // part of the program, so the package is read once more, and prog is only for trying them.
 func IdleOnes(root *Package, lib Library, names []string) (prog *core.Program, out []*Idle) {
-	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}}
+	s := &mistakes{clear: map[string]bool{}, meant: map[core.Pos]bool{}, files: root.Files, unused: map[string][]*core.Diagnostic{}}
 	for _, n := range names {
 		s.idle = append(s.idle, &Idle{Name: n})
 	}

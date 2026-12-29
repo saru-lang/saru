@@ -86,7 +86,15 @@ type search struct {
 	joinedHere map[int]bool
 	// ranges has what the claim says something of for all, if written is on.
 	ranges []ranged
-	goal   map[int]bool
+	// byPlace says that the claim compares lists of which some elements are replaced, place by place.
+	byPlace bool
+	// summed has the defs for a sum or a list that the claim speaks of.
+	summed map[string]bool
+	// partsOf has the parts of lists that the claim speaks of, once somebody asked.
+	partsOf map[int]bool
+	// lastIfs counts the ifs in what last rounds add that the claim is shown in cases for.
+	lastIfs int
+	goal    map[int]bool
 	// ofLists says that the claim itself speaks of an element of a list, or of two lists that are equal.
 	ofLists bool
 	differ  []int
@@ -629,6 +637,15 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	}
 	if s.written && step.Rule == kernel.Unfold && s.claimed[step.Terms[0].Key()] {
 		s.claims(meaning(step.Terms[0], facts[0]))
+	}
+	if s.written && step.Rule == kernel.ListDiffer {
+		was := s.byPlace
+		s.byPlace = true
+		s.undo = append(s.undo, func() { s.byPlace = was })
+		s.claims(facts[0])
+	}
+	if s.written && len(facts) == 1 && (step.Rule == kernel.Unfold || step.Rule == kernel.Known) {
+		s.sumsUp(step.Terms[0], facts[0])
 	}
 	for i, f := range facts {
 		if r := s.add(step.Out+i, f, gen); r != nil {

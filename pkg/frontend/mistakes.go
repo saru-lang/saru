@@ -15,11 +15,14 @@ import (
 // that do not depend on each other. What it reads is of no use to anybody else and is
 // thrown away: only Load gives a program, and none that has a mistake. among is as for Part.
 func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(core.Pos) bool) *Broken {
-	s := collect(root, lib, nil, among)
+	s := collect(root, lib, nil, nil, among)
+	if len(s.meant) > 0 { // what they give is known then, and what speaks of them is read as well
+		s = collect(root, lib, nil, s.meant, among)
+	}
 	if len(s.unused) > 0 {
 		// Nobody knows if these are meant for code or for promises, so they are wrong if
 		// they fit neither.
-		again := collect(root, lib, s.unused, among)
+		again := collect(root, lib, s.unused, s.asMeant, among)
 		for _, name := range slices.Sorted(maps.Keys(again.unused)) {
 			s.left = append(s.left, s.unused[name]...)
 		}
@@ -45,7 +48,9 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		}) {
 			continue
 		}
-		at := func(o *core.Diagnostic) bool { return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line }
+		at := func(o *core.Diagnostic) bool {
+			return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line && (o.Pos == d.Pos || !s.clear[d.Error()])
+		}
 		if _, own := s.files[d.Pos.File]; own && !slices.ContainsFunc(out, at) && !s.follows(d) {
 			out = append(out, d)
 		}
@@ -73,8 +78,8 @@ type Broken struct {
 }
 
 // collect reads a package and goes on past each mistake.
-func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) (s *mistakes) {
-	s = &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
+func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, asMeant map[core.Pos]bool, among func(core.Pos) bool) (s *mistakes) {
+	s = &mistakes{clear: map[string]bool{}, meant: map[core.Pos]bool{}, files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise, asMeant: asMeant}
 	s.collect(root, lib, among)
 	return s
 }
@@ -101,7 +106,12 @@ func (s *mistakes) collect(root *Package, lib Library, among func(core.Pos) bool
 type mistakes struct {
 	files map[string]string
 	left  []*core.Diagnostic // the mistakes that it passed by
-	lost  []lost
+	// clear has those of form alone, past which the same line was read on.
+	clear map[string]bool
+	// meant has the functions for proofs that a mistake of form keeps from being read as such, and
+	// asMeant those that are read as if it was not there.
+	meant, asMeant map[core.Pos]bool
+	lost           []lost
 	// read is how many functions were read.
 	read int
 	// unused has the mistakes of each function that nothing uses, which is read as code, or
@@ -121,6 +131,14 @@ type mistakes struct {
 	needs *Needs
 	// idle asks about functions instead, see Idle.
 	idle []*Idle
+}
+
+// readsAsMeant gives the functions that are read as if a mistake of form was not there.
+func (s *mistakes) readsAsMeant() map[core.Pos]bool {
+	if s == nil {
+		return nil
+	}
+	return s.asMeant
 }
 
 func (s *mistakes) passes(d *core.Diagnostic) { s.left = append(s.left, d) }
@@ -204,14 +222,26 @@ func (s *mistakes) loses(at, by core.Pos, within bool, names ...string) {
 	}
 }
 
+// noValueOf finds the function that a promise or a proof cannot use.
+var noValueOf = regexp.MustCompile(`^(\S+) does more than compute a value`)
+
 // follows says that a mistake comes from another one: it speaks of a name that is only not
 // there because what declares it was left out.
 func (s *mistakes) follows(d *core.Diagnostic) bool {
 	if d.Code == "unread" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Code != "unread" }) {
 		return true // what would read it may be what is wrong
 	}
+	if of := noValueOf.FindStringSubmatch(d.Message); of != nil && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool {
+		f := s.functionAt(o.Pos)
+		return o != d && f != nil && f.name == of[1]
+	}) {
+		return true // a mistake in it is why nobody knows its value
+	}
 	if d.Code == "missing-return" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Pos != d.Pos && s.sameDeclaration(o.Pos, d.Pos) }) {
 		return true
+	}
+	if f := s.functionAt(d.Pos); f != nil && s.meant[f.at] && !s.clear[d.Error()] {
+		return true // it was read as code
 	}
 	return slices.ContainsFunc(s.lost, func(l lost) bool {
 		if l.by == d.Pos || (l.within || l.module) && !strings.HasPrefix(d.Code, "unknown-") || l.within && !s.sameDeclaration(l.at, d.Pos) {
@@ -275,6 +305,13 @@ func (c *checker) triedStatement(s *core.Stmt) {
 	last := len(c.mistakes.left) - 1
 	by := c.mistakes.left[last].Pos
 	c.mistakes.loses(s.Pos, by, true, s.Name)
+	if len(s.Then) > 0 && s.Expr != nil { // the steps of a claim for all speak of what it is for
+		visit(s.Expr, func(e *core.Expr) {
+			if e.Kind == core.All || e.Kind == core.Any {
+				c.mistakes.loses(s.Pos, by, true, e.Name)
+			}
+		})
+	}
 	if c.mistakes.blocks > blocks {
 		if last > before { // a mistake within it is why the statement as a whole has one
 			c.mistakes.left = c.mistakes.left[:last]

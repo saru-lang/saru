@@ -38,6 +38,7 @@ func (s *search) shorter(k known, try maker) (wait bool, end *result) {
 		if s.lemmas[name] {
 			return true, nil
 		}
+		s.alsoAsked(t, u)
 		id, r := s.equate(n, m, k.gen)
 		if r != nil {
 			return true, r
@@ -113,7 +114,7 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 		}
 	}
 	for i, l := range s.env.Defs[t.Name].Lemmas {
-		if l.Tells && !s.splits {
+		if l.Tells && !s.splits && !s.summed[t.Name] {
 			continue
 		}
 		list := t.Args[l.Arg]
@@ -140,10 +141,15 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 			}
 			name := fmt.Sprintf("known:%d:%d:%d", i, t.Key(), m.Key())
 			step := &kernel.Step{Rule: kernel.Known, Terms: append([]*kernel.Term{t, kernel.Num(int64(i))}, args...)}
+			if l.Form == kernel.OpSlice {
+				u := slices.Clone(t.Args)
+				u[l.Arg] = m.Args[0]
+				s.alsoAsked(t, kernel.App(t.Name, t.Sort, u...))
+			}
 			if r := try(name, k.gen, step); r != nil {
 				return true, r
 			}
-			all = all || l.Form == kernel.OpSlice || l.Form == kernel.OpSet || l.Tells
+			all = all || l.Form == kernel.OpSlice || l.Form == kernel.OpSet || l.Tells && !s.written
 		}
 	}
 	return all, nil

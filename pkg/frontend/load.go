@@ -109,7 +109,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	defer core.Catch(&diag)
 	root.Unread = nil
 	c := &checker{
-		mistakes: past, chosen: among,
+		mistakes: past, pastForm: past.readsAsMeant(), chosen: among,
 		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},

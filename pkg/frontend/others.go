@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,7 +17,7 @@ const (
 )
 
 // mostRounds is how often a package is read to find who needs what has a mistake.
-const mostRounds = 12
+const mostRounds = 30
 
 // Others gives the program without the functions, lemmas and proofs that have one of these
 // mistakes. Others may still go by what these promise, and one that needs more of them is left out
@@ -24,11 +25,15 @@ const mostRounds = 12
 // in the package is wrong. It is nil where a mistake is elsewhere, such as in a type.
 func (b *Broken) Others(wrong []*core.Diagnostic) *core.Program {
 	root, read, proofs := b.root, b.found, map[string]bool{}
-	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, without: map[core.Pos]int{}}
+	s := &mistakes{clear: map[string]bool{}, meant: map[core.Pos]bool{}, files: root.Files, unused: map[string][]*core.Diagnostic{}, without: map[core.Pos]int{}, asMeant: read.asMeant}
 	for range mostRounds {
+		had := maps.Clone(s.without)
 		for _, d := range wrong {
 			if _, own := root.Files[d.Pos.File]; !own {
 				return nil
+			}
+			if read.clear[d.Error()] {
+				continue // it is read as it was meant
 			}
 			f := read.functionAt(d.Pos)
 			if f == nil {
@@ -37,11 +42,14 @@ func (b *Broken) Others(wrong []*core.Diagnostic) *core.Program {
 				}
 				return nil
 			}
-			switch s.without[f.at] {
+			// It may have several mistakes, and each reading leaves out more of it only once.
+			switch had[f.at] {
 			case nothingOf:
 				return nil
 			case 0:
-				if s.without[f.at] = noMeaning; d.Code == unimplemented {
+				if d.Code != unimplemented {
+					s.without[f.at] = noMeaning
+				} else if s.without[f.at] == 0 {
 					s.without[f.at] = noCode
 				}
 			default:

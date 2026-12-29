@@ -239,6 +239,12 @@ fn f(x: int) -> Result[int, P]:
 	expect(t, formatted(t, map[string]string{"spec.sa": spec, "a.sa": code}, "a.sa").Text, want)
 }
 
+func TestNamesBetweenTheClaimsOfALemmaStay(t *testing.T) {
+	const code = "lemma f(xs:List[int]):\n    require len(xs)>1\n    rest=xs[1 : ]\n    ensure len(rest)==len(xs)-1\n    last = rest[0]\n    assert last==xs[1]\n"
+	const want = "lemma f(xs: List[int]):\n    require len(xs) > 1\n    rest = xs[1:]\n    ensure len(rest) == len(xs) - 1\n    last = rest[0]\n    assert last == xs[1]\n"
+	expect(t, formatted(t, map[string]string{"spec.sa": "", "a.sa": code}, "a.sa").Text, want)
+}
+
 func TestTablesOfNumbers(t *testing.T) {
 	src := "fn f() -> List[int]:\n    return [" + strings.Repeat("0x6a09e667, ", 63) + "0x5be0cd19]\n"
 	row := "        " + strings.Repeat("0x6a09e667, ", 3)

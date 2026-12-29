@@ -72,7 +72,7 @@ func (s *search) lemmaRound() (bool, *result) {
 		sort := f.Args[0].Args[0].Sort
 		rule := kernel.DataDiffer
 		if sort.Elem() != "" {
-			if s.written {
+			if s.written && !s.isChanged(f.Args[0].Args[0]) && !s.isChanged(f.Args[0].Args[1]) {
 				continue // samePlaces compares what they are joined from
 			}
 			rule = kernel.ListDiffer
@@ -90,6 +90,9 @@ func (s *search) lemmaRound() (bool, *result) {
 		return true, r
 	}
 	if s.written {
+		if r := s.inTwo(terms, try); r != nil {
+			return true, r
+		}
 		if r := s.instancesOf(terms, s.each, true, try); r != nil {
 			return true, r
 		}
@@ -497,6 +500,19 @@ func (s *search) define(k known, try maker) *result {
 		}
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
+		}
+		if s.written && !s.goal[t.Key()] && s.isSummed(t.Name) && !s.endsWithin(t) {
+			// How such a list is made says what the call gives, also where a fact has it.
+			if _, r := s.recall(k, try); r != nil {
+				return r
+			}
+			if s.fewRounds(t) {
+				return give(kernel.Unfold, t, k.gen)
+			}
+			if s.isRun(t) && measured(t.Args[0]) && s.eq.rootOf(t.Args[0]).Op == kernel.OpNum {
+				_, r := s.shorter(k, try)
+				return r
+			}
 		}
 		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) && !s.isAround(t) && !s.puts(t) {
 			break

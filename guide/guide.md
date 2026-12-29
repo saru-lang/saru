@@ -8,7 +8,7 @@ Saru looks like Python and means something else. `spec.sa` says what must be tru
 2. Write all of the code beside it. The spec says what the answer is, in the way that is easiest to read, and not how to get it. Choose the fastest algorithm and data structures that you know for the task, and prove that they give the same. Code that copies the spec is easy to prove and often slow (`saru doc guide performance`).
 3. Write all of the proofs with it, before the first check: the invariants of each loop, each step that you would write on paper as an `assert`, the cases, and the calls of lemmas with what they are given (`saru doc guide proofs`). A proof may be longer than its code. One that leaves out steps passes only if the search finds them, and nobody knows that beforehand.
 4. Run `saru check DIR`, read all that it says, and repair all of it at once, together with whatever has the same cause elsewhere. Then check again, until it ends with `0 failed`. Checking after each line, or trying forms in a small package, takes many times as many checks.
-5. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, `not code` is a helper that could not be called, with the reason, `style` is code that is hard to read, and `slow` is a function that takes far more steps than it needs.
+5. Run `saru fmt DIR`, which gives each file its order and layout. Settle what `check` lists below its last line: `unsaid` is a function whose promise allows any result, `outside` one of `spec.sa` that reads where a list has nothing, so that no `impl` can do the same, `no impl` counts those that cannot run and that nothing uses, `not code` is a helper that could not be called, with the reason, `style` is code that is hard to read, `slow` is a function that takes far more steps than it needs, and `a change elsewhere can end these` names the functions of which steps are not written yet.
 6. If people run it, write a test for each thing that somebody does with it (`saru doc guide testing`), and run `saru test DIR`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, tell the person instead of changing it: a weaker promise is proved more easily and says less.
@@ -305,7 +305,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 ## When a check fails
 
-Each line of `check` names the file, the line and the claim. A wrong name or type is named as well, all of them at once, and then the function that has it waits, with those that go by what it gives, while everything else is proved. This `largest` does not say why its loop ends:
+Each line of `check` names the file, the line and the claim. A mistake of form, as a wrong name, type or sign, is named as well, all of them at once and with what to write instead. The function that has it waits, with those that go by what it gives, while everything else is proved. This `largest` does not say why its loop ends:
 
 ```python spec.sa
 fn largest(xs: List[int]) -> int:
@@ -380,7 +380,7 @@ With `invariant low in xs and high in xs` as the first line of the loop it passe
 | `saru check DIR` | proves the package. `--only FUNCTION` proves one function |
 | `saru fmt DIR` | gives order and layout. `--check` changes nothing and fails if something is out of place |
 | `saru doc std` | lists the modules of the library, each with what it is for |
-| `saru doc std::fs`, `saru doc Option` | what a module, or a type of the language, offers. Look before you use one: names of Python or Go are often others here |
+| `saru doc std::fs`, `saru doc Option` | what a module, or a type of the language, offers, each as it is called. Look before you use one: names of Python or Go are often others here |
 | `saru doc DIR` | the same for a package, and `saru doc DIR MODULE` for a module that it uses |
 | `saru run DIR ARGUMENTS` | proves a program and runs it |
 | `saru build -o FILE DIR` | proves it and writes an executable |

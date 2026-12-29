@@ -134,7 +134,7 @@ impl run(n: int) -> bytes:
 	runsAlike(t, spec, code, "true false false 2 true false É <Straße> <K,> <KELVIN> <end> [ Straße K, KELVIN] [] [end] true true true true true true true true")
 	refusals(t, []refusal{
 		{"a string has no method find; its bytes have", "fn f(s: string) -> bool:\n    return s.find(\"a\") is None\n"},
-		{"bytes.contains", "fn f(b: bytes) -> bool:\n    return bytes.contains(b, \"a\")\n"},
+		{"write b.contains(\"a\")", "fn f(b: bytes) -> bool:\n    return bytes.contains(b, \"a\")\n"},
 		{"there is no fn named bytes.toLower", "fn f(b: bytes) -> bytes:\n    return b.toLower()\n"},
 		{"cannot prove", "lemma f(b: bytes):\n    ensure b.toLowerAscii() == b\n    pass\n"},
 	})

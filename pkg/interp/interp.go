@@ -302,6 +302,9 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		}
 		args, at := make([]*Value, len(d.Params)), scope{}
 		for i, p := range d.Params {
+			if i > 0 && d.Gathers && d.Body != nil && p.Name != fromRound && noRound(d, args) {
+				return m.eval(d.Body, at) // so nothing reads the others
+			}
 			args[i] = arg(i)
 			at[p.Name] = args[i]
 		}
@@ -497,4 +500,17 @@ func complaint(failed *core.Expr, err error) (string, error) {
 		return "", err
 	}
 	return "the check at " + failed.Pos.String() + " fails", err
+}
+
+// fromRound is the parameter with the first round of a sum or a list over a range, see gatherer.
+const fromRound = "from'0"
+
+// noRound says that a sum or a list goes through nothing. args has how far it goes and, if it
+// does not begin with 0, from where.
+func noRound(d *core.Def, args []*Value) bool {
+	from := new(big.Int)
+	if d.Params[1].Name == fromRound {
+		from = args[1].I
+	}
+	return args[0].Kind == core.Int && args[0].I.Cmp(from) <= 0
 }

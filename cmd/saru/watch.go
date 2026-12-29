@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/toolchain"
+	"github.com/saru-lang/saru/pkg/verify"
 )
 
 // watcher prints what a check finds as soon as it is known. On a terminal it says
@@ -95,11 +97,72 @@ func told(w io.Writer, d *core.Diagnostic) {
 		fmt.Fprintln(w, "  write:")
 		indented(w, d.Write)
 	}
+	ahead(w, d)
 	if d.Lacks != "" {
 		fmt.Fprintln(w, "  lacks a require:", d.Lacks)
 	}
 	if d.Weak != "" {
 		fmt.Fprintln(w, "  too weak:", d.Weak)
+	}
+}
+
+// ahead prints lines that settle a mistake.
+func ahead(w io.Writer, d *core.Diagnostic) {
+	if d.Ahead != "" {
+		fmt.Fprintln(w, "  ahead of this line:")
+		indented(w, d.Ahead)
+	}
+}
+
+// mostSearched is how many functions searched names.
+const mostSearched = 10
+
+// searched names the functions of the package with claims whose steps are not written, the costliest
+// first, for whoever has time to write them. What the compiler made is not among them.
+func searched(w io.Writer, claims []verify.Claim) {
+	type function struct {
+		name         string
+		at           core.Pos
+		steps, count int
+		lines        []int
+	}
+	by, all := map[string]*function{}, []*function{}
+	for _, c := range claims {
+		if core.Foreign(c.Pos.File) || !verify.IsWritten(c.Function) {
+			continue
+		}
+		f := by[c.Function]
+		if f == nil {
+			f = &function{name: core.PlainName(c.Function), at: c.Pos}
+			by[c.Function], all = f, append(all, f)
+		}
+		f.steps, f.count = f.steps+max(c.Steps, 1), f.count+1
+		if !slices.Contains(f.lines, c.Pos.Line) {
+			f.lines = append(f.lines, c.Pos.Line)
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	slices.SortStableFunc(all, func(a, b *function) int { return b.steps - a.steps })
+	fmt.Fprintln(w, "a change elsewhere can end these, until their steps are written, the costliest first:")
+	for _, f := range all[:min(len(all), mostSearched)] {
+		slices.Sort(f.lines)
+		lines, word := []string{}, "line"
+		for _, n := range f.lines {
+			lines = append(lines, strconv.Itoa(n))
+		}
+		if len(lines) > 1 {
+			word = "lines"
+		}
+		more := ""
+		if len(lines) > mostSearched {
+			lines, more = lines[:mostSearched], ", ..."
+		}
+		fmt.Fprintf(w, "  %s: %s %s%s\n", f.name, f.at.File, word+" "+strings.Join(lines, ", "), more)
+	}
+	if n := len(all) - mostSearched; n > 0 {
+		fmt.Fprintf(w, "  and %d more, which check --json lists\n", n)
 	}
 }
 

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/big"
@@ -55,6 +56,8 @@ type waiting struct {
 
 type checker struct {
 	shadowed   bool                // what is found now is thrown away
+	pastForm   map[core.Pos]bool   // the functions with a mistake of form past which they are read
+	changed    map[string]bool     // the values without a name that a method changes
 	mistakes   *mistakes           // those that were passed by, or nil if the first one ends it
 	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
 	without    map[core.Pos]int    // the functions of which something is left out, see Others
@@ -1111,13 +1114,24 @@ func (c *checker) hoist(e *core.Expr) *core.Expr {
 // steady requires that checking an expression needs no value ahead of it,
 // because it may run again or not at all. A value that is always the same can be
 // there all the same.
-func (c *checker) steady(pos core.Pos, run func()) {
+func (c *checker) steady(pos core.Pos, run func()) { c.steadyFor(pos, "", run) }
+
+// steadyFor does so where the expression runs for each element, which has a name.
+func (c *checker) steadyFor(pos core.Pos, each string, run func()) {
 	n := len(c.hoisted)
 	run()
 	for _, h := range c.hoisted[n:] {
-		if c.prog.Owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
-			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name: write value = ... in a line of its own ahead of this, and value here")
+		if h.Kind != core.Let || !c.prog.Owns(h.Type) && (fixed(h.Expr) || c.constant(h.Expr)) {
+			continue
 		}
+		made, mut := cmp.Or(c.at.mod.textAt(h.Pos), c.at.mod.argumentAt(h.Pos), "..."), ""
+		if c.changed[h.Name] {
+			mut = "mut "
+		}
+		if each != "" && h.Expr.Reads(each) {
+			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name, and each %[1]s has another one: write a function that takes %[1]s and begins with %[2]svalue = %[3]s, and call it here", plain(each), mut, made)
+		}
+		core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name: write %svalue = %s in a line of its own ahead of this, and value here", mut, made)
 	}
 }
 
@@ -1933,6 +1947,9 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 	r := e.Args[0]
 	switch {
 	case r.Kind == core.Var && c.scope[r.Name] == nil:
+		if c.behindIts(e, r.Name) {
+			return "", nil, false
+		}
 		if name, ok := c.ofHome(e, r.Name); ok {
 			return name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}

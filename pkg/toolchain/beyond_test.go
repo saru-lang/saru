@@ -272,10 +272,10 @@ func TestMessagesSayWhatToWrite(t *testing.T) {
 	t.Parallel()
 	refusals(t, []refusal{
 		{"lemma empty has no ensure line", "lemma empty(n: int):\n    require n > 0\n    assert n >= 1\n"},
-		{"ensure comes ahead of the first step", "lemma late(order: List[int], p: int):\n    require 0 <= p < len(order)\n    i = order[p]\n    ensure i in order\n"},
+		{"ensure comes ahead of the first step", "lemma late(order: List[int], p: int):\n    require 0 <= p < len(order)\n    assert p >= 0\n    ensure order[p] in order\n"},
 		{"write ready.len()", "use std::collections::heap\n\nfn f() -> int:\n    ensure true\n    ready = heap.Heap[int].new()\n    return len(ready)\n"},
 		{"so this is chain, without result ahead of it", "fn longest(n: int) -> (total: int, chain: List[int]):\n    ensure len(result.chain) >= 0\n    return (n, [n])\n"},
-		{"put is written behind the value: was.put(...)", "lemma stays(was: Map[string, int], k: string):\n    ensure Map.put(was, k, 1) == was\n    pass\n"},
+		{"put is written behind the value: write was.put(k, 1)", "lemma stays(was: Map[string, int], k: string):\n    ensure Map.put(was, k, 1) == was\n    pass\n"},
 	})
 	const spec = "type Bag(items: List[int]):\n    fn total(self) -> int:\n        ensure result >= len(self.items)\n"
 	ds := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl Bag:\n    impl total(self) -> int:\n        return len(self.items)\n\nlemma some(bag: Bag):\n    ensure bag.total() >= 0\n    pass\n"}).Diagnostics

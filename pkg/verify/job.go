@@ -77,6 +77,8 @@ type claim struct {
 	decided bool
 	// gaveUp says that it was too much for that.
 	gaveUp bool
+	// took is what the search for the proof took.
+	took int
 	// tried has the ways in which a proof was looked for.
 	tried map[string]bool
 }
@@ -217,7 +219,7 @@ func (w *work) reuse(c *claim) {
 		if env := in(); env == nil || kernel.Check(env, sq, proof) != nil {
 			return false
 		}
-		c.proved, c.reused, c.decided = true, true, spent == 0
+		c.proved, c.reused, c.decided, c.took = true, true, spent == 0, spent
 		w.rests.on(proof)
 		c.effort.Left -= spent
 		return true
@@ -274,7 +276,7 @@ func (w *work) all(jobs []*job) error {
 // holds in memory, and to go through that again and again would take much of its time.
 func (j *job) forget() {
 	for i, c := range j.claims {
-		slim := &claim{Obligation: &Obligation{Fn: c.Fn, Pos: c.Pos, What: c.What}, proved: c.proved, reused: c.reused, refused: c.refused, decided: c.decided, gaveUp: c.gaveUp}
+		slim := &claim{Obligation: &Obligation{Fn: c.Fn, Pos: c.Pos, What: c.What}, proved: c.proved, reused: c.reused, refused: c.refused, decided: c.decided, gaveUp: c.gaveUp, took: c.took}
 		if c.noted != nil {
 			slim.noted = &note{}
 		}
@@ -509,6 +511,9 @@ func (j *job) end(tooMuch bool) error {
 			} else if f.Note == "" && j.loops.following {
 				f.Note = j.loops.nearest(c.Pos)
 			}
+		}
+		if says := j.foundBefore(c.Obligation, f.Goal); says != "" {
+			f.Note = says
 		}
 		if f.Note == "" && !j.opt.Quick {
 			f.Note = c.lacks()
@@ -770,6 +775,11 @@ func (j *job) settle(c *claim, how search) error {
 	}
 	c.proved, c.decided = true, how.decides
 	j.rests.on(proof)
+	if !c.decided {
+		if err := j.remembers(c, env, sq, proof); err != nil {
+			return err
+		}
+	}
 	if c.under != nil {
 		if err := j.kept.storeNote(c.plain, &note{c.under.Ranges, c.under.Search, c.before(), c.under.Following}); err != nil {
 			return err
@@ -779,6 +789,7 @@ func (j *job) settle(c *claim, how search) error {
 	if !c.decided {
 		spent = max(spent, 1)
 	}
+	c.took = spent
 	return j.kept.store(c.Obligation, name, proof, spent)
 }
 

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -291,7 +292,11 @@ func (c *checker) atHome(e *core.Expr, t *core.Type, code bool) string {
 				what = "a law"
 			}
 			c.aheadOfHome(e)
-			core.Fail(e.Pos, "unknown-name", "%s is %s of %s and no method: write %s.%s(...)", e.Name, what, word, word, e.Name)
+			proposed := cmp.Or(c.at.mod.aheadOf(e.Pos, word), word+"."+e.Name+"(...)")
+			if o.law {
+				core.Fail(e.Pos, "unknown-name", "%s is %s of %s and no method: write %s", e.Name, what, word, proposed)
+			}
+			c.notes(e.Pos, "unknown-name", "%s is %s of %s and no method: write %s", e.Name, what, word, proposed)
 		}
 		if code {
 			c.callable(m, e.Name)
@@ -310,8 +315,6 @@ func (c *checker) ofHome(e *core.Expr, word string) (string, bool) {
 	}
 	if o.method(word) && word == core.EffectsName {
 		return "", false // it is called on the list, which has this name
-	} else if o.method(word) {
-		core.Fail(e.Pos, "syntax", "%s is a method: write x.%s(...) for %s.%s(x, ...)", e.Name, e.Name, word, e.Name)
 	}
 	return word + "." + e.Name, true
 }

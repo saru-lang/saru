@@ -21,6 +21,10 @@ type gathered struct {
 	params []core.Param
 	args   []*core.Expr
 	keys   []string
+	// perhaps says that what is looked at is read in some rounds alone, for what they go through.
+	perhaps bool
+	// reads counts how often each name is read in what is looked at.
+	reads map[string]int
 }
 
 const (
@@ -111,9 +115,15 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		out = &core.Type{Kind: core.List, Elem: item}
 	}
-	body = g.lift(c.spelledOut(body), nil)
+	if body = c.spelledOut(body); cond != nil {
+		cond = c.spelledOut(cond)
+	}
+	g.reads = readsIn(body, cond)
+	g.perhaps = cond != nil
+	body = g.lift(body, nil)
+	g.perhaps = false
 	if cond != nil {
-		cond = g.lift(c.spelledOut(cond), nil)
+		cond = g.lift(cond, nil)
 	}
 	d := c.gatherer(e, g, body, cond, out, from != nil)
 	call := built(core.Call, e, out, count)
@@ -216,12 +226,16 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 		}
 		return built(core.Index, e, e.Type, g.param(g.item), at)
 	}
-	if g.whole(e, local) {
+	if g.whole(e, local) || g.apart(e, local) {
 		return g.param(e)
 	}
 	out := *e
 	out.Args = make([]*core.Expr, len(e.Args))
 	switch e.Kind {
+	case core.And, core.Or, core.Cond, core.Case:
+		// What stands ahead decides whether the rest is read.
+		defer func(before bool) { g.perhaps = before }(g.perhaps)
+		out.Args[0], g.perhaps = g.lift(e.Args[0], local), true
 	case core.All, core.Any, core.LetIn:
 		last := len(e.Args) - 1
 		for i, a := range e.Args[:last] {
@@ -232,7 +246,9 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 		return &out
 	}
 	for i, a := range e.Args {
-		out.Args[i] = g.lift(a, local)
+		if out.Args[i] == nil {
+			out.Args[i] = g.lift(a, local)
+		}
 	}
 	out.Arms = nil
 	for _, a := range e.Arms {
@@ -268,6 +284,82 @@ func (g *gathered) whole(e *core.Expr, local []string) bool {
 		}
 	}
 	return false
+}
+
+// apart says that e is put together from outside alone, so that it is one value whatever the round
+// is. The def takes that value, and does not take apart what it is made of: the sum of f(a + [x], n)
+// over all n is that of f(b, n) where b is a + [x]. A number that is written out stays, as sums and
+// products of it are easier to follow. So does a number whose parts are read elsewhere too, as 2 * d
+// beside d, since the def would not know what they have to do with each other. So does what a round may leave out if there is no value for
+// it in some cases, since the def is given its value ahead of all rounds.
+func (g *gathered) apart(e *core.Expr, local []string) bool {
+	if e.Type == nil || e.Type.Kind == core.Unit || isNameless(e.Type) || g.c.functional(e.Type) {
+		return false
+	}
+	reads := false
+	var is func(e *core.Expr, own []string) bool
+	is = func(e *core.Expr, own []string) bool {
+		last := -1
+		switch e.Kind {
+		case core.Var:
+			if slices.Contains(own, e.Name) {
+				return true
+			}
+			reads = true
+			return e.Name != g.bound && !slices.Contains(local, e.Name)
+		case core.Old:
+			reads = true
+			return true
+		case core.All, core.Any, core.LetIn:
+			last = len(e.Args) - 1
+		case core.Num, core.Truth, core.Text, core.Real, core.Not, core.Neg, core.And, core.Or, core.Cond, core.Is,
+			core.Eq, core.Ne, core.Lt, core.Le, core.Add, core.Sub, core.Mul, core.Len, core.Concat, core.ListOf, core.Make:
+		case core.Field, core.Index, core.SliceOf, core.Div, core.Mod, core.Set, core.Call:
+			if g.perhaps {
+				return false
+			}
+		default:
+			return false
+		}
+		if e.Type == nil || isNameless(e.Type) || strings.HasPrefix(e.Name, "["+core.Meaning) || strings.HasPrefix(e.Name, core.Meaning) {
+			return false
+		}
+		for i, a := range e.Args {
+			in := own
+			if i == last {
+				in = append(own[:len(own):len(own)], e.Name)
+			}
+			if !is(a, in) {
+				return false
+			}
+		}
+		return len(e.Arms) == 0
+	}
+	if !is(e, nil) || !reads {
+		return false
+	}
+	if e.Type.IsInt() {
+		for name, n := range readsIn(e) {
+			if n < g.reads[name] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func readsIn(es ...*core.Expr) map[string]int {
+	out := map[string]int{}
+	for _, e := range es {
+		if e != nil {
+			visit(e, func(x *core.Expr) {
+				if x.Kind == core.Var {
+					out[x.Name]++
+				}
+			})
+		}
+	}
+	return out
 }
 
 func (g *gathered) param(e *core.Expr) *core.Expr {
