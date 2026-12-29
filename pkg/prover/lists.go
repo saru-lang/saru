@@ -46,6 +46,31 @@ func (s *search) pieces(t *kernel.Term, busy map[int]bool) []int {
 	return nil
 }
 
+// tooMany is how many pieces a list may have for them to be compared. One that is joined from the
+// same list again and again has more than there is memory for.
+const tooMany = 1 << 16
+
+// hasPieces counts what pieces lists, up to one more than tooMany. been has the lists that are
+// counted, and those that are taken apart as one piece.
+func (s *search) hasPieces(t *kernel.Term, been map[int]int) (n int) {
+	k := s.eq.find(t)
+	if n = been[k]; n > 0 {
+		return n
+	}
+	been[k] = 1
+	n = 1
+	if m := s.joined(t); m != nil {
+		switch m.Op {
+		case kernel.OpPush:
+			n += s.hasPieces(m.Args[0], been)
+		case kernel.OpConcat:
+			n = s.hasPieces(m.Args[0], been) + s.hasPieces(m.Args[1], been)
+		}
+	}
+	been[k] = min(n, tooMany+1)
+	return been[k]
+}
+
 // takeApart derives that t equals a term joined from its pieces.
 func (s *search) takeApart(t *kernel.Term, gen int, busy map[int]bool) (*kernel.Term, *result) {
 	k := s.eq.find(t)
@@ -107,7 +132,7 @@ func (s *search) link(a, b *kernel.Term, gen int) (int, *result) {
 func (s *search) regroup(id int) *result {
 	e := s.scope[id].Args[0]
 	a, b := e.Args[0], e.Args[1]
-	if a.Sort.Elem() == "" || !slices.Equal(s.pieces(a, map[int]bool{}), s.pieces(b, map[int]bool{})) {
+	if a.Sort.Elem() == "" || s.hasPieces(a, map[int]int{}) > tooMany || s.hasPieces(b, map[int]int{}) > tooMany || !slices.Equal(s.pieces(a, map[int]bool{}), s.pieces(b, map[int]bool{})) {
 		return nil
 	}
 	gen := s.gens[id]

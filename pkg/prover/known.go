@@ -32,25 +32,31 @@ func (s *search) shorter(k known, try maker) (wait bool, end *result) {
 		if measured(m) || m.Op == kernel.OpIte {
 			continue
 		}
-		args := append([]*kernel.Term{m}, t.Args[1:]...)
-		u := kernel.App(t.Name, t.Sort, args...)
-		name := fmt.Sprintf("shorter:%d", t.Key())
-		if s.lemmas[name] {
-			return true, nil
-		}
-		s.alsoAsked(t, u)
-		id, r := s.equate(n, m, k.gen)
-		if r != nil {
-			return true, r
-		}
-		hyps := make([]int, len(args))
-		for i := range hyps {
-			hyps[i] = -1
-		}
-		hyps[0] = id
-		return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
+		return true, s.withCount(k, m, try)
 	}
 	return !s.hasty, nil
+}
+
+// withCount gives a call of a def for a sum or a list with its count written as m, which that is known to be.
+func (s *search) withCount(k known, m *kernel.Term, try maker) *result {
+	t := k.t
+	args := append([]*kernel.Term{m}, t.Args[1:]...)
+	u := kernel.App(t.Name, t.Sort, args...)
+	name := fmt.Sprintf("shorter:%d", t.Key())
+	if s.lemmas[name] {
+		return nil
+	}
+	s.alsoAsked(t, u)
+	id, r := s.equate(t.Args[0], m, k.gen)
+	if r != nil {
+		return r
+	}
+	hyps := make([]int, len(args))
+	for i := range hyps {
+		hyps[i] = -1
+	}
+	hyps[0] = id
+	return try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
 }
 
 // writtenOut gives n for the length of a list of so few elements that is given one by one, or 0.

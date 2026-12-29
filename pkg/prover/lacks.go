@@ -26,18 +26,27 @@ type Lacking struct {
 }
 
 // Lacks says where Written stops for a claim that it does not show, as far as that tells what to
-// write. It is advice: another step may do as well, and the claim may be false.
-func Lacks(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) Lacking {
+// write. It is advice: another step may do as well, and the claim may be false. Where the claim is
+// shown in some cases, in gives what leads to the first in which it is not.
+func Lacks(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) (out Lacking, in []*kernel.Term) {
 	s := prepared(newSaid(), env, sq, names)
-	var out Lacking
 	s.stuck = func() {
 		if out.Kind == NothingKnown {
 			out = s.lacking(sq.Goal)
 		}
 	}
 	s.most = writtenMost
+	if s.goes() != nil || out.Kind != NothingKnown && out.Kind != Opening {
+		return out, nil
+	}
+	s = closer(newSaid(), env, sq, names)
+	s.stuck = func() {
+		if in == nil {
+			in = s.path
+		}
+	}
 	s.goes()
-	return out
+	return out, in
 }
 
 // lacking looks at what is known where nothing new follows.
@@ -51,7 +60,7 @@ func (s *search) lacking(goal *kernel.Term) Lacking {
 				}
 			})
 			if by != "" {
-				return Lacking{Computing, t, by}
+				return Lacking{Kind: Computing, Of: t, By: by}
 			}
 		}
 	}

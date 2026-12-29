@@ -90,8 +90,10 @@ func (s *search) lemmaRound() (bool, *result) {
 		return true, r
 	}
 	if s.written {
-		if r := s.inTwo(terms, try); r != nil {
-			return true, r
+		if !s.close {
+			if r := s.inTwo(terms, try); r != nil {
+				return true, r
+			}
 		}
 		if r := s.instancesOf(terms, s.each, true, try); r != nil {
 			return true, r
@@ -493,6 +495,9 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
+		if s.close && s.isAside(t) {
+			break
+		}
 		if r := s.told(k, try); r != nil {
 			return r
 		}
@@ -504,12 +509,18 @@ func (s *search) define(k known, try maker) *result {
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
+		if s.stage >= withCuts && s.addsFew(t) {
+			if s.fewRounds(t) {
+				return give(kernel.Unfold, t, k.gen)
+			}
+			return s.withCount(k, s.eq.rootOf(t.Args[0]), try)
+		}
 		if s.written && !s.goal[t.Key()] && s.isSummed(t.Name) && !s.endsWithin(t) {
 			// How such a list is made says what the call gives, also where a fact has it.
 			if _, r := s.recall(k, try); r != nil {
 				return r
 			}
-			if s.fewRounds(t) {
+			if s.fewRounds(t) || s.stage >= withCuts && (s.hasFew(t) || s.endsWithOne(t) || t.Sort.Elem() != "" && s.saysOfPieces(t)) {
 				return give(kernel.Unfold, t, k.gen)
 			}
 			if s.isRun(t) && measured(t.Args[0]) && s.eq.rootOf(t.Args[0]).Op == kernel.OpNum {
@@ -529,6 +540,9 @@ func (s *search) define(k known, try maker) *result {
 			}
 			if all, r := s.recall(k, try); r != nil || all {
 				return r
+			}
+			if s.close && s.isRun(t) && (s.stage < byRounds || s.isJoined(t)) {
+				break
 			}
 		}
 		if s.folded && !s.outward {
@@ -709,6 +723,7 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 			out = append(out, known{w, gen})
 		}
 	}
+	run := s.close && slices.ContainsFunc(readsOf(all.Args[1], bound, nil), func(p *kernel.Term) bool { return s.isRun(p.Args[0]) })
 	named := false // that a term has the variable in it
 	var visit func(p *kernel.Term)
 	visit = func(p *kernel.Term) {
@@ -716,7 +731,10 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 			return
 		}
 		divides := (p.Op == kernel.OpDiv || p.Op == kernel.OpMod) && p.Args[1].Free()[bound]
-		if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice || divides {
+		if run && !(p.Op == kernel.OpAt && s.isRun(p.Args[0])) {
+			// What the elements of a list made with for are matters where one of these is read.
+			named = true
+		} else if p.Op == kernel.OpAt || p.Op == kernel.OpApp || p.Op == kernel.OpSlice || divides {
 			named = true
 			s.looks += len(terms)
 			for _, k := range terms {

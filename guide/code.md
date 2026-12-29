@@ -8,7 +8,7 @@ Promises and code share them, and they mean the same in both.
 
 - `+ - * // %`, the bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `xs[i]`, `xs[a:b]`, `[a, b]`, `len(xs)`. `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison.
 - `byte in ",;"` says whether a byte is one of those of a text. Of a `string` with a name it is `byte in name.bytes`.
-- Only in promises and proofs: `sum(f(x) for x in xs if p(x))`, `xs + ys` for lists, `set(xs, i, v)`, `old(p)`, `result`, `size(x)`, and `all(p(n) for n in int)` over every whole number.
+- Only in promises and proofs: `sum(f(x) for x in xs if p(x))`, `xs + ys` for lists, `set(xs, i, v)`, `old(p)`, `result`, `size(x)`, and `all(p(n) for n in int)` over every whole number. An `fn` of `spec.sa` may say these too. Code can call it once it has an `impl`, but never one that speaks of every whole number.
 - `p implies q` is `not p or q`. It binds less than `or` and reads from the right, so `p implies q implies r` needs both `p` and `q` for `r`.
 - Numbers may be written `1_000_000`, `0xff`, `0b101` and, to the base 8, `0o644`. A byte in a text is `"\xff"`.
 - A literal is what its place wants: `"a"` a `string` or `bytes`, `'a'` a `char` or a number, `[1, 2]` a list or `bytes`. Where nothing says it, `x = "a"` is a `string`, and `x: bytes = "a"` says otherwise.
@@ -216,7 +216,7 @@ fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
 - The `else` of a `try` also stands where an `Option` meets a `Result`: `try find(id) else Err(Missing)`.
 - What a statement tries runs before the rest of it, from left to right. So `try` cannot stand where it may not run: on the right of `and` or `or`, in one side of an `if` within a statement but that of `return`, or in the condition of a loop.
 - `errors.Other(number)` is a failure of the system that has no name of its own. The number is that of macOS, or for a failure that only Linux has, 1000 more than its number there.
-- The success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`. `try f(x)` stands alone when `f` gives one.
+- `Void` is a type without a value to write: the success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`. `try f(x)` stands alone when `f` gives one.
 
 ## Ownership
 

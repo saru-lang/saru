@@ -25,7 +25,6 @@ type notes struct {
 	// alone has the proofs of claims that hold whatever else is known, or nil for no proof.
 	alone   map[int]*kernel.Step
 	loops   map[string]bool // which defs call themselves
-	circles map[string]bool // and which do so, be it through others
 	names   map[string]bool // and which are only names for something
 	counts  map[int]bool
 	rounds  map[string]*rounds // how defs count, or nil for one that does not
@@ -55,6 +54,8 @@ type said struct {
 	about   map[*kernel.Term][]int // the terms that a fact speaks of, or none if it tells nothing
 	// ofAllLists has the laws of lists, see showLaw.
 	ofAllLists map[int]shownLaw
+	// circles says of the defs that were asked for which call themselves, be it through others.
+	circles map[string]bool
 }
 
 // shownLaw is the proof of a law, and what it takes to find it.
@@ -66,7 +67,7 @@ type shownLaw struct {
 func newSaid() *said {
 	return &said{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, about: map[*kernel.Term][]int{}, ofAllLists: map[int]shownLaw{},
+		follows: map[premise][]*kernel.Term{}, about: map[*kernel.Term][]int{}, ofAllLists: map[int]shownLaw{}, circles: map[string]bool{},
 	}
 }
 
@@ -101,7 +102,7 @@ func (m *Memory) at(env *kernel.Env) *said {
 
 func newNotes(s *said) *notes {
 	return &notes{
-		said: s, loops: map[string]bool{}, circles: map[string]bool{}, names: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
+		said: s, loops: map[string]bool{}, names: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
 	}
 }
 

@@ -57,6 +57,24 @@ type search struct {
 	folded bool
 	// written says that only what follows from what is written counts, see Written.
 	written bool
+	// close says that only what the claim speaks of is known, see writtenAgain.
+	close bool
+	// spoken has the calls of the claim, if close is on.
+	spoken map[int]bool
+	// claimedBy has the names of the functions that say something in the claim, if close is on.
+	claimedBy map[string]bool
+	// words has the functions by which the claim says something, and what it leads to. sayAlike says that
+	// something is known by one of these. Then other calls that are known are not taken for what they mean.
+	words    map[string]bool
+	sayAlike bool
+	// byPieces has the sums and lists of which the lemmas of what gives them say all.
+	byPieces map[int]bool
+	// lists has the calls that give a list in what a call of the claim means.
+	lists []*kernel.Term
+	// stage is how far the second try has gone, see goesOn.
+	stage int
+	// mostClose is how many steps the second try may take in all.
+	mostClose int
 	// native has the terms that the claim and the facts speak of themselves, if written is on.
 	native map[int]bool
 	// numbers has those of native that are whole numbers.
@@ -83,6 +101,8 @@ type search struct {
 	most int
 	// stuck is told where nothing new follows, if somebody asks for that.
 	stuck func()
+	// path has the cases that lead to where the search is, if stuck is told.
+	path []*kernel.Term
 	// joinedHere has the lists that only the steps of showForm have written.
 	joinedHere map[int]bool
 	// placing says that the case at hand is one of where an element stands in a list that is put
@@ -658,6 +678,9 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	if s.written && step.Rule == kernel.Unfold && s.claimed[step.Terms[0].Key()] {
 		s.claims(meaning(step.Terms[0], facts[0]))
 	}
+	if s.close && step.Rule == kernel.Unfold && s.spoken[step.Terms[0].Key()] {
+		s.alsoCuts(meaning(step.Terms[0], facts[0]))
+	}
 	if s.written && step.Rule == kernel.ListDiffer {
 		was := s.byPlace
 		s.byPlace = true
@@ -696,6 +719,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	}
 	if s.written {
 		s.joinTruths(f)
+	}
+	if s.close {
+		s.takesFurther(f, gen)
 	}
 	if f.Op == kernel.OpFalse {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
@@ -1374,6 +1400,10 @@ func (s *search) split(id int) *result {
 		r := s.branch(func() *result {
 			s.closed[id] = true
 			s.undo = append(s.undo, func() { delete(s.closed, id) })
+			if was := s.path; s.stuck != nil {
+				s.path = append(was[:len(was):len(was)], c)
+				s.undo = append(s.undo, func() { s.path = was })
+			}
 			return s.add(step.Out+i, c, gen)
 		})
 		if r == nil {

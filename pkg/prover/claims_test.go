@@ -217,3 +217,11 @@ func TestWrittenGivesUp(t *testing.T) {
 		t.Errorf("a limit of 5 steps: shown %v after %d", p != nil, worked)
 	}
 }
+
+// writtenWithin is the first try of Written with a limit, and says how much it took.
+func writtenWithin(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Term, most int) (step *kernel.Step, worked int) {
+	s := prepared(said, env, sq, names)
+	s.most = most
+	step = s.goes()
+	return step, s.worked()
+}

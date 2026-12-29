@@ -117,6 +117,9 @@ func exportsIn(prog *core.Program, root *Package, use string, lib Library) (out 
 			continue
 		}
 		e := Export{Name: p.name, Kind: p.kind, Text: strings.Join(d.shown(p, ""), "\n")}
+		if p.name == core.Void && path == compiled[core.Void] {
+			e.Text = "# What a Result holds that tells no more than that all went well. No value of it is written: that is Ok alone.\npub type Void"
+		}
 		if d.runs[p.name] {
 			e.Kind = "impl"
 			e.Varies = d.mayDiffer(p, p.name)

@@ -450,10 +450,6 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	case core.All, core.Any:
 		elem := integer
 		switch len(e.Args) {
-		case 1:
-			if c.judged {
-				core.Fail(e.Pos, "not-executable", "a promise quantifies over a range or a list, so it can run")
-			}
 		case 2:
 			if elem = seq(0).Elem; e.Kind == core.Any {
 				if x := c.hasMeans(e); x != nil {

@@ -32,10 +32,10 @@ func (p *parser) fresh() token {
 	return t
 }
 
-// valued refuses the only value of Void, which nobody needs to write.
+// valued refuses the only value of Void, which nobody needs to write. What was meant is clear.
 func (p *parser) valued(t token) {
 	if t.text == core.Void && !p.src.ofCompiler() {
-		core.Fail(t.pos, "syntax", "Void is a type and no value: a Result[Void, E] that went well is Ok alone")
+		p.src.notes(t.pos, "syntax", "Void is a type and no value: a Result[Void, E] that went well is Ok alone, and a map of which only the keys matter holds a bool, such as true")
 	}
 }
 
