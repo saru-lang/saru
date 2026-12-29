@@ -1,7 +1,9 @@
 package toolchain
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,8 +26,9 @@ import (
 //
 // TESTS names the groups to run, and all run without it. With runs among them, only those
 // tests run that start a program on this machine: what the checker says does not depend on
-// the system, so one system is enough for the others. PART=0/4 takes every fourth of
-// them. CHANGED has the paths of changed files, and then a test of the library runs only
+// the system, so one system is enough for the others. PART=0/4 takes a fourth of them, as even
+// as TOOK can make it, which has the seconds that tests took last: a line such as "12.5 TestBig"
+// for each. All parts need the same one, or a test is in none of them. CHANGED has the paths of changed files, and then a test of the library runs only
 // if its file is one of them or names a changed module, and those of the group examples try
 // only what has a changed file. A test that is split runs in every
 // part, with a share of what it tries.
@@ -62,8 +65,8 @@ var sameProgram = [][]string{
 
 var testFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
 
-// chosen gives the tests that TESTS, PART and CHANGED ask for, and false without them.
-func chosen(tests, part, changed string) ([]string, bool, error) {
+// chosen gives the tests that TESTS, PART, CHANGED and TOOK ask for, and false without them.
+func chosen(tests, part, changed, took string) ([]string, bool, error) {
 	if tests == "" && part == "" {
 		return nil, false, nil
 	}
@@ -102,22 +105,53 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 			out = append(out, m[1])
 		}
 	}
-	i := 0
-	partOfProgram := map[int]int{}
-	return slices.DeleteFunc(out, func(test string) bool {
+	in, err := evenly(out, parts, took)
+	if err != nil {
+		return nil, false, err
+	}
+	return slices.DeleteFunc(out, func(test string) bool { return !slices.Contains(split, test) && in[test] != of }), true, nil
+}
+
+// evenly gives each test one of some parts, the longest first and each to the part that has the
+// least to do so far. Of a test that took has not, it is taken that it is short.
+func evenly(tests []string, parts int, took string) (map[string]int, error) {
+	seconds := map[string]float64{}
+	for line := range strings.Lines(took) {
+		var s float64
+		var test string
+		if _, err := fmt.Sscanf(line, "%f %s", &s, &test); err != nil {
+			return nil, fmt.Errorf("TOOK has the line %q: %v", line, err)
+		}
+		seconds[test] = s
+	}
+	type together struct {
+		tests []string
+		takes float64
+	}
+	var all []*together
+	of := map[int]*together{}
+	for _, test := range tests {
 		if slices.Contains(split, test) {
-			return false
+			continue
 		}
 		program := slices.IndexFunc(sameProgram, func(tests []string) bool { return slices.Contains(tests, test) })
-		if in, ok := partOfProgram[program]; ok {
-			return in != of
+		t := of[program]
+		if program < 0 || t == nil {
+			t = &together{}
+			all, of[program] = append(all, t), t
 		}
-		in := i % parts
-		if i++; program >= 0 {
-			partOfProgram[program] = in
+		t.tests, t.takes = append(t.tests, test), t.takes+max(seconds[test], 0.1)
+	}
+	slices.SortStableFunc(all, func(a, b *together) int { return cmp.Compare(b.takes, a.takes) })
+	in, busy := map[string]int{}, make([]float64, parts)
+	for _, t := range all {
+		least := slices.Index(busy, slices.Min(busy))
+		busy[least] += t.takes
+		for _, test := range t.tests {
+			in[test] = least
 		}
-		return in != of
-	}), true, nil
+	}
+	return in, nil
 }
 
 var anyFunc = regexp.MustCompile(`(?ms)^func (?:\([^)]*\) )?(\w+)[\[(].*?^}`)
@@ -220,7 +254,7 @@ func TestGroups(t *testing.T) {
 		}
 	}
 	names := func(tests, part, changed string) []string {
-		got, ok, err := chosen(tests, part, changed)
+		got, ok, err := chosen(tests, part, changed, "")
 		if err != nil || !ok {
 			t.Fatal(ok, err)
 		}
@@ -295,7 +329,15 @@ func TestGroups(t *testing.T) {
 			t.Errorf("a change of %q tries %v", c.changed, got)
 		}
 	}
-	if _, _, err := chosen("", "4/4", ""); err == nil {
+	const took = "9 TestBig\n5.5 TestFiles\n4 TestZip\n"
+	some := []string{"TestFiles", "TestBzip2", "TestZip", "TestBig"}
+	if in, err := evenly(some, 2, took); err != nil || !maps.Equal(in, map[string]int{"TestBig": 0, "TestFiles": 1, "TestZip": 1, "TestBzip2": 0}) {
+		t.Errorf("the parts are %v: %v", in, err)
+	}
+	if _, err := evenly(some, 2, "TestBig 9"); err == nil {
+		t.Error("TOOK has a line without a number, and nobody says so")
+	}
+	if _, _, err := chosen("", "4/4", "", ""); err == nil {
 		t.Error("there is no part 4 of 4")
 	}
 }

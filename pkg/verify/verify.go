@@ -190,7 +190,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	}
 	r := &Report{Empty: founded(doubts), Over: map[string]int{}, Recalled: map[string]bool{}}
 	for _, j := range jobs {
-		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent
+		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent+j.apart
 		r.Failures = append(r.Failures, j.failures...)
 		r.Loops = append(r.Loops, j.told...)
 		if j.over && len(j.failures) == 0 {
@@ -207,7 +207,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		if slices.ContainsFunc(j.claims, func(c *claim) bool { return c.reused || c.noted != nil }) {
 			r.Recalled[j.fn] = true
 		}
-		r.Costliest = append(r.Costliest, Cost{j.pos, j.fn, j.spent})
+		r.Costliest = append(r.Costliest, Cost{j.pos, j.fn, j.spent + j.apart})
 	}
 	if opt.Only != "" {
 		r.Trusted = w.trusted(prog, jobs)

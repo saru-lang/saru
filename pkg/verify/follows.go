@@ -14,6 +14,10 @@ import (
 // best == longest(paths, i). So the claims that follow a loop, and those within it, are read as
 // questions about its head. Those that hold ahead of the loop and that a round keeps are
 // invariants like any other, which the kernel is shown, so nothing rests on how they are found.
+//
+// Most questions have no as an answer, and those cost the most. So they are asked briefly first, only
+// for the claims that need a search and in ways that take few steps, and that is enough for nine of
+// ten functions. Only for the others is all asked that the claims say, with ten times the patience.
 
 const (
 	// followsLimit is how many steps one such question may take.
@@ -25,6 +29,10 @@ const (
 	// mostListed is how many claims are listed at a time. Where many ways lead on from a loop,
 	// each is gone to its end, and those after so many tell little more.
 	mostListed = 400
+	// briefLimit is how many steps a question may take in a brief search that is only of use if it
+	// is plain, and briefCalls how many a claim about what functions give may take beyond the others.
+	briefLimit = 1000
+	briefCalls = 8000
 	// mostFollows is how many questions are asked about a loop.
 	mostFollows = 60
 	// mostParts is how many parts such a question has at most.
@@ -54,6 +62,10 @@ func (g *gen) claimed(run func()) (asked []question) {
 	g.loops.asking--
 	g.loops.depth--
 	for _, o := range slices.Concat(g.loops.found[len(found):], g.out) {
+		// What a loop around this one keeps to is no claim of the function.
+		if l := g.loops; l.asks != nil && o.What != "" && !l.asks[o.Pos] {
+			continue
+		}
 		asked = append(asked, question{o.Sequent.Hyps, o.Sequent.Goal})
 	}
 	*g, g.loops.found, g.loops.by = was, found, by
@@ -106,28 +118,120 @@ func (r *ranging) listed(head heads, rest func(*state)) []question {
 // showsAt says whether a claim about the head of a loop has a proof that is not long, or, if it
 // is patient and the claim is about what functions give, one that takes ten times as long.
 func (g *gen) showsAt(hyps []*kernel.Term, goal *kernel.Term, patient bool) bool {
-	if g.loops.credulous || g.holds(hyps, goal) {
-		return true
-	}
 	sq := kernel.Sequent{Hyps: hyps, Goal: goal}
-	helped := func(limit int) bool {
-		h := g.loops.help
-		return h != nil && g.finds(limit, func(e *prover.Effort) bool { return prover.HelpedSoon(h.env, sq, h.by, e) != nil })
-	}
-	if g.showsWithin(sq, followsLimit) {
+	if g.loops.credulous || g.loops.showed(sq) {
 		return true
 	}
-	if !ofCalls(goal) {
-		return false
+	proof := g.looks(sq, patient)
+	if proof != nil {
+		g.loops.shows(sq, proof)
+	}
+	return proof != nil
+}
+
+// looks gives that proof, or nil.
+func (g *gen) looks(sq kernel.Sequent, patient bool) *kernel.Step {
+	e, calls := g.asking(), ofCalls(sq.Goal)
+	in := func(env *kernel.Env, limit int, ways ...looking) *kernel.Step {
+		for _, how := range ways {
+			if p := g.finds(e, limit, func(e *prover.Effort) *kernel.Step { return how(env, sq, e) }); p != nil {
+				return p
+			}
+		}
+		return nil
+	}
+	proof := in(g.env, followsLimit, prover.GlanceFirst)
+	switch {
+	case proof != nil:
+		return proof
+	case g.loops.brief() && !patient: // ahead of a loop, what does not hold plainly mostly does not hold
+		if calls {
+			proof = in(g.env, followsLimit, prover.FromGoalSoon)
+		}
+		return proof
+	case g.loops.brief():
+		if proof = in(g.env, followsLimit, brieflyShown...); proof == nil && calls {
+			proof = in(g.env, briefCalls, prover.Soon)
+		}
+		return proof
+	}
+	if proof = in(g.env, followsLimit, plainlyShown...); proof != nil || !calls {
+		return proof
+	}
+	helped := func(limit int) *kernel.Step {
+		h := g.loops.help
+		if h == nil {
+			return nil
+		}
+		return in(h.env, limit, func(env *kernel.Env, sq kernel.Sequent, e *prover.Effort) *kernel.Step {
+			return prover.HelpedSoon(env, sq, h.by, e)
+		})
 	}
 	if !patient { // ahead of a loop little is to be computed, and most that is asked does not hold
 		return helped(followsLimit)
 	}
 	if g.loops.patient <= 0 {
-		return false
+		return nil
 	}
 	defer func(left int) { g.loops.patient -= left - g.loops.effort.Left }(g.loops.effort.Left)
-	return g.showsWithin(sq, 10*followsLimit) || helped(10*followsLimit)
+	if proof = in(g.env, 10*followsLimit, plainlyShown...); proof == nil {
+		proof = helped(10 * followsLimit)
+	}
+	return proof
+}
+
+type looking = func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step
+
+// plainlyShown has the ways in which such a question is looked at, and brieflyShown those that most
+// proofs are found in.
+var (
+	plainlyShown = []looking{prover.AtOnce, prover.FromGoalSoon, prover.FromGoalFar, prover.Soon}
+	brieflyShown = plainlyShown[:3]
+)
+
+// shows notes which facts a proof took, and showed says whether what is known has all that an earlier
+// one took. Whenever something was found not to hold at the head of a loop, all else is asked again
+// with less that is known, and most of it did not need that.
+func (l *loops) shows(sq kernel.Sequent, proof *kernel.Step) {
+	facts := map[int]bool{}
+	note := func(h int) {
+		if 0 <= h && h < len(sq.Hyps) { // below 0 is none, and those after them follow in the proof
+			facts[sq.Hyps[h].Key()] = true
+		}
+	}
+	var in func(s *kernel.Step)
+	in = func(s *kernel.Step) {
+		for _, h := range s.Hyps {
+			note(h)
+		}
+		for _, c := range s.Coefs {
+			note(c.Hyp)
+		}
+		for _, next := range s.Next {
+			in(next)
+		}
+	}
+	in(proof)
+	l.took[sq.Goal.Key()] = append(l.took[sq.Goal.Key()], facts)
+}
+
+func (l *loops) showed(sq kernel.Sequent) bool {
+	earlier := l.took[sq.Goal.Key()]
+	if len(earlier) == 0 {
+		return false
+	}
+	known := map[int]bool{}
+	for _, h := range sq.Hyps {
+		known[h.Key()] = true
+	}
+	return slices.ContainsFunc(earlier, func(facts map[int]bool) bool {
+		for f := range facts {
+			if !known[f] {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // ofCalls says that a claim is an equation about what functions give, which may take a while.
@@ -143,22 +247,26 @@ func ofCalls(f *kernel.Term) bool {
 	return calls
 }
 
-func (g *gen) showsWithin(sq kernel.Sequent, limit int) bool {
-	for _, how := range []func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step{prover.AtOnce, prover.FromGoalSoon, prover.FromGoalFar, prover.Soon} {
-		if g.finds(limit, func(e *prover.Effort) bool { return how(g.env, sq, e) != nil }) {
-			return true
-		}
-	}
-	return false
+func (g *gen) showsWithin(sq kernel.Sequent, e *prover.Effort, limit int) bool {
+	return slices.ContainsFunc(plainlyShown, func(how looking) bool {
+		return g.finds(e, limit, func(e *prover.Effort) *kernel.Step { return how(g.env, sq, e) }) != nil
+	})
+}
+
+// asking gives an effort for one question, which learns from way to way what is of no use.
+func (g *gen) asking() *prover.Effort {
+	e := prover.NewEffort(0)
+	e.Memory = &g.loops.memory
+	return e
 }
 
 // finds runs a search with a limit and with what is left for all of them.
-func (g *gen) finds(limit int, search func(*prover.Effort) bool) bool {
+func (g *gen) finds(e *prover.Effort, limit int, search func(*prover.Effort) *kernel.Step) *kernel.Step {
 	most := min(limit, g.loops.effort.Left)
 	if most <= 0 {
-		return false
+		return nil
 	}
-	e := prover.NewEffort(most)
+	e.Left = most
 	found := search(e)
 	g.loops.effort.Left -= most - max(e.Left, 0)
 	return found
@@ -174,6 +282,7 @@ func hasLoop(b []*core.Stmt) bool {
 // there are any, what it gives has the others and is to be stated again.
 func (j *job) without(l *loops, from *way) *loops {
 	bad := map[[2]int]bool{}
+	var shown []*claim
 	if j.opt.Credulous {
 		return l
 	}
@@ -184,6 +293,7 @@ func (j *job) without(l *loops, from *way) *loops {
 		o.from = from
 		settleAll(o.Env, o.all())
 		c := j.claim(o, prover.Limit)
+		c.ofLoop, shown = true, append(shown, c)
 		for _, how := range []search{byRules, atOnce, fromGoal, fromGoalFar, soon, helpedSoon} {
 			if err := j.settle(c, how); err != nil || c.proved {
 				break
@@ -194,6 +304,7 @@ func (j *job) without(l *loops, from *way) *loops {
 		}
 	}
 	if len(bad) == 0 {
+		l.shown = shown
 		return l
 	}
 	out := *l

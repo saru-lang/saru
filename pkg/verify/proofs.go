@@ -261,6 +261,18 @@ type note struct {
 	Ranges        [][]guess
 	Search, Spent int
 	Following     bool `json:",omitempty"`
+	// Brief says that only the places of some claims were asked, see job.undecided.
+	Brief bool `json:",omitempty"`
+}
+
+func (n *note) kind() widening {
+	switch {
+	case n.Brief:
+		return byNoteOfBrief
+	case n.Following:
+		return byNoteOfFollowing
+	}
+	return byNote
 }
 
 func (l *library) storeNote(c *claim, n *note) error {

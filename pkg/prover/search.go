@@ -359,6 +359,12 @@ func Glance(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	return p
 }
 
+// GlanceFirst is Glance for a claim for which other ways are tried after it, which then know what is
+// of no use.
+func GlanceFirst(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	return newNotes(e.Memory.at(env)).schedule(env, sq, glance, e)
+}
+
 // Prove searches in all ways that need no helpers.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
 	n, e := newNotes(newSaid()), NewEffort(Limit)

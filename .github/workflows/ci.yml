@@ -28,7 +28,11 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      took: ${{ steps.took.outputs.took }}
       changed: ${{ steps.plan.outputs.changed }}
       site: ${{ steps.plan.outputs.site }}
       proofs: ${{ steps.plan.outputs.proofs == 'true' && steps.proofs.outputs.parts || '' }}
@@ -41,6 +45,32 @@ jobs:
       - id: proofs
         if: github.event_name == 'pull_request'
         uses: ./.github/actions/proofs
+      # So the parts take equally long. Without it, each has as many tests as the others.
+      - name: Ask how long the tests took last on main
+        id: took
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
+          for job in $(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name | contains("(ubuntu-24.04, ")) | .id'); do
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$job/logs" >> logs
+          done
+          # A test whose own tests run side by side mostly waits for its turn among all others, so
+          # it counts as what these took.
+          took=$(awk '
+            { sub(/^[^ ]+ +/, "") }
+            /^=== PAUSE Test[^ ]*\// { split($3, of, "/"); waits[of[1]] = 1 }
+            /^--- [A-Z]+: Test/ {
+              name = $3; seconds = $4; gsub(/[()s]/, "", seconds); took[name] = seconds
+              while (sub(/\/[^\/]*$/, "", name)) outer[name] = 1
+            }
+            END {
+              for (name in took) { split(name, of, "/"); if (waits[of[1]] ? !outer[name] : name == of[1]) sum[of[1]] += took[name] }
+              for (test in sum) if (sum[test] >= 0.5) print sum[test], test
+            }' logs | sort -rn)
+          { echo 'took<<END'; echo "$took"; echo END; } | tee -a "$GITHUB_OUTPUT"
       - id: plan
         run: |
           say() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
@@ -151,6 +181,8 @@ jobs:
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
+        env:
+          MUTANTS: 7 # the night tries 120 of each package (random.yml)
         run: ../../toolchain.test -test.v -test.timeout 8m -test.run '^TestMutants$' | tee ../../log
       - name: Slowest tests
         if: always()
@@ -170,6 +202,8 @@ jobs:
     env:
       # Programs for all systems are made on the first one, which runs whenever others do.
       OWN_TARGET: ${{ matrix.system != 'ubuntu-24.04' && '1' || '' }}
+      # They notice that all is broken. The night tries thousands (random.yml).
+      PROGRAMS: 8
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
@@ -181,6 +215,7 @@ jobs:
           TESTS: ${{ matrix.tests }}
           PART: ${{ matrix.part }}
           CHANGED: ${{ needs.plan.outputs.changed }}
+          TOOK: ${{ needs.plan.outputs.took }}
         run: ../../toolchain.test -test.v -test.timeout 8m | tee ../../log
       - name: Slowest tests
         if: always()

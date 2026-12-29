@@ -84,9 +84,6 @@ func (c *candidates) add(f *kernel.Term) {
 	if f.Op == kernel.OpEq && f.Args[0].Op != kernel.OpApp && f.Args[1].Op == kernel.OpApp {
 		f = kernel.Eq(f.Args[1], f.Args[0]) // what a function gives is written out sooner there
 	}
-	if c.trite(f) {
-		return
-	}
 	c.out = append(c.out, guess{Kind: follows, At: len(c.conds)})
 	c.conds = append(c.conds, func(now env) *kernel.Term {
 		m := map[string]*kernel.Term{}
@@ -104,7 +101,9 @@ func (c *candidates) goals(asked []question) (out []*kernel.Term) {
 	var later []*kernel.Term
 	for _, q := range asked {
 		by := settledBy(q.hyps, c.speaks)
-		by.holds = func(f *kernel.Term) bool { return g.loops.effort.Left > enough && g.holds(q.hyps, f) }
+		if !g.loops.brief() {
+			by.holds = func(f *kernel.Term) bool { return g.loops.effort.Left > enough && g.holds(q.hyps, f) }
+		}
 		for _, goal := range truths(by.plainly(q.goal)) {
 			if howLong(goal, mostWritten) > mostWritten {
 				continue

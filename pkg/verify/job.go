@@ -33,6 +33,13 @@ type job struct {
 	claims []*claim
 	spent  int
 	loops  *loops
+	// followed is what was found of the loops when their claims were asked, or nil before that.
+	followed *loops
+	// thorough says that they were asked with all that a search may take.
+	thorough bool
+	// apart is what counts for no limit: the search for what loops keep to, and what was spent in
+	// vain on claims that only hold with that.
+	apart int
 	// memory is what the kernel said of the terms of the claims so far.
 	memory prover.Memory
 	// told is what was found of the loops of the function.
@@ -54,6 +61,8 @@ type claim struct {
 	*Obligation
 	name           print
 	proved, reused bool
+	// ofLoop says that it is about what was found of a loop.
+	ofLoop bool
 	// refused says that the kernel refused a proof of it.
 	refused bool
 	// known is the claim with all that is known there, or nil if that is no more.
@@ -71,6 +80,8 @@ type claim struct {
 	// of a lemma, if it stands with those of under now.
 	plain *claim
 	under *note
+	// wide is the claim with what loops were found to keep to, if it has no proof with that either.
+	wide *claim
 	// byKnown says that the proof that was kept takes what is in known.
 	byKnown bool
 	// decided says that it needed no search, see prover.Written.
@@ -112,9 +123,6 @@ func (c *claim) most(limit int) int {
 
 // before is what counts of the search for the claim without what holds at the heads of loops.
 func (c *claim) before() int {
-	if c.under.Following {
-		return 0
-	}
 	return c.plain.spent()
 }
 
@@ -343,7 +351,7 @@ func (j *job) short() bool {
 		if c.reused && !c.byKnown {
 			most = prover.Limit
 		}
-		return c.spent() > most || c.noted != nil && c.noted.Spent > prover.Limit
+		return c.spent() > most || c.noted != nil && !c.noted.Following && c.noted.Spent > prover.Limit
 	})
 }
 
@@ -368,20 +376,41 @@ func (j *job) within(most int) error {
 	for _, c := range j.claims {
 		j.spent += c.spent()
 	}
-	for _, stage := range []func() error{
+	stages := []func() error{
 		func() error { return j.decide() },
 		func() error { return j.with(byNote) },
+		func() error { return j.with(byNoteOfBrief) },
 		func() error { return j.with(byNoteOfFollowing) },
 		func() error { return j.try(atOnce) },
 		func() error { return j.try(computed) },
 		func() error { return j.try(fromGoalSoon) },
+		func() error { return j.follow(byFollowingBriefly, j.lacksInvariant) },
+		func() error { return j.tryFew(soon) },
+		func() error {
+			if n := j.failed(soon); n < j.few() || n == len(j.open()) {
+				return nil
+			}
+			return j.follow(byFollowingBriefly, hasLoop) // before the others fail too
+		},
 		func() error { return j.try(soon) },
 		func() error { return j.try(fromGoalAgain) },
 		func() error { return j.with(bySmaller) },
 		func() error { return j.tryFew(helpedSoon) },
 		func() error { return j.tryFew(helpedWithTables) },
 		func() error { return j.with(byRanges) },
-	} {
+	}
+	ways := []search{helpedSoon, helpedWithTables, ofLists, helpedOfLists, knowing(briefly)}
+	for _, way := range ways {
+		stages = append(stages, func() error { return j.tryFew(way) })
+	}
+	if !j.opt.Quick {
+		stages = append(stages,
+			func() error { return j.follow(byFollowing, j.lacksInvariant) },
+			func() error { return j.tryAtMost(rest, 1) }, // one that fails tells enough
+			func() error { return j.follow(byFollowingBriefly, hasLoop) },
+		)
+	}
+	for _, stage := range stages {
 		if j.isDone() {
 			break
 		}
@@ -389,7 +418,6 @@ func (j *job) within(most int) error {
 			return err
 		}
 	}
-	ways := []search{helpedSoon, helpedWithTables, ofLists, helpedOfLists, knowing(briefly)}
 	if !j.opt.Quick {
 		ways = append(ways, rest, helped)
 	}
@@ -418,17 +446,65 @@ func (j *job) within(most int) error {
 		}
 		more = waiting && failed < j.few()
 	}
-	// What the claims ask of the heads of loops comes last, so what is proved without it is
-	// proved as if it were not there. It has an allowance of its own. A try of some lines does
-	// without, since there may be many of them and each would search again.
-	if len(j.open()) > 0 && !j.opt.Quick {
-		if err := j.with(byFollowing); err != nil {
+	if len(j.open()) > 0 {
+		if err := j.follow(byFollowing, hasLoop); err != nil {
 			return err
+		}
+	}
+	if j.followed != nil && len(j.open()) > 0 { // so a message says what was found
+		j.loops = j.followed
+		for i, c := range j.claims {
+			for p := c; p != nil && !c.proved; p = p.plain {
+				if p.wide != nil {
+					j.claims[i] = p.wide
+					break
+				}
+			}
 		}
 	}
 	err := j.end(j.spent > most)
 	j.failures = append(j.faults[:len(j.faults):len(j.faults)], j.failures...)
 	return err
+}
+
+// failed counts the open claims for which one way was tried in vain.
+func (j *job) failed(how search) (n int) {
+	for _, c := range j.open() {
+		if c.tried[how.name()] {
+			n++
+		}
+	}
+	return n
+}
+
+// lacksInvariant says whether an open claim speaks of a variable of which no invariant says anything.
+func (j *job) lacksInvariant(b []*core.Stmt) bool {
+	names := map[string]bool{}
+	unspoken(b, names)
+	return len(names) > 0 && slices.ContainsFunc(j.open(), func(c *claim) bool {
+		for n := range c.Sequent.Goal.Free() {
+			if n, _, _ = strings.Cut(n, "@"); names[n] {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// follow looks for what the claims ask of the heads of loops, once briefly and once with all that it
+// may take, if the function has loops that call for it. Where a loop lacks an invariant, that comes
+// ahead of all that takes long, since most claims behind it only hold with one. So it does where a
+// few claims have failed, and otherwise when the usual ways are at an end. It has an allowance of its own, and a claim that has no proof with
+// it goes on as if it were not there. A try of some lines does without, since there may be many of
+// them and each would search again.
+func (j *job) follow(what widening, calls func([]*core.Stmt) bool) error {
+	done := j.thorough || what == byFollowingBriefly && j.followed != nil
+	i := slices.IndexFunc(j.claims, func(c *claim) bool { return c.from != nil })
+	if j.opt.Quick || done || i < 0 || !calls(j.claims[i].from.fn.Body) {
+		return nil
+	}
+	j.thorough = what == byFollowing
+	return j.with(what)
 }
 
 // byRules decides what is a step written out in full. It takes all that is known.
@@ -781,7 +857,7 @@ func (j *job) settle(c *claim, how search) error {
 		}
 	}
 	if c.under != nil {
-		if err := j.kept.storeNote(c.plain, &note{c.under.Ranges, c.under.Search, c.before(), c.under.Following}); err != nil {
+		if err := j.kept.storeNote(c.plain, &note{c.under.Ranges, c.under.Search, c.before(), c.under.Following, c.under.Brief}); err != nil {
 			return err
 		}
 	}
@@ -844,19 +920,22 @@ func accepted(env *kernel.Env, sq kernel.Sequent, search func() *kernel.Step) (p
 type widening uint8
 
 const (
-	byNote            widening = iota // what an earlier check found, where a claim needed it
-	byNoteOfFollowing                 // the same, if it asked the claims
-	bySmaller                         // the smaller cases of lemmas that have a measure and do not use it
-	byRanges                          // the ranges of loops
-	byFollowing                       // what the claims ask of the heads of loops
+	byNote             widening = iota // what an earlier check found, where a claim needed it
+	byNoteOfBrief                      // the same, if it asked the claims briefly
+	byNoteOfFollowing                  // and if it asked them with all that it may take
+	bySmaller                          // the smaller cases of lemmas that have a measure and do not use it
+	byRanges                           // the ranges of loops
+	byFollowingBriefly                 // what open claims ask of the heads of loops, if that is soon found
+	byFollowing                        // what the claims ask of the heads of loops
 )
 
 // with looks for what the function leaves out, and tries its open claims with it.
 func (j *job) with(what widening) error {
 	// The claims of a def come before those of what computes it.
 	first := slices.IndexFunc(j.claims, func(c *claim) bool { return c.from != nil })
-	fromNote := what == byNote || what == byNoteOfFollowing
-	if first < 0 || !fromNote && what != byFollowing && j.loops != nil {
+	fromNote := what <= byNoteOfFollowing
+	follows := what == byFollowing || what == byFollowingBriefly
+	if first < 0 || !fromNote && !follows && j.loops != nil {
 		return nil
 	}
 	from := j.claims[first].from
@@ -868,9 +947,9 @@ func (j *job) with(what widening) error {
 			continue
 		}
 		switch {
-		case fromNote && c.noted != nil && c.noted.Following == (what == byNoteOfFollowing):
+		case fromNote && c.noted != nil && c.noted.kind() == what:
 			noted = c.noted
-		case what == byFollowing && !alone && hasLoop(from.fn.Body):
+		case follows && !alone && hasLoop(from.fn.Body):
 		case what == bySmaller && alone, what == byRanges && !alone && ofOrder(c.Sequent.Goal):
 		default:
 			continue
@@ -882,21 +961,33 @@ func (j *job) with(what widening) error {
 	}
 	earlier := j.spent
 	var h *help
-	if what == byFollowing {
+	if what == byFollowing { // to make it takes long
 		h = j.helpers.at(from)
 	}
-	same, l := from.again(noted, claims, what == byFollowing || noted != nil && noted.Following, j.opt.Credulous, h)
-	if noted == nil {
+	var asks map[core.Pos]bool
+	if what == byFollowingBriefly || noted != nil && noted.Brief {
+		asks = j.undecided()
+	}
+	same, l := from.again(noted, claims, follows || noted != nil && noted.Following, asks, j.opt.Credulous, h)
+	if noted == nil && !follows {
 		j.loops = l
 	}
-	for tries := 0; what == byFollowing && tries < 3; tries++ {
+	sought := l.spent
+	for tries := 0; follows && tries < 3; tries++ {
 		if l = j.without(l, from); l.given {
-			same, l = from.again(&note{Ranges: l.list, Following: true}, claims, true, j.opt.Credulous, h)
+			same, l = from.again(&note{Ranges: l.list, Following: true}, claims, true, asks, j.opt.Credulous, h)
 			l.given = false
-			j.loops = l
+			sought += l.spent
 			continue
 		}
 		break
+	}
+	if follows {
+		sought += j.spent - earlier
+		for _, c := range l.shown { // which count below
+			sought -= c.spent()
+		}
+		j.followed, j.spent, j.apart = l, earlier, j.apart+sought
 	}
 	if l.following || j.told == nil {
 		j.told = l.kept
@@ -907,19 +998,18 @@ func (j *job) with(what widening) error {
 		}
 		return nil
 	}
-	n := &note{Ranges: l.list, Search: l.spent, Following: l.following}
-	own := what == byFollowing // the search has an allowance of its own, and what was tried before is not counted
-	if own {
-		n.Search = 0
-	}
+	n := &note{Ranges: l.list, Search: sought, Following: l.following, Brief: l.brief()}
 	if noted != nil {
 		n = noted
 	}
-	var found, wider []*claim
-	for _, o := range l.found {
+	var wider []*claim
+	found := l.shown
+	for _, o := range l.found[len(found):] {
 		o.from = from // so it may rest on the same lemmas
 		settleAll(o.Env, o.all())
-		found = append(found, j.claim(o, max(prover.Limit, j.claims[0].allowed)))
+		c := j.claim(o, max(prover.Limit, j.claims[0].allowed))
+		c.ofLoop = true
+		found = append(found, c)
 	}
 	for _, c := range claims {
 		o := same[c.nth]
@@ -929,58 +1019,59 @@ func (j *job) with(what widening) error {
 		o.from, o.nth = from, c.nth
 		settleAll(o.Env, o.all())
 		left := c.effort.Left
-		if c.noted != nil {
+		if c.noted != nil && !c.noted.Following {
 			left -= c.noted.Spent
 		}
-		if own {
+		if follows {
 			left = c.allowed
 		}
 		x := j.claim(o, left)
 		x.plain, x.under = c, n
-		if !own { // which has more to know, and so all ways once more
+		if !follows { // which has more to know, and so all ways once more
 			x.tried = maps.Clone(c.tried)
 		}
-		for own && x.plain.plain != nil { // the note is looked for under the claim as it was stated first
+		for follows && x.plain.plain != nil { // the note is looked for under the claim as it was stated first
 			x.plain = x.plain.plain
 		}
 		wider = append(wider, x)
 	}
 	all, before := slices.Concat(found, wider), j.spent
-	if own {
-		before, j.spent = earlier, 0
-		for _, c := range j.claims {
-			if c.proved {
-				j.spent += c.spent()
-			}
-		}
-		if from.sought > 0 {
-			j.spent += from.sought
-		}
-	}
 	j.kept.want(all)
 	for _, c := range all {
-		j.reuse(c)
+		if !c.proved {
+			j.reuse(c)
+		}
 		j.spent += c.spent()
 	}
 	held, err := j.widened(what, found, wider)
 	if err != nil {
 		return err
 	}
+	if follows {
+		j.follows(claims, wider, found, held, before)
+		return nil
+	}
 	if !held {
 		// Nothing holds that rests on them. What the claims spent counts all the same,
 		// and what the others did not, since a later check does not know of them.
 		j.spent = before
 		for i, c := range claims {
-			if c.noted = nil; noted == nil && !own {
+			if c.noted = nil; noted == nil {
 				c.charge(wider[i])
 				j.spent += wider[i].spent()
 			}
 		}
 		return nil
 	}
-	j.spent += n.Search
+	if n.Following {
+		j.apart += n.Search
+	} else {
+		j.spent += n.Search
+	}
 	for i, c := range claims {
-		if c.noted != nil {
+		if c.noted != nil && c.noted.Following {
+			j.apart += c.noted.Spent
+		} else if c.noted != nil {
 			c.effort.Left -= c.noted.Spent
 			j.spent += c.noted.Spent
 		}
@@ -994,6 +1085,40 @@ func (j *job) with(what widening) error {
 	return nil
 }
 
+// undecided gives the places of the claims that were not shown by the rules for written steps. It does
+// not go by which are open, since that depends on what was proved and kept before.
+func (j *job) undecided() map[core.Pos]bool {
+	at := map[core.Pos]bool{}
+	for _, c := range j.claims {
+		if c.from != nil && !c.ofLoop && (!c.decided || c.plain != nil) {
+			at[c.Pos] = true
+		}
+	}
+	return at
+}
+
+// follows takes the claims that are proved with what was found of loops, and that with them. The
+// others stay as they were. before is what was spent when their proofs began.
+func (j *job) follows(claims, wider, found []*claim, held bool, before int) {
+	vain, any := 0, false
+	for i, c := range claims {
+		switch x := wider[i]; {
+		case held && x.proved:
+			vain += c.spent()
+			j.claims[slices.Index(j.claims, c)], any = x, true
+		case held:
+			c.wide = x
+			vain += x.spent()
+		}
+	}
+	if any {
+		j.claims = append(j.claims, found...)
+	} else {
+		vain = j.spent - before
+	}
+	j.spent, j.apart = j.spent-vain, j.apart+vain
+}
+
 // widened proves what was found and then the claims with it. It says no if what was
 // found does not hold, or if it is not enough although it was before.
 func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
@@ -1001,11 +1126,12 @@ func (j *job) widened(what widening, found, wider []*claim) (held bool, err erro
 	if what == bySmaller {
 		ways = append(ways, rest, helped, knowing(atOnce), knowing(fromGoal), knowing(soon), knowing(helpedSoon), knowing(ofLists), knowing(helpedOfLists), knowing(rest), knowing(helped))
 	}
-	if what == byFollowing {
+	follows := what == byFollowing || what == byFollowingBriefly
+	if follows {
 		ways = append([]search{byRules, atOnce, fromGoal, fromGoalFar}, ways[3:]...)
 	}
 	begun := j.spent
-	spent := func() bool { return what == byFollowing && j.spent-begun > followingProofs }
+	spent := func() bool { return follows && j.spent-begun > followingProofs }
 	prove := func(cs []*claim, most int) error {
 		for _, how := range ways {
 			failed := 0
@@ -1030,5 +1156,5 @@ func (j *job) widened(what widening, found, wider []*claim) (held bool, err erro
 	if err := prove(wider, patience); err != nil {
 		return false, err
 	}
-	return what != byNote && what != byNoteOfFollowing || !slices.ContainsFunc(wider, open), nil
+	return what > byNoteOfFollowing || !slices.ContainsFunc(wider, open), nil
 }
