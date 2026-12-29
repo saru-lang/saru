@@ -449,7 +449,7 @@ fn wide(n: int, k: int) -> int:
         return -9223372036854775807 - 1
     by = [1, 1000, 12345678, 9007199254740993]
     return n * by[k % 4] + k
-fn textOr(s: bytes) -> string:
+` + limited() + `fn textOr(s: bytes) -> string:
     match string.from(s.clone()):
         case Some(t): return t
         case None: return "漢!".clone()
@@ -1974,6 +1974,9 @@ func (g *random) word(depth int) string {
 		return v.name
 	}
 	if depth <= 0 {
+		if g.Intn(3) == 0 {
+			return g.limit("u64")
+		}
 		return "word(" + g.value("int", 0) + ")"
 	}
 	x, y := g.word(depth-1), g.word(depth-1)
@@ -1990,6 +1993,28 @@ func (g *random) word(depth int) string {
 		return fmt.Sprintf("turned(%s, %d)", x, 2+g.Intn(61))
 	}
 	return "(" + x + " * " + y + " >> 64)"
+}
+
+// limited has a function for each type of numbers that gives one of its limits.
+func limited() string {
+	var out strings.Builder
+	for _, t := range numberTypes {
+		ns := limitsOf(t)
+		fmt.Fprintf(&out, "fn %sLimit(k: int) -> %s:\n    match k %% %d:\n", t, t, len(ns))
+		for i, n := range ns[1:] {
+			fmt.Fprintf(&out, "        case %d: return %s\n", i, spelled(n))
+		}
+		fmt.Fprintf(&out, "        case _: return %s\n", spelled(ns[0]))
+	}
+	return out.String()
+}
+
+// limit writes one of the limits of a type, which the compiler may know or not.
+func (g *random) limit(of string) string {
+	if v, ok := g.some("int", false); ok && g.Intn(3) > 0 {
+		return of + "Limit(" + v.name + ")"
+	}
+	return fmt.Sprintf("%sLimit(%d)", of, g.Intn(60))
 }
 
 func (g *random) truth(depth int) string {
@@ -2045,6 +2070,18 @@ func (g *random) truth(depth int) string {
 
 // compare avoids to compare a number with itself, which is no question.
 func (g *random) compare(depth int) string {
+	if g.Intn(6) == 0 {
+		// No int stands beside a u64, since it may be negative.
+		a, b := pickOf(g, numberTypes[1:]...), pickOf(g, numberTypes...)
+		if a == "u64" && b == "int" {
+			b = "u8"
+		}
+		x, y := g.limit(a), g.limit(b)
+		if g.Intn(2) == 0 {
+			x, y = y, x
+		}
+		return "(" + x + pickOf(g, " < ", " <= ", " == ", " != ", " > ", " >= ") + y + ")"
+	}
 	x, y := g.number(depth).text, g.number(depth).text
 	if x == y || g.Intn(3) == 0 {
 		y = fmt.Sprint(pickOf(g, randomLiterals...))
