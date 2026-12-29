@@ -543,7 +543,7 @@ func (b *builder) renumber() {
 		for _, v := range old {
 			resolve(v)
 			from := len(x.Values)
-			if v.Op >= Add && v.Op <= Ule && v.Size == 0 && v.Op != High && v.Op != Neg && v.Op != Ror && v.Op != Without && v.Op != XorRor && v.Op != Rev && v.Op != AddShl && v.Op != MulAdd && v.Op != MulSub {
+			if v.Op == Udiv || v.Op == Umod || v.Op >= Add && v.Op <= Ule && v.Size == 0 && v.Op != High && v.Op != Neg && v.Op != Ror && v.Op != Without && v.Op != XorRor && v.Op != Rev && v.Op != AddShl && v.Op != MulAdd && v.Op != MulSub {
 				b.here = v.Place
 				if r := b.op(v.Op, v.Args[0], v.Args[1]); r != v {
 					r.Ranged = r.Ranged || v.Ranged && r.Op == Ult

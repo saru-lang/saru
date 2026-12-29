@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"math/big"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -16,21 +17,24 @@ type signs struct {
 	prog  *core.Program
 	never map[string]bool
 	still map[string]bool
+	half  map[string]bool // the variables of type u64 whose highest bit is never set
 }
 
 func (c *compiler) signsOf(f *core.Fn) *signs {
 	if s := c.signs[f]; s != nil {
 		return s
 	}
-	s := &signs{c.prog, map[string]bool{}, map[string]bool{}}
+	s := &signs{c.prog, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	c.signs[f] = s
 	for n, p := range f.Locals {
 		s.still[n] = p.Mode != core.MutRef
 		s.never[n] = p.Type.IsInt() && p.Mode == core.Own
+		s.half[n] = p.Type.Kind == core.U64 && p.Mode == core.Own
 	}
 	for i, p := range f.Params {
 		s.still[p.Name] = p.Mode != core.MutRef
 		s.never[p.Name] = p.Type.IsInt() && p.Mode == core.Own && required(f, i)
+		s.half[p.Name] = p.Type.Kind == core.U64 && p.Mode == core.Own && atMostHalf(f, i)
 	}
 	statements(f.Body, func(b *core.Stmt) {
 		if b.Kind == core.Assign && !b.Ghost {
@@ -38,13 +42,13 @@ func (c *compiler) signsOf(f *core.Fn) *signs {
 		}
 		for _, a := range b.Arms {
 			for _, n := range a.Binds {
-				s.never[n] = false
+				s.never[n], s.half[n] = false, false
 			}
 		}
 	}, func(e *core.Expr) {
 		if e.Kind == core.Borrow && e.Mut {
 			n := core.Root(e.Args[0]).Name
-			s.still[n], s.never[n] = false, false
+			s.still[n], s.never[n], s.half[n] = false, false, false
 		}
 	})
 	// What is left is true if each new value is, given that the values before are.
@@ -60,9 +64,15 @@ func (c *compiler) signsOf(f *core.Fn) *signs {
 			if s.never[n] && !s.natural(b.Expr) {
 				s.never[n], again = false, true
 			}
+			if s.half[n] && !s.halved(b.Expr) {
+				s.half[n], again = false, true
+			}
 		}, func(e *core.Expr) {
 			switch e.Kind {
 			case core.All, core.Any, core.Each:
+				if s.half[e.Name] {
+					s.half[e.Name], again = false, true
+				}
 				if s.never[e.Name] && f.Locals[e.Name].Type.Narrow() == 0 && (e.Args[0].Type.IsSeq() || !s.natural(e.Args[0])) {
 					s.never[e.Name], again = false, true
 				}
@@ -70,6 +80,56 @@ func (c *compiler) signsOf(f *core.Fn) *signs {
 		})
 	}
 	return s
+}
+
+// halved says that e, which is no number below zero, is below 2^63.
+func (s *signs) halved(e *core.Expr) bool {
+	if e.Wraps {
+		return false
+	}
+	if e.Type != nil && e.Type.IsInt() && e.Type.Kind != core.U64 {
+		return true
+	}
+	most := func(e *core.Expr, n int64) bool { return e.Kind == core.Num && e.Num.Cmp(big.NewInt(n)) >= 0 }
+	switch e.Kind {
+	case core.Num:
+		return e.Num.IsInt64()
+	case core.Fit:
+		return s.halved(e.Args[0])
+	case core.Var:
+		return s.half[e.Name]
+	case core.Div:
+		return s.halved(e.Args[0]) || most(e.Args[1], 2)
+	case core.Shr:
+		return s.halved(e.Args[0]) || most(e.Args[1], 1)
+	case core.Mod:
+		return s.halved(e.Args[0]) || s.halved(e.Args[1])
+	case core.BitAnd:
+		return s.halved(e.Args[0]) || s.halved(e.Args[1])
+	case core.Cond:
+		return s.halved(e.Args[1]) && s.halved(e.Args[2])
+	}
+	return false
+}
+
+// atMostHalf says that a function takes only numbers below 2^63 for a parameter.
+func atMostHalf(f *core.Fn, param int) bool {
+	of := f.Implements
+	return bounded(f.Requires, isVar(f.Params[param].Name)) ||
+		of != nil && param < len(of.Params) && bounded(of.Requires, isVar(of.Params[param].Name))
+}
+
+// bounded says that one of the facts puts what is meant below 2^63.
+func bounded(facts []*core.Expr, meant func(e *core.Expr) bool) bool {
+	return slices.ContainsFunc(facts, func(e *core.Expr) bool {
+		switch e.Kind {
+		case core.And:
+			return bounded(e.Args, meant)
+		case core.Le, core.Lt:
+			return meant(e.Args[0]) && e.Args[1].Kind == core.Num && e.Args[1].Num.IsInt64()
+		}
+		return false
+	})
 }
 
 // required says that a function takes no number below zero for a parameter.

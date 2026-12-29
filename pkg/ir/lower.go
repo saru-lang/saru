@@ -6,7 +6,6 @@ import (
 	"maps"
 	"math"
 	"math/big"
-	"math/bits"
 	"slices"
 	"strings"
 
@@ -630,7 +629,11 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
 		if e.Type.Kind == core.U64 && (e.Kind == core.Div || e.Kind == core.Mod) {
-			return one(l.divide(e.Kind == core.Div, x, y))
+			ops := map[core.Kind]Op{core.Div: Udiv, core.Mod: Umod}
+			if y = find(y); y.Op == Const && y.Imm > 0 && l.signsOf(l.fn).halved(e.Args[0]) {
+				ops = map[core.Kind]Op{core.Div: Div, core.Mod: Mod}
+			}
+			return one(l.op(ops[e.Kind], x, y))
 		}
 		if e.Type.Kind == core.Float {
 			return one(l.emit(map[core.Kind]Op{core.Add: FAdd, core.Sub: FSub, core.Mul: FMul, core.Div: FDiv}[e.Kind], 0, x, y))
@@ -745,20 +748,6 @@ func word(n *big.Int) int64 {
 		return n.Int64()
 	}
 	return int64(new(big.Int).And(n, new(big.Int).SetUint64(math.MaxUint64)).Uint64())
-}
-
-// divide gives the quotient of two words without a sign, or the remainder.
-func (l *lowering) divide(quotient bool, x, y *Value) *Value {
-	if y = find(y); y.Op == Const && bits.OnesCount64(uint64(y.Imm)) == 1 {
-		if quotient {
-			return l.op(Shr, x, l.num(int64(bits.TrailingZeros64(uint64(y.Imm)))))
-		}
-		return l.op(And, x, l.num(y.Imm-1))
-	}
-	if quotient {
-		return l.emit(Udiv, 0, x, y)
-	}
-	return l.emit(Umod, 0, x, y)
 }
 
 // table gives a list of fixed numbers, which lies in the program.
@@ -2406,8 +2395,8 @@ func (c *compiler) main(f *core.Fn) {
 		large, small, end := l.block(), l.block(), l.block()
 		l.branch(l.op(Lt, result[0], l.num(0)), large, small)
 		l.begin(large)
-		run("print", 0, l.emit(Udiv, 0, result[0], l.num(10)))
-		run("print", 0, l.emit(Umod, 0, result[0], l.num(10)))
+		run("print", 0, l.op(Udiv, result[0], l.num(10)))
+		run("print", 0, l.op(Umod, result[0], l.num(10)))
 		l.jump(end)
 		l.begin(small)
 		run("print", 0, result[0])
