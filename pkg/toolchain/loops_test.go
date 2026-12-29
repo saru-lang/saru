@@ -54,6 +54,27 @@ var loops = []struct {
             at = i
             break
     int.appendTo(mut out, at + 1)`, func(s []byte) string { return fmt.Sprint(bytes.IndexByte(s, ',') + 1) }},
+	{"step", "scan", `
+    mut step = 2
+    if len(s) > 9:
+        out.push('0')
+        step = 1
+    else:
+        step = 1
+    mut i = 0
+    while i < len(s) and s[i] != ',':
+        decreases len(s) - i
+        i += step
+    int.appendTo(mut out, i)`, func(s []byte) string {
+		i := bytes.IndexByte(s, ',')
+		if i < 0 {
+			i = len(s)
+		}
+		if len(s) > 9 {
+			return "0" + fmt.Sprint(i)
+		}
+		return fmt.Sprint(i)
+	}},
 	{"run", "scan", `
     if len(s) > 0:
         mut k = 1

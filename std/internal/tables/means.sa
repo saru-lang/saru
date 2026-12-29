@@ -1,0 +1,964 @@
+use std::internal::gates
+use std::internal::matching
+use std::internal::patterns
+use std::internal::ways
+
+type Place(from: int, at: int, place: int, end: int, isSure: bool) implements Clone
+
+lemma freshIsAt(steps: List[matching.Step], looks: bool, s: bytes, i: int, groups: int, at: int):
+    require 0 <= i <= at <= len(s) and 0 <= groups
+    require matching.firstFrom(steps, s, i, groups) == matching.firstFrom(steps, s, at, groups)
+    ensure isAt(
+        steps, looks, fresh(beforeAt(looks, s, at)), s, i, groups, Place(at, at, 0, -1, false)
+    )
+    st = fresh(beforeAt(looks, s, at))
+    assert endOfId(steps, s, 0, at) == endOf(steps, 0, s, at, 0)
+    assert firstOf(steps, s, st.ids, 0, at) is None
+    assert firstOf(steps, s, st.ids, 1, at) == endOf(steps, 0, s, at, 0)
+    startEnds(steps, s, at, groups)
+
+fn isAt(
+    steps: List[matching.Step], looks: bool, st: State, s: bytes, i: int, groups: int, spot: Place
+) -> bool:
+    return i <= spot.from <= spot.at <= len(s)
+        and isState(st)
+        and st.before == beforeAt(looks, s, spot.at)
+        and matching.firstFrom(steps, s, i, groups)
+            == matching.firstFrom(steps, s, spot.from, groups)
+        and (not st.isOpen or isOpenAt(steps, st, s, groups, spot))
+        and (st.isOpen or isClosedAt(steps, st, s, groups, spot))
+
+fn isOpenAt(steps: List[matching.Step], st: State, s: bytes, groups: int, spot: Place) -> bool:
+    first = matching.firstFrom(steps, s, spot.from, groups)
+    return spot.end == -1
+        and not spot.isSure
+        and endOf(steps, 0, s, spot.from, 0) == firstOf(steps, s, st.ids, st.mine, spot.at)
+        and (firstOf(steps, s, st.ids, len(st.ids), spot.at) is None or first is Some)
+        and (
+            firstOf(steps, s, st.ids, len(st.ids), spot.at) is Some
+                or first == matching.firstFrom(steps, s, spot.at, groups)
+        )
+
+fn isClosedAt(steps: List[matching.Step], st: State, s: bytes, groups: int, spot: Place) -> bool:
+    return endOf(steps, 0, s, spot.from, 0)
+            == either(
+                firstOf(steps, s, st.ids, st.mine, spot.at),
+                Some(spot.end) if spot.end >= 0 else None
+            )
+        and (spot.end >= 0 or spot.isSure)
+        and -1 <= spot.end <= len(s)
+        and matching.firstFrom(steps, s, spot.from, groups) is Some
+
+fn either(a: Option[int], b: Option[int]) -> Option[int]:
+    return a if a is Some else b
+
+fn beforeAt(looks: bool, s: bytes, at: int) -> int:
+    return kindOf(looks, s[at - 1]) if 0 < at <= len(s) else 0
+
+fn endOfId(steps: List[matching.Step], s: bytes, id: int, at: int) -> Option[int]:
+    return endOf(steps, id // deepest, s, at, id % deepest)
+
+fn endOf(steps: List[matching.Step], pc: int, s: bytes, at: int, far: int) -> Option[int]:
+    return endWith(steps, pc, s, at, [], far)
+
+fn endWith(
+    steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int
+) -> Option[int]:
+    found = matching.firstEnd(matching.runs(steps, pc, s, ways.Point(at, marks), far))
+    return Some(found.value.at) if found is Some else None
+
+fn firstOf(steps: List[matching.Step], s: bytes, ids: List[int], n: int, at: int) -> Option[int]:
+    decreases n
+    if n <= 0 or n > len(ids):
+        return None
+    return either(firstOf(steps, s, ids, n - 1, at), endOfId(steps, s, ids[n - 1], at))
+
+lemma startEnds(steps: List[matching.Step], s: bytes, at: int, groups: int):
+    require 0 <= at <= len(s) and 0 <= groups
+    first = matching.firstFrom(steps, s, at, groups)
+    ensure endOf(steps, 0, s, at, 0) is Some
+        implies first is Some
+            and first
+                == matching.firstEnd(
+                    matching.runs(steps, 0, s, ways.Point(at, unmarked(groups)), 0)
+                )
+            and first.value.at == endOf(steps, 0, s, at, 0).value
+    ensure endOf(steps, 0, s, at, 0) is None
+        implies first
+            == (None if at == len(s) else matching.firstFrom(steps, s, nextOf(s, at), groups))
+    sameEnd(steps, 0, s, at, [], unmarked(groups), 0)
+
+fn unmarked(groups: int) -> List[int]:
+    return [-1 for _ in range(2 * groups)]
+
+fn nextOf(s: bytes, at: int) -> int:
+    return at + s.charAt(at).size if 0 <= at < len(s) else at
+
+lemma sameEnd(
+    steps: List[matching.Step], pc: int, s: bytes, at: int, a: List[int], b: List[int], far: int
+):
+    ensure endWith(steps, pc, s, at, a, far) == endWith(steps, pc, s, at, b, far)
+    decreases len(s) - at, far, len(steps) - pc
+    if not stepsFrom(steps, pc, s, at, far):
+        assert matching.runs(steps, pc, s, ways.Point(at, a), far) == []
+        assert matching.runs(steps, pc, s, ways.Point(at, b), far) == []
+    else:
+        match steps[pc]:
+            case One(_, _, _, depth):
+                oneEnds(steps, pc, s, at, a, far)
+                oneEnds(steps, pc, s, at, b, far)
+                if at < len(s):
+                    sameEnd(steps, pc + 1, s, at + s.charAt(at).size, a, b, depth)
+            case Check(_):
+                checkEnds(steps, pc, s, at, a, far)
+                checkEnds(steps, pc, s, at, b, far)
+                sameEnd(steps, pc + 1, s, at, a, b, far)
+            case Keep(mark):
+                x = ways.marked(ways.Point(at, a), mark).marks
+                y = ways.marked(ways.Point(at, b), mark).marks
+                keepEnds(steps, pc, s, at, a, far)
+                keepEnds(steps, pc, s, at, b, far)
+                sameEnd(steps, pc + 1, s, at, x, y, far)
+            case Jump(to):
+                jumpEnds(steps, pc, s, at, a, far)
+                jumpEnds(steps, pc, s, at, b, far)
+                if to > pc:
+                    sameEnd(steps, to, s, at, a, b, far)
+            case Fork(first, second):
+                forkEnds(steps, pc, s, at, a, far)
+                forkEnds(steps, pc, s, at, b, far)
+                if first > pc and second > pc:
+                    sameEnd(steps, first, s, at, a, b, far)
+                    sameEnd(steps, second, s, at, a, b, far)
+            case Round(depth):
+                roundEnds(steps, pc, s, at, a, far)
+                roundEnds(steps, pc, s, at, b, far)
+                sameEnd(steps, pc + 1, s, at, a, b, matching.least(far, depth))
+            case Loop(body, depth, _):
+                loopEnds(steps, pc, s, at, a, far)
+                loopEnds(steps, pc, s, at, b, far)
+                sameEnd(steps, pc + 1, s, at, a, b, matching.least(far, depth))
+                if far > depth and depth >= 0:
+                    sameEnd(steps, body, s, at, a, b, depth)
+            case Fail:
+                assert matching.runs(steps, pc, s, ways.Point(at, a), far) == []
+                assert matching.runs(steps, pc, s, ways.Point(at, b), far) == []
+            case Done:
+                assert matching.runs(steps, pc, s, ways.Point(at, a), far) == [ways.Point(at, a)]
+                assert matching.runs(steps, pc, s, ways.Point(at, b), far) == [ways.Point(at, b)]
+
+fn stepsFrom(steps: List[matching.Step], pc: int, s: bytes, at: int, far: int) -> bool:
+    return 0 <= pc < len(steps) and 0 <= at <= len(s) and far >= 0
+
+lemma oneEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is One
+    ensure endWith(steps, pc, s, at, marks, far)
+        == (
+            endWith(steps, pc + 1, s, at + s.charAt(at).size, marks, matching.depthOf(steps[pc]))
+                if at < len(s) and matching.takes(steps[pc], s.charAt(at).value)
+                else None
+        )
+    p = ways.Point(at, marks)
+    if at < len(s) and matching.takes(steps[pc], s.charAt(at).value):
+        q = ways.Point(at + s.charAt(at).size, marks)
+        assert matching.runs(steps, pc, s, p, far)
+            == matching.runs(steps, pc + 1, s, q, matching.depthOf(steps[pc]))
+    else:
+        assert matching.runs(steps, pc, s, p, far) == []
+
+lemma checkEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Check
+    ensure endWith(steps, pc, s, at, marks, far)
+        == (
+            endWith(steps, pc + 1, s, at, marks, far)
+                if ways.isPlace(steps[pc].place, s, at)
+                else None
+        )
+    p = ways.Point(at, marks)
+    assert matching.runs(steps, pc, s, p, far)
+        == (matching.runs(steps, pc + 1, s, p, far) if ways.isPlace(steps[pc].place, s, at) else [])
+
+lemma keepEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Keep
+    ensure endWith(steps, pc, s, at, marks, far)
+        == endWith(
+            steps, pc + 1, s, at, ways.marked(ways.Point(at, marks), steps[pc].mark).marks, far
+        )
+    p = ways.Point(at, marks)
+    q = ways.marked(p, steps[pc].mark)
+    assert q == ways.Point(at, q.marks)
+    assert matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, q, far)
+
+lemma jumpEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Jump
+    ensure endWith(steps, pc, s, at, marks, far)
+        == (endWith(steps, steps[pc].to, s, at, marks, far) if steps[pc].to > pc else None)
+    p = ways.Point(at, marks)
+    assert matching.runs(steps, pc, s, p, far)
+        == (matching.runs(steps, steps[pc].to, s, p, far) if steps[pc].to > pc else [])
+
+lemma forkEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Fork
+    ensure endWith(steps, pc, s, at, marks, far)
+        == (
+            either(
+                endWith(steps, steps[pc].first, s, at, marks, far),
+                endWith(steps, steps[pc].second, s, at, marks, far)
+            )
+                if steps[pc].first > pc and steps[pc].second > pc
+                else None
+        )
+    p = ways.Point(at, marks)
+    if steps[pc].first > pc and steps[pc].second > pc:
+        a = matching.runs(steps, steps[pc].first, s, p, far)
+        b = matching.runs(steps, steps[pc].second, s, p, far)
+        joinedEnd(a, b)
+        assert matching.runs(steps, pc, s, p, far) == a + b
+    else:
+        assert matching.runs(steps, pc, s, p, far) == []
+
+lemma joinedEnd(a: List[ways.Point], b: List[ways.Point]):
+    ensure matching.firstEnd(a + b)
+        == (matching.firstEnd(a) if len(a) > 0 else matching.firstEnd(b))
+    if len(a) > 0:
+        assert (a + b)[0] == a[0]
+    else:
+        assert a + b == b
+
+lemma roundEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Round
+    ensure endWith(steps, pc, s, at, marks, far)
+        == endWith(steps, pc + 1, s, at, marks, matching.least(far, matching.depthOf(steps[pc])))
+    p = ways.Point(at, marks)
+    assert matching.runs(steps, pc, s, p, far)
+        == matching.runs(steps, pc + 1, s, p, matching.least(far, matching.depthOf(steps[pc])))
+
+lemma loopEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, marks: List[int], far: int):
+    depth = matching.depthOf(steps[pc])
+    require stepsFrom(steps, pc, s, at, far) and steps[pc] is Loop
+    on = endWith(steps, pc + 1, s, at, marks, matching.least(far, depth))
+    more = endWith(steps, steps[pc].body, s, at, marks, depth)
+    ensure endWith(steps, pc, s, at, marks, far)
+        == (
+            on
+                if far <= depth or depth < 0
+                else either(on, more)
+                if steps[pc].lazy
+                else either(more, on)
+        )
+    p = ways.Point(at, marks)
+    a = matching.runs(steps, pc + 1, s, p, matching.least(far, depth))
+    if far <= depth or depth < 0:
+        assert matching.runs(steps, pc, s, p, far) == a
+    else:
+        b = matching.runs(steps, steps[pc].body, s, p, depth)
+        joinedEnd(a, b)
+        joinedEnd(b, a)
+        assert matching.runs(steps, pc, s, p, far) == (a + b if steps[pc].lazy else b + a)
+
+lemma goesOn(
+    steps: List[matching.Step],
+    looks: bool,
+    st: State,
+    s: bytes,
+    i: int,
+    groups: int,
+    p: Place,
+    code: int
+):
+    turn = moved(steps, looks, st, code)
+    next = nextOf(s, p.at)
+    to = turn.state
+    first = matching.firstFrom(steps, s, i, groups)
+    require 0 <= i and 0 <= groups and isSmall(steps, looks)
+    require isAt(steps, looks, st, s, i, groups, p) and not turn.isLost
+    require isHere(steps, looks, s, p.at, code, st.before)
+    ensure turn.what in [goesAhead, hitsFirst, hitsOther, startsAnew, endsHere]
+    ensure p.at == len(s) implies turn.what != goesAhead
+    ensure p.at < len(s) implies p.at < next <= len(s)
+    ensure p.at < len(s) and turn.what == goesAhead
+        implies isAt(steps, looks, to, s, i, groups, Place(p.from, next, 0, p.end, p.isSure))
+    ensure p.at < len(s) and turn.what == hitsFirst
+        implies isAt(steps, looks, to, s, i, groups, Place(p.from, next, 0, p.at, p.isSure))
+    ensure p.at < len(s) and turn.what == hitsOther
+        implies isAt(steps, looks, to, s, i, groups, Place(p.from, next, 0, -1, true))
+    ensure p.at < len(s) and turn.what == startsAnew
+        implies first == matching.firstFrom(steps, s, next, groups)
+            and to == fresh(beforeAt(looks, s, next))
+    ensure p.at == len(s) and turn.what == startsAnew implies first is None
+    ensure turn.what == hitsFirst or turn.what == hitsOther implies first is Some
+    ensure turn.what == hitsFirst implies endOf(steps, 0, s, p.from, 0) is Some
+    ensure turn.what == hitsOther implies p.end == -1
+    ensure turn.what == hitsFirst and (p.at == len(s) or len(to.ids) == 0)
+        implies endOf(steps, 0, s, p.from, 0) == Some(p.at)
+    ensure turn.what == endsHere
+        implies p.end >= 0 and endOf(steps, 0, s, p.from, 0) == Some(p.end) or p.isSure
+    ensure turn.what == endsHere and p.end >= 0 implies endOf(steps, 0, s, p.from, 0) == Some(p.end)
+    moving(steps, looks, s, p.at, st, code)
+    startEnds(steps, s, p.from, groups)
+    startEnds(steps, s, p.at, groups)
+    if p.at < len(s):
+        kindFollows(steps, looks, s, p.at, code)
+    if st.isOpen:
+        assert isOpenAt(steps, st, s, groups, p)
+        openGoesOn(steps, looks, st, s, groups, p, code)
+    else:
+        assert isClosedAt(steps, st, s, groups, p)
+    if turn.what == hitsFirst and p.at < len(s):
+        closed = Place(p.from, next, 0, p.at, p.isSure)
+        assert endOf(steps, 0, s, p.from, 0)
+            == either(firstOf(steps, s, to.ids, to.mine, next), Some(p.at))
+        assert isClosedAt(steps, to, s, groups, closed)
+    if turn.what == hitsOther and p.at < len(s):
+        closed = Place(p.from, next, 0, -1, true)
+        assert endOf(steps, 0, s, p.from, 0)
+            == either(firstOf(steps, s, to.ids, to.mine, next), None)
+        assert isClosedAt(steps, to, s, groups, closed)
+
+fn isHere(
+    steps: List[matching.Step], looks: bool, s: bytes, at: int, code: int, before: int
+) -> bool:
+    return 0 <= at <= len(s)
+        and areBytes(s)
+        and before == beforeAt(looks, s, at)
+        and (code == -1 if at == len(s) else areAlike(steps, looks, code, s.charAt(at).value))
+
+fn areBytes(s: bytes) -> bool:
+    return all(0 <= c < 256 for c in s)
+
+lemma moving(steps: List[matching.Step], looks: bool, s: bytes, at: int, st: State, code: int):
+    turn = moved(steps, looks, st, code)
+    next = nextOf(s, at)
+    mine = firstOf(steps, s, st.ids, st.mine, at)
+    whole = either(firstOf(steps, s, st.ids, len(st.ids), at), endOf(steps, 0, s, at, 0))
+    to = turn.state
+    require isHere(steps, looks, s, at, code, st.before) and isSmall(steps, looks)
+    require isState(st) and not turn.isLost
+    ensure isState(to) and to.before == kindOf(looks, code)
+    ensure turn.what in [goesAhead, hitsFirst, hitsOther, startsAnew, endsHere]
+    ensure turn.what == hitsFirst
+        implies not to.isOpen and mine == either(firstOf(steps, s, to.ids, to.mine, next), Some(at))
+    ensure turn.what == hitsOther
+        implies st.isOpen
+            and not to.isOpen
+            and mine == firstOf(steps, s, to.ids, to.mine, next)
+            and whole is Some
+    ensure turn.what == goesAhead
+        implies to.isOpen == st.isOpen
+            and mine == firstOf(steps, s, to.ids, to.mine, next)
+            and code >= 0
+    ensure turn.what == goesAhead and st.isOpen
+        implies firstOf(steps, s, to.ids, len(to.ids), next) == whole
+    ensure turn.what == startsAnew
+        implies st.isOpen and to == fresh(kindOf(looks, code)) and whole is None
+    ensure turn.what == endsHere implies not st.isOpen and mine is None
+    ensure code < 0 and turn.what != startsAnew implies len(to.ids) == 0
+    none = emptyReach(steps)
+    a = explored(steps, code, st.before, st.ids, 0, st.mine, none)
+    emptyIsTried(steps, s, at)
+    assert not a.isLost
+    exploring(steps, looks, s, at, code, st.before, st.ids, 0, st.mine, none)
+    mineEnd = reachEnd(steps, s, a, at)
+    assert mineEnd == mine
+    kind = kindOf(looks, code)
+    if a.isHit:
+        assert turn == Turn(State(a.ids, len(a.ids), false, kind), hitsFirst, false)
+    elif not st.isOpen:
+        what = endsHere if len(a.ids) == 0 else goesAhead
+        assert turn == Turn(State(a.ids, len(a.ids), false, kind), what, false)
+    else:
+        c = explored(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+        b = opened(steps, code, st.before, 0, 0, c)
+        assert not b.isLost
+        assert not c.isLost
+        exploring(steps, looks, s, at, code, st.before, st.ids, st.mine, len(st.ids), a)
+        opening(steps, looks, s, at, code, st.before, 0, 0, c)
+        moreOfMore(a.ids, c.ids, b.ids)
+        firstOfMore(steps, s, a.ids, b.ids, len(a.ids), next)
+        assert reachEnd(steps, s, b, at) == whole
+        endWithoutHit(steps, s, a, at)
+        assert mine == firstOf(steps, s, a.ids, len(a.ids), next)
+        if b.isHit:
+            assert turn == Turn(State(a.ids, len(a.ids), false, kind), hitsOther, false)
+            assert whole is Some
+        elif len(b.ids) == 0:
+            assert turn == Turn(fresh(kind), startsAnew, false)
+        else:
+            endWithoutHit(steps, s, b, at)
+            assert turn == Turn(State(b.ids, len(a.ids), true, kind), goesAhead, false)
+            assert to.ids == b.ids
+            assert firstOf(steps, s, to.ids, len(to.ids), next) == whole
+
+fn emptyReach(steps: List[matching.Step]) -> Reach:
+    return Reach([], [0 for _ in range(deepest * len(steps))], false, false)
+
+lemma emptyIsTried(steps: List[matching.Step], s: bytes, at: int):
+    ensure isTried(steps, s, emptyReach(steps), at)
+    ensure reachEnd(steps, s, emptyReach(steps), at) is None
+    pass
+
+fn isTried(steps: List[matching.Step], s: bytes, reach: Reach, at: int) -> bool:
+    return len(reach.seen) == deepest * len(steps)
+        and all(
+            reach.seen[id] == 0
+                or reachEnd(steps, s, reach, at) is Some
+                or endOfId(steps, s, id, at) is None
+            for id in range(len(reach.seen))
+        )
+
+lemma exploring(
+    steps: List[matching.Step],
+    looks: bool,
+    s: bytes,
+    at: int,
+    code: int,
+    before: int,
+    ids: List[int],
+    from: int,
+    n: int,
+    r: Reach
+):
+    out = explored(steps, code, before, ids, from, n, r)
+    require isHere(steps, looks, s, at, code, before) and isSmall(steps, looks)
+    require 0 <= from <= n <= len(ids) and isTried(steps, s, r, at) and not out.isLost
+    require reachEnd(steps, s, r, at) == firstOf(steps, s, ids, from, at)
+    ensure reachEnd(steps, s, out, at) == firstOf(steps, s, ids, n, at)
+    ensure isTried(steps, s, out, at) and isMore(r.ids, out.ids)
+    ensure code < 0 implies out.ids == r.ids
+    decreases n
+    if n > from:
+        id = ids[n - 1]
+        done = explored(steps, code, before, ids, from, n - 1, r)
+        assert out == opened(steps, code, before, id // deepest, id % deepest, done)
+        assert not done.isLost
+        exploring(steps, looks, s, at, code, before, ids, from, n - 1, r)
+        opening(steps, looks, s, at, code, before, id // deepest, id % deepest, done)
+        moreOfMore(r.ids, done.ids, out.ids)
+    else:
+        assert out == r
+        assert r.ids[:len(r.ids)] == r.ids
+
+fn isMore(a: List[int], b: List[int]) -> bool:
+    return len(a) <= len(b) and b[:len(a)] == a
+
+fn reachEnd(steps: List[matching.Step], s: bytes, reach: Reach, at: int) -> Option[int]:
+    return either(
+        firstOf(steps, s, reach.ids, len(reach.ids), nextOf(s, at)),
+        Some(at) if reach.isHit else None
+    )
+
+lemma opening(
+    steps: List[matching.Step],
+    looks: bool,
+    s: bytes,
+    at: int,
+    code: int,
+    before: int,
+    pc: int,
+    far: int,
+    r: Reach
+):
+    out = opened(steps, code, before, pc, far, r)
+    require isHere(steps, looks, s, at, code, before) and isSmall(steps, looks)
+    require 0 <= far < deepest and isTried(steps, s, r, at) and not out.isLost
+    ensure reachEnd(steps, s, out, at)
+        == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+    ensure isTried(steps, s, out, at) and isMore(r.ids, out.ids)
+    ensure code < 0 implies out.ids == r.ids
+    decreases far, len(steps) - pc, 1
+    id = deepest * pc + far
+    if r.isHit or pc < 0 or pc >= len(steps):
+        assert out == r
+        if r.isHit:
+            assert reachEnd(steps, s, r, at) is Some
+        else:
+            assert matching.runs(steps, pc, s, ways.Point(at, []), far) == []
+            assert endOf(steps, pc, s, at, far) is None
+        assert r.ids[:len(r.ids)] == r.ids
+    elif r.seen[id] != 0:
+        assert out == r
+        assert id // deepest == pc and id % deepest == far
+        assert endOfId(steps, s, id, at) == endOf(steps, pc, s, at, far)
+        assert reachEnd(steps, s, r, at) is Some or endOfId(steps, s, id, at) is None
+        assert r.ids[:len(r.ids)] == r.ids
+    else:
+        assert not r.isLost
+        assert id // deepest == pc and id % deepest == far
+        assert endOfId(steps, s, id, at) == endOf(steps, pc, s, at, far)
+        assert 0 <= matching.depthOf(steps[pc]) < deepest
+        match steps[pc]:
+            case One(_, _, _, _):
+                openingOne(steps, looks, s, at, code, before, pc, far, r)
+            case Check(place):
+                assert looks
+                assert not isBlind(place, before, code)
+                assert isUsual(steps[pc])
+                placeHolds(steps, looks, s, at, code, before, place)
+                if holds(place, before, code):
+                    mid = opened(steps, code, before, pc + 1, far, r)
+                    opening(steps, looks, s, at, code, before, pc + 1, far, r)
+                    checkEnds(steps, pc, s, at, [], far)
+                    assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at, far)
+                    markedIsTried(steps, s, mid, at, id)
+                    assert out == Reach(mid.ids, set(mid.seen, id, 1), mid.isHit, mid.isLost)
+                else:
+                    checkEnds(steps, pc, s, at, [], far)
+                    assert endOf(steps, pc, s, at, far) is None
+                    markedIsTried(steps, s, r, at, id)
+                    assert out == Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost)
+            case Keep(mark):
+                mid = opened(steps, code, before, pc + 1, far, r)
+                opening(steps, looks, s, at, code, before, pc + 1, far, r)
+                assert ways.marked(ways.Point(at, []), mark) == ways.Point(at, [])
+                keepEnds(steps, pc, s, at, [], far)
+                assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at, far)
+                markedIsTried(steps, s, mid, at, id)
+                assert out == Reach(mid.ids, set(mid.seen, id, 1), mid.isHit, mid.isLost)
+            case Jump(to):
+                jumpEnds(steps, pc, s, at, [], far)
+                if to > pc:
+                    mid = opened(steps, code, before, to, far, r)
+                    opening(steps, looks, s, at, code, before, to, far, r)
+                    assert endOf(steps, pc, s, at, far) == endOf(steps, to, s, at, far)
+                    markedIsTried(steps, s, mid, at, id)
+                    assert out == Reach(mid.ids, set(mid.seen, id, 1), mid.isHit, mid.isLost)
+                else:
+                    assert endOf(steps, pc, s, at, far) is None
+                    markedIsTried(steps, s, r, at, id)
+                    assert out == Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost)
+            case Fork(first, second):
+                forkEnds(steps, pc, s, at, [], far)
+                if first > pc and second > pc:
+                    a = opened(steps, code, before, first, far, r)
+                    b = opened(steps, code, before, second, far, a)
+                    assert not b.isLost
+                    assert not a.isLost
+                    opening(steps, looks, s, at, code, before, first, far, r)
+                    opening(steps, looks, s, at, code, before, second, far, a)
+                    moreOfMore(r.ids, a.ids, b.ids)
+                    inTurn(
+                        reachEnd(steps, s, r, at),
+                        endOf(steps, first, s, at, far),
+                        endOf(steps, second, s, at, far)
+                    )
+                    assert reachEnd(steps, s, b, at)
+                        == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+                    markedIsTried(steps, s, b, at, id)
+                    assert out == Reach(b.ids, set(b.seen, id, 1), b.isHit, b.isLost)
+                else:
+                    assert endOf(steps, pc, s, at, far) is None
+                    markedIsTried(steps, s, r, at, id)
+                    assert out == Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost)
+            case Round(depth):
+                less = matching.least(far, depth)
+                mid = opened(steps, code, before, pc + 1, less, r)
+                opening(steps, looks, s, at, code, before, pc + 1, less, r)
+                roundEnds(steps, pc, s, at, [], far)
+                assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at, less)
+                markedIsTried(steps, s, mid, at, id)
+                assert out == Reach(mid.ids, set(mid.seen, id, 1), mid.isHit, mid.isLost)
+            case Loop(_, _, _):
+                openingLoop(steps, looks, s, at, code, before, pc, far, r)
+            case Fail:
+                assert matching.runs(steps, pc, s, ways.Point(at, []), far) == []
+                assert endOf(steps, pc, s, at, far) is None
+                markedIsTried(steps, s, r, at, id)
+                assert out == Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost)
+            case Done:
+                mid = Reach(r.ids, r.seen, true, false)
+                assert matching.runs(steps, pc, s, ways.Point(at, []), far) == [ways.Point(at, [])]
+                assert endOf(steps, pc, s, at, far) == Some(at)
+                assert reachEnd(steps, s, mid, at) is Some
+                assert isTried(steps, s, mid, at)
+                markedIsTried(steps, s, mid, at, id)
+                assert out == Reach(mid.ids, set(mid.seen, id, 1), mid.isHit, mid.isLost)
+
+lemma openingOne(
+    steps: List[matching.Step],
+    looks: bool,
+    s: bytes,
+    at: int,
+    code: int,
+    before: int,
+    pc: int,
+    far: int,
+    r: Reach
+):
+    out = opened(steps, code, before, pc, far, r)
+    require isHere(steps, looks, s, at, code, before) and isSmall(steps, looks)
+    require 0 <= far < deepest and isTried(steps, s, r, at)
+    require 0 <= pc < len(steps) and steps[pc] is One
+    require not r.isHit and not r.isLost and r.seen[deepest * pc + far] == 0
+    ensure reachEnd(steps, s, out, at)
+        == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+    ensure isTried(steps, s, out, at) and isMore(r.ids, out.ids)
+    ensure code < 0 implies out.ids == r.ids
+    id = deepest * pc + far
+    depth = matching.depthOf(steps[pc])
+    assert 0 <= depth < deepest
+    assert id // deepest == pc and id % deepest == far
+    assert endOfId(steps, s, id, at) == endOf(steps, pc, s, at, far)
+    oneEnds(steps, pc, s, at, [], far)
+    if at < len(s) and matching.takes(steps[pc], code):
+        c = s.charAt(at)
+        assert matching.takes(steps[pc], c.value)
+        to = deepest * (pc + 1) + depth
+        assert to // deepest == pc + 1 and to % deepest == depth
+        assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at + c.size, depth)
+        assert endOfId(steps, s, to, nextOf(s, at)) == endOf(steps, pc, s, at, far)
+        mid = Reach(r.ids + [to], r.seen, false, false)
+        oneMore(steps, s, r, at, to)
+        assert out == Reach(mid.ids, set(mid.seen, id, 1), false, false)
+        assert mid.ids[:len(r.ids)] == r.ids
+        markedIsTried(steps, s, mid, at, id)
+    else:
+        if at < len(s):
+            assert not matching.takes(steps[pc], s.charAt(at).value)
+        assert endOf(steps, pc, s, at, far) is None
+        assert out == Reach(r.ids, set(r.seen, id, 1), false, false)
+        markedIsTried(steps, s, r, at, id)
+
+lemma oneMore(steps: List[matching.Step], s: bytes, r: Reach, at: int, id: int):
+    require isTried(steps, s, r, at) and not r.isHit
+    ensure isTried(steps, s, Reach(r.ids + [id], r.seen, false, false), at)
+    ensure reachEnd(steps, s, Reach(r.ids + [id], r.seen, false, false), at)
+        == either(reachEnd(steps, s, r, at), endOfId(steps, s, id, nextOf(s, at)))
+    more = r.ids + [id]
+    next = nextOf(s, at)
+    out = Reach(more, r.seen, false, false)
+    assert more[:len(r.ids)] == r.ids
+    firstOfMore(steps, s, r.ids, more, len(r.ids), next)
+    assert firstOf(steps, s, more, len(more), next)
+        == either(firstOf(steps, s, more, len(r.ids), next), endOfId(steps, s, id, next))
+    assert all(
+        out.seen[k] == 0 or reachEnd(steps, s, out, at) is Some or endOfId(steps, s, k, at) is None
+        for k in range(len(out.seen))
+    ):
+        assert r.seen[k] == 0
+            or reachEnd(steps, s, r, at) is Some
+            or endOfId(steps, s, k, at) is None
+
+lemma placeHolds(
+    steps: List[matching.Step],
+    looks: bool,
+    s: bytes,
+    at: int,
+    code: int,
+    before: int,
+    place: patterns.Place
+):
+    require isHere(steps, looks, s, at, code, before) and looks
+    require not isBlind(place, before, code) and isUsual(matching.Check(place))
+    ensure holds(place, before, code) == ways.isPlace(place, s, at)
+    if at < len(s):
+        codeIsAlike(steps, s, at, code)
+    if at > 0:
+        assert before == kindOf(true, s[at - 1])
+    else:
+        assert before == 0
+    match place:
+        case TextStart | TextEnd | LineStart:
+            pass
+        case LineEnd:
+            assert ways.isPlace(place, s, at) == (at == len(s) or s[at] == 10)
+            assert holds(place, before, code) == (code < 0 or code == 10)
+        case Boundary | NoBoundary:
+            assert ways.isWord(s, at - 1) == (before == 2)
+            assert ways.isWord(s, at) == isWordCode(code)
+        case Edge(word) | NoEdge(word):
+            assert all(ways.isOneOf(c, [word], false) == isWordCode(c) for c in range(128))
+            wordAhead(s, at, word)
+            assert (at > 0 and isWordCode(s[at - 1])) == (before == 2)
+            if at < len(s):
+                assert s.charAt(at).value == s[at] and 0 <= s[at] < 128
+                assert ways.isOneOf(s[at], [word], false) == isWordCode(s[at])
+                assert ways.isCharOf(word, s, at) == isWordCode(code)
+            else:
+                assert not ways.isCharOf(word, s, at)
+                assert not isWordCode(code)
+
+lemma codeIsAlike(steps: List[matching.Step], s: bytes, at: int, code: int):
+    require 0 <= at < len(s) and areBytes(s) and areAlike(steps, true, code, s.charAt(at).value)
+    ensure isWordCode(code) == isWordCode(s[at]) and (code == 10) == (s[at] == 10)
+    ensure (code < 128) == (s[at] < 128)
+    ensure code < 128 implies s.charAt(at).value == s[at]
+    value = s.charAt(at).value
+    assert kindOf(true, code) == kindOf(true, value)
+    assert 0 <= s[at] < 256
+    if s[at] < 128:
+        assert s.charAt(at) == bytes.Decoded(s[at], 1)
+    else:
+        assert value >= 128
+
+lemma wordAhead(s: bytes, at: int, word: patterns.Class):
+    require 0 <= at <= len(s) and areBytes(s) and (at == 0 or s[at - 1] < 128)
+    require all(ways.isOneOf(c, [word], false) == isWordCode(c) for c in range(128))
+    from = ways.startBefore(s, at, 4)
+    ensure ways.isCharOf(word, s, from) == (at > 0 and isWordCode(s[at - 1]))
+    if at > 0:
+        assert 0 <= s[at - 1] < 128
+        noLong(s, at, 2)
+        noLong(s, at, 3)
+        noLong(s, at, 4)
+        assert s.charAt(at - 1) == bytes.Decoded(s[at - 1], 1)
+        assert ways.startBefore(s, at, 1) == at - 1
+        assert ways.startBefore(s, at, 2) == at - 1
+        assert ways.startBefore(s, at, 3) == at - 1
+        assert from == at - 1
+    else:
+        assert ways.startBefore(s, at, 0) == -1
+        assert ways.startBefore(s, at, 1) == -1
+        assert ways.startBefore(s, at, 2) == -1
+        assert ways.startBefore(s, at, 3) == -1
+
+lemma noLong(s: bytes, at: int, size: int):
+    require 0 < at <= len(s) and s[at - 1] < 128 and 2 <= size <= 4
+    ensure at < size or s.charAt(at - size).size != size
+    if at >= size:
+        if s.charAt(at - size).size == size:
+            matching.staysAhead(s, at - size, at - 1)
+
+lemma markedIsTried(steps: List[matching.Step], s: bytes, r: Reach, at: int, id: int):
+    require isTried(steps, s, r, at) and 0 <= id < len(r.seen)
+    require reachEnd(steps, s, r, at) is Some or endOfId(steps, s, id, at) is None
+    ensure isTried(steps, s, Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost), at)
+    ensure reachEnd(steps, s, Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost), at)
+        == reachEnd(steps, s, r, at)
+    out = Reach(r.ids, set(r.seen, id, 1), r.isHit, r.isLost)
+    assert reachEnd(steps, s, out, at) == reachEnd(steps, s, r, at)
+    assert all(
+        out.seen[k] == 0 or reachEnd(steps, s, out, at) is Some or endOfId(steps, s, k, at) is None
+        for k in range(len(out.seen))
+    ):
+        if k != id:
+            assert out.seen[k] == r.seen[k]
+
+lemma inTurn(a: Option[int], b: Option[int], c: Option[int]):
+    ensure either(either(a, b), c) == either(a, either(b, c))
+    pass
+
+lemma openingLoop(
+    steps: List[matching.Step],
+    looks: bool,
+    s: bytes,
+    at: int,
+    code: int,
+    before: int,
+    pc: int,
+    far: int,
+    r: Reach
+):
+    out = opened(steps, code, before, pc, far, r)
+    require isHere(steps, looks, s, at, code, before) and isSmall(steps, looks)
+    require 0 <= far < deepest and isTried(steps, s, r, at) and not out.isLost
+    require 0 <= pc < len(steps) and steps[pc] is Loop
+    require not r.isHit and not r.isLost and r.seen[deepest * pc + far] == 0
+    ensure reachEnd(steps, s, out, at)
+        == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+    ensure isTried(steps, s, out, at) and isMore(r.ids, out.ids)
+    ensure code < 0 implies out.ids == r.ids
+    decreases far, len(steps) - pc, 0
+    id = deepest * pc + far
+    depth = matching.depthOf(steps[pc])
+    body = steps[pc].body
+    less = matching.least(far, depth)
+    assert 0 <= depth < deepest
+    assert id // deepest == pc and id % deepest == far
+    assert endOfId(steps, s, id, at) == endOf(steps, pc, s, at, far)
+    loopEnds(steps, pc, s, at, [], far)
+    if far <= depth:
+        mid = opened(steps, code, before, pc + 1, less, r)
+        opening(steps, looks, s, at, code, before, pc + 1, less, r)
+        assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at, less)
+        markedIsTried(steps, s, mid, at, id)
+    elif steps[pc].lazy:
+        a = opened(steps, code, before, pc + 1, less, r)
+        b = opened(steps, code, before, body, depth, a)
+        assert not b.isLost
+        assert not a.isLost
+        opening(steps, looks, s, at, code, before, pc + 1, less, r)
+        opening(steps, looks, s, at, code, before, body, depth, a)
+        inTurn(
+            reachEnd(steps, s, r, at),
+            endOf(steps, pc + 1, s, at, less),
+            endOf(steps, body, s, at, depth)
+        )
+        assert reachEnd(steps, s, b, at)
+            == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+        moreOfMore(r.ids, a.ids, b.ids)
+        assert out == Reach(b.ids, set(b.seen, id, 1), b.isHit, b.isLost)
+        markedIsTried(steps, s, b, at, id)
+    else:
+        a = opened(steps, code, before, body, depth, r)
+        b = opened(steps, code, before, pc + 1, less, a)
+        assert not b.isLost
+        assert not a.isLost
+        opening(steps, looks, s, at, code, before, body, depth, r)
+        opening(steps, looks, s, at, code, before, pc + 1, less, a)
+        inTurn(
+            reachEnd(steps, s, r, at),
+            endOf(steps, body, s, at, depth),
+            endOf(steps, pc + 1, s, at, less)
+        )
+        assert reachEnd(steps, s, b, at)
+            == either(reachEnd(steps, s, r, at), endOf(steps, pc, s, at, far))
+        moreOfMore(r.ids, a.ids, b.ids)
+        assert out == Reach(b.ids, set(b.seen, id, 1), b.isHit, b.isLost)
+        markedIsTried(steps, s, b, at, id)
+
+lemma moreOfMore(a: List[int], b: List[int], c: List[int]):
+    require isMore(a, b) and isMore(b, c)
+    ensure isMore(a, c)
+    assert c[:len(b)][:len(a)] == c[:len(a)]
+
+lemma firstOfMore(
+    steps: List[matching.Step], s: bytes, a: List[int], b: List[int], n: int, at: int
+):
+    require 0 <= n <= len(a) and isMore(a, b)
+    ensure firstOf(steps, s, a, n, at) == firstOf(steps, s, b, n, at)
+    decreases n
+    if n > 0:
+        firstOfMore(steps, s, a, b, n - 1, at)
+        assert b[:len(a)][n - 1] == b[n - 1]
+
+lemma endWithoutHit(steps: List[matching.Step], s: bytes, r: Reach, at: int):
+    require not r.isHit
+    ensure reachEnd(steps, s, r, at) == firstOf(steps, s, r.ids, len(r.ids), nextOf(s, at))
+    pass
+
+lemma kindFollows(steps: List[matching.Step], looks: bool, s: bytes, at: int, code: int):
+    require 0 <= at < len(s) and areBytes(s) and areAlike(steps, looks, code, s.charAt(at).value)
+    ensure beforeAt(looks, s, nextOf(s, at)) == kindOf(looks, code)
+    ensure at < nextOf(s, at) <= len(s)
+    c = s.charAt(at)
+    last = at + c.size - 1
+    assert nextOf(s, at) == last + 1
+    assert beforeAt(looks, s, last + 1) == kindOf(looks, s[last])
+    assert 0 <= s[at] < 256
+    if s[at] < 128:
+        assert c == bytes.Decoded(s[at], 1)
+    else:
+        assert c.value >= 128
+        lastIsHigh(s, at)
+        assert kindOf(looks, s[last]) == (4 if looks else 0)
+        assert kindOf(looks, c.value) == (4 if looks else 0)
+
+lemma lastIsHigh(s: bytes, at: int):
+    require 0 <= at < len(s) and s[at] >= 128
+    ensure s[at + s.charAt(at).size - 1] >= 128
+    last = at + s.charAt(at).size - 1
+    if last > at and s[last] < 128:
+        matching.staysAhead(s, at, last)
+
+lemma openGoesOn(
+    steps: List[matching.Step], looks: bool, st: State, s: bytes, groups: int, p: Place, code: int
+):
+    turn = moved(steps, looks, st, code)
+    next = nextOf(s, p.at)
+    first = matching.firstFrom(steps, s, p.from, groups)
+    require 0 <= p.from <= p.at <= len(s) and 0 <= groups and isSmall(steps, looks)
+    require isState(st) and st.isOpen and isOpenAt(steps, st, s, groups, p) and not turn.isLost
+    require isHere(steps, looks, s, p.at, code, st.before)
+    ensure turn.what == goesAhead and p.at < len(s)
+        implies isOpenAt(steps, turn.state, s, groups, Place(p.from, next, 0, -1, false))
+    ensure turn.what == startsAnew and p.at < len(s)
+        implies first == matching.firstFrom(steps, s, next, groups)
+    ensure turn.what == startsAnew and p.at == len(s) implies first is None
+    ensure turn.what == hitsFirst or turn.what == hitsOther implies first is Some
+    moving(steps, looks, s, p.at, st, code)
+    startEnds(steps, s, p.from, groups)
+    startEnds(steps, s, p.at, groups)
+    before = firstOf(steps, s, st.ids, len(st.ids), p.at)
+    if before is Some:
+        assert first is Some
+    else:
+        assert first == matching.firstFrom(steps, s, p.at, groups)
+
+lemma bareEnd(steps: List[matching.Step], s: bytes, from: int, end: int):
+    require isBare(steps) and 0 <= from <= len(s)
+    require endOf(steps, 0, s, from, 0) == Some(end)
+    ensure matching.firstFrom(steps, s, from, 1) == Some(ways.Point(end, [from, end]))
+    startEnds(steps, s, from, 1)
+    p = ways.Point(from, unmarked(1))
+    assert unmarked(1) == [-1, -1]
+    q = ways.Point(from, [from, -1])
+    assert ways.marked(p, 0) == q
+    found = matching.runs(steps, 0, s, p, 0)
+    assert found == matching.runs(steps, 1, s, q, 0)
+    bareRuns(steps, 1, s, q, 0)
+    assert found[0].marks == [from, found[0].at]
+    assert found[0] == ways.Point(end, [from, end])
+
+lemma bareRuns(steps: List[matching.Step], pc: int, s: bytes, p: ways.Point, far: int):
+    require isBare(steps) and 1 <= pc <= len(steps) - 2 and len(p.marks) == 2
+    ensure areBare(matching.runs(steps, pc, s, p, far), p.marks[0])
+    decreases len(s) - p.at, far, len(steps) - pc, 1
+    if 0 <= p.at <= len(s) and far >= 0:
+        if pc == len(steps) - 2:
+            q = ways.marked(p, 1)
+            assert q.marks == [p.marks[0], p.at]
+            assert matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, q, far)
+            assert matching.runs(steps, pc + 1, s, q, far) == [q]
+        else:
+            assert steps[pc] is not Keep and gates.staysBelow(steps[pc], pc, len(steps) - 2)
+            bareStep(steps, pc, s, p, far)
+
+fn areBare(found: List[ways.Point], from: int) -> bool:
+    return all(q.marks == [from, q.at] for q in found)
+
+lemma bareStep(steps: List[matching.Step], pc: int, s: bytes, p: ways.Point, far: int):
+    require isBare(steps) and 1 <= pc < len(steps) - 2 and len(p.marks) == 2
+    require 0 <= p.at <= len(s) and far >= 0
+    require steps[pc] is not Keep and gates.staysBelow(steps[pc], pc, len(steps) - 2)
+    require steps[pc] is not Loop or steps[pc].body >= 1
+    ensure areBare(matching.runs(steps, pc, s, p, far), p.marks[0])
+    decreases len(s) - p.at, far, len(steps) - pc, 0
+    match steps[pc]:
+        case One(_, _, _, depth):
+            if p.at < len(s):
+                bareRuns(steps, pc + 1, s, ways.Point(p.at + s.charAt(p.at).size, p.marks), depth)
+        case Check(_):
+            bareRuns(steps, pc + 1, s, p, far)
+        case Jump(to):
+            if to > pc:
+                bareRuns(steps, to, s, p, far)
+        case Fork(first, second):
+            if first > pc and second > pc:
+                bareRuns(steps, first, s, p, far)
+                bareRuns(steps, second, s, p, far)
+        case Round(depth):
+            bareRuns(steps, pc + 1, s, p, matching.least(far, depth))
+        case Loop(body, depth, _):
+            bareRuns(steps, pc + 1, s, p, matching.least(far, depth))
+            if far > depth and depth >= 0:
+                bareRuns(steps, body, s, p, depth)
+        case _:
+            pass
+
+lemma plainEnds(steps: List[matching.Step], pc: int, s: bytes, at: int, far: int):
+    text = matching.lead(steps, pc)
+    require isPlain(steps, pc) and 0 <= at <= len(s) and far >= 0 and s.hasAt(text, at)
+    ensure endOf(steps, pc, s, at, far) == Some(at + len(text))
+    decreases len(steps) - pc
+    match steps[pc]:
+        case Keep(mark):
+            assert ways.marked(ways.Point(at, []), mark) == ways.Point(at, [])
+            keepEnds(steps, pc, s, at, [], far)
+            plainEnds(steps, pc + 1, s, at, far)
+        case One(classes, _, folds, depth):
+            c = classes[0].spans[0].first
+            rest = matching.lead(steps, pc + 1)
+            assert text == [c] + rest
+            assert s[at:at + len(text)][0] == s[at]
+            assert s[at] == c
+            assert s.charAt(at) == bytes.Decoded(c, 1)
+            assert classes == [patterns.Class([patterns.Span(c, c)], false)]
+            assert ways.isOneOf(c, classes, folds)
+            assert s[at + 1:at + 1 + len(rest)] == s[at:at + len(text)][1:]
+            assert s.hasAt(rest, at + 1)
+            plainEnds(steps, pc + 1, s, at + 1, depth)
+            assert matching.takes(steps[pc], s.charAt(at).value)
+            oneEnds(steps, pc, s, at, [], far)
+            assert endOf(steps, pc, s, at, far) == endOf(steps, pc + 1, s, at + 1, depth)
+        case _:
+            assert text == ""

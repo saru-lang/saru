@@ -1,0 +1,836 @@
+use std::internal::gates
+use std::internal::matching
+use std::internal::ways
+
+const anyMatch = 0
+
+const itsStart = 1
+
+const itsEnds = 2
+
+const longText = 0x4000
+
+type Outcome = Nowhere | Found | Vague | Stuck(kind: int)
+
+pub impl begin() -> Trail
+
+proof beginsTrue(finder: Finder, s: bytes):
+    pass
+
+pub impl find(
+    kept: List[Finder], s: bytes, i: int, groups: int, mut trail: Trail
+) -> Option[ways.Point]:
+    finder: view Finder = kept[0]
+    steps: view List[matching.Step] = finder.machine.steps
+    isWhole = finder.isBare and groups == 1
+    if isWhole and finder.isPlain:
+        return findPlain(steps, finder.gate.text, s, i)
+    if finder.isShort or trail.spent < 0:
+        return matching.find(finder.machine, s, i, groups, mut trail.memo)
+    if len(finder.table) == 0:
+        match gates.next(finder.gate, steps, s, i, groups, mut trail.known):
+            case None:
+                return None
+            case Some(at):
+                return matching.find(finder.machine, s, at, groups, mut trail.memo)
+    if len(trail.own) == 0 and len(s) < longText:
+        found, upto = findBriefly(kept, s, i, groups, mut trail.memo, mut trail.known)
+        spend(mut trail, upto - i, len(s))
+        proof:
+            staysTrue(finder, s, trail)
+        return found
+    mut p = Place(i, i, 0, -1, false)
+    match gates.next(finder.gate, steps, s, i, groups, mut trail.known):
+        case None:
+            return None
+        case Some(at):
+            p = Place(at, at, 0, -1, false)
+    proof:
+        staysTrue(finder, s, trail)
+    aim = itsEnds if isWhole else itsStart
+    out = follow(finder, s, i, groups, aim, mut trail, mut p)
+    spend(mut trail, p.at - i, len(s))
+    proof:
+        staysTrue(finder, s, trail)
+    return settled(kept, s, i, groups, aim, out, p, mut trail.memo)
+
+fn findPlain(ghost steps: List[matching.Step], text: bytes, s: bytes, i: int) -> Option[ways.Point]:
+    require isBare(steps) and isPlain(steps, 0) and text == matching.lead(steps, 0)
+    require 0 <= i <= len(s)
+    ensure result == matching.firstFrom(steps, s, i, 1)
+    match matching.startFrom(steps, text, s, i, 1):
+        case None:
+            return None
+        case Some(from):
+            end = from + len(text)
+            proof:
+                plainEnds(steps, 0, s, from, 0)
+                bareEnd(steps, s, from, end)
+            return Some(ways.Point(end, [from, end]))
+
+fn findBriefly(
+    kept: List[Finder],
+    s: bytes,
+    i: int,
+    groups: int,
+    mut memo: matching.Memo,
+    mut known: gates.Known
+) -> (found: Option[ways.Point], upto: int):
+    require len(kept) == 1
+    require 0 <= i <= len(s) <= 0x100000000 and 0 <= groups <= 0x3fffffffffffffff
+    require isSound(kept[0]) and len(kept[0].table) > 0
+    require matching.isTrue(memo, kept[0].machine, s) and gates.isKnown(kept[0].gate, s, known)
+    ensure matching.isTrue(memo, kept[0].machine, s) and gates.isKnown(kept[0].gate, s, known)
+    ensure found == matching.firstFrom(kept[0].machine.steps, s, i, groups)
+    ensure i <= upto <= len(s)
+    finder: view Finder = kept[0]
+    steps: view List[matching.Step] = finder.machine.steps
+    table: view Table = finder.table[0]
+    isWhole = finder.isBare and groups == 1
+    mut spot = Place(i, i, 0, -1, false)
+    match startFrom(steps, finder.gate, finder.pairs, table, s, i, groups, mut known):
+        case None:
+            return (None, i)
+        case Some(at):
+            if finder.isClear and not isWhole:
+                first = matching.findAt(finder.machine, s, at, groups, mut memo)
+                if first is Some:
+                    return (first, at)
+            spot = Place(at, at, width * beforeOf(table.looks, s, at), -1, false)
+            proof:
+                startsPlaced(steps, table, s, i, groups, at)
+    aim = itsEnds if isWhole else itsStart
+    out = scan(steps, finder.gate, finder.pairs, table, s, i, groups, aim, mut known, mut spot)
+    found = settled(kept, s, i, groups, aim, out, spot, mut memo)
+    return (found, spot.at)
+
+fn startFrom(
+    steps: List[matching.Step],
+    gate: gates.Gate,
+    pairs: List[Pairs],
+    table: view Table,
+    s: bytes,
+    i: int,
+    ghost groups: int,
+    mut known: gates.Known
+) -> r: Option[int]:
+    require isRight(steps, table) and gates.isRight(steps, gate) and gates.isKnown(gate, s, known)
+    require len(pairs) == 0 or arePairs(steps, table, pairs[0])
+    require 0 <= i <= len(s) and 0 <= groups
+    ensure gates.isKnown(gate, s, known)
+    ensure r is None implies matching.firstFrom(steps, s, i, groups) is None
+    ensure r is Some
+        implies i <= r.value <= len(s)
+            and matching.firstFrom(steps, s, r.value, groups)
+                == matching.firstFrom(steps, s, i, groups)
+    if len(pairs) == 0:
+        return gates.next(gate, steps, s, i, groups, mut known)
+    proof:
+        assert Pairs(pairs[0].firsts, pairs[0].seconds) == pairs[0]
+    return Some(pairFrom(steps, table, pairs[0].firsts, pairs[0].seconds, s, i, groups))
+
+fn pairFrom(
+    ghost steps: List[matching.Step],
+    ghost t: Table,
+    firsts: bytes,
+    seconds: bytes,
+    s: bytes,
+    i: int,
+    ghost groups: int
+) -> at: int:
+    require isRight(steps, t) and arePairs(steps, t, Pairs(firsts, seconds))
+    require all(0 <= x < 0x100000000 for x in t.next)
+    require 0 <= i <= len(s) and 0 <= groups
+    ensure i <= at <= len(s)
+    ensure matching.firstFrom(steps, s, at, groups) == matching.firstFrom(steps, s, i, groups)
+    if len(s) == 0:
+        return i
+    headOne, headTwo, headThree = (firsts[0], firsts[1], firsts[2])
+    nextOne, nextTwo, nextThree = (seconds[0], seconds[1], seconds[2])
+    after = s[1:]
+    proof:
+        assert all(0 <= x < 256 for x in s)
+        assert areBytes(s)
+        pairs = Pairs(firsts, seconds)
+    mut at = i
+    while at < len(after)
+            and s[at] < 128
+            and (
+                s[at] != headOne and s[at] != headTwo and s[at] != headThree
+                    or after[at] < 128
+                        and after[at] != nextOne
+                        and after[at] != nextTwo
+                        and after[at] != nextThree
+            ):
+        invariant i <= at <= len(s)
+        invariant matching.firstFrom(steps, s, at, groups)
+            == matching.firstFrom(steps, s, i, groups)
+        decreases len(s) - at
+        proof:
+            assert after[at] == s[at + 1]
+            assert (s[at] in firsts) == (s[at] == headOne or s[at] == headTwo or s[at] == headThree)
+            assert (s[at + 1] in seconds)
+                == (s[at + 1] == nextOne or s[at + 1] == nextTwo or s[at + 1] == nextThree)
+            pairFails(steps, t, pairs, s, at, groups)
+        at += 1
+    return at
+
+lemma pairFails(steps: List[matching.Step], t: Table, pairs: Pairs, s: bytes, at: int, groups: int):
+    require isRight(steps, t) and arePairs(steps, t, pairs) and areBytes(s) and 0 <= groups
+    require 0 <= at < len(s) - 1 and s[at] < 128
+    require not s[at] in pairs.firsts or s[at + 1] < 128 and not s[at + 1] in pairs.seconds
+    ensure matching.firstFrom(steps, s, at, groups) == matching.firstFrom(steps, s, at + 1, groups)
+    before = beforeAt(t.looks, s, at)
+    first = codeOf(t, s[at])
+    assert 0 <= s[at] < 128 and 0 <= before < (5 if t.looks else 1)
+    assert s.charAt(at) == bytes.Decoded(s[at], 1)
+    assert isHere(steps, t.looks, s, at, first, before)
+    assert isFirst(steps, t, pairs, s[at])
+    if endsAt(steps, t, s[at]):
+        failing(steps, t.looks, s, at, fresh(before), first)
+    else:
+        second = codeOf(t, s[at + 1])
+        assert 0 <= s[at + 1] < 128
+        assert s.charAt(at + 1) == bytes.Decoded(s[at + 1], 1)
+        assert endsBy(steps, t, s[at], s[at + 1])
+        assert failsBy(steps, t.looks, fresh(before), first, second)
+        if not failsAt(steps, t.looks, fresh(before), first):
+            middle = moved(steps, t.looks, fresh(before), first).state
+            moving(steps, t.looks, s, at, fresh(before), first)
+            kindFollows(steps, t.looks, s, at, first)
+            assert isHere(steps, t.looks, s, at + 1, second, middle.before)
+            failing(steps, t.looks, s, at + 1, middle, second)
+            assert nextOf(s, at) == at + 1
+            assert firstOf(steps, s, fresh(before).ids, 1, at) is None
+        else:
+            failing(steps, t.looks, s, at, fresh(before), first)
+    freshEnd(steps, s, at, before)
+    assert endOf(steps, 0, s, at, 0) is None
+    startEnds(steps, s, at, groups)
+    assert nextOf(s, at) == at + 1
+
+lemma failing(steps: List[matching.Step], looks: bool, s: bytes, at: int, st: State, code: int):
+    require isSmall(steps, looks) and isState(st) and failsAt(steps, looks, st, code)
+    require isHere(steps, looks, s, at, code, st.before)
+    ensure firstOf(steps, s, st.ids, st.mine, at) is None
+    turn = moved(steps, looks, st, code)
+    moving(steps, looks, s, at, st, code)
+    if turn.what == startsAnew:
+        mineOfAll(steps, s, st.ids, st.mine, len(st.ids), at)
+    else:
+        assert firstOf(steps, s, turn.state.ids, 0, nextOf(s, at)) is None
+
+lemma mineOfAll(steps: List[matching.Step], s: bytes, ids: List[int], n: int, m: int, at: int):
+    require 0 <= n <= m <= len(ids) and firstOf(steps, s, ids, m, at) is None
+    ensure firstOf(steps, s, ids, n, at) is None
+    decreases m
+    if n < m:
+        mineOfAll(steps, s, ids, n, m - 1, at)
+
+lemma freshEnd(steps: List[matching.Step], s: bytes, at: int, before: int):
+    ensure firstOf(steps, s, fresh(before).ids, 1, at) == endOf(steps, 0, s, at, 0)
+    assert endOfId(steps, s, 0, at) == endOf(steps, 0, s, at, 0)
+    assert firstOf(steps, s, fresh(before).ids, 0, at) is None
+
+fn beforeOf(looks: bool, s: bytes, at: int) -> r: int:
+    require 0 <= at <= len(s)
+    ensure r == beforeAt(looks, s, at) and 0 <= r <= 4 and (looks or r == 0)
+    return kindOf(looks, s[at - 1]) if at > 0 else 0
+
+lemma startsPlaced(steps: List[matching.Step], t: Table, s: bytes, i: int, groups: int, from: int):
+    before = beforeAt(t.looks, s, from)
+    require isRight(steps, t) and 0 <= i <= from <= len(s) and 0 <= groups
+    require matching.firstFrom(steps, s, i, groups) == matching.firstFrom(steps, s, from, groups)
+    ensure isPlaced(steps, t, s, i, groups, Place(from, from, width * before, -1, false))
+    freshIsAt(steps, t.looks, s, i, groups, from)
+    assert 0 <= before <= 4 and (t.looks or before == 0)
+    assert width * before // width == before and width * before % width == 0
+    assert t.states[before] == fresh(before)
+    begun = Place(from, from, 0, -1, false)
+    stays(
+        steps,
+        t.looks,
+        fresh(before),
+        s,
+        i,
+        groups,
+        begun,
+        Place(from, from, width * before, -1, false)
+    )
+
+fn isPlaced(
+    steps: List[matching.Step], table: Table, s: bytes, i: int, groups: int, p: Place
+) -> bool:
+    return p.place % width == 0
+        and 0 <= p.place // width < len(table.states)
+        and isAt(steps, table.looks, table.states[p.place // width], s, i, groups, p)
+
+lemma stays(
+    steps: List[matching.Step],
+    looks: bool,
+    st: State,
+    s: bytes,
+    i: int,
+    groups: int,
+    p: Place,
+    q: Place
+):
+    require isAt(steps, looks, st, s, i, groups, p)
+    require q.from == p.from and q.at == p.at and q.end == p.end and q.isSure == p.isSure
+    ensure isAt(steps, looks, st, s, i, groups, q)
+    pass
+
+fn scan(
+    steps: List[matching.Step],
+    gate: gates.Gate,
+    pairs: List[Pairs],
+    table: view Table,
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    aim: int,
+    mut known: gates.Known,
+    mut p: Place
+) -> out: Outcome:
+    require len(s) <= 0x100000000 and 0 <= i and 0 <= groups and isRight(steps, table)
+    require len(pairs) == 0 or arePairs(steps, table, pairs[0])
+    require gates.isRight(steps, gate) and gates.isKnown(gate, s, known)
+    require isPlaced(steps, table, s, i, groups, p)
+    ensure gates.isKnown(gate, s, known) and p.at >= old(p).at and p.from >= old(p).from
+    ensure out is not Stuck implies isAnswer(steps, s, i, groups, aim, p, out)
+    ensure out is Stuck
+        implies isPlaced(steps, table, s, i, groups, p) and -1 <= out.kind < len(table.codes)
+    at, place = run(steps, table, table.classes, table.next, s, i, groups, p, p.at, p.place)
+    p = p.with(at = at, place = place)
+    while true:
+        invariant gates.isKnown(gate, s, known) and p.at >= old(p).at and p.from >= old(p).from
+        invariant isPlaced(steps, table, s, i, groups, p)
+        decreases len(s) - p.at
+        kind = classAt(steps, table, s, p.at)
+        if kind < 0:
+            return Stuck(-1)
+        entry = table.next[p.place + kind]
+        if entry >= unknown:
+            return Stuck(kind)
+        what = entry // special
+        to = entry % special
+        proof:
+            q = p.place // width
+            was = p
+            assert p.place == width * q
+            entryLeads(steps, table, s, i, groups, p, kind, entry)
+            goesOn(steps, table.looks, table.states[q], s, i, groups, p, table.codes[kind])
+        if p.at == len(s):
+            return atEnd(steps, table, s, i, groups, kind, aim, mut p)
+        size = 1 if s[p.at] < 128 else s.charAt(p.at).size
+        if what == startsAnew:
+            next = p.at + size
+            match startFrom(steps, gate, pairs, table, s, next, groups, mut known):
+                case None:
+                    p = Place(next, next, 0, -1, false)
+                    return Nowhere
+                case Some(from):
+                    p = Place(from, from, width * beforeOf(table.looks, s, from), -1, false)
+                    proof:
+                        startsPlaced(steps, table, s, i, groups, from)
+        elif what == endsHere:
+            return Found if p.end >= 0 else Vague
+        else:
+            if what == hitsFirst:
+                p.end = p.at
+                if aim != itsEnds or len(table.states[to // width].ids) == 0:
+                    return Found
+            if what == hitsOther:
+                if aim == anyMatch:
+                    return Found
+                if len(table.states[to // width].ids) == 0:
+                    return Vague
+                p.isSure = true
+            p.at += size
+            p.place = to
+            proof:
+                stays(
+                    steps,
+                    table.looks,
+                    table.states[to // width],
+                    s,
+                    i,
+                    groups,
+                    Place(was.from, was.at + size, 0, p.end, p.isSure),
+                    p
+                )
+        on, there = run(steps, table, table.classes, table.next, s, i, groups, p, p.at, p.place)
+        p.at = on
+        p.place = there
+
+fn isAnswer(
+    steps: List[matching.Step], s: bytes, i: int, groups: int, aim: int, spot: Place, out: Outcome
+) -> bool:
+    first = matching.firstFrom(steps, s, i, groups)
+    return 0 <= spot.from <= spot.at <= len(s)
+        and first == matching.firstFrom(steps, s, spot.from, groups)
+        and (out is not Nowhere or first is None)
+        and (out is not Found or first is Some)
+        and (out is not Found or aim == anyMatch or endOf(steps, 0, s, spot.from, 0) is Some)
+        and (
+            out is not Found
+                or aim != itsEnds
+                or endOf(steps, 0, s, spot.from, 0) == Some(spot.end) and spot.end >= 0
+        )
+
+fn run(
+    ghost steps: List[matching.Step],
+    ghost t: Table,
+    classes: bytes,
+    next: List[u32],
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    ghost p: Place,
+    from: int,
+    begun: int
+) -> (at: int, place: int):
+    require isRight(steps, t) and 0 <= i and 0 <= groups and classes == t.classes and next == t.next
+    require isPlaced(steps, t, s, i, groups, p) and from == p.at and begun == p.place
+    require all(0 <= x < 0x100000000 for x in t.next)
+    ensure from <= at <= len(s)
+    ensure isPlaced(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+    proof:
+        assert all(0 <= c < 256 for c in s)
+        assert areBytes(s)
+    mut at = from
+    mut place = begun
+    while at < len(s) - 3:
+        invariant from <= at <= len(s)
+        invariant isPlaced(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        decreases len(s) - at
+        entry1 = next[place + classes[s[at]]]
+        if entry1 >= special:
+            return (at, place)
+        proof:
+            runsOn(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        place = entry1
+        at += 1
+        entry2 = next[place + classes[s[at]]]
+        if entry2 >= special:
+            return (at, place)
+        proof:
+            runsOn(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        place = entry2
+        at += 1
+        entry3 = next[place + classes[s[at]]]
+        if entry3 >= special:
+            return (at, place)
+        proof:
+            runsOn(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        place = entry3
+        at += 1
+        entry4 = next[place + classes[s[at]]]
+        if entry4 >= special:
+            return (at, place)
+        proof:
+            runsOn(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        place = entry4
+        at += 1
+    while at < len(s):
+        invariant from <= at <= len(s)
+        invariant isPlaced(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        decreases len(s) - at
+        entry1 = next[place + classes[s[at]]]
+        if entry1 >= special:
+            return (at, place)
+        proof:
+            runsOn(steps, t, s, i, groups, Place(p.from, at, place, p.end, p.isSure))
+        place = entry1
+        at += 1
+    return (at, place)
+
+lemma runsOn(steps: List[matching.Step], t: Table, s: bytes, i: int, groups: int, p: Place):
+    byte = s[p.at]
+    entry = t.next[p.place + t.classes[byte]]
+    require isRight(steps, t) and 0 <= i and 0 <= groups and areBytes(s)
+    require isPlaced(steps, t, s, i, groups, p) and p.at < len(s) and entry < special
+    ensure isPlaced(steps, t, s, i, groups, Place(p.from, p.at + 1, entry, p.end, p.isSure))
+    kind = t.classes[byte]
+    q = p.place // width
+    assert p.place == width * q
+    assert 0 <= byte < 256
+    if byte >= 128:
+        assert kind == width - 1
+        moveOf(steps, t, q, kind)
+        assert false
+    assert s.charAt(p.at) == bytes.Decoded(byte, 1)
+    assert isCodeAt(steps, t.looks, s, p.at, t.codes[kind])
+    entryLeads(steps, t, s, i, groups, p, kind, entry)
+    goesOn(steps, t.looks, t.states[q], s, i, groups, p, t.codes[kind])
+    assert entry // special == 0 and entry % special == entry
+    stays(
+        steps,
+        t.looks,
+        t.states[entry // width],
+        s,
+        i,
+        groups,
+        Place(p.from, p.at + 1, 0, p.end, p.isSure),
+        Place(p.from, p.at + 1, entry, p.end, p.isSure)
+    )
+
+fn isCodeAt(steps: List[matching.Step], looks: bool, s: bytes, at: int, code: int) -> bool:
+    return 0 <= at <= len(s)
+        and areBytes(s)
+        and (code == -1 if at == len(s) else areAlike(steps, looks, code, s.charAt(at).value))
+
+fn classAt(steps: List[matching.Step], table: view Table, s: bytes, at: int) -> kind: int:
+    require isRight(steps, table) and 0 <= at <= len(s)
+    ensure -1 <= kind < len(table.codes)
+    ensure kind >= 0 implies isCodeAt(steps, table.looks, s, at, table.codes[kind])
+    proof:
+        assert all(0 <= c < 256 for c in s)
+        assert areBytes(s)
+    if at == len(s):
+        return len(table.codes) - 1
+    byte = s[at]
+    if byte < 128:
+        proof:
+            assert s.charAt(at).value == byte
+        return table.classes[byte]
+    code = s.charAt(at).value
+    sum = sumFor(steps, table.looks, table.isOrdered, table.ones, code)
+    kind = placeOfSum(table.sums, sum)
+    if kind >= len(table.codes) - 1:
+        return -1
+    proof:
+        alikeBySum(steps, table, kind, code)
+    return kind
+
+lemma entryLeads(
+    steps: List[matching.Step],
+    t: Table,
+    s: bytes,
+    i: int,
+    groups: int,
+    p: Place,
+    kind: int,
+    entry: int
+):
+    q = p.place // width
+    turn = moved(steps, t.looks, t.states[q], t.codes[kind])
+    require isRight(steps, t) and isPlaced(steps, t, s, i, groups, p) and 0 <= i and 0 <= groups
+    require 0 <= kind < len(t.codes) and entry == t.next[p.place + kind] and entry < unknown
+    require isCodeAt(steps, t.looks, s, p.at, t.codes[kind])
+    ensure entry // special == turn.what and not turn.isLost
+    ensure entry % special % width == 0 and 0 <= entry % special // width < len(t.states)
+    ensure t.states[entry % special // width] == turn.state
+    assert p.place == width * q
+    moveOf(steps, t, q, kind)
+    assert isMove(steps, t, q, kind, entry)
+
+fn atEnd(
+    steps: List[matching.Step],
+    table: view Table,
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    kind: int,
+    aim: int,
+    mut p: Place
+) -> out: Outcome:
+    require isRight(steps, table)
+        and isPlaced(steps, table, s, i, groups, p)
+        and 0 <= i
+        and 0 <= groups
+    require 0 <= kind < len(table.codes) and p.at == len(s) and table.next[p.place + kind] < unknown
+    require isCodeAt(steps, table.looks, s, p.at, table.codes[kind])
+    ensure isAnswer(steps, s, i, groups, aim, p, out)
+        and p.at == old(p).at
+        and p.from == old(p).from
+        and out is not Stuck
+    entry = table.next[p.place + kind]
+    what = entry // special
+    proof:
+        entryLeads(steps, table, s, i, groups, p, kind, entry)
+        goesOn(
+            steps, table.looks, table.states[p.place // width], s, i, groups, p, table.codes[kind]
+        )
+    if what == hitsFirst:
+        p.end = p.at
+        return Found
+    if what == hitsOther:
+        return Found if aim == anyMatch else Vague
+    if what == startsAnew:
+        return Nowhere
+    return Found if p.end >= 0 else Vague
+
+fn spend(mut trail: Trail, more: int, size: int):
+    require 0 <= more <= 0x100000000 and 0 <= size <= 0x100000000
+    ensure trail.memo == old(trail).memo and trail.known == old(trail).known
+    ensure trail.own == old(trail).own
+    if 0 <= trail.spent <= 2 * size + 4096:
+        trail.spent += more
+    else:
+        trail.spent = -1
+
+lemma staysTrue(finder: Finder, s: bytes, trail: Trail):
+    require matching.isTrue(trail.memo, finder.machine, s)
+    require gates.isKnown(finder.gate, s, trail.known)
+    require all(isRight(finder.machine.steps, t) for t in trail.own) and isSound(finder)
+    ensure isTrue(trail, finder, s)
+    pass
+
+fn follow(
+    finder: view Finder,
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    aim: int,
+    mut trail: Trail,
+    mut spot: Place
+) -> out: Outcome:
+    first = matching.firstFrom(finder.machine.steps, s, i, groups)
+    require len(s) <= 0x100000000 and isTrue(trail, finder, s) and isSound(finder)
+    require 0 <= i <= spot.from <= len(s) and spot == Place(spot.from, spot.from, 0, -1, false)
+    require 0 <= groups and first == matching.firstFrom(finder.machine.steps, s, spot.from, groups)
+    ensure isTrue(trail, finder, s) and trail.memo == old(trail).memo
+    ensure trail.spent == old(trail).spent
+    ensure isAnswer(finder.machine.steps, s, i, groups, aim, spot, out)
+    ensure spot.at >= old(spot).from
+    steps: view List[matching.Step] = finder.machine.steps
+    if len(finder.table) == 0:
+        return Vague
+    if len(trail.own) == 0:
+        table: view Table = finder.table[0]
+        spot.place = width * beforeOf(table.looks, s, spot.from)
+        proof:
+            startsPlaced(steps, table, s, i, groups, spot.from)
+        match scan(
+            steps, finder.gate, finder.pairs, table, s, i, groups, aim, mut trail.known, mut spot
+        ):
+            case Stuck(_):
+                if len(s) < longText:
+                    return Vague
+                trail.own.push(table.clone())
+            case Nowhere:
+                return Nowhere
+            case Found:
+                return Found
+            case Vague:
+                return Vague
+    mut own = trail.own.pop()
+    out = followGrown(steps, finder.gate, mut own, s, i, groups, aim, mut trail.known, mut spot)
+    trail.own.push(own)
+    proof:
+        assert all(isRight(steps, t) for t in trail.own)
+        staysTrue(finder, s, trail)
+    return out
+
+fn followGrown(
+    steps: List[matching.Step],
+    gate: gates.Gate,
+    mut table: Table,
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    aim: int,
+    mut known: gates.Known,
+    mut spot: Place
+) -> out: Outcome:
+    require len(s) <= 0x100000000 and 0 <= i <= spot.from <= len(s) and 0 <= groups
+    require gates.isRight(steps, gate) and gates.isKnown(gate, s, known) and isRight(steps, table)
+    require matching.firstFrom(steps, s, i, groups)
+        == matching.firstFrom(steps, s, spot.from, groups)
+    ensure isRight(steps, table) and gates.isKnown(gate, s, known)
+    ensure isAnswer(steps, s, i, groups, aim, spot, out) and spot.at >= old(spot).from
+    spot = Place(spot.from, spot.from, width * beforeOf(table.looks, s, spot.from), -1, false)
+    proof:
+        startsPlaced(steps, table, s, i, groups, spot.from)
+    return followOwn(steps, gate, mut table, s, i, groups, aim, mut known, mut spot)
+
+fn followOwn(
+    steps: List[matching.Step],
+    gate: gates.Gate,
+    mut table: Table,
+    s: bytes,
+    ghost i: int,
+    ghost groups: int,
+    aim: int,
+    mut known: gates.Known,
+    mut p: Place
+) -> out: Outcome:
+    require len(s) <= 0x100000000 and 0 <= i and 0 <= groups and isRight(steps, table)
+    require gates.isRight(steps, gate) and gates.isKnown(gate, s, known)
+    require isPlaced(steps, table, s, i, groups, p)
+    ensure isRight(steps, table) and gates.isKnown(gate, s, known)
+    ensure isAnswer(steps, s, i, groups, aim, p, out) and p.at >= old(p).at
+    mut left = 0x10000
+    while left > 0:
+        invariant isRight(steps, table) and gates.isKnown(gate, s, known)
+        invariant isPlaced(steps, table, s, i, groups, p) and p.at >= old(p).at
+        decreases left
+        out = scan(steps, gate, [], table, s, i, groups, aim, mut known, mut p)
+        match out:
+            case Stuck(kind):
+                if kind < 0:
+                    return Vague
+                proof:
+                    was = table
+                    q = p.place // width
+                isGiven = grow(steps, mut table, p.place // width, kind, mostStates)
+                if not isGiven:
+                    return Vague
+                proof:
+                    assert isGrown(was, table)
+                    assert table.states[q] == was.states[q]
+            case Nowhere:
+                return Nowhere
+            case Found:
+                return Found
+            case Vague:
+                return Vague
+        left -= 1
+    return Vague
+
+fn settled(
+    kept: List[Finder],
+    s: bytes,
+    ghost i: int,
+    groups: int,
+    aim: int,
+    out: Outcome,
+    spot: Place,
+    mut memo: matching.Memo
+) -> found: Option[ways.Point]:
+    require len(kept) == 1
+    require 0 <= i and len(s) <= 0x100000000 and 0 <= groups <= 0x3fffffffffffffff
+    require isSound(kept[0]) and matching.isTrue(memo, kept[0].machine, s)
+    require 0 <= spot.from <= len(s) and (aim == itsStart or aim == itsEnds)
+    require aim != itsEnds or kept[0].isBare and groups == 1
+    require matching.firstFrom(kept[0].machine.steps, s, i, groups)
+        == matching.firstFrom(kept[0].machine.steps, s, spot.from, groups)
+    require out is not Stuck implies isAnswer(kept[0].machine.steps, s, i, groups, aim, spot, out)
+    ensure matching.isTrue(memo, kept[0].machine, s)
+    ensure found == matching.firstFrom(kept[0].machine.steps, s, i, groups)
+    finder: view Finder = kept[0]
+    match out:
+        case Nowhere:
+            return None
+        case Found:
+            if aim == itsEnds:
+                proof:
+                    bareEnd(finder.machine.steps, s, spot.from, spot.end)
+                return Some(ways.Point(spot.end, [spot.from, spot.end]))
+            proof:
+                startEnds(finder.machine.steps, s, spot.from, groups)
+            return matching.findAt(finder.machine, s, spot.from, groups, mut memo)
+        case _:
+            return matching.find(finder.machine, s, spot.from, groups, mut memo)
+
+pub impl findOnce(kept: List[Finder], s: bytes, i: int, groups: int) -> Option[ways.Point]:
+    if kept[0].isBare and groups == 1 and kept[0].isPlain:
+        return findPlain(kept[0].machine.steps, kept[0].gate.text, s, i)
+    mut memo = matching.Memo([], 0)
+    if kept[0].isShort:
+        return matching.find(kept[0].machine, s, i, groups, mut memo)
+    mut known = gates.nothing()
+    if kept[0].gate.at >= 0:
+        known = gates.knownFrom(kept[0].gate, s, i)
+        if known.hit > len(s):
+            proof:
+                assert all(0 <= c < 256 for c in s)
+                gates.needsText(kept[0].machine.steps, kept[0].gate, s, i, groups)
+            return None
+    if len(kept[0].table) > 0 and len(s) < longText:
+        found, _ = findBriefly(kept, s, i, groups, mut memo, mut known)
+        return found
+    mut trail = begin()
+    proof:
+        beginsTrue(kept[0], s)
+    return find(kept, s, i, groups, mut trail)
+
+pub impl has(finder: view Finder, s: bytes) -> bool:
+    steps: view List[matching.Step] = finder.machine.steps
+    if finder.gate.at < 0:
+        return hasFrom(finder, s, gates.nothing())
+    proof:
+        assert all(0 <= c < 256 for c in s)
+        hasText(finder)
+        bytes.findIsFirst(s, finder.gate.text)
+        bytes.findAt(s, finder.gate.text)
+    match s.find(finder.gate.text):
+        case None:
+            proof:
+                gates.needsText(steps, finder.gate, s, 0, 0)
+            return false
+        case Some(hit):
+            if finder.isPlain:
+                proof:
+                    plainEnds(steps, 0, s, hit, 0)
+                    startEnds(steps, s, hit, 0)
+                    matching.leadIsAscii(steps, 0)
+                    textStarts(s, finder.gate.text, hit)
+                    laterStart(steps, s, 0, hit, 0)
+                return true
+            return hasFrom(finder, s, gates.knownBy(finder.gate, s, hit))
+
+fn hasFrom(finder: view Finder, s: bytes, move begun: gates.Known) -> bool:
+    require isSound(finder) and len(s) <= 0x100000000 and gates.isKnown(finder.gate, s, begun)
+    ensure result == (matching.firstFrom(finder.machine.steps, s, 0, 0) is Some)
+    steps: view List[matching.Step] = finder.machine.steps
+    if len(finder.table) == 0:
+        return hasSlowly(finder, s, 0)
+    table: view Table = finder.table[0]
+    mut known = begun
+    match startFrom(steps, finder.gate, finder.pairs, table, s, 0, 0, mut known):
+        case None:
+            return false
+        case Some(from):
+            mut spot = Place(from, from, width * beforeOf(table.looks, s, from), -1, false)
+            proof:
+                startsPlaced(steps, table, s, 0, 0, from)
+            match scan(
+                steps, finder.gate, finder.pairs, table, s, 0, 0, anyMatch, mut known, mut spot
+            ):
+                case Nowhere:
+                    return false
+                case Found:
+                    return true
+                case _:
+                    return hasSlowly(finder, s, spot.from)
+
+fn hasSlowly(finder: view Finder, s: bytes, from: int) -> bool:
+    first = matching.firstFrom(finder.machine.steps, s, 0, 0)
+    require 0 <= from <= len(s) <= 0x100000000 and isSound(finder)
+    require first == matching.firstFrom(finder.machine.steps, s, from, 0)
+    ensure result == (first is Some)
+    mut trail = begin()
+    proof:
+        beginsTrue(finder, s)
+    mut spot = Place(from, from, 0, -1, false)
+    match follow(finder, s, 0, 0, anyMatch, mut trail, mut spot):
+        case Nowhere:
+            return false
+        case Found:
+            return true
+        case _:
+            found = matching.find(finder.machine, s, spot.from, 0, mut trail.memo)
+            return found is Some
+
+lemma hasText(finder: Finder):
+    require isSound(finder) and finder.gate.at >= 0
+    ensure len(finder.gate.text) > 0
+    assert gates.isRight(finder.machine.steps, finder.gate)
+    assert gates.isPassed(finder.machine.steps, finder.gate)
+
+lemma textStarts(s: bytes, part: bytes, at: int):
+    require s.hasAt(part, at) and len(part) > 0
+    ensure at < len(s) and s[at] == part[0]
+    assert s[at:at + len(part)][0] == s[at]
+
+lemma laterStart(steps: List[matching.Step], s: bytes, i: int, at: int, groups: int):
+    require 0 <= i <= at < len(s) and s[at] < 128 and 0 <= groups
+    require matching.firstFrom(steps, s, at, groups) is Some
+    ensure matching.firstFrom(steps, s, i, groups) is Some
+    decreases at - i
+    if i < at:
+        startEnds(steps, s, i, groups)
+        matching.staysAhead(s, i, at)
+        laterStart(steps, s, nextOf(s, i), at, groups)

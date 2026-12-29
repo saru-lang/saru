@@ -484,6 +484,12 @@ type sighting struct {
 	next, last int32
 }
 
+// agrees says that a phi is the same constant on every way to it, though each way made its own.
+// Whatever counts with it then counts with a constant, as the step of a loop.
+func (v *Value) agrees() bool {
+	return !v.State && len(v.Args) > 0 && !slices.ContainsFunc(v.Args, func(a *Value) bool { return a.Op != Const || a.Imm != v.Args[0].Imm })
+}
+
 // renumber computes everything once: code whose result is known on every way
 // to it gives way to that result. What became simpler is simplified again.
 func (b *builder) renumber() {
@@ -506,8 +512,14 @@ func (b *builder) renumber() {
 	clear(known)
 	for _, x := range b.Blocks {
 		clear(phis)
+		var agreed []*Value
 		for _, p := range x.Phis {
 			resolve(p)
+			if p.agrees() {
+				p.same = &Value{ID: b.id(), Op: Const, Imm: p.Args[0].Imm, Block: x}
+				agreed = append(agreed, p.same)
+				continue
+			}
 			if len(x.Phis) == 1 {
 				break
 			}
@@ -522,7 +534,7 @@ func (b *builder) renumber() {
 			}
 		}
 		x.Phis = slices.DeleteFunc(x.Phis, func(p *Value) bool { return p.same != nil })
-		old := x.Values
+		old := append(agreed, x.Values...)
 		x.Values = nil
 		b.cur = x
 		for _, v := range old {
