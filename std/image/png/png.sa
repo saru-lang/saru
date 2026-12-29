@@ -1,3 +1,4 @@
+use std::compress::flate
 use std::compress::zlib
 use std::encoding::binary
 use std::hash::crc32
@@ -7,6 +8,9 @@ use std::math::bits
 const piece = 0x40000000
 
 pub impl encode(picture: image.Image) -> bytes:
+    return encodeWith(picture, flate.Default)
+
+pub impl encodeWith(picture: image.Image, effort: flate.Effort) -> bytes:
     n = picture.width * picture.height
     proof:
         small(picture.width, 0x1000000, picture.height, 0x1000000)
@@ -26,8 +30,8 @@ pub impl encode(picture: image.Image) -> bytes:
         assert len(plain) == picture.height * length
         bufSmall(picture.width, picture.height, length)
         assert picture.height * (length + 1) == picture.height * length + picture.height
-    rows = sieve(plain, length, size, picture.height)
-    packed = zlib.compress(rows)
+    rows = sieve(plain, length, size, picture.height, 3 if effort is flate.Fast else 5)
+    packed = zlib.compressWith(rows, effort)
     mut head: bytes = []
     head.append(binary.toBig64(picture.width, 4))
     head.append(binary.toBig64(picture.height, 4))
@@ -74,9 +78,69 @@ fn colorsOf(pixels: bytes, n: int) -> out: bytes:
     ensure all(all(out[i * 3 + j] == pixels[i * 4 + j] for j in range(3)) for i in range(n))
     mut out: bytes = []
     out.reserve(n * 3)
-    for i in range(n):
-        invariant len(out) == i * 3
+    mut i = 0
+    while i + 4 <= n:
+        invariant 0 <= i <= n and len(out) == i * 3
         invariant all(all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i))
+        decreases n - i
+        at = i * 4
+        proof:
+            before = out
+        out.append(
+            [
+                pixels[at],
+                pixels[at + 1],
+                pixels[at + 2],
+                pixels[at + 4],
+                pixels[at + 5],
+                pixels[at + 6],
+                pixels[at + 8],
+                pixels[at + 9],
+                pixels[at + 10],
+                pixels[at + 12],
+                pixels[at + 13],
+                pixels[at + 14]
+            ]
+        )
+        proof:
+            z = i * 3
+            assert len(before) == z
+            assert out[z] == pixels[at]
+                and out[z + 1] == pixels[at + 1]
+                and out[z + 2] == pixels[at + 2]
+            assert out[z + 3] == pixels[at + 4]
+                and out[z + 4] == pixels[at + 5]
+                and out[z + 5] == pixels[at + 6]
+            assert out[z + 6] == pixels[at + 8]
+                and out[z + 7] == pixels[at + 9]
+                and out[z + 8] == pixels[at + 10]
+            assert out[z + 9] == pixels[at + 12]
+                and out[z + 10] == pixels[at + 13]
+                and out[z + 11] == pixels[at + 14]
+            assert all(
+                all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i + 4)
+            ):
+                if m < i:
+                    assert all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)):
+                        assert all(before[m * 3 + t] == pixels[m * 4 + t] for t in range(3))
+                        assert out[m * 3 + j] == before[m * 3 + j]
+                elif m == i:
+                    assert m * 3 == z and m * 4 == at
+                    sameColor(out, pixels, m)
+                elif m == i + 1:
+                    assert m * 3 == z + 3 and m * 4 == at + 4
+                    sameColor(out, pixels, m)
+                elif m == i + 2:
+                    assert m * 3 == z + 6 and m * 4 == at + 8
+                    sameColor(out, pixels, m)
+                else:
+                    assert m * 3 == z + 9 and m * 4 == at + 12
+                    sameColor(out, pixels, m)
+        i += 4
+    while i < n:
+        invariant 0 <= i <= n and len(out) == i * 3
+        invariant all(all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i))
+        decreases n - i
         proof:
             before = out
         out.append([pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]])
@@ -92,9 +156,20 @@ fn colorsOf(pixels: bytes, n: int) -> out: bytes:
                         assert m * 3 == len(before)
                         assert out[m * 3] == pixels[m * 4] and out[m * 3 + 1] == pixels[m * 4 + 1]
                         assert out[m * 3 + 2] == pixels[m * 4 + 2]
+        i += 1
     return out
 
-fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
+lemma sameColor(out: bytes, pixels: bytes, m: int):
+    require 0 <= m and m * 3 + 3 <= len(out) and m * 4 + 3 <= len(pixels)
+    require out[m * 3] == pixels[m * 4]
+        and out[m * 3 + 1] == pixels[m * 4 + 1]
+        and out[m * 3 + 2] == pixels[m * 4 + 2]
+    ensure all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3))
+    assert all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)):
+        assert j == 0 or j == 1 or j == 2
+
+fn sieve(plain: bytes, length: int, step: int, n: int, ways: int) -> out: bytes:
+    require 1 <= ways <= 5
     require 0 < length <= 0x8000000 and 1 <= step <= 8 and 0 <= n < 0x1000000
     require len(plain) == n * length and len(plain) < 0x1000000000000
     ensure len(out) == n * (length + 1)
@@ -123,7 +198,7 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
         base = r * length
         row = plain[base:base + length]
         above = plain[base - length:base] if r > 0 else none[0:]
-        way = chooseWay(mut chosen, mut other, row, above, step)
+        way = chooseWay(mut chosen, mut other, row, above, step, ways)
         out.push(way)
         out.append(chosen)
         proof:
@@ -147,13 +222,16 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
         assert plain[:n * length] == plain
     return out
 
-fn chooseWay(mut chosen: bytes, mut other: bytes, row: bytes, above: bytes, step: int) -> way: int:
+fn chooseWay(
+    mut chosen: bytes, mut other: bytes, row: bytes, above: bytes, step: int, ways: int
+) -> way: int:
+    require 1 <= ways <= 5
     require 0 < len(row) <= 0x8000000 and len(above) == len(row) and 1 <= step <= 8
     ensure 0 <= way <= 4 and chosen == diffs(way, row, above, step, len(row))
     putDiffs(mut chosen, 0, row, above, step)
     mut best = 0
     mut least = weight(chosen)
-    for way in range(1, 5):
+    for way in range(1, ways):
         invariant 0 <= best <= 4 and chosen == diffs(best, row, above, step, len(row))
         putDiffs(mut other, way, row, above, step)
         now = weight(other)
