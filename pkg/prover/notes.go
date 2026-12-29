@@ -9,6 +9,7 @@ import (
 // its key, because terms that mean the same may differ in what is said of them,
 // such as a == b and b == a.
 type notes struct {
+	*said
 	// joins says that a search is for lists that are put together in different ways, and quit
 	// that it found none. Then it would do only what others do.
 	joins, quit bool
@@ -23,11 +24,6 @@ type notes struct {
 	lone bool
 	// alone has the proofs of claims that hold whatever else is known, or nil for no proof.
 	alone   map[int]*kernel.Step
-	bounds  map[*kernel.Term]*kernel.Bound
-	parts   map[*kernel.Term][]*kernel.Term
-	nots    map[*kernel.Term]*kernel.Term
-	plains  map[*kernel.Term]bool // which speak of arithmetic alone
-	follows map[premise][]*kernel.Term
 	loops   map[string]bool // which defs call themselves
 	circles map[string]bool // and which do so, be it through others
 	names   map[string]bool // and which are only names for something
@@ -46,10 +42,66 @@ type premise struct {
 	term *kernel.Term
 }
 
-func newNotes() *notes {
-	return &notes{
+// said is what the kernel says of terms whatever else is known. The claims of a function mostly know
+// the same facts, so what follows from these is asked for once and is then the very same terms.
+//
+// It changes the course of no search: what a search finds here it pays for as if it had asked.
+type said struct {
+	bounds  map[*kernel.Term]*kernel.Bound
+	parts   map[*kernel.Term][]*kernel.Term
+	nots    map[*kernel.Term]*kernel.Term
+	plains  map[*kernel.Term]bool // which speak of arithmetic alone
+	follows map[premise][]*kernel.Term
+	about   map[*kernel.Term][]int // the terms that a fact speaks of, or none if it tells nothing
+	// ofAllLists has the laws of lists, see showLaw.
+	ofAllLists map[int]shownLaw
+}
+
+// shownLaw is the proof of a law, and what it takes to find it.
+type shownLaw struct {
+	proof *kernel.Step
+	took  int
+}
+
+func newSaid() *said {
+	return &said{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, circles: map[string]bool{}, names: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
+		follows: map[premise][]*kernel.Term{}, about: map[*kernel.Term][]int{}, ofAllLists: map[int]shownLaw{},
+	}
+}
+
+// Memory keeps what the kernel says of terms from one claim to the next. It is for claims that are
+// worked on one after the other, and nil keeps nothing.
+type Memory struct{ of map[*kernel.Env]*said }
+
+const (
+	// mostSaid is how many facts are kept. To hold more takes more from the collector of garbage
+	// than it gives.
+	mostSaid = 20000
+	// mostEnvs is for the claims of a function with and without the lemmas that no step calls.
+	mostEnvs = 2
+)
+
+// at gives what is kept for an environment. What follows from a def is another matter in each.
+func (m *Memory) at(env *kernel.Env) *said {
+	if m == nil {
+		return newSaid()
+	}
+	s := m.of[env]
+	if s != nil && len(s.follows)+len(s.nots) <= mostSaid {
+		return s
+	}
+	if m.of == nil || len(m.of) == mostEnvs {
+		m.of = map[*kernel.Env]*said{}
+	}
+	s = newSaid()
+	m.of[env] = s
+	return s
+}
+
+func newNotes(s *said) *notes {
+	return &notes{
+		said: s, loops: map[string]bool{}, circles: map[string]bool{}, names: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
 	}
 }
 

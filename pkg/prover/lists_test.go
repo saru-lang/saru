@@ -75,7 +75,7 @@ func TestListsJoinedWithNothing(t *testing.T) {
 		{"a list that is only known to be itself with nothing", sq([]*Term{Eq(a, Concat(Empty(list), a))}, Eq(Concat(a, b), b)), false},
 	} {
 		t.Run(q.name, func(t *testing.T) {
-			p, _, _, _ := attempt(env, q.s, newNotes(), try{folded, 1, 500, 0, false}) // enough to compare the pieces
+			p, _, _, _ := attempt(env, q.s, newNotes(newSaid()), try{folded, 1, 500, 0, false}) // enough to compare the pieces
 			if (p != nil) != q.want {
 				t.Fatalf("proved = %v, want %v", p != nil, q.want)
 			}
@@ -97,7 +97,7 @@ func TestLookingThroughPartsEnds(t *testing.T) {
 		Lt(Num(0), Len(xs)), Eq(xs, Concat(Push(Empty(list), first), rest)),
 		Eq(ys, Concat(rest, Slice(ys, Len(rest), Len(ys)))), member(x, ys),
 	}, member(x, xs))
-	if p, more, _, _ := attempt(env, c, newNotes(), try{thorough, 2, 250000, 0, true}); p != nil || more {
+	if p, more, _, _ := attempt(env, c, newNotes(newSaid()), try{thorough, 2, 250000, 0, true}); p != nil || more {
 		t.Errorf("proved = %v, and more could be tried = %v", p != nil, more)
 	}
 }

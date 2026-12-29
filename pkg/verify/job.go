@@ -33,6 +33,8 @@ type job struct {
 	claims []*claim
 	spent  int
 	loops  *loops
+	// memory is what the kernel said of the terms of the claims so far.
+	memory prover.Memory
 	// told is what was found of the loops of the function.
 	told []Kept
 	// allowed is what the function may take if the limits are not enough for it, or 0,
@@ -207,9 +209,12 @@ func (w *work) recall(jobs []*job) {
 
 // reuse looks for a proof that was kept and still holds.
 func (w *work) reuse(c *claim) {
-	hold := func(name print, env *kernel.Env, sq kernel.Sequent) bool {
+	hold := func(name print, in func() *kernel.Env, sq kernel.Sequent) bool {
 		proof, spent := w.kept.load(c.Obligation, name)
-		if proof == nil || spent > c.most(c.allowed) || kernel.Check(env, sq, proof) != nil {
+		if proof == nil || spent > c.most(c.allowed) {
+			return false
+		}
+		if env := in(); env == nil || kernel.Check(env, sq, proof) != nil {
 			return false
 		}
 		c.proved, c.reused, c.decided = true, true, spent == 0
@@ -217,12 +222,15 @@ func (w *work) reuse(c *claim) {
 		c.effort.Left -= spent
 		return true
 	}
-	held := func(name print, sq kernel.Sequent) bool {
-		if hold(name, c.Env, sq) {
-			return true
+	alone := func() *kernel.Env { return c.Env }
+	helped := func() *kernel.Env { // which takes long to make, so only a proof that was kept asks for it
+		if h := w.helpers.at(c.from); h != nil {
+			return h.env
 		}
-		h := w.helpers.at(c.from)
-		return h != nil && hold(withHelp(name), h.env, sq)
+		return nil
+	}
+	held := func(name print, sq kernel.Sequent) bool {
+		return hold(name, alone, sq) || hold(withHelp(name), helped, sq)
 	}
 	if !held(c.name, c.Sequent) && c.known != nil {
 		c.byKnown = held(c.known.name, c.known.sequent)
@@ -245,6 +253,7 @@ func (w *work) all(jobs []*job) error {
 		}
 		mu.Unlock()
 		err := j.do()
+		j.forget()
 		mu.Lock()
 		defer mu.Unlock()
 		done++
@@ -259,6 +268,23 @@ func (w *work) all(jobs []*job) error {
 		}
 	})
 	return failed
+}
+
+// forget keeps of the claims only what the report says of them. Their facts are most of what a check
+// holds in memory, and to go through that again and again would take much of its time.
+func (j *job) forget() {
+	for i, c := range j.claims {
+		slim := &claim{Obligation: &Obligation{Fn: c.Fn, Pos: c.Pos, What: c.What}, proved: c.proved, reused: c.reused, refused: c.refused, decided: c.decided, gaveUp: c.gaveUp}
+		if c.noted != nil {
+			slim.noted = &note{}
+		}
+		if c.from != nil {
+			j.helpers.forget(c.from)
+			slim.from = &way{need: c.from.need}
+		}
+		j.claims[i] = slim
+	}
+	j.loops, j.memory = nil, prover.Memory{}
 }
 
 // do proves the claims of a function, or says which it cannot prove.
@@ -715,13 +741,14 @@ func (j *job) settle(c *claim, how search) error {
 		effort = joined
 	}
 	before := effort.Left
+	effort.Memory = &j.memory
 	find := func() *kernel.Step { return nil }
 	if how.decides {
 		for _, n := range c.names {
 			n.Settle()
 		}
 		find = func() (step *kernel.Step) {
-			step, c.gaveUp = prover.WrittenOrNot(env, sq, c.names...)
+			step, c.gaveUp = prover.WrittenOrNot(&j.memory, env, sq, c.names...)
 			return step
 		}
 	} else if how.alone != nil {

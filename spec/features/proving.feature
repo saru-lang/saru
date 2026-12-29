@@ -105,6 +105,25 @@ Feature: Proving a package
     Then each of them is named
     And nothing is named that only follows from another one
 
+  @proving/laws-of-an-interface
+  Scenario: The proofs that an interface asks for are listed as to write
+    Given a spec.sa with a type that implements Ordered, and nothing else
+    When it is checked
+    Then the proof of each law of Ordered is listed, with how it begins
+    And the check counts as many failures as it shows
+
+  @proving/style-beside-failures
+  Scenario: With --strict the style is named while something is unproved
+    Given a function with a name of one letter and a promise that it does not keep
+    When it is checked with --strict
+    Then the check names both
+
+  @proving/mistakes-in-tests
+  Scenario: A check finds what keeps the tests from being read
+    Given a package that is proved, with a wrong type in a file of tests/
+    When it is checked
+    Then the check names the mistake
+
   @proving/the-others-are-proved
   Scenario: One mistake does not keep the rest of a package from its proofs
     Given a package with a mistake in one function

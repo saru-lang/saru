@@ -172,6 +172,8 @@ type Options struct {
 	// Then all that the program uses is proved. A check takes the word of the
 	// other modules of the standard library, which have checks of their own.
 	Entry string
+	// Strict gives the hints about style also where something is wrong or not proved.
+	Strict bool
 	// again says that this is about lines that may help, so nobody asks for inputs.
 	again bool
 	among func(core.Pos) bool
@@ -286,11 +288,44 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return nil, err
 	}
 	read := time.Since(start)
-	r, err := checkPackage(root, own, o)
-	if err == nil {
-		r.Took.Loading += read
+	inTests := make(chan []*core.Diagnostic, 1)
+	if !own && o.Only == "" && o.Entry == "" {
+		go func() { inTests <- mistakesInTests(dir) }()
+	} else {
+		inTests <- nil
 	}
-	return r, err
+	r, err := checkPackage(root, own, o)
+	wrong := <-inTests
+	if err != nil {
+		return nil, err
+	}
+	r.Took.Loading += read
+	r.Diagnostics, r.OK = append(r.Diagnostics, wrong...), r.OK && len(wrong) == 0
+	for _, d := range wrong {
+		if o.Found != nil {
+			o.Found(d)
+		}
+	}
+	return r, nil
+}
+
+// mistakesInTests gives what keeps the tests of the package in dir from being read. It proves
+// nothing of them, which saru test does, and so takes next to nothing.
+func mistakesInTests(dir string) []*core.Diagnostic {
+	root, err := packages.Tests(dir)
+	if err != nil {
+		return nil // there are none, or saru test says why it cannot read them
+	}
+	root.Shown = std.Embedded()
+	root.Lenient = true
+	_, d := frontend.Part(root, std.Module, nil)
+	if d == nil {
+		return nil
+	}
+	r := &Result{}
+	r.Diagnostics = frontend.Mistakes(root, std.Module, d, nil).All
+	r.below(frontend.TestsDir)
+	return r.Diagnostics
 }
 
 // checkPackage checks what was loaded. own says that it is a module that saru carries.
@@ -304,6 +339,9 @@ func checkPackage(root *frontend.Package, own bool, o Options) (*Result, error) 
 	}
 	if err == nil {
 		r.Written = writtenFor(root, r.Diagnostics, packages.Version())
+		if o.Strict && !r.OK {
+			r.Style = hints(root, r.program, own)
+		}
 	}
 	return r, err
 }
@@ -377,6 +415,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		var err error
 		r.ToWrite, r.Begins, comes, err = stillNeeds(root, r.Diagnostics)
 		r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return slices.Contains(comes, d) })
+		r.Diagnostics = eachProof(r.Diagnostics, r.ToWrite)
 		return err
 	}
 	if wrong {
@@ -499,15 +538,25 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
 		if o.Entry == "" { // whoever runs or builds a program wants that and no advice
-			r.Style = append(style.Module(root.Files), style.Slow(prog, func(file string) bool {
-				return !core.Foreign(file) || own && path.Dir(file) == root.Path
-			})...)
+			r.Style = hints(root, prog, own)
 		}
 		r.Idle = root.Idle
 		still := <-unused
 		r.Unmade, r.Outside, r.NotCode = still.unmade, still.outside, still.notCode
 	}
 	return r, nil
+}
+
+// hints says what makes a package harder to read or slower than it has to be. prog is nil if it
+// has mistakes, and then nobody can say what is slow.
+func hints(root *frontend.Package, prog *core.Program, own bool) []style.Hint {
+	out := style.Module(root.Files)
+	if prog != nil {
+		out = append(out, style.Slow(prog, func(file string) bool {
+			return !core.Foreign(file) || own && path.Dir(file) == root.Path
+		})...)
+	}
+	return out
 }
 
 // inPrograms is how many steps a function of the library may take where a program proves it.

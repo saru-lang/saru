@@ -1072,7 +1072,13 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		if g == nil && f.Proof {
 			g = c.fns[d.mod.full(strings.TrimSuffix(d.Name, stored)+"."+f.Name)]
 		}
-		if g == nil || g.Proof != f.Proof {
+		if g == nil && f.Proof && c.mistakes != nil && c.mistakes.needs != nil {
+			at := d.Pos
+			if e := c.types[d.mod.full(strings.TrimSuffix(d.Name, stored))]; e != nil && e.logic != nil {
+				at = e.logic.Pos // where spec.sa says that it implements this
+			}
+			c.mistakes.needs.proves(at, d, of, f)
+		} else if g == nil || g.Proof != f.Proof {
 			missing(what, f.Name)
 		}
 	}

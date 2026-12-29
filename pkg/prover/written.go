@@ -33,13 +33,13 @@ import (
 // It ends for each claim that is known, and may still take too long for one with hundreds of facts.
 // So it gives up after writtenMost, and leaves the claim to the search.
 func Written(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) *kernel.Step {
-	step, _ := WrittenOrNot(env, sq, names...)
+	step, _ := WrittenOrNot(nil, env, sq, names...)
 	return step
 }
 
-// WrittenOrNot is Written, and says whether it gave up.
-func WrittenOrNot(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) (step *kernel.Step, gaveUp bool) {
-	step, worked := writtenWithin(env, sq, names, writtenMost)
+// WrittenOrNot is Written with what is kept from other claims, and says whether it gave up.
+func WrittenOrNot(m *Memory, env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) (step *kernel.Step, gaveUp bool) {
+	step, worked := writtenWithin(m.at(env), env, sq, names, writtenMost)
 	return step, step == nil && worked >= writtenMost
 }
 
@@ -48,45 +48,44 @@ func WrittenOrNot(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) (st
 // where hundreds of facts are known. Of 100 claims of the library that it shows, 99 take less.
 const writtenMost = 15000
 
-func writtenWithin(env *kernel.Env, sq kernel.Sequent, names []*kernel.Term, most int) (step *kernel.Step, worked int) {
-	tried := func(as []*kernel.Term, of []int) *kernel.Step {
-		s := prepared(env, sq, as, of, names)
-		s.most = most - worked
-		step := s.goes()
-		worked += s.worked()
-		return step
-	}
-	// Most proofs need the few facts that are nearest, and all others take time. What follows from
-	// some follows from all, so these come first, and it is no matter which they are.
-	as := sq.Assumptions()
-	if len(as) > nearFirst {
-		near := nearest(as, nil, mostNear)
-		for _, n := range []int{nearFirst, mostNear} {
-			if step := tried(as, near[:min(n, len(near))]); step != nil || worked >= most {
-				return step, worked
-			}
-			if n >= len(near) {
-				break
-			}
-		}
-	}
-	return tried(as, every(as)), worked
+func writtenWithin(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Term, most int) (step *kernel.Step, worked int) {
+	s := prepared(said, env, sq, names)
+	s.most = most
+	step = s.goes()
+	return step, s.worked()
 }
 
-// nearFirst is how many facts Written looks at first.
+// nearFirst is how many facts Written looks at first where there are many.
 const nearFirst = 10
 
-func every(as []*kernel.Term) []int {
+// inParts gives the facts in the order in which Written looks at them. Where there are many,
+// most proofs need the few that are nearest, and all others take time. What follows from some
+// follows from all, so it is no matter which come first, and what these have led to is still known
+// when the next ones come.
+func (n *said) inParts(as []*kernel.Term) (parts [][]int) {
 	all := make([]int, len(as))
 	for i := range all {
 		all[i] = i
 	}
-	return all
+	if len(as) <= mostNear { // to find out which are near takes longer than to look at all
+		return [][]int{all}
+	}
+	near := n.nearest(as, nil, mostNear)
+	first := slices.Clone(near[:min(nearFirst, len(near))])
+	rest := slices.DeleteFunc(all, func(i int) bool { return slices.Contains(near, i) })
+	for _, part := range [][]int{first, near[len(first):], rest} {
+		if len(part) > 0 {
+			slices.Sort(part) // so the claim comes after the facts that are near it
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 // prepared gives a search that knows what a claim is about, and none of its facts yet.
-func prepared(env *kernel.Env, sq kernel.Sequent, as []*kernel.Term, of []int, names []*kernel.Term) *search {
-	s := newSearch(env, newNotes(), try{mode: folded, limit: 1, effort: boundless})
+func prepared(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Term) *search {
+	as := sq.Assumptions()
+	s := newSearch(env, newNotes(said), try{mode: folded, limit: 1, effort: boundless})
 	s.written = true
 	s.arith.exact = true
 	s.goal, s.asked = map[int]bool{}, map[int]bool{sq.Goal.Key(): true}
@@ -94,42 +93,55 @@ func prepared(env *kernel.Env, sq kernel.Sequent, as []*kernel.Term, of []int, n
 	for _, t := range names {
 		s.leadsTo(t)
 	}
-	for _, i := range of {
-		if i < len(as)-1 {
-			s.saysItself(as[i])
-		}
-	}
 	s.native = map[int]bool{}
-	for _, i := range of {
-		s.speaks(as[i])
-	}
 	for _, t := range names {
 		s.speaks(t)
 	}
 	s.claimed, s.truths, s.joinedHere = map[int]bool{}, map[int]int{}, map[int]bool{}
 	s.claims(sq.Goal)
 	s.next, s.givens = len(as), len(as)
-	s.begins = func() *result {
-		for _, i := range of {
-			if end := s.add(i, as[i], 0); end != nil {
-				return end
-			}
-		}
-		for _, t := range names {
-			if end := s.collect(t, 0); end != nil {
-				return end
-			}
-		}
-		return s.decide()
-	}
+	s.facts, s.later, s.calls = as, said.inParts(as), names
 	return s
 }
 
-func (s *search) goes() *kernel.Step {
-	if end := s.begins(); end != nil {
-		return s.wrap(0, end).step
+// learns takes the next part of the facts.
+func (s *search) learns() *result {
+	part := s.later[0]
+	was := s.later
+	s.later = s.later[1:]
+	s.undo = append(s.undo, func() { s.later = was })
+	for _, i := range part {
+		if i < s.givens-1 {
+			s.saysItself(s.facts[i])
+		}
+		s.speaks(s.facts[i])
+	}
+	for _, i := range part {
+		if end := s.add(i, s.facts[i], 0); end != nil {
+			return end
+		}
+	}
+	if s.hasty { // what is known now may give simpler forms
+		s.hasty = false
+		s.undo = append(s.undo, func() { s.hasty = true })
 	}
 	return nil
+}
+
+func (s *search) goes() *kernel.Step {
+	end := s.learns()
+	for _, t := range s.calls {
+		if end == nil {
+			end = s.collect(t, 0)
+		}
+	}
+	if end == nil {
+		end = s.decide()
+	}
+	if end == nil {
+		return nil
+	}
+	return s.wrap(0, end).step
 }
 
 // worked is how many steps it took so far, as a search counts them.
@@ -143,6 +155,10 @@ func (s *search) speaks(f *kernel.Term) {
 		return
 	}
 	has(f, func(t *kernel.Term) bool {
+		if key := t.Key(); s.joinedHere[key] { // it is there by itself now
+			delete(s.joinedHere, key)
+			s.undo = append(s.undo, func() { s.joinedHere[key] = true })
+		}
 		if key := t.Key(); t.Sort != kernel.Bool && t.Closed() && !s.native[key] {
 			s.native[key] = true
 			was := s.numbers
@@ -165,7 +181,10 @@ const writtenEffort = 1 << 20
 func (s *search) saysItself(f *kernel.Term) {
 	switch f.Op {
 	case kernel.OpApp:
-		s.goal[f.Key()] = true
+		if key := f.Key(); !s.goal[key] {
+			s.goal[key] = true
+			s.undo = append(s.undo, func() { delete(s.goal, key) })
+		}
 	case kernel.OpAnd, kernel.OpOr, kernel.OpNot:
 		for _, a := range f.Args {
 			s.saysItself(a)
@@ -205,21 +224,51 @@ func (s *search) decide() *result {
 		if added {
 			continue
 		}
-		if id := s.ofClaim(); id >= 0 {
-			return s.wrapOrNil(mark, s.split(id))
+		if r := s.byCases(); r != nil {
+			return s.wrap(mark, r)
 		}
+		if s.tooLong() || s.inCase || len(s.later) == 0 {
+			return nil
+		}
+		if end := s.learns(); end != nil {
+			return s.wrap(mark, end)
+		}
+	}
+}
+
+// casesEarly is how many steps the cases of a claim may take while there are facts that nobody has
+// looked at. These may settle which case it is, or what each of them lacks, and to go through all
+// cases without them would leave too little for the time when they are known.
+const casesEarly = 1000
+
+// byCases shows each case of the claim apart, where nothing new follows, or gives nil, and then all is
+// as it was. No case takes in more facts, since each would do so again: they are for the claim as a
+// whole.
+func (s *search) byCases() *result {
+	if !s.inCase && len(s.later) > 0 {
+		most := s.most
+		s.most = min(most, s.worked()+casesEarly)
+		defer func() { s.most = most }()
+	}
+	was := s.inCase
+	s.inCase = true
+	defer func() { s.inCase = was }()
+	if id := s.ofClaim(); id >= 0 {
+		return s.split(id)
+	}
+	return s.aside(func() *result {
 		step := s.nextPlace()
 		if step == nil {
-			if s.stuck != nil {
+			if s.stuck != nil && len(s.later) == 0 {
 				s.stuck()
 			}
 			return nil
 		}
 		if r := s.take(step, 0); r != nil {
-			return s.wrap(mark, r)
+			return r
 		}
-		return s.wrapOrNil(mark, s.split(s.ors[len(s.ors)-1]))
-	}
+		return s.split(s.ors[len(s.ors)-1])
+	})
 }
 
 // ranged is a number that stands for any of which all says something.
@@ -461,8 +510,17 @@ func (s *search) ofClaim() int {
 // joinTruths learns that two truths are the same. If a fact says that two of one group differ,
 // it is taken for a part of the claim, so that both ways in which they might are looked at.
 func (s *search) joinTruths(f *kernel.Term) {
-	if s.sameTruths(f) {
-		s.claims(f)
+	if f.Op == kernel.OpNot {
+		if _, _, denies := bothOrNone(f.Args[0]); !denies {
+			return
+		}
+		if s.sameTruths(f) {
+			s.claims(f)
+			return
+		}
+		was := s.denied
+		s.denied = append(was[:len(was):len(was)], f)
+		s.undo = append(s.undo, func() { s.denied = was })
 		return
 	}
 	a, b, same := bothOrNone(f)
@@ -472,6 +530,11 @@ func (s *search) joinTruths(f *kernel.Term) {
 	if x, y := s.truth(a), s.truth(b); x != y {
 		s.truths[x] = y
 		s.undo = append(s.undo, func() { delete(s.truths, x) })
+		for _, d := range s.denied {
+			if a, b, _ := bothOrNone(d.Args[0]); s.truth(a) == s.truth(b) {
+				s.claims(d)
+			}
+		}
 	}
 }
 

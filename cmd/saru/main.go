@@ -139,7 +139,7 @@ func run(args []string) error {
 		if *strict && *only != "" {
 			return errors.New("--strict looks at the whole package, so it does not go with --only")
 		}
-		o := toolchain.Options{Only: *only}
+		o := toolchain.Options{Only: *only, Strict: *strict}
 		var r *toolchain.Result
 		if *asJSON {
 			r, err = toolchain.CheckWith(rest[0], o)
@@ -446,7 +446,7 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 // sum prints what there is to say of a whole package.
 func sum(w io.Writer, r *toolchain.Result) error {
 	toWrite(w, r)
-	fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+	fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, shown(r))
 	if n := len(r.Searched); n > 0 {
 		fmt.Fprintf(w, "%d of the proofs were found by searching\n", n)
 	}

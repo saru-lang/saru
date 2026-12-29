@@ -66,15 +66,22 @@ type search struct {
 	claimed map[int]bool
 	// truths groups the truths that are known to be the same, if written is on: each leads to
 	// another one of its group, and the last one to none.
+	// denied has the facts that say of two truths that they differ.
 	truths  map[int]int
+	denied  []*kernel.Term
 	waiting waiting
-	// givens is how many facts were given, begins looks at these, and stuck is told where nothing new follows, if
-	// somebody asks for that.
+	// facts has what a claim is given with, givens is how many these are, later has those that
+	// Written has not looked at yet, in parts, and calls is what names is for Written.
+	facts  []*kernel.Term
 	givens int
+	later  [][]int
+	calls  []*kernel.Term
+	// inCase says that it is in one of several cases of the claim.
+	inCase bool
 	// most is how many steps Written may take.
-	most   int
-	begins func() *result
-	stuck  func()
+	most int
+	// stuck is told where nothing new follows, if somebody asks for that.
+	stuck func()
 	// joinedHere has the lists that only the steps of showForm have written.
 	joinedHere map[int]bool
 	// ranges has what the claim says something of for all, if written is on.
@@ -166,6 +173,8 @@ type Effort struct {
 	ended map[mode]int
 	// done has the ways, without their effort, that came to an end by themselves.
 	done []try
+	// Memory is what is kept from other claims, or nil.
+	Memory *Memory
 }
 
 func NewEffort(steps int) *Effort {
@@ -226,13 +235,13 @@ var (
 
 // AtOnce finds nine of ten proofs in few steps.
 func AtOnce(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	return newNotes().schedule(env, sq, atOnce, e)
+	return newNotes(e.Memory.at(env)).schedule(env, sq, atOnce, e)
 }
 
 // FromGoal looks at the goal and what stands nearest to it, and takes apart only what that leads
 // to. So a small claim is found however much is known around it.
 func FromGoal(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	n := newNotes()
+	n := newNotes(e.Memory.at(env))
 	n.joins = true
 	return n.schedule(env, sq, fromGoal, e)
 }
@@ -246,7 +255,7 @@ func FromGoalSoon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	if len(sq.Hyps) < manyFacts {
 		return FromGoal(env, sq, e)
 	}
-	n := newNotes()
+	n := newNotes(e.Memory.at(env))
 	n.joins = true
 	return n.schedule(env, sq, fromGoalSoon, e)
 }
@@ -265,34 +274,34 @@ func Computed(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	if len(sq.Goal.Free()) > 0 {
 		return nil
 	}
-	f, took, _ := kernel.Value(env, sq.Goal, min(max(e.Left/mostForValue, 1)*stepsPerEffort, kernel.MaxSteps))
-	cost := took / stepsPerEffort
-	if f == nil || f.Key() != sq.Goal.Key() {
+	c := computes(env, sq.Goal, min(max(e.Left/mostForValue, 1)*stepsPerEffort, kernel.MaxSteps))
+	cost := c.took / stepsPerEffort
+	if f := c.fact; f == nil || f.Key() != sq.Goal.Key() {
 		e.Left -= cost
 		return nil
 	}
-	own := &Effort{Left: e.Left, Unfolded: e.Unfolded} // which has not tried this in vain with less
-	p := newNotes().schedule(env, sq, []try{{folded, 1, 1000 + 2*mostForValue*cost, min(1, len(sq.Hyps)/2), true}}, own)
+	own := &Effort{Left: e.Left, Unfolded: e.Unfolded, Memory: e.Memory} // which has not tried this in vain with less
+	p := newNotes(e.Memory.at(env)).schedule(env, sq, []try{{folded, 1, 1000 + 2*mostForValue*cost, min(1, len(sq.Hyps)/2), true}}, own)
 	e.Left = own.Left
 	return p
 }
 
 // FromGoalFar is FromGoal with all that is known, where that is not only what stands nearest.
 func FromGoalFar(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	n := newNotes()
+	n := newNotes(e.Memory.at(env))
 	n.joins = true
 	return n.schedule(env, sq, fromGoalFar, e)
 }
 
 // Soon searches after AtOnce in the ways that are enough for nearly all claims that hold.
 func Soon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	return newNotes().schedule(env, sq, soon, e)
+	return newNotes(e.Memory.at(env)).schedule(env, sq, soon, e)
 }
 
 // Joined searches with what follows from how lists are put together, and gives up at once if no
 // two of them have the same parts.
 func Joined(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	n, own := newNotes(), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+	n, own := newNotes(e.Memory.at(env)), &Effort{Left: e.Left, Unfolded: e.Unfolded, Memory: e.Memory}
 	n.joins = true
 	p := n.schedule(env, sq, joined, own)
 	e.Left, e.joins = own.Left, !n.quit
@@ -304,7 +313,7 @@ func HelpedJoined(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *
 	if !e.joins {
 		return nil
 	}
-	n, own := with(by), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+	n, own := with(env, by, e), &Effort{Left: e.Left, Unfolded: e.Unfolded, Memory: e.Memory}
 	n.joins = true
 	p := n.schedule(env, sq, joinedBy, own)
 	e.Left = own.Left
@@ -313,20 +322,20 @@ func HelpedJoined(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *
 
 // Briefly gives up long before Soon does.
 func Briefly(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	return newNotes().schedule(env, sq, briefly, e)
+	return newNotes(e.Memory.at(env)).schedule(env, sq, briefly, e)
 }
 
 // Rest searches in the ways that are left after Soon.
 func Rest(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	if e.again && !e.long { // what may take long has its numbers from ways without this
-		n, own := newNotes(), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+		n, own := newNotes(e.Memory.at(env)), &Effort{Left: e.Left, Unfolded: e.Unfolded, Memory: e.Memory}
 		n.again = true
 		p := n.schedule(env, sq, madeAgain, own)
 		if e.Left = own.Left; p != nil {
 			return p
 		}
 	}
-	n := newNotes()
+	n := newNotes(e.Memory.at(env))
 	p := n.schedule(env, sq, rest, e)
 	if p == nil && e.long {
 		p = n.schedule(env, sq, library, e)
@@ -336,22 +345,22 @@ func Rest(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 
 // Glance gives up at once on what is not plain.
 func Glance(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
-	one := &Effort{Left: e.Left}
-	p := newNotes().schedule(env, sq, glance, one)
+	one := &Effort{Left: e.Left, Memory: e.Memory}
+	p := newNotes(e.Memory.at(env)).schedule(env, sq, glance, one)
 	e.Left = one.Left
 	return p
 }
 
 // Prove searches in all ways that need no helpers.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
-	n, e := newNotes(), NewEffort(Limit)
+	n, e := newNotes(newSaid()), NewEffort(Limit)
 	return n.schedule(env, sq, slices.Concat(atOnce, soon, rest), e)
 }
 
 // HelpedSoon searches with lemmas that no step names, and gives up at once. It
 // finds two of three proofs that Helped finds.
 func HelpedSoon(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
-	return with(by).schedule(env, sq, first, e)
+	return with(env, by, e).schedule(env, sq, first, e)
 }
 
 // HelpedWithTables goes on with the helpers if a law of Map or Set says something of the
@@ -360,16 +369,16 @@ func HelpedWithTables(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effor
 	if !e.ofTable {
 		return nil
 	}
-	return with(by).schedule(env, sq, ofTables, e)
+	return with(env, by, e).schedule(env, sq, ofTables, e)
 }
 
 // Helped does what mostly helps after HelpedSoon.
 func Helped(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
-	return with(by).schedule(env, sq, helped, e)
+	return with(env, by, e).schedule(env, sq, helped, e)
 }
 
-func with(by []*Helper) *notes {
-	n := newNotes()
+func with(env *kernel.Env, by []*Helper, e *Effort) *notes {
+	n := newNotes(e.Memory.at(env))
 	n.helpers = by
 	return n
 }
@@ -1334,15 +1343,23 @@ func (s *search) split(id int) *result {
 }
 
 // branch closes a branch of the proof that begins with what begin adds, or
-// gives nil. What was known before is known again after it.
+// gives nil.
 func (s *search) branch(begin func() *result) *result {
+	return s.aside(func() *result {
+		if r := begin(); r != nil {
+			return r
+		}
+		if s.written {
+			return s.decide()
+		}
+		return s.run()
+	})
+}
+
+// aside gives what comes of some steps. What was known before them is known again afterwards.
+func (s *search) aside(goes func() *result) *result {
 	mark, arith, steps := len(s.undo), s.arith.mark(), len(s.steps)
-	r := begin()
-	if r == nil && s.written {
-		r = s.decide()
-	} else if r == nil {
-		r = s.run()
-	}
+	r := goes()
 	if r != nil {
 		r = s.wrap(steps, r)
 	}

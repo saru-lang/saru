@@ -18,7 +18,7 @@ func TestBranchesLeaveClassesAsTheyWere(t *testing.T) {
 	env := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}, Opaque: map[Sort]bool{thing: true}}
 	for seed := range 40 {
 		r := rand.New(rand.NewSource(int64(seed)))
-		s := newSearch(env, newNotes(), try{folded, 1, 1 << 30, 0, false})
+		s := newSearch(env, newNotes(newSaid()), try{folded, 1, 1 << 30, 0, false})
 		add := func(f *Term) *result {
 			s.next++
 			return s.add(s.next-1, f, 0)

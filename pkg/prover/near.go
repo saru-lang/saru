@@ -30,7 +30,7 @@ func (n *notes) order(env *kernel.Env, facts []*kernel.Term, near int) []int {
 		return all
 	}
 	if n.near == nil {
-		n.near = nearest(facts, n.moot, mostNear)
+		n.near = n.nearest(facts, n.moot, mostNear)
 		if n.joins {
 			n.near, n.plainly = ofTheSame(facts, n.moot, n.near)
 		}
@@ -241,14 +241,21 @@ func called(f *kernel.Term) string {
 // near themselves. A term that few facts speak of counts for more. By its share of
 // such terms a small fact wins, and by their number a large one, and proofs need
 // both, so the two take turns.
-func nearest(facts []*kernel.Term, without map[int]bool, most int) []int {
+func (n *said) nearest(facts []*kernel.Term, without map[int]bool, most int) []int {
 	about, count, known := make([][]int, len(facts)), map[int]int{}, map[int]bool{}
 	for i, f := range slices.Backward(facts) {
-		if without[i] || known[f.Key()] || idle(f) {
+		if without[i] || known[f.Key()] {
 			continue
 		}
-		known[f.Key()] = true
-		about[i] = speaks(f)
+		of, asked := n.about[f]
+		if !asked {
+			if !idle(f) {
+				of = speaks(f)
+			}
+			n.about[f] = of
+		}
+		known[f.Key()] = len(of) > 0
+		about[i] = of
 		for _, k := range about[i] {
 			count[k]++
 		}

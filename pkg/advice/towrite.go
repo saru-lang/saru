@@ -18,6 +18,8 @@ type Part struct {
 	// Marks has the words ahead of the parameters, and Shows says that the result is a view.
 	Marks []string
 	Shows bool
+	// Head is how the proof of a law of an interface begins, for the type that stands at At.
+	Head string
 }
 
 var (
@@ -158,7 +160,7 @@ func Block(files map[string]string, parts []*Part, body func(head string) string
 			}
 			continue
 		}
-		s := Stub(files, p.At)
+		s := p.stub(files)
 		if s == "" {
 			continue
 		}
@@ -182,6 +184,20 @@ func Block(files map[string]string, parts []*Part, body func(head string) string
 		out = append(out, b.lines...)
 	}
 	return strings.Join(out, "\n")
+}
+
+var ofType = regexp.MustCompile(`^\s*(?:pub )?(?:opaque )?type (\w+(?:\[[^\]]*\])?)`)
+
+// stub gives how the impl or the proof begins, in the block of its type if it has one.
+func (p *Part) stub(files map[string]string) string {
+	if p.Head == "" {
+		return Stub(files, p.At)
+	}
+	of := ofType.FindStringSubmatch(strings.Split(files[p.At.File], "\n")[p.At.Line-1])
+	if of == nil {
+		return ""
+	}
+	return "impl " + of[1] + ":\n    " + p.Head + ":"
 }
 
 // marked puts the words of an interface into the head of a method.

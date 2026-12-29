@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -28,6 +29,9 @@ type ToWrite struct {
 	// the interface wants a view.
 	Marks []string
 	Shows bool
+	// Head begins the proof of a law that an interface asks for, whose text is not in the spec,
+	// as proof oneWay(self, b: Tally). Pos is that of the type then.
+	Head string
 }
 
 // Needs has what a package with stand-ins for a part of what it needs still needs besides, and
@@ -95,6 +99,31 @@ func (n *Needs) lacks(m *module) {
 			n.Write = append(n.Write, &ToWrite{Name: s.Name, Pos: s.Pos, Why: "only its promise is there"})
 		}
 	}
+}
+
+var aSelf = regexp.MustCompile(`\b` + selfType + `\b`)
+
+// proves notes a law of an interface that a type has no proof of.
+func (n *Needs) proves(at core.Pos, d *typeDecl, of *interfaceDecl, law *fnDecl) {
+	self := strings.TrimSuffix(d.Name, stored)
+	var params []string
+	for _, p := range d.params {
+		params = append(params, p.name)
+	}
+	whole := self
+	if len(params) > 0 {
+		whole += "[" + strings.Join(params, ", ") + "]"
+	}
+	var given []string
+	for _, p := range law.Params {
+		word := map[bool]string{true: "ghost "}[p.Ghost]
+		if p.Name == "self" {
+			given = append(given, word+p.Name)
+			continue
+		}
+		given = append(given, word+p.Name+": "+aSelf.ReplaceAllLiteralString(p.Type.Shown(), whole))
+	}
+	n.Write = append(n.Write, &ToWrite{Name: self + "." + law.Name, Pos: at, Why: of.name + " asks for this proof", Head: "proof " + law.Name + "(" + strings.Join(given, ", ") + ")"})
 }
 
 // asCode reads each function that spec.sa says as code. See derived for one that cannot be that.

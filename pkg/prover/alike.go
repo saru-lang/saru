@@ -498,13 +498,35 @@ func (s *search) show(claim *kernel.Term, gen int, by func(first int, not *kerne
 func (s *search) showAlone(claim *kernel.Term, gen int, m mode, most int) (bool, *result) {
 	proof, known := s.alone[claim.Key()]
 	if !known {
-		n := newNotes()
+		n := newNotes(s.said)
 		n.lone = true
 		var used int
 		proof, _, _, used = attempt(s.env, kernel.Sequent{Goal: claim}, n, try{m, 1, min(s.budget, most), 0, false})
 		s.budget -= used
 		s.alone[claim.Key()] = proof
 	}
+	return s.takeAlone(claim, proof, gen)
+}
+
+// showLaw shows a law of lists. It is the same proof for each claim, and counts as if it was looked
+// for each time.
+func (s *search) showLaw(law *kernel.Term, gen int) (bool, *result) {
+	of, known := s.ofAllLists[law.Key()]
+	if !known {
+		n := newNotes(s.said)
+		n.lone = true
+		of.proof, _, _, of.took = attempt(s.env, kernel.Sequent{Goal: law}, n, try{folded, 1, lawEffort, 0, false})
+		s.ofAllLists[law.Key()] = of
+	}
+	if _, asked := s.alone[law.Key()]; !asked {
+		s.budget -= of.took
+		s.alone[law.Key()] = of.proof
+	}
+	return s.takeAlone(law, of.proof, gen)
+}
+
+// takeAlone goes on with a claim that was shown alone, or is nothing if there is no proof.
+func (s *search) takeAlone(claim *kernel.Term, proof *kernel.Step, gen int) (bool, *result) {
 	if proof == nil {
 		return false, nil
 	}

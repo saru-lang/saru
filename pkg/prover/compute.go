@@ -23,6 +23,8 @@ type computed struct {
 	fact  *kernel.Term
 	tried int
 	took  int
+	// large says that a search found it to take too long.
+	large bool
 }
 
 // stepsPerEffort is how many steps of a computation cost as much as one unit of
@@ -50,9 +52,40 @@ func (s *search) value(t *kernel.Term) *kernel.Term {
 		}
 		return s.buy(t)
 	}
+	if s.written && s.hasLarge(t) {
+		s.values[t.Key()] = computed{of: t, large: true}
+		return nil
+	}
+	budget := s.budget
 	f := s.buy(t)
-	s.values[t.Key()] = computed{of: t, fact: f}
+	s.values[t.Key()] = computed{of: t, fact: f, large: f == nil && budget-s.budget >= fewSteps/stepsPerEffort}
 	return f
+}
+
+// hasLarge says that nobody can compute a term without computing a part of it that is known to take
+// too long. The parts of and and or are computed in their order until one decides.
+//
+// It asks for the values of such parts, which are remembered, so it goes through each part once,
+// however many places it stands in.
+func (s *search) hasLarge(t *kernel.Term) bool {
+	large := func(a *kernel.Term) bool {
+		v, asked := s.values[a.Key()]
+		return asked && v.large && sameText(v.of, a)
+	}
+	switch t.Op {
+	case kernel.OpNot:
+		s.value(t.Args[0])
+		return large(t.Args[0])
+	case kernel.OpEq, kernel.OpLe, kernel.OpAdd, kernel.OpMul, kernel.OpDiv, kernel.OpMod, kernel.OpLen, kernel.OpAt, kernel.OpTag, kernel.OpField:
+		return slices.ContainsFunc(t.Args, large)
+	case kernel.OpAnd, kernel.OpOr:
+		for _, a := range t.Args {
+			if v := s.value(a); v == nil || (v.Key() == a.Key()) != (t.Op == kernel.OpAnd) {
+				return large(a)
+			}
+		}
+	}
+	return false
 }
 
 // sameText says that two terms are written in the same way. Terms that mean the same have one
@@ -89,16 +122,21 @@ func (s *search) buy(t *kernel.Term) *kernel.Term {
 			return pay(c.(computed))
 		}
 	}
-	f, took, err := kernel.Value(s.env, t, steps)
+	return pay(computes(s.env, t, steps))
+}
+
+// computes asks the kernel for the value of a term, and keeps it for all claims.
+func computes(env *kernel.Env, t *kernel.Term, steps int) computed {
+	f, took, err := kernel.Value(env, t, steps)
 	if f != nil {
 		f.Settle()
 	}
-	c := computed{t, f, steps, took}
+	c := computed{of: t, fact: f, tried: steps, took: took}
 	t.Settle() // others may look at it
-	if s.env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
-		s.env.Computed.Store(t.Key(), c)
+	if env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
+		env.Computed.Store(t.Key(), c)
 	}
-	return pay(c)
+	return c
 }
 
 // compute learns the value of a term that has no variables, so that nothing

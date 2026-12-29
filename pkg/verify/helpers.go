@@ -210,6 +210,13 @@ func (h *helpers) at(from *way) *help {
 	return out
 }
 
+// forget gives up the help for a function whose claims are done.
+func (h *helpers) forget(from *way) {
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	delete(h.of, from)
+}
+
 // offers says whether f proves a law that a module knows from one that it uses. What uses a
 // module has no say in what is proved there.
 func (g *gen) offers(f *core.Fn, to string) bool {

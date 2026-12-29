@@ -163,13 +163,19 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			return !opt.Among(o.Pos)
 		})
 	}
+	envs := map[*kernel.Env]bool{} // most claims have the same
 	for _, d := range doubts {
 		for _, way := range d.ways {
-			settleAll(d.env, way)
+			settleFacts(way)
 		}
+		envs[d.env] = true
 	}
 	for _, o := range todo {
-		settleAll(o.Env, o.all())
+		settleFacts(o.all())
+		envs[o.Env] = true
+	}
+	for env := range envs {
+		settleEnv(env)
 	}
 	w := &work{
 		opt: opt, by: &printer{search: pkg.Search()}, kept: openLibrary(opt, time.Now()),
@@ -212,10 +218,18 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 
 // settleAll prepares a claim and its environment for more than one processor.
 func settleAll(env *kernel.Env, sq kernel.Sequent) {
-	for _, f := range sq.Assumptions() {
+	settleFacts(sq)
+	settleEnv(env)
+}
+
+func settleFacts(sq kernel.Sequent) {
+	for _, f := range sq.Hyps {
 		f.Settle()
 	}
 	sq.Goal.Settle()
+}
+
+func settleEnv(env *kernel.Env) {
 	for _, d := range env.Defs {
 		if d.Body != nil {
 			d.Body.Settle()

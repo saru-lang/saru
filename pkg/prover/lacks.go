@@ -28,7 +28,7 @@ type Lacking struct {
 // Lacks says where Written stops for a claim that it does not show, as far as that tells what to
 // write. It is advice: another step may do as well, and the claim may be false.
 func Lacks(env *kernel.Env, sq kernel.Sequent, names ...*kernel.Term) Lacking {
-	s := prepared(env, sq, sq.Assumptions(), every(sq.Assumptions()), names)
+	s := prepared(newSaid(), env, sq, names)
 	var out Lacking
 	s.stuck = func() {
 		if out.Kind == NothingKnown {
