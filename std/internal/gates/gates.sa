@@ -1,0 +1,375 @@
+use std::internal::matching
+use std::internal::ways
+
+proof needsText(steps: List[matching.Step], gate: Gate, s: bytes, i: int, groups: int):
+    movesOn(steps, gate, s, i, len(s) + 1, len(s) + 1, groups)
+
+lemma movesOn(
+    steps: List[matching.Step], gate: Gate, s: bytes, i: int, low: int, hit: int, groups: int
+):
+    require isPassed(steps, gate) and gate.at >= 0 and all(0 <= c < 256 for c in s)
+    require 0 <= i < low <= hit and i <= len(s) and 0 <= groups
+    require all(not s.hasAt(gate.text, k) for k in range(i, hit))
+    require isWall(gate, s, low)
+    ensure low > len(s) implies matching.firstFrom(steps, s, i, groups) is None
+    ensure low <= len(s)
+        implies matching.firstFrom(steps, s, i, groups) == matching.firstFrom(steps, s, low, groups)
+    decreases low - i
+    p = ways.Point(i, [-1 for k in range(2 * groups)])
+    blocked(steps, gate, 0, s, p, 0, low, hit)
+    assert matching.runs(steps, 0, s, p, 0) == []
+    if i < len(s):
+        next = i + s.charAt(i).size
+        assert matching.firstFrom(steps, s, i, groups) == matching.firstFrom(steps, s, next, groups)
+        staysBehind(gate, s, i, low)
+        if next < low:
+            movesOn(steps, gate, s, next, low, hit, groups)
+
+fn isWall(gate: Gate, s: bytes, low: int) -> bool:
+    return low == len(s) + 1 or 0 < low <= len(s) and gate.ahead[s[low - 1]] != 1
+
+lemma blocked(
+    steps: List[matching.Step],
+    gate: Gate,
+    pc: int,
+    s: bytes,
+    p: ways.Point,
+    far: int,
+    low: int,
+    hit: int
+):
+    require isPassed(steps, gate) and 0 <= pc <= gate.at and all(0 <= c < 256 for c in s)
+    require 0 <= p.at < low <= hit and p.at <= len(s) and isWall(gate, s, low)
+    require all(not s.hasAt(gate.text, k) for k in range(p.at, hit))
+    ensure matching.runs(steps, pc, s, p, far) == []
+    decreases len(s) - p.at, far, len(steps) - pc, 1
+    if pc == gate.at:
+        assert not s.hasAt(gate.text, p.at)
+        matching.cannotLack(steps, pc, s, p, far)
+    elif far >= 0:
+        assert staysBelow(steps[pc], pc, gate.at)
+        match steps[pc]:
+            case One(_, _, _, _):
+                blockedOne(steps, gate, pc, s, p, far, low, hit)
+            case Check(place):
+                blocked(steps, gate, pc + 1, s, p, far, low, hit)
+                assert matching.runs(steps, pc, s, p, far)
+                    == (
+                        matching.runs(steps, pc + 1, s, p, far)
+                            if ways.isPlace(place, s, p.at)
+                            else []
+                    )
+            case Keep(mark):
+                q = ways.marked(p, mark)
+                assert q.at == p.at
+                blocked(steps, gate, pc + 1, s, q, far, low, hit)
+                assert matching.runs(steps, pc, s, p, far)
+                    == matching.runs(steps, pc + 1, s, q, far)
+            case Jump(to):
+                if to > pc:
+                    blocked(steps, gate, to, s, p, far, low, hit)
+                    assert matching.runs(steps, pc, s, p, far)
+                        == matching.runs(steps, to, s, p, far)
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    blocked(steps, gate, first, s, p, far, low, hit)
+                    blocked(steps, gate, second, s, p, far, low, hit)
+                    assert matching.runs(steps, pc, s, p, far)
+                        == matching.runs(steps, first, s, p, far)
+                            + matching.runs(steps, second, s, p, far)
+            case Round(depth):
+                less = matching.least(far, depth)
+                blocked(steps, gate, pc + 1, s, p, less, low, hit)
+                assert matching.runs(steps, pc, s, p, far)
+                    == matching.runs(steps, pc + 1, s, p, less)
+            case Loop(body, depth, lazy):
+                less = matching.least(far, depth)
+                on = matching.runs(steps, pc + 1, s, p, less)
+                blocked(steps, gate, pc + 1, s, p, less, low, hit)
+                if far > depth and depth >= 0:
+                    more = matching.runs(steps, body, s, p, depth)
+                    if body >= 0:
+                        blocked(steps, gate, body, s, p, depth, low, hit)
+                    assert more == []
+                    assert matching.runs(steps, pc, s, p, far) == (on + more if lazy else more + on)
+                else:
+                    assert matching.runs(steps, pc, s, p, far) == on
+            case _:
+                pass
+
+lemma blockedOne(
+    steps: List[matching.Step],
+    gate: Gate,
+    pc: int,
+    s: bytes,
+    p: ways.Point,
+    far: int,
+    low: int,
+    hit: int
+):
+    require isPassed(steps, gate) and 0 <= pc < gate.at and all(0 <= c < 256 for c in s)
+    require 0 <= p.at < low <= hit and p.at <= len(s) and isWall(gate, s, low) and far >= 0
+    require all(not s.hasAt(gate.text, k) for k in range(p.at, hit)) and steps[pc] is One
+    ensure matching.runs(steps, pc, s, p, far) == []
+    decreases len(s) - p.at, far, len(steps) - pc, 0
+    if p.at == len(s) or not matching.takes(steps[pc], s.charAt(p.at).value):
+        assert matching.runs(steps, pc, s, p, far) == []
+    else:
+        c = s.charAt(p.at)
+        depth = matching.depthOf(steps[pc])
+        staysBehind(gate, s, p.at, low)
+        if p.at == low - 1 and low <= len(s):
+            assert c == bytes.Decoded(s[p.at], 1) and s[p.at] < 128
+            assert gate.ahead[s[p.at]] == 1
+            assert false
+        q = ways.Point(p.at + c.size, p.marks)
+        blocked(steps, gate, pc + 1, s, q, depth, low, hit)
+        assert matching.runs(steps, pc, s, p, far) == matching.runs(steps, pc + 1, s, q, depth)
+
+lemma staysBehind(gate: Gate, s: bytes, i: int, low: int):
+    require 0 <= i < len(s) and i < low and isWall(gate, s, low)
+    require all(0 <= c < 256 for c in s)
+    require len(gate.ahead) == 256 and all(gate.ahead[b] == 1 for b in range(128, 256))
+    ensure i + s.charAt(i).size <= low
+    ensure i + s.charAt(i).size < low
+        or low <= len(s) and i == low - 1 and s.charAt(i) == bytes.Decoded(s[i], 1) and s[i] < 128
+    if low <= len(s):
+        assert 0 <= s[low - 1] < 256
+        assert s[low - 1] < 128
+        if i < low - 1:
+            matching.staysAhead(s, i, low - 1)
+        else:
+            assert s.charAt(i) == bytes.Decoded(s[i], 1)
+
+pub impl staysBelow(step: matching.Step, pc: int, limit: int) -> bool
+pub impl needsStart(steps: List[matching.Step], pc: int) -> bool
+
+pub impl gateOf(machine: matching.Machine) -> Gate:
+    steps: view List[matching.Step] = machine.steps
+    begins = beginsOf(machine)
+    isAnchored = needsStart(steps, 0)
+    mut best = -1
+    least = 0 if isText(steps) else 2
+    mut most = 0
+    mut limit = 0
+    for pc in range(len(steps)):
+        invariant best < pc and (best < 0 or isWorthy(steps, best))
+        invariant 0 <= limit
+        invariant all(reach(steps[k]) <= limit for k in range(pc))
+        invariant all(steps[k] is not Done for k in range(pc))
+        if limit <= pc and steps[pc] is One:
+            text = matching.lead(steps, pc)
+            rare = rarity(text)
+            worth = rare if text.startsWith(" ") and text.endsWith(" ") else rare + 2
+            if rare > least and worth > most:
+                proof:
+                    assert all(staysBelow(steps[k], k, pc) for k in range(pc)):
+                        assert reach(steps[k]) <= limit
+                        assert steps[k] is not Done
+                best = pc
+                most = worth
+        if steps[pc] is Done:
+            break
+        limit = max(limit, reach(steps[pc]))
+    if best < 0:
+        return Gate(-1, "", "", begins, isAnchored)
+    text = matching.lead(steps, best)
+    ahead = aheadOf(machine, best)
+    gate = Gate(best, text, ahead, begins, isAnchored)
+    proof:
+        assert isWorthy(steps, best)
+        assert all(
+            all(gate.ahead[b] == 1 or not matching.takes(steps[pc], b) for b in range(128))
+            for pc in range(gate.at)
+        )
+        assert isPassed(steps, gate)
+        assert all(gate.begins[b] == 1 or not matching.mayBegin(steps, 0, b) for b in range(128))
+    return gate
+
+fn beginsOf(machine: matching.Machine) -> begins: bytes:
+    ensure len(begins) == 256 and all(begins[byte] == 1 for byte in range(128, 256))
+    ensure all(
+        begins[byte] == 1 or not matching.mayBegin(machine.steps, 0, byte) for byte in range(128)
+    )
+    mut begins: bytes = []
+    for byte in range(256):
+        invariant len(begins) == byte and all(begins[k] == 1 for k in range(128, byte))
+        invariant all(
+            begins[k] == 1 or not matching.mayBegin(machine.steps, 0, k)
+            for k in range(min(byte, 128))
+        )
+        begins.push(1 if byte >= 128 or matching.isSet(machine.begins, byte) else 0)
+    return begins
+
+fn isText(steps: List[matching.Step]) -> bool:
+    mut left = len(matching.lead(steps, 0))
+    for step in steps:
+        match step:
+            case One(_, _, _, _):
+                left -= 1
+            case Keep(_) | Done:
+                pass
+            case _:
+                return false
+    return left == 0
+
+fn isWorthy(steps: List[matching.Step], pc: int) -> bool:
+    return 0 <= pc < len(steps)
+        and len(matching.lead(steps, pc)) > 0
+        and all(staysBelow(steps[k], k, pc) for k in range(pc))
+
+fn reach(step: matching.Step) -> int:
+    match step:
+        case Jump(to):
+            return to
+        case Fork(first, second):
+            return first if first > second else second
+        case Loop(body, _, _):
+            return body
+        case _:
+            return 0
+
+fn rarity(text: bytes) -> r: int:
+    ensure 0 <= r <= 1000 and (r > 0 implies len(text) > 0)
+    mut r = 0
+    for count, byte in text:
+        invariant 0 <= r <= 3 * count
+        isCommon = 'a' <= byte <= 'z' or '0' <= byte <= '9' or byte == ' ' or byte == '\n'
+        r += 1 if isCommon else 3
+    return min(r, 1000)
+
+fn aheadOf(machine: matching.Machine, at: int) -> ahead: bytes:
+    require 0 <= at <= len(machine.steps)
+    ensure len(ahead) == 256 and all(ahead[byte] == 1 for byte in range(128, 256))
+    ensure all(
+        all(ahead[byte] == 1 or not matching.takes(machine.steps[pc], byte) for byte in range(128))
+        for pc in range(at)
+    )
+    mut ahead: bytes = []
+    for byte in range(256):
+        invariant len(ahead) == byte and all(ahead[k] == 1 for k in range(128, byte))
+        ahead.push(1 if byte >= 128 else 0)
+    for pc in range(at):
+        invariant len(ahead) == 256 and all(ahead[k] == 1 for k in range(128, 256))
+        invariant all(
+            all(
+                ahead[byte] == 1 or not matching.takes(machine.steps[k], byte)
+                for byte in range(128)
+            )
+            for k in range(pc)
+        )
+        if machine.steps[pc] is One:
+            mark(machine, pc, mut ahead)
+        else:
+            assert all(not matching.takes(machine.steps[pc], byte) for byte in range(128))
+    return ahead
+
+fn mark(machine: matching.Machine, pc: int, mut ahead: bytes):
+    require 0 <= pc < len(machine.steps) and len(ahead) == 256
+    require all(ahead[k] == 1 for k in range(128, 256))
+    ensure len(ahead) == 256
+    ensure all(ahead[k] == 1 for k in range(256) if old(ahead)[k] == 1)
+    ensure all(ahead[b] == 1 or not matching.takes(machine.steps[pc], b) for b in range(128))
+    for b in range(128):
+        invariant len(ahead) == 256
+        invariant all(ahead[k] == 1 for k in range(256) if old(ahead)[k] == 1)
+        invariant all(ahead[k] == 1 or not matching.takes(machine.steps[pc], k) for k in range(b))
+        if matching.isSet(machine.plain, 128 * pc + b):
+            ahead[b] = 1
+
+pub impl nothing() -> Known
+
+pub impl knownFrom(gate: Gate, s: bytes, i: int) -> Known:
+    rest = s[i:]
+    proof:
+        bytes.findIsFirst(rest, gate.text)
+        bytes.findAt(rest, gate.text)
+    match rest.find(gate.text):
+        case None:
+            proof:
+                assert all(not s.hasAt(gate.text, k) for k in range(i, len(s) + 1)):
+                    assert rest[k - i:k - i + len(gate.text)] == s[k:k + len(gate.text)]
+                    assert not rest.hasAt(gate.text, k - i)
+            return Known(i, len(s) + 1, len(s) + 1)
+        case Some(rel):
+            hit = i + rel
+            proof:
+                assert rest.hasAt(gate.text, rel)
+                assert rest[rel:rel + len(gate.text)] == s[hit:hit + len(gate.text)]
+                assert s.hasAt(gate.text, hit)
+                assert all(not s.hasAt(gate.text, k) for k in range(i, hit)):
+                    assert rest[k - i:k - i + len(gate.text)] == s[k:k + len(gate.text)]
+                    assert not rest.hasAt(gate.text, k - i)
+            return Known(i, hit, back(gate, s, i, hit))
+
+fn back(gate: Gate, s: bytes, from: int, hit: int) -> low: int:
+    require len(gate.ahead) == 256 and 0 <= from <= hit <= len(s)
+    ensure from <= low <= hit and (low == from or gate.ahead[s[low - 1]] != 1)
+    mut low = hit
+    while low > from and gate.ahead[s[low - 1]] == 1:
+        invariant from <= low <= hit <= len(s)
+        decreases low
+        low -= 1
+    return low
+
+pub impl next(
+    gate: Gate,
+    ghost steps: List[matching.Step],
+    s: bytes,
+    i: int,
+    ghost groups: int,
+    mut known: Known
+) -> Option[int]:
+    mut at = i
+    if gate.at >= 0:
+        if known.since < 0 or i < known.since or i > known.hit:
+            known = knownFrom(gate, s, i)
+        if at < known.low:
+            proof:
+                movesOn(steps, gate, s, at, known.low, known.hit, groups)
+            if known.low > len(s):
+                return None
+            at = known.low
+    if gate.isAnchored and at > 0:
+        proof:
+            startIsPast(steps, s, at, groups)
+        return None
+    proof:
+        low = at
+    while at < len(s) and gate.begins[s[at]] == 0:
+        invariant low <= at <= len(s)
+        invariant matching.firstFrom(steps, s, at, groups)
+            == matching.firstFrom(steps, s, low, groups)
+        decreases len(s) - at
+        proof:
+            assert s[at] < 128
+            p = ways.Point(at, [-1 for k in range(2 * groups)])
+            matching.cannotBegin(steps, s, p)
+            assert s.charAt(at).size == 1
+            assert matching.firstFrom(steps, s, at, groups)
+                == matching.firstFrom(steps, s, at + 1, groups)
+        at += 1
+    return Some(at)
+
+lemma startIsPast(steps: List[matching.Step], s: bytes, i: int, groups: int):
+    require needsStart(steps, 0) and 0 < i <= len(s) and 0 <= groups
+    ensure matching.firstFrom(steps, s, i, groups) is None
+    decreases len(s) - i
+    p = ways.Point(i, [-1 for k in range(2 * groups)])
+    failsLater(steps, 0, s, p, 0)
+    if i < len(s):
+        assert i + s.charAt(i).size <= len(s)
+        startIsPast(steps, s, i + s.charAt(i).size, groups)
+
+lemma failsLater(steps: List[matching.Step], pc: int, s: bytes, p: ways.Point, far: int):
+    require needsStart(steps, pc) and 0 < p.at <= len(s)
+    ensure matching.runs(steps, pc, s, p, far) == []
+    decreases len(steps) - pc
+    match steps[pc]:
+        case Keep(mark):
+            failsLater(steps, pc + 1, s, ways.marked(p, mark), far)
+        case _:
+            pass
+
+pub impl knownBy(gate: Gate, s: bytes, hit: int) -> Known:
+    return Known(0, hit, back(gate, s, 0, hit))

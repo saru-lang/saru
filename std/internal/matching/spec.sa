@@ -18,6 +18,7 @@ pub type Machine(
     deepest: int,
     plain: List[int],
     begins: List[int],
+    follows: List[int],
     start: bytes
 ) implements Clone:
     invariant 0 < len(self.steps) <= 0x100000
@@ -37,10 +38,44 @@ pub type Machine(
             for pc in range(len(self.steps))
         )
     invariant all(isSet(self.begins, b) or not mayBegin(self.steps, 0, b) for b in range(256))
+    invariant isClosed(self.steps, self.follows)
     invariant self.start == lead(self.steps, 0)
 
 fn chooses(step: Step) -> bool:
     return step is Fork or step is Loop
+
+fn isClosed(steps: List[Step], follows: List[int]) -> bool:
+    return len(follows) == 2 * len(steps)
+        and all(
+            all(isStepClosed(steps, follows, pc, byte) for byte in range(128))
+            for pc in range(len(steps))
+        )
+
+fn isStepClosed(steps: List[Step], follows: List[int], pc: int, byte: int) -> bool:
+    if pc < 0 or pc >= len(steps) or canFollow(follows, pc, byte):
+        return true
+    match steps[pc]:
+        case One(_, _, _, _):
+            return not takes(steps[pc], byte)
+        case Jump(to):
+            return to <= pc or not canFollow(follows, to, byte)
+        case Fork(first, second):
+            return first <= pc
+                or second <= pc
+                or not canFollow(follows, first, byte) and not canFollow(follows, second, byte)
+        case Loop(body, _, _):
+            return not canFollow(follows, pc + 1, byte) and not canFollow(follows, body, byte)
+        case Fail:
+            return true
+        case Done:
+            return false
+        case _:
+            return not canFollow(follows, pc + 1, byte)
+
+fn canFollow(follows: List[int], pc: int, byte: int) -> bool:
+    return pc >= 0 and isSet(follows, 128 * pc + byte)
+
+pub type Memo(bits: List[int], spent: int)
 
 fn isSet(bits: List[int], n: int) -> bool:
     return 0 <= n // 64 < len(bits) and bits[n // 64] >> (n % 64) & 1 == 1
@@ -48,7 +83,7 @@ fn isSet(bits: List[int], n: int) -> bool:
 fn takes(step: Step, code: int) -> bool:
     return step is One and ways.isOneOf(code, step.classes, step.folds) != step.others
 
-fn mayBegin(steps: List[Step], pc: int, byte: int) -> bool:
+pub fn mayBegin(steps: List[Step], pc: int, byte: int) -> bool:
     decreases len(steps) - pc
     if pc < 0 or pc >= len(steps):
         return false
@@ -87,10 +122,13 @@ fn lead(steps: List[Step], pc: int) -> bytes:
         case _:
             return ""
 
-pub type Memo(bits: List[int])
+pub law leadIsAscii(steps: List[Step], pc: int):
+    require 0 <= pc
+    ensure len(lead(steps, pc)) == 0 or lead(steps, pc)[0] < 128
 
 # What cannot be promised yet: the time grows no faster than the text, because a way through the
-# steps that failed once from some place is not tried again from there.
+# steps that failed once from some place is not tried again from there, once those that failed
+# are together twice as long as the text.
 pub fn runs(steps: List[Step], pc: int, s: bytes, p: ways.Point, far: int) -> List[ways.Point]:
     decreases len(s) - p.at, far, len(steps) - pc
     if pc < 0 or pc >= len(steps) or p.at < 0 or p.at > len(s) or far < 0:
@@ -125,6 +163,14 @@ pub fn runs(steps: List[Step], pc: int, s: bytes, p: ways.Point, far: int) -> Li
             return []
         case Done:
             return [p]
+
+pub law cannotBegin(steps: List[Step], s: bytes, p: ways.Point):
+    require 0 <= p.at < len(s) and 0 <= s[p.at] < 256 and not mayBegin(steps, 0, s[p.at])
+    ensure runs(steps, 0, s, p, 0) == []
+
+pub law cannotLack(steps: List[Step], pc: int, s: bytes, p: ways.Point, far: int):
+    require 0 <= pc and 0 <= p.at <= len(s) and not s.hasAt(lead(steps, pc), p.at)
+    ensure runs(steps, pc, s, p, far) == []
 
 fn least(a: int, b: int) -> int:
     return a if a < b else b
@@ -161,7 +207,7 @@ fn bitOf(m: Machine, number: int, at: int, far: int) -> int:
     return (at * len(m.forks) + number) * (m.deepest + 1) + far
 
 fn empty() -> Memo:
-    return Memo([])
+    return Memo([], 0)
 
 pub fn firstFrom(steps: List[Step], s: bytes, i: int, groups: int) -> Option[ways.Point]:
     decreases len(s) - i
@@ -177,3 +223,30 @@ fn find(machine: Machine, s: bytes, i: int, groups: int, mut memo: Memo) -> Opti
         and 0 <= groups <= 0x3fffffffffffffff
         and isTrue(memo, machine, s)
     ensure result == firstFrom(machine.steps, s, i, groups) and isTrue(memo, machine, s)
+
+fn findAt(machine: Machine, s: bytes, i: int, groups: int, mut memo: Memo) -> Option[ways.Point]:
+    require 0 <= i <= len(s) <= 0x100000000
+        and 0 <= groups <= 0x3fffffffffffffff
+        and isTrue(memo, machine, s)
+    ensure result
+            == firstEnd(
+                runs(machine.steps, 0, s, ways.Point(i, [-1 for k in range(2 * groups)]), 0)
+            )
+        and isTrue(memo, machine, s)
+
+pub fn firstEnd(ends: List[ways.Point]) -> Option[ways.Point]:
+    return Some(ends[0]) if len(ends) > 0 else None
+
+fn startFrom(
+    ghost steps: List[Step], start: bytes, s: bytes, i: int, ghost groups: int
+) -> Option[int]:
+    require 0 <= i <= len(s) and 0 <= groups and start == lead(steps, 0)
+    ensure result is None or i <= result.value <= len(s)
+    ensure result is None or s.hasAt(start, result.value)
+    ensure result is None
+        or firstFrom(steps, s, result.value, groups) == firstFrom(steps, s, i, groups)
+    ensure result is Some or firstFrom(steps, s, i, groups) is None
+
+pub law staysAhead(s: bytes, i: int, at: int):
+    require 0 <= i < at < len(s) and s[at] < 128
+    ensure i + s.charAt(i).size <= at

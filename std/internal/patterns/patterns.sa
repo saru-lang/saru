@@ -3,12 +3,12 @@ use std::internal::unicode
 
 pub impl parse(s: bytes) -> Result[Pattern, int]:
     mut st = State([], [], [""])
-    _ = try readGroup(s, 0, Flags(false, false, false, false), 0, false, mut st)
+    _ = try readGroup(s, 0, Flags(false, false, false, false, false), 0, false, mut st)
     names = st.names.replace([])
     return Ok(Pattern(joined(st), names))
 
 proof failsWithin(s: bytes):
-    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+    readsWell(s, 0, Flags(false, false, false, false, false), 0, false, State([], [], [""]))
 
 lemma readsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i and 0 <= depth and (i <= len(s) or depth <= deepest) and areAscii(st.names)
@@ -323,7 +323,7 @@ lemma stepSimple(
             )
 
 proof namesAreText(s: bytes):
-    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+    readsWell(s, 0, Flags(false, false, false, false, false), 0, false, State([], [], [""]))
     names = parse(s).value.names
     assert all(string.isText(name) for name in names):
         string.asciiIsText(name)
@@ -673,15 +673,20 @@ impl flagsFrom(s: bytes, i: int, flags: Flags, on: bool, any_: bool) -> Option[R
     return None
 
 impl withFlag(flags: Flags, code: int, on: bool) -> Option[Flags]:
+    mut new = flags.clone()
     if code == 'i':
-        return Some(Flags(on, flags.everything, flags.lines, flags.lazy))
-    if code == 's':
-        return Some(Flags(flags.folds, on, flags.lines, flags.lazy))
-    if code == 'm':
-        return Some(Flags(flags.folds, flags.everything, on, flags.lazy))
-    if code == 'U':
-        return Some(Flags(flags.folds, flags.everything, flags.lines, on))
-    return None
+        new.folds = on
+    elif code == 's':
+        new.everything = on
+    elif code == 'm':
+        new.lines = on
+    elif code == 'U':
+        new.lazy = on
+    elif code == 'u':
+        new.isWide = on
+    else:
+        return None
+    return Some(new)
 
 impl quoteEnd(s: bytes, i: int) -> int:
     ensure result <= len(s)
@@ -764,7 +769,7 @@ impl simple(s: bytes, i: int, flags: Flags) -> Option[Read[Node]]:
         return Some(Read(At(stop), i + 1))
     if byte == '[':
         others = isAt(s, i + 1, '^')
-        classes = classFrom(s, i + 2 if others else i + 1, true, [])
+        classes = classFrom(s, i + 2 if others else i + 1, true, flags.isWide, [])
         if classes is None:
             return None
         return Some(Read(OneOf(classes.value.value.clone(), others, flags.folds), classes.value.at))
@@ -780,11 +785,9 @@ impl simple(s: bytes, i: int, flags: Flags) -> Option[Read[Node]]:
         return Some(Read(At(TextStart), i + 2))
     if escape == 'z':
         return Some(Read(At(TextEnd), i + 2))
-    if escape == 'b':
-        return Some(Read(At(Boundary), i + 2))
-    if escape == 'B':
-        return Some(Read(At(NoBoundary), i + 2))
-    letter = letterClass(escape)
+    if escape == 'b' or escape == 'B':
+        return Some(Read(At(boundary(escape == 'b', flags.isWide)), i + 2))
+    letter = letterClass(escape, flags.isWide)
     if letter is Some:
         mut only: List[Class] = []
         only.push(letter.value.clone())
@@ -805,18 +808,36 @@ impl simple(s: bytes, i: int, flags: Flags) -> Option[Read[Node]]:
         return None
     return Some(Read(oneChar(code.value.value, flags), code.value.at))
 
-impl classFrom(s: bytes, i: int, first: bool, move done: List[Class]) -> Option[Read[List[Class]]]:
+fn boundary(isEdge: bool, isWide: bool) -> Place:
+    ensure result
+        == (
+            (Edge(letterClass('w', true).value) if isWide else Boundary)
+                if isEdge
+                else NoEdge(letterClass('w', true).value)
+                if isWide
+                else NoBoundary
+        )
+    if not isWide:
+        return Boundary if isEdge else NoBoundary
+    word = Class(spansOfAll(["L", "M", "Nd", "Pc"], 4), false)
+    if isEdge:
+        return Edge(word)
+    return NoEdge(word)
+
+impl classFrom(
+    s: bytes, i: int, first: bool, isWide: bool, move done: List[Class]
+) -> Option[Read[List[Class]]]:
     mut out = done
     mut at = i
     mut atFirst = first
     proof:
-        goal = classFrom(s, i, first, done)
+        goal = classFrom(s, i, first, isWide, done)
     while 0 <= at < len(s):
-        invariant classFrom(s, at, atFirst, out) == goal
+        invariant classFrom(s, at, atFirst, isWide, out) == goal
         decreases len(s) - at
         if s[at] == ']' and not atFirst:
             return Some(Read(out, at + 1))
-        inner = innerClass(s, at)
+        inner = innerClass(s, at, isWide)
         if inner is Some:
             if inner.value.value is None or inner.value.at <= at:
                 return None
@@ -839,12 +860,12 @@ impl classFrom(s: bytes, i: int, first: bool, move done: List[Class]) -> Option[
         atFirst = false
     return None
 
-impl innerClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
+impl innerClass(s: bytes, i: int, isWide: bool) -> Option[Read[Option[Class]]]:
     known = unicodeClass(s, i)
     if known is Some:
         return known
     if isAt(s, i, '\\') and i + 1 < len(s):
-        letter = letterClass(s[i + 1])
+        letter = letterClass(s[i + 1], isWide)
         if letter is Some:
             return Some(Read(letter, i + 2))
     if not isAt(s, i, '[') or not isAt(s, i + 1, ':'):
@@ -854,8 +875,8 @@ impl innerClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
         return None
     end = close.value
     if isAt(s, i + 2, '^'):
-        return Some(Read(classNamed(s[i + 3:end], true), end + 2))
-    return Some(Read(classNamed(s[i + 2:end], false), end + 2))
+        return Some(Read(classNamed(s[i + 3:end], isWide, true), end + 2))
+    return Some(Read(classNamed(s[i + 2:end], isWide, false), end + 2))
 
 impl classEnd(s: bytes, i: int) -> Option[int]:
     ensure result is None or 0 <= i <= result.value <= len(s) - 2
@@ -871,13 +892,59 @@ impl classEnd(s: bytes, i: int) -> Option[int]:
         at += 1
     return None
 
-impl classNamed(name: bytes, others: bool) -> Option[Class]:
-    mut spans = namedClass(name)
+impl classNamed(name: bytes, isWide: bool, others: bool) -> Option[Class]:
+    if isWide:
+        wide = wideClass(name)
+        match move wide:
+            case Some(found):
+                return Some(Class(found, others))
+            case None:
+                pass
+    spans = namedClass(name)
     match move spans:
         case Some(found):
             return Some(Class(found, others))
         case None:
             return None
+
+impl united(a: List[Span], b: List[Span]) -> List[Span]:
+    mut done: List[Span] = []
+    mut i = 0
+    mut j = 0
+    while i < len(a) or j < len(b):
+        invariant 0 <= i <= len(a) and 0 <= j <= len(b)
+        invariant unitedFrom(a, i, b, j, done) == united(a, b)
+        decreases len(a) + len(b) - i - j
+        mut takesA = j == len(b)
+        if i < len(a) and j < len(b):
+            takesA = a[i].first <= b[j].first
+        if takesA:
+            addSpan(mut done, a[i])
+            i += 1
+        else:
+            addSpan(mut done, b[j])
+            j += 1
+    return done
+
+fn addSpan(mut done: List[Span], x: Span):
+    ensure done == withSpan(old(done), x)
+    if len(done) > 0:
+        last = len(done) - 1
+        first = done[last].first
+        end = done[last].last
+        if first <= x.first and (x.first <= end or x.first - 1 == end):
+            done[last] = Span(first, max(x.last, end))
+            return
+    done.push(x)
+
+impl spansNamed(name: bytes) -> List[Span]:
+    xs = unicode.spansOf(name)
+    mut spans: List[Span] = []
+    spans.reserve(len(xs) // 2)
+    for k in range(len(xs) // 2):
+        invariant spans == [Span(xs[2 * j], xs[2 * j + 1]) for j in range(k)]
+        spans.push(Span(xs[2 * k], xs[2 * k + 1]))
+    return spans
 
 impl namedClass(name: bytes) -> Option[List[Span]]:
     if name == "alnum":
@@ -910,6 +977,21 @@ impl namedClass(name: bytes) -> Option[List[Span]]:
         return Some([Span('0', '9'), Span('A', 'F'), Span('a', 'f')])
     return None
 
+impl letterClass(code: int, isWide: bool) -> Option[Class]:
+    if code == 'd' or code == 'D':
+        if isWide:
+            return Some(Class(spansNamed("Nd"), code == 'D'))
+        return Some(Class([Span('0', '9')], code == 'D'))
+    if code == 's' or code == 'S':
+        if isWide:
+            return Some(Class(whiteSpans(), code == 'S'))
+        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], code == 'S'))
+    if code == 'w' or code == 'W':
+        if isWide:
+            return Some(Class(spansOfAll(["L", "M", "Nd", "Pc"], 4), code == 'W'))
+        return Some(Class(wordSpans(), code == 'W'))
+    return None
+
 impl unicodeClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
     if not isAt(s, i, '\\') or not (isAt(s, i + 1, 'p') or isAt(s, i + 1, 'P')):
         return None
@@ -931,6 +1013,12 @@ impl unicodeClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
                 return Some(Read(unicodeNamed(s[i + 4:end], not others), end + 1))
     return Some(Read(unicodeNamed(s[i + 3:stop.value], others), stop.value + 1))
 
+impl unicodeNamed(name: bytes, others: bool) -> Option[Class]:
+    spans = spansNamed(name)
+    if len(spans) == 0:
+        return None
+    return Some(Class(spans, others))
+
 impl braceEnd(s: bytes, i: int) -> Option[int]:
     ensure result is None or 0 <= i <= result.value < len(s)
     if i < 0:
@@ -942,25 +1030,6 @@ impl braceEnd(s: bytes, i: int) -> Option[int]:
         if s[at] == '}':
             return Some(at)
         at += 1
-    return None
-
-impl unicodeNamed(name: bytes, others: bool) -> Option[Class]:
-    xs = unicode.spansOf(name)
-    if len(xs) == 0:
-        return None
-    mut spans: List[Span] = []
-    for k in range(len(xs) // 2):
-        invariant spans == [Span(xs[2 * j], xs[2 * j + 1]) for j in range(k)]
-        spans.push(Span(xs[2 * k], xs[2 * k + 1]))
-    return Some(Class(spans, others))
-
-impl letterClass(code: int) -> Option[Class]:
-    if code == 'd' or code == 'D':
-        return Some(Class([Span('0', '9')], code == 'D'))
-    if code == 's' or code == 'S':
-        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], code == 'S'))
-    if code == 'w' or code == 'W':
-        return Some(Class(wordSpans(), code == 'W'))
     return None
 
 impl escaped(s: bytes, i: int) -> Option[Read[int]]:
@@ -1041,3 +1110,39 @@ impl joined(move st: State) -> List[Node]:
     last = own.nodes.replace([])
     ways.push(Way(last))
     return [Either(ways)]
+
+proof unitedIsEither(a: List[Span], b: List[Span], code: int):
+    unitesFrom(a, 0, b, 0, [], code)
+    assert a[0:] == a and b[0:] == b
+
+lemma unitesFrom(a: List[Span], i: int, b: List[Span], j: int, done: List[Span], code: int):
+    require 0 <= i <= len(a) and 0 <= j <= len(b)
+    ensure isWithin(code, unitedFrom(a, i, b, j, done))
+        == (isWithin(code, done) or isWithin(code, a[i:]) or isWithin(code, b[j:]))
+    decreases len(a) + len(b) - i - j
+    if i == len(a) and j == len(b):
+        assert a[i:] == [] and b[j:] == []
+    elif j == len(b) or i < len(a) and a[i].first <= b[j].first:
+        spanIsAdded(done, a[i], code)
+        assert a[i:] == [a[i]] + a[i + 1:]
+        assert isWithin(code, a[i:])
+            == (a[i].first <= code <= a[i].last or isWithin(code, a[i + 1:]))
+        assert unitedFrom(a, i, b, j, done) == unitedFrom(a, i + 1, b, j, withSpan(done, a[i]))
+        unitesFrom(a, i + 1, b, j, withSpan(done, a[i]), code)
+    else:
+        spanIsAdded(done, b[j], code)
+        assert b[j:] == [b[j]] + b[j + 1:]
+        assert isWithin(code, b[j:])
+            == (b[j].first <= code <= b[j].last or isWithin(code, b[j + 1:]))
+        assert unitedFrom(a, i, b, j, done) == unitedFrom(a, i, b, j + 1, withSpan(done, b[j]))
+        unitesFrom(a, i, b, j + 1, withSpan(done, b[j]), code)
+
+lemma spanIsAdded(done: List[Span], x: Span, code: int):
+    ensure isWithin(code, withSpan(done, x)) == (isWithin(code, done) or x.first <= code <= x.last)
+    if len(done) > 0:
+        last = len(done) - 1
+        top = done[last]
+        assert done == done[:last] + [top]
+        if top.first <= x.first <= top.last + 1:
+            new = Span(top.first, x.last if x.last > top.last else top.last)
+            assert withSpan(done, x) == done[:last] + [new]

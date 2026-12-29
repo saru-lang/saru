@@ -1,0 +1,1113 @@
+use std::internal::gates
+use std::internal::matching
+use std::internal::patterns
+use std::internal::ways
+
+const mostEntries = 1200
+
+pub impl Table:
+    pub looks: bool
+    pub isOrdered: bool
+    pub ones: List[int]
+    pub classes: bytes
+    pub codes: List[int]
+    pub sums: List[int]
+    pub states: List[State]
+    pub next: List[u32]
+
+    fn addCode(mut self, code: int, sum: int):
+        ensure self
+            == old(self).with(codes = old(self).codes + [code], sums = old(self).sums + [sum])
+        self.codes.push(code)
+        self.sums.push(sum)
+
+    fn addByte(mut self, kind: int):
+        require 0 <= kind < 256
+        ensure self == old(self).with(classes = old(self).classes + [kind])
+        self.classes.push(kind)
+
+    fn addHigh(mut self):
+        ensure self == old(self).with(classes = old(self).classes + [width - 1 for _ in range(128)])
+        proof:
+            was = self
+        for count in range(128):
+            invariant self == was.with(classes = was.classes + [width - 1 for _ in range(count)])
+            self.classes.push(width - 1)
+
+    fn addState(mut self, move st: State):
+        ensure self
+            == old(self).with(
+                states = old(self).states + [st],
+                next = old(self).next + [unknown for _ in range(width)]
+            )
+        self.states.push(st)
+        proof:
+            was = self
+        for count in range(width):
+            invariant self == was.with(next = was.next + [unknown for _ in range(count)])
+            self.next.push(unknown)
+
+    fn put(mut self, at: int, entry: int):
+        require 0 <= at < len(self.next) and 0 <= entry < 0x100000000
+        ensure self == old(self).with(next = set(old(self).next, at, entry))
+        self.next[at] = entry
+
+pub impl isBare(steps: List[matching.Step]) -> bool:
+    last = len(steps) - 1
+    if last < 2:
+        return false
+    if not keeps(steps[0], 0) or not keeps(steps[last - 1], 1) or steps[last] is not Done:
+        return false
+    for pc in range(1, last - 1):
+        invariant all(
+            steps[k] is not Keep
+                and (steps[k] is not Loop or steps[k].body >= 1)
+                and gates.staysBelow(steps[k], k, last - 1)
+            for k in range(1, pc)
+        )
+        match steps[pc]:
+            case Keep(_):
+                return false
+            case Loop(body, _, _):
+                if body < 1:
+                    return false
+            case _:
+                pass
+        if not gates.staysBelow(steps[pc], pc, last - 1):
+            return false
+    return true
+
+fn keeps(step: matching.Step, mark: int) -> bool:
+    ensure result == (step == matching.Keep(mark))
+    match step:
+        case Keep(number):
+            return number == mark
+        case _:
+            return false
+
+pub impl isPlain(steps: List[matching.Step], pc: int) -> bool:
+    if pc < 0:
+        return false
+    mut at = pc
+    while at < len(steps):
+        invariant 0 <= at and isPlain(steps, at) == isPlain(steps, pc)
+        decreases len(steps) - at
+        match steps[at]:
+            case Keep(_):
+                pass
+            case One(_, _, _, depth):
+                text = matching.lead(steps, at)
+                if depth < 0 or len(text) == 0:
+                    return false
+            case Done:
+                return true
+            case _:
+                return false
+        at += 1
+    return false
+
+pub impl isUsual(step: matching.Step) -> bool:
+    match step:
+        case Check(place):
+            match place:
+                case Edge(word) | NoEdge(word):
+                    return hasWordCodes(word)
+                case _:
+                    return true
+        case _:
+            return true
+
+fn hasWordCodes(word: patterns.Class) -> bool:
+    ensure result
+        == all(ways.isOneOf(code, [word], false) == isWordCode(code) for code in range(128))
+    for code in range(128):
+        invariant all(ways.isOneOf(k, [word], false) == isWordCode(k) for k in range(code))
+        isIn = ways.isFolded(code, word.spans, false) != word.others
+        assert isIn == ways.isOneOf(code, [word], false)
+        if isIn != isWordCode(code):
+            return false
+    return true
+
+pub impl areOrdered(step: matching.Step) -> bool
+pub impl isOrdered(spans: List[patterns.Span]) -> bool
+pub impl takesAlike(a: matching.Step, b: matching.Step) -> bool
+pub impl kindOf(looks: bool, code: int) -> int
+pub impl placeOf(entry: int) -> int
+pub impl isBlind(place: patterns.Place, before: int, code: int) -> bool
+pub impl holds(place: patterns.Place, before: int, code: int) -> bool
+
+pub impl finderOf(move steps: List[matching.Step]) -> Finder:
+    machine = matching.machine(steps)
+    gate = gates.gateOf(machine)
+    bare = isBare(machine.steps)
+    text = matching.lead(machine.steps, 0)
+    isLiteral = gate.at >= 0 and isPlain(machine.steps, 0) and gate.text == text
+    table = tableOf(machine, isLiteral)
+    pairs = pairsOf(machine.steps, gate, table)
+    isShort = machine.deepest == 0
+        and len(machine.steps) <= 40
+        and (gate.at < 0 or len(text) > 0)
+        and not bare
+    clear = not bare and isClear(machine)
+    return Finder(machine, gate, table, pairs, bare, isLiteral, isShort, clear)
+
+fn tableOf(machine: matching.Machine, isNeedless: bool) -> r: List[Table]:
+    ensure all(isRight(machine.steps, table) for table in r)
+    steps: view List[matching.Step] = machine.steps
+    if isNeedless or machine.deepest >= deepest or len(steps) > 0x400:
+        return []
+    looks = any(x is Check for x in steps)
+    if not all(isUsual(x) for x in steps):
+        return []
+    ones = onesOf(steps)
+    if len(ones) > 56:
+        return []
+    ordered = all(areOrdered(steps[pc]) for pc in ones)
+    mut table = Table(looks, ordered, ones, [], [], [], [], [])
+    addClasses(machine, mut table)
+    if len(table.codes) >= width - 4:
+        return []
+    addOthers(steps, mut table)
+    proof:
+        begun = table
+    table.addCode(-1, -1)
+    table.addHigh()
+    proof:
+        classesEnd(steps, begun, table)
+    addFresh(steps, mut table)
+    fill(steps, mut table)
+    return [table]
+
+fn onesOf(steps: List[matching.Step]) -> ones: List[int]:
+    ensure all(0 <= pc < len(steps) for pc in ones)
+    ensure all(step is not One or any(takesAlike(step, steps[pc]) for pc in ones) for step in steps)
+    mut ones: List[int] = []
+    for i, step in steps:
+        invariant all(0 <= pc < i for pc in ones)
+        invariant all(
+            steps[k] is not One or any(takesAlike(steps[k], steps[pc]) for pc in ones)
+            for k in range(i)
+        )
+        if step is One and not any(takesAlike(step, steps[pc]) for pc in ones):
+            proof:
+                was = ones
+            ones.push(i)
+            proof:
+                now = ones
+                assert all(
+                    steps[k] is not One or any(takesAlike(steps[k], steps[pc]) for pc in now)
+                    for k in range(i + 1)
+                ):
+                    if k < i:
+                        if steps[k] is One:
+                            assert any(takesAlike(steps[k], steps[pc]) for pc in was)
+                            assert all(now[j] == was[j] for j in range(len(was)))
+                    else:
+                        assert now[len(was)] == i
+                        assert takesAlike(steps[i], steps[i])
+    return ones
+
+fn addClasses(machine: matching.Machine, mut table: Table):
+    require areOnes(machine.steps, table) and len(table.classes) == 0
+    require len(table.codes) == 0 and len(table.sums) == 0 and len(table.next) == 0
+    ensure table.looks == old(table).looks
+        and table.isOrdered == old(table).isOrdered
+        and table.ones == old(table).ones
+        and table.states == old(table).states
+    ensure table.next == old(table).next
+    ensure len(table.classes) == 128 and haveSums(machine.steps, table) and len(table.codes) > 0
+    ensure areByteKinds(machine.steps, table, 128)
+    for byte in range(128):
+        invariant table.looks == old(table).looks
+            and table.isOrdered == old(table).isOrdered
+            and table.ones == old(table).ones
+            and table.states == old(table).states
+        invariant table.next == old(table).next
+        invariant len(table.classes) == byte
+            and haveSums(machine.steps, table)
+            and len(table.codes) <= byte
+        invariant byte == 0 or len(table.codes) > 0
+        invariant areByteKinds(machine.steps, table, byte) and areOnes(machine.steps, table)
+        sum = sumAt(machine, table.looks, table.ones, byte)
+        count = placeOfSum(table.sums, sum)
+        proof:
+            was = table
+        if count < len(table.sums):
+            table.addByte(count)
+            proof:
+                alikeBySum(machine.steps, was, count, byte)
+                byteAdded(machine.steps, was, table, byte, count)
+                onesStay(machine.steps, was, table)
+        else:
+            table.addCode(byte, sum)
+            proof:
+                codeAdded(machine.steps, was, table, byte, sum)
+                more = table
+                onesStay(machine.steps, was, more)
+            table.addByte(count)
+            proof:
+                alikeBySum(machine.steps, more, count, byte)
+                byteAdded(machine.steps, more, table, byte, count)
+                onesStay(machine.steps, more, table)
+
+fn areOnes(steps: List[matching.Step], table: Table) -> bool:
+    return len(table.ones) <= 56
+        and all(0 <= pc < len(steps) for pc in table.ones)
+        and (
+            not table.isOrdered
+                or all(areOrdered(steps[pc]) for pc in table.ones if 0 <= pc < len(steps))
+        )
+        and all(
+            step is not One or any(takesAlike(step, steps[pc]) for pc in table.ones)
+            for step in steps
+        )
+
+fn haveSums(steps: List[matching.Step], table: Table) -> bool:
+    return len(table.sums) == len(table.codes)
+        and all(code >= 0 for code in table.codes)
+        and all(
+            table.sums[k] == sumOf(steps, table.looks, table.ones, len(table.ones), table.codes[k])
+            for k in range(len(table.codes))
+        )
+
+fn areByteKinds(steps: List[matching.Step], table: Table, n: int) -> bool:
+    return all(0 <= table.classes[b] < len(table.codes) for b in range(n))
+        and all(areAlike(steps, table.looks, table.codes[table.classes[b]], b) for b in range(n))
+
+fn sumAt(machine: matching.Machine, looks: bool, ones: List[int], b: int) -> sum: int:
+    require 0 <= b < 128 and len(ones) <= 56 and all(0 <= pc < len(machine.steps) for pc in ones)
+    ensure sum == sumOf(machine.steps, looks, ones, len(ones), b)
+    mut sum = kindOf(looks, b)
+    for j, pc in ones:
+        invariant sum == sumOf(machine.steps, looks, ones, j, b) and 0 <= sum < mostOf(j)
+        proof:
+            mostGrows(j, 56)
+            assert mostOf(56) == 5 * 0x100000000000000
+            assert matching.isSet(machine.plain, 128 * pc + b)
+                == matching.takes(machine.steps[pc], b)
+            assert mostOf(j + 1) == 2 * mostOf(j)
+        sum = 2 * sum + (1 if matching.isSet(machine.plain, 128 * pc + b) else 0)
+    return sum
+
+fn mostOf(n: int) -> int:
+    decreases n
+    return 5 if n <= 0 else 2 * mostOf(n - 1)
+
+lemma mostGrows(n: int, m: int):
+    require 0 <= n <= m
+    ensure 5 <= mostOf(n) <= mostOf(m)
+    decreases m
+    if n < m:
+        mostGrows(n, m - 1)
+    elif n > 0:
+        mostGrows(n - 1, m - 1)
+
+fn placeOfSum(sums: List[int], sum: int) -> k: int:
+    ensure 0 <= k <= len(sums) and (k == len(sums) or sums[k] == sum)
+    for i, value in sums:
+        if value == sum:
+            return i
+    return len(sums)
+
+lemma alikeBySum(steps: List[matching.Step], t: Table, k: int, code: int):
+    require areOnes(steps, t) and 0 <= k < len(t.codes) and t.codes[k] >= 0 and code >= 0
+    require sumOf(steps, t.looks, t.ones, len(t.ones), t.codes[k])
+        == sumOf(steps, t.looks, t.ones, len(t.ones), code)
+    ensure areAlike(steps, t.looks, t.codes[k], code)
+    a = t.codes[k]
+    sameSum(steps, t.looks, t.ones, len(t.ones), a, code)
+    assert all(
+        matching.takes(steps[i], a) == matching.takes(steps[i], code) for i in range(len(steps))
+    ):
+        if steps[i] is One:
+            assert any(takesAlike(steps[i], steps[pc]) for pc in t.ones)
+            assert any(
+                matching.takes(steps[i], a) == matching.takes(steps[pc], a)
+                    and matching.takes(steps[i], code) == matching.takes(steps[pc], code)
+                    and matching.takes(steps[pc], a) == matching.takes(steps[pc], code)
+                for pc in t.ones
+            )
+
+lemma sameSum(steps: List[matching.Step], looks: bool, ones: List[int], n: int, a: int, b: int):
+    require 0 <= n <= len(ones) and all(0 <= pc < len(steps) for pc in ones)
+    require sumOf(steps, looks, ones, n, a) == sumOf(steps, looks, ones, n, b)
+    ensure kindOf(looks, a) == kindOf(looks, b)
+    ensure all(
+        matching.takes(steps[ones[j]], a) == matching.takes(steps[ones[j]], b) for j in range(n)
+    )
+    decreases n
+    if n > 0:
+        x = sumOf(steps, looks, ones, n - 1, a)
+        y = sumOf(steps, looks, ones, n - 1, b)
+        assert sumOf(steps, looks, ones, n, a)
+            == 2 * x + (1 if matching.takes(steps[ones[n - 1]], a) else 0)
+        assert sumOf(steps, looks, ones, n, b)
+            == 2 * y + (1 if matching.takes(steps[ones[n - 1]], b) else 0)
+        assert x == y
+        sameSum(steps, looks, ones, n - 1, a, b)
+
+lemma byteAdded(steps: List[matching.Step], was: Table, now: Table, b: int, kind: int):
+    require areByteKinds(steps, was, b) and len(was.classes) == b and 0 <= kind < len(was.codes)
+    require areAlike(steps, was.looks, was.codes[kind], b)
+    require now == was.with(classes = was.classes + [kind])
+    ensure areByteKinds(steps, now, b + 1)
+    ensure haveSums(steps, was) implies haveSums(steps, now)
+    assert all(
+        0 <= now.classes[j] < len(now.codes)
+            and areAlike(steps, now.looks, now.codes[now.classes[j]], j)
+        for j in range(b + 1)
+    ):
+        if j < b:
+            assert now.classes[j] == was.classes[j]
+            assert areAlike(steps, was.looks, was.codes[was.classes[j]], j)
+        else:
+            assert now.classes[j] == kind
+
+lemma onesStay(steps: List[matching.Step], was: Table, now: Table):
+    require areOnes(steps, was)
+    require now.looks == was.looks and now.isOrdered == was.isOrdered and now.ones == was.ones
+    ensure areOnes(steps, now)
+    pass
+
+lemma codeAdded(steps: List[matching.Step], was: Table, now: Table, code: int, sum: int):
+    require haveSums(steps, was) and code >= 0
+    require sum == sumOf(steps, was.looks, was.ones, len(was.ones), code)
+    require now == was.with(codes = was.codes + [code], sums = was.sums + [sum])
+    ensure haveSums(steps, now)
+    ensure now.codes[len(was.codes)] == code and now.sums[len(was.sums)] == sum
+    ensure all(now.codes[k] == was.codes[k] for k in range(len(was.codes)))
+    ensure areByteKinds(steps, was, len(was.classes))
+        implies areByteKinds(steps, now, len(was.classes))
+    assert all(now.codes[k] == was.codes[k] for k in range(len(was.codes)))
+    assert all(
+        now.sums[k] == sumOf(steps, now.looks, now.ones, len(now.ones), now.codes[k])
+        for k in range(len(now.codes))
+    ):
+        if k < len(was.codes):
+            assert now.sums[k] == was.sums[k] and now.codes[k] == was.codes[k]
+        else:
+            assert now.sums[k] == sum and now.codes[k] == code
+    if areByteKinds(steps, was, len(was.classes)):
+        assert all(
+            areAlike(steps, now.looks, now.codes[now.classes[b]], b)
+            for b in range(len(was.classes))
+        ):
+            kind = was.classes[b]
+            assert 0 <= kind < len(was.codes) and now.codes[kind] == was.codes[kind]
+            assert areAlike(steps, was.looks, was.codes[kind], b)
+
+fn addOthers(steps: List[matching.Step], mut table: Table):
+    require areOnes(steps, table) and haveSums(steps, table) and 0 < len(table.codes) < width - 4
+    require len(table.classes) == 128 and areByteKinds(steps, table, 128)
+    ensure table.looks == old(table).looks
+        and table.isOrdered == old(table).isOrdered
+        and table.ones == old(table).ones
+        and table.states == old(table).states
+    ensure table.next == old(table).next and table.classes == old(table).classes
+    ensure haveSums(steps, table) and 0 < len(table.codes) < width - 1
+    ensure areByteKinds(steps, table, 128)
+    mut tries: List[int] = [128, 0x10ffff]
+    for pc in table.ones:
+        invariant all(code >= 0 for code in tries)
+        match steps[pc]:
+            case One(classes, _, _, _):
+                addLasts(classes, mut tries)
+            case _:
+                pass
+    for code in tries:
+        invariant table.looks == old(table).looks
+            and table.isOrdered == old(table).isOrdered
+            and table.ones == old(table).ones
+            and table.states == old(table).states
+        invariant table.next == old(table).next and table.classes == old(table).classes
+        invariant haveSums(steps, table) and len(old(table).codes) <= len(table.codes) < width - 1
+        invariant areByteKinds(steps, table, 128)
+        sum = sumFor(steps, table.looks, table.isOrdered, table.ones, code)
+        if len(table.codes) < width - 2 and placeOfSum(table.sums, sum) == len(table.sums):
+            proof:
+                was = table
+            table.addCode(code, sum)
+            proof:
+                codeAdded(steps, was, table, code, sum)
+
+fn addLasts(classes: List[patterns.Class], mut tries: List[int]):
+    require all(code >= 0 for code in tries)
+    ensure all(code >= 0 for code in tries)
+    for one in classes:
+        invariant all(code >= 0 for code in tries)
+        if len(one.spans) == 0 or len(tries) >= 40:
+            break
+        last = one.spans[len(one.spans) - 1]
+        if last.last >= 128:
+            tries.push(max(last.first, 128))
+
+fn sumFor(
+    steps: List[matching.Step], looks: bool, isQuick: bool, ones: List[int], code: int
+) -> sum: int:
+    require not isQuick or all(areOrdered(steps[pc]) for pc in ones if 0 <= pc < len(steps))
+    require len(ones) <= 56 and all(0 <= pc < len(steps) for pc in ones)
+    ensure sum == sumOf(steps, looks, ones, len(ones), code)
+    mut sum = kindOf(looks, code)
+    for j, pc in ones:
+        invariant sum == sumOf(steps, looks, ones, j, code) and 0 <= sum < mostOf(j)
+        proof:
+            mostGrows(j, 56)
+            assert mostOf(56) == 5 * 0x100000000000000
+            assert mostOf(j + 1) == 2 * mostOf(j)
+            assert not isQuick or areOrdered(steps[pc])
+        mut isTaken = false
+        if isQuick:
+            isTaken = takesQuickly(steps[pc], code)
+        else:
+            isTaken = matching.takes(steps[pc], code)
+        sum = 2 * sum + (1 if isTaken else 0)
+    return sum
+
+fn takesQuickly(step: matching.Step, code: int) -> bool:
+    require areOrdered(step)
+    ensure result == matching.takes(step, code)
+    match step:
+        case One(classes, others, folds, _):
+            for i, value in classes:
+                invariant not ways.isOneOf(code, classes[:i], folds)
+                if isFoldedIn(code, value.spans, folds) != value.others:
+                    return not others
+            assert classes[:len(classes)] == classes
+            return others
+        case _:
+            return false
+
+fn isFoldedIn(code: int, spans: List[patterns.Span], folds: bool) -> bool:
+    require isOrdered(spans)
+    ensure result == ways.isFolded(code, spans, folds)
+    if isAmong(code, spans):
+        return true
+    if not folds:
+        return false
+    second = ways.nextCase(code)
+    if second == code:
+        return false
+    third = ways.nextCase(second)
+    return isAmong(second, spans) or isAmong(third, spans) or isAmong(ways.nextCase(third), spans)
+
+fn isAmong(code: int, spans: List[patterns.Span]) -> bool:
+    require isOrdered(spans)
+    ensure result == ways.isIn(code, spans)
+    mut low = 0
+    mut high = len(spans)
+    while low < high:
+        invariant 0 <= low <= high <= len(spans)
+        invariant low == 0 or spans[low - 1].first <= code
+        invariant high == len(spans) or code < spans[high].first
+        decreases high - low
+        middle = (low + high) // 2
+        if spans[middle].first <= code:
+            low = middle + 1
+        else:
+            high = middle
+    proof:
+        onlyOne(code, spans, low)
+    if low == 0:
+        return false
+    return code <= spans[low - 1].last
+
+lemma onlyOne(code: int, spans: List[patterns.Span], low: int):
+    require isOrdered(spans) and 0 <= low <= len(spans)
+    require low == 0 or spans[low - 1].first <= code
+    require low == len(spans) or code < spans[low].first
+    ensure ways.isIn(code, spans) == (low > 0 and code <= spans[low - 1].last)
+    assert all(
+        not spans[k].first <= code <= spans[k].last
+            or k == low - 1
+            or low > 0 and code <= spans[low - 1].last
+        for k in range(len(spans))
+    ):
+        if k >= low:
+            firstsGrow(spans, low, k)
+        elif k < low - 1:
+            firstsGrow(spans, k + 1, low - 1)
+            assert spans[k].last <= spans[k + 1].first
+
+lemma firstsGrow(spans: List[patterns.Span], i: int, j: int):
+    require isOrdered(spans) and 0 <= i <= j < len(spans)
+    ensure spans[i].first <= spans[j].first
+    decreases j - i
+    if i < j:
+        firstsGrow(spans, i, j - 1)
+        assert spans[j - 1].last <= spans[j].first
+        assert spans[j - 1].first <= spans[j - 1].last
+
+lemma classesEnd(steps: List[matching.Step], was: Table, now: Table):
+    require areOnes(steps, was) and haveSums(steps, was) and 0 < len(was.codes) < width - 1
+    require len(was.classes) == 128 and areByteKinds(steps, was, 128)
+    require now
+        == was.with(
+            codes = was.codes + [-1],
+            sums = was.sums + [-1],
+            classes = was.classes + [width - 1 for _ in range(128)]
+        )
+    ensure areClasses(steps, now)
+    n = len(was.codes)
+    assert all(now.classes[b] == was.classes[b] for b in range(128))
+    assert all(now.classes[b] == width - 1 for b in range(128, 256))
+    assert all(now.codes[k] == was.codes[k] and now.sums[k] == was.sums[k] for k in range(n))
+    assert all(areAlike(steps, now.looks, now.codes[now.classes[b]], b) for b in range(128)):
+        kind = was.classes[b]
+        assert 0 <= kind < n and now.codes[kind] == was.codes[kind]
+        assert areAlike(steps, was.looks, was.codes[kind], b)
+    sumsEnd(steps, was, now)
+    onesStay(steps, was, now)
+    assert now.codes[n] == -1 and len(now.codes) == n + 1
+
+lemma sumsEnd(steps: List[matching.Step], was: Table, now: Table):
+    n = len(was.codes)
+    require haveSums(steps, was) and now.looks == was.looks and now.ones == was.ones
+    require len(now.codes) == n + 1
+    require all(now.codes[k] == was.codes[k] and now.sums[k] == was.sums[k] for k in range(n))
+    ensure all(
+        now.sums[k] == sumOf(steps, now.looks, now.ones, len(now.ones), now.codes[k])
+        for k in range(len(now.codes) - 1)
+    )
+    assert all(
+        now.sums[k] == sumOf(steps, now.looks, now.ones, len(now.ones), now.codes[k])
+        for k in range(len(now.codes) - 1)
+    ):
+        assert was.sums[k] == sumOf(steps, was.looks, was.ones, len(was.ones), was.codes[k])
+
+fn addFresh(steps: List[matching.Step], mut table: Table):
+    require areClasses(steps, table) and len(table.states) == 0 and len(table.next) == 0
+    require isSmall(steps, table.looks) and len(steps) <= 0x1000
+    ensure isRight(steps, table)
+    count = 5 if table.looks else 1
+    for row in range(count):
+        invariant table.looks == old(table).looks
+            and table.isOrdered == old(table).isOrdered
+            and table.ones == old(table).ones
+            and table.codes == old(table).codes
+        invariant table.sums == old(table).sums and table.classes == old(table).classes
+        invariant len(table.states) == row and all(table.states[j] == fresh(j) for j in range(row))
+        invariant len(table.next) == width * row and all(x == unknown for x in table.next)
+        table.addState(State([0], 1, true, row))
+    proof:
+        done = table
+        sameClasses(steps, old(table), done)
+        assert isFit(steps, done)
+        assert all(isRow(steps, done, row) for row in range(len(done.states))):
+            assert all(
+                isMove(steps, done, row, k, done.next[width * row + k]) for k in range(width)
+            ):
+                assert done.next[width * row + k] == unknown
+
+lemma sameClasses(steps: List[matching.Step], was: Table, now: Table):
+    require areClasses(steps, was)
+    require now.looks == was.looks and now.isOrdered == was.isOrdered and now.ones == was.ones
+    require now.codes == was.codes and now.sums == was.sums and now.classes == was.classes
+    ensure areClasses(steps, now)
+    pass
+
+fn fill(steps: List[matching.Step], mut table: Table):
+    require isRight(steps, table)
+    ensure isRight(steps, table)
+    mut left = mostEntries
+    mut row = 0
+    count = len(table.codes)
+    while row < len(table.states) and left > 0:
+        invariant 0 <= row
+            and isRight(steps, table)
+            and left <= mostEntries
+            and len(table.codes) == count
+        decreases left
+        for round in range(count):
+            invariant isRight(steps, table)
+                and row < len(table.states)
+                and len(table.codes) == count
+            _ = grow(steps, mut table, row, round, 128)
+        left -= count
+        row += 1
+
+fn grow(steps: List[matching.Step], mut table: Table, q: int, k: int, most: int) -> isKnown: bool:
+    require isRight(steps, table) and 0 <= q < len(table.states) and 0 <= k < len(table.codes)
+    require most <= mostStates
+    ensure isRight(steps, table) and isGrown(old(table), table)
+    ensure isKnown implies table.next[width * q + k] < unknown
+    turn = step(steps, table.looks, table.states[q], table.codes[k])
+    if turn.isLost:
+        return false
+    to = placeOfState(table.states, turn.state)
+    if to == len(table.states):
+        if to >= most:
+            return false
+        proof:
+            before = table
+        table.addState(turn.state.clone())
+        proof:
+            rowIsRight(steps, before, table, q, k)
+    proof:
+        was = table
+    proof:
+        whatIsFew(steps, was.looks, was.states[q], was.codes[k])
+        entryParts(turn.what, to)
+    entry = special * turn.what + width * to
+    proof:
+        entryIsMove(steps, was, q, k, to)
+    table.put(width * q + k, entry)
+    proof:
+        setIsRight(steps, was, table, q, k, entry)
+    return true
+
+fn isGrown(was: Table, now: Table) -> bool:
+    return now.looks == was.looks
+        and now.isOrdered == was.isOrdered
+        and now.codes == was.codes
+        and now.classes == was.classes
+        and now.ones == was.ones
+        and now.sums == was.sums
+        and len(was.states) <= len(now.states)
+        and all(now.states[q] == was.states[q] for q in range(len(was.states)))
+
+fn step(steps: List[matching.Step], looks: bool, st: State, code: int) -> Turn:
+    require isState(st) and len(steps) <= 0x1000
+    ensure result == moved(steps, looks, st, code)
+    mut reach = Reach([], [0 for _ in range(deepest * len(steps))], false, false)
+    explore(steps, code, st.before, st.ids, 0, st.mine, mut reach)
+    kind = kindOf(looks, code)
+    if reach.isLost:
+        return Turn(st.clone(), goesAhead, true)
+    mine = len(reach.ids)
+    if reach.isHit:
+        return Turn(State(reach.ids, mine, false, kind), hitsFirst, false)
+    if not st.isOpen:
+        what = endsHere if mine == 0 else goesAhead
+        return Turn(State(reach.ids, mine, false, kind), what, false)
+    proof:
+        a = reach
+        c = explored(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+    explore(steps, code, st.before, st.ids, st.mine, len(st.ids), mut reach)
+    open(steps, code, st.before, 0, 0, mut reach)
+    if reach.isLost:
+        return Turn(st.clone(), goesAhead, true)
+    if reach.isHit:
+        proof:
+            exploredGoesOn(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+            openedGoesOn(steps, code, st.before, 0, 0, c)
+            moreOfMore(a.ids, c.ids, reach.ids)
+        mut ids = reach.ids
+        ids.truncate(mine)
+        return Turn(State(ids, mine, false, kind), hitsOther, false)
+    if len(reach.ids) == 0:
+        return Turn(State([0], 1, true, kind), startsAnew, false)
+    return Turn(State(reach.ids, mine, true, kind), goesAhead, false)
+
+fn explore(
+    steps: List[matching.Step],
+    code: int,
+    before: int,
+    ids: List[int],
+    from: int,
+    n: int,
+    mut reach: Reach
+):
+    require 0 <= from <= n <= len(ids) and len(steps) <= 0x1000
+    ensure reach == explored(steps, code, before, ids, from, n, old(reach))
+    for i in range(from, n):
+        invariant reach == explored(steps, code, before, ids, from, i, old(reach))
+        id = ids[i]
+        open(steps, code, before, id // deepest, id % deepest, mut reach)
+
+fn open(steps: List[matching.Step], code: int, before: int, pc: int, far: int, mut reach: Reach):
+    require len(steps) <= 0x1000
+    ensure reach == opened(steps, code, before, pc, far, old(reach))
+    decreases far, len(steps) - pc
+    if reach.isHit or reach.isLost or pc < 0 or pc >= len(steps) or far < 0 or far >= deepest:
+        return
+    id = deepest * pc + far
+    if id >= len(reach.seen):
+        return
+    if reach.seen[id] != 0:
+        return
+    match steps[pc]:
+        case One(_, _, _, depth):
+            if code >= 0 and 0 <= depth < deepest and matching.takes(steps[pc], code):
+                reach.ids.push(deepest * (pc + 1) + depth)
+        case Check(place):
+            if isBlind(place, before, code):
+                reach.isLost = true
+            elif holds(place, before, code):
+                open(steps, code, before, pc + 1, far, mut reach)
+        case Keep(_):
+            open(steps, code, before, pc + 1, far, mut reach)
+        case Jump(to):
+            if to > pc:
+                open(steps, code, before, to, far, mut reach)
+        case Fork(first, second):
+            if first > pc and second > pc:
+                open(steps, code, before, first, far, mut reach)
+                open(steps, code, before, second, far, mut reach)
+        case Round(depth):
+            open(steps, code, before, pc + 1, matching.least(far, depth), mut reach)
+        case Loop(body, depth, lazy):
+            less = matching.least(far, depth)
+            if far <= depth or depth < 0:
+                open(steps, code, before, pc + 1, less, mut reach)
+            elif lazy:
+                open(steps, code, before, pc + 1, less, mut reach)
+                open(steps, code, before, body, depth, mut reach)
+            else:
+                open(steps, code, before, body, depth, mut reach)
+                open(steps, code, before, pc + 1, less, mut reach)
+        case Fail:
+            pass
+        case Done:
+            reach.isHit = true
+    if id < len(reach.seen):
+        reach.seen[id] = 1
+
+lemma exploredGoesOn(
+    steps: List[matching.Step], code: int, before: int, ids: List[int], from: int, n: int, r: Reach
+):
+    ensure isMore(r.ids, explored(steps, code, before, ids, from, n, r).ids)
+    decreases n
+    assert r.ids[:len(r.ids)] == r.ids
+    if from < n <= len(ids) and n > 0:
+        done = explored(steps, code, before, ids, from, n - 1, r)
+        id = ids[n - 1]
+        exploredGoesOn(steps, code, before, ids, from, n - 1, r)
+        openedGoesOn(steps, code, before, id // deepest, id % deepest, done)
+        moreOfMore(
+            r.ids, done.ids, opened(steps, code, before, id // deepest, id % deepest, done).ids
+        )
+
+lemma openedGoesOn(steps: List[matching.Step], code: int, before: int, pc: int, far: int, r: Reach):
+    ensure isMore(r.ids, opened(steps, code, before, pc, far, r).ids)
+    decreases far, len(steps) - pc
+    assert r.ids[:len(r.ids)] == r.ids
+    out = opened(steps, code, before, pc, far, r).ids
+    id = deepest * pc + far
+    isSkipped = r.isHit
+        or r.isLost
+        or not 0 <= pc < len(steps)
+        or not 0 <= far < deepest
+        or id >= len(r.seen)
+        or r.seen[id] != 0
+    if isSkipped:
+        assert out == r.ids
+    else:
+        match steps[pc]:
+            case One(_, _, _, depth):
+                more = r.ids + [deepest * (pc + 1) + depth]
+                assert more[:len(r.ids)] == r.ids
+                assert out == r.ids or out == more
+            case Check(place):
+                if holds(place, before, code) and not isBlind(place, before, code):
+                    openedGoesOn(steps, code, before, pc + 1, far, r)
+                    assert out == opened(steps, code, before, pc + 1, far, r).ids
+                else:
+                    assert out == r.ids
+            case Keep(_):
+                openedGoesOn(steps, code, before, pc + 1, far, r)
+                assert out == opened(steps, code, before, pc + 1, far, r).ids
+            case Jump(to):
+                if to > pc:
+                    openedGoesOn(steps, code, before, to, far, r)
+                    assert out == opened(steps, code, before, to, far, r).ids
+                else:
+                    assert out == r.ids
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    a = opened(steps, code, before, first, far, r)
+                    openedGoesOn(steps, code, before, first, far, r)
+                    openedGoesOn(steps, code, before, second, far, a)
+                    assert out == opened(steps, code, before, second, far, a).ids
+                    moreOfMore(r.ids, a.ids, out)
+                else:
+                    assert out == r.ids
+            case Round(depth):
+                less = matching.least(far, depth)
+                if depth >= 0:
+                    openedGoesOn(steps, code, before, pc + 1, less, r)
+                assert out == opened(steps, code, before, pc + 1, less, r).ids
+            case Loop(body, depth, lazy):
+                less = matching.least(far, depth)
+                on = opened(steps, code, before, pc + 1, less, r)
+                if far <= depth or depth < 0:
+                    if depth >= 0:
+                        openedGoesOn(steps, code, before, pc + 1, less, r)
+                    assert out == on.ids
+                elif lazy:
+                    openedGoesOn(steps, code, before, pc + 1, less, r)
+                    openedGoesOn(steps, code, before, body, depth, on)
+                    assert out == opened(steps, code, before, body, depth, on).ids
+                    moreOfMore(r.ids, on.ids, out)
+                else:
+                    more = opened(steps, code, before, body, depth, r)
+                    openedGoesOn(steps, code, before, body, depth, r)
+                    openedGoesOn(steps, code, before, pc + 1, less, more)
+                    assert out == opened(steps, code, before, pc + 1, less, more).ids
+                    moreOfMore(r.ids, more.ids, out)
+            case _:
+                assert out == r.ids
+
+fn placeOfState(states: List[State], st: State) -> q: int:
+    ensure 0 <= q <= len(states) and (q == len(states) or states[q] == st)
+    for i, value in states:
+        if value.before == st.before
+                and value.mine == st.mine
+                and value.isOpen == st.isOpen
+                and value.ids == st.ids:
+            return i
+    return len(states)
+
+lemma rowIsRight(steps: List[matching.Step], was: Table, now: Table, q: int, k: int):
+    turn = moved(steps, was.looks, was.states[q], was.codes[k])
+    require isRight(steps, was) and len(was.states) < mostStates
+    require 0 <= q < len(was.states) and 0 <= k < len(was.codes) and not turn.isLost
+    require now.looks == was.looks
+        and now.isOrdered == was.isOrdered
+        and now.codes == was.codes
+        and now.classes == was.classes
+    require now.ones == was.ones and now.sums == was.sums
+    require now.states == was.states + [turn.state]
+    require now.next == was.next + [unknown for _ in range(width)]
+    ensure isRight(steps, now) and isGrown(was, now)
+    movedIsState(steps, was.looks, was.states[q], was.codes[k])
+    assert all(now.states[j] == was.states[j] for j in range(len(was.states)))
+    sameClasses(steps, was, now)
+    assert isFit(steps, now):
+        assert all(isState(now.states[j]) for j in range(len(now.states))):
+            if j < len(was.states):
+                assert isState(was.states[j])
+            else:
+                assert now.states[j] == turn.state
+        assert all(now.states[j] == fresh(j) for j in range(5 if now.looks else 1)):
+            assert was.states[j] == fresh(j)
+    assert all(isRow(steps, now, i) for i in range(len(now.states))):
+        assert all(isMove(steps, now, i, j, now.next[width * i + j]) for j in range(width)):
+            if i < len(was.states):
+                moveOf(steps, was, i, j)
+                assert now.next[width * i + j] == was.next[width * i + j]
+                staysMove(steps, was, now, i, j, was.next[width * i + j])
+            else:
+                assert now.next[width * i + j] == unknown
+
+lemma movedIsState(steps: List[matching.Step], looks: bool, st: State, code: int):
+    require isState(st)
+    ensure isState(moved(steps, looks, st, code).state)
+    none = emptyReach(steps)
+    a = explored(steps, code, st.before, st.ids, 0, st.mine, none)
+    c = explored(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+    b = opened(steps, code, st.before, 0, 0, c)
+    exploredGoesOn(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+    openedGoesOn(steps, code, st.before, 0, 0, c)
+    kind = kindOf(looks, code)
+    turn = moved(steps, looks, st, code)
+    if a.isLost:
+        assert turn.state == st
+    elif a.isHit or not st.isOpen:
+        assert turn.state == State(a.ids, len(a.ids), false, kind)
+    elif b.isLost:
+        assert turn.state == st
+    elif b.isHit:
+        assert turn.state == State(a.ids, len(a.ids), false, kind)
+    elif len(b.ids) == 0:
+        assert turn.state == fresh(kind)
+    else:
+        assert turn.state == State(b.ids, len(a.ids), true, kind)
+
+lemma moveOf(steps: List[matching.Step], t: Table, q: int, k: int):
+    require areMoves(steps, t) and 0 <= q < len(t.states) and 0 <= k < width
+    ensure isMove(steps, t, q, k, t.next[width * q + k])
+    assert isRow(steps, t, q)
+
+lemma staysMove(steps: List[matching.Step], was: Table, now: Table, q: int, k: int, entry: int):
+    require isGrown(was, now) and isMove(steps, was, q, k, entry)
+    ensure isMove(steps, now, q, k, entry)
+    pass
+
+lemma whatIsFew(steps: List[matching.Step], looks: bool, st: State, code: int):
+    ensure 0 <= moved(steps, looks, st, code).what <= 4
+    pass
+
+lemma entryParts(what: int, to: int):
+    require 0 <= what <= 4 and 0 <= to <= mostStates
+    ensure (special * what + width * to) % special == width * to
+    ensure (special * what + width * to) // special == what
+    ensure width * to // width == to and width * to % width == 0
+    ensure 0 <= special * what + width * to < unknown
+    pass
+
+lemma entryIsMove(steps: List[matching.Step], t: Table, q: int, k: int, to: int):
+    turn = moved(steps, t.looks, t.states[q], t.codes[k])
+    require 0 <= q < len(t.states) <= mostStates and 0 <= k < len(t.codes) and not turn.isLost
+    require 0 <= to < len(t.states) and t.states[to] == turn.state
+    ensure isMove(steps, t, q, k, special * turn.what + width * to)
+    whatIsFew(steps, t.looks, t.states[q], t.codes[k])
+    entryParts(turn.what, to)
+
+lemma setIsRight(steps: List[matching.Step], was: Table, now: Table, q: int, k: int, entry: int):
+    require isRight(steps, was) and 0 <= q < len(was.states) and 0 <= k < width
+    require isMove(steps, was, q, k, entry) and isGrown(was, now)
+    require now.states == was.states and now.next == set(was.next, width * q + k, entry)
+    ensure isRight(steps, now)
+    assert isFit(steps, now)
+    sameClasses(steps, was, now)
+    assert all(isRow(steps, now, i) for i in range(len(now.states))):
+        assert all(isMove(steps, now, i, j, now.next[width * i + j]) for j in range(width)):
+            if i == q and j == k:
+                assert now.next[width * i + j] == entry
+                staysMove(steps, was, now, i, j, entry)
+            else:
+                notTheSame(i, j, q, k)
+                moveOf(steps, was, i, j)
+                assert now.next[width * i + j] == was.next[width * i + j]
+                staysMove(steps, was, now, i, j, was.next[width * i + j])
+
+lemma notTheSame(i: int, j: int, q: int, k: int):
+    require 0 <= j < width and 0 <= k < width and (i != q or j != k)
+    ensure width * i + j != width * q + k
+    if i < q:
+        assert width * i + width <= width * q
+    if q < i:
+        assert width * q + width <= width * i
+
+fn pairsOf(steps: List[matching.Step], gate: gates.Gate, table: List[Table]) -> r: List[Pairs]:
+    require len(table) == 0 or isRight(steps, table[0])
+    ensure len(r) == 0 or len(table) > 0 and arePairs(steps, table[0], r[0])
+    if gate.at >= 0 or gate.isAnchored or len(table) == 0:
+        return []
+    given: view Table = table[0]
+    mut firsts: bytes = []
+    for byte in range(128):
+        if not canEnd(given, byte, -1):
+            if len(firsts) == 3:
+                return []
+            firsts.push(byte)
+    if len(firsts) == 0:
+        return []
+    mut seconds: bytes = []
+    for byte in range(128):
+        if isWanted(given, firsts, byte):
+            if len(seconds) == 3:
+                return []
+            seconds.push(byte)
+    if len(seconds) == 0:
+        return []
+    firsts.append([firsts[0], firsts[0]])
+    seconds.append([seconds[0], seconds[0]])
+    firsts.truncate(3)
+    seconds.truncate(3)
+    pairs = Pairs(firsts, seconds)
+    for byte in range(128):
+        invariant all(isFirst(steps, given, pairs, first) for first in range(byte))
+        if not endsQuickly(steps, given, pairs, byte):
+            return []
+    return [pairs]
+
+fn canEnd(t: view Table, first: int, second: int) -> bool:
+    if first < 0 or first >= len(t.classes) or second >= len(t.classes):
+        return false
+    for before in range(5 if t.looks else 1):
+        at = width * before + t.classes[first]
+        if at >= len(t.next):
+            return false
+        entry = t.next[at]
+        if entry >= unknown:
+            return false
+        isOver = entry // special == startsAnew
+        if not isOver and second < 0:
+            return false
+        if not isOver:
+            next = placeOf(entry) + t.classes[second]
+            if next >= len(t.next):
+                return false
+            to = t.next[next]
+            if to >= unknown or placeOf(to) // width >= len(t.states):
+                return false
+            isEnd = to // special == startsAnew
+                or to // special == goesAhead and t.states[placeOf(to) // width].mine == 0
+            if not isEnd:
+                return false
+    return true
+
+fn isWanted(table: view Table, firsts: bytes, second: int) -> bool:
+    for first in firsts:
+        if not canEnd(table, first, second):
+            return true
+    return false
+
+fn endsQuickly(steps: List[matching.Step], table: view Table, pairs: Pairs, first: int) -> bool:
+    require isRight(steps, table) and 0 <= first < 128
+    ensure result implies isFirst(steps, table, pairs, first)
+    if fails(steps, table, first, -1):
+        return true
+    if not first in pairs.firsts:
+        return false
+    for second in range(128):
+        invariant all(k in pairs.seconds or endsBy(steps, table, first, k) for k in range(second))
+        if not second in pairs.seconds and not fails(steps, table, first, second):
+            return false
+    return true
+
+fn fails(steps: List[matching.Step], t: view Table, first: int, second: int) -> bool:
+    require isRight(steps, t) and 0 <= first < 128 and -1 <= second < 128
+    ensure result and second < 0 implies endsAt(steps, t, first)
+    ensure result and second >= 0 implies endsBy(steps, t, first, second)
+    count = 5 if t.looks else 1
+    kind = t.classes[first]
+    for before in range(count):
+        invariant second < 0
+            implies all(failsAt(steps, t.looks, fresh(k), codeOf(t, first)) for k in range(before))
+        invariant second >= 0
+            implies all(
+                failsBy(steps, t.looks, fresh(k), codeOf(t, first), codeOf(t, second))
+                for k in range(before)
+            )
+        entry = t.next[width * before + kind]
+        if entry >= unknown:
+            return false
+        what = entry // special
+        proof:
+            moveOf(steps, t, before, kind)
+            assert t.states[before] == fresh(before)
+            assert t.codes[kind] == codeOf(t, first)
+        if what != startsAnew:
+            if second < 0 or what != goesAhead:
+                return false
+            then = t.next[placeOf(entry) + t.classes[second]]
+            if then >= unknown:
+                return false
+            proof:
+                moveOf(steps, t, placeOf(entry) // width, t.classes[second])
+                assert t.codes[t.classes[second]] == codeOf(t, second)
+            next = then // special
+            if next != startsAnew:
+                if next != goesAhead or t.states[placeOf(then) // width].mine != 0:
+                    return false
+    return true
+
+fn isClear(machine: matching.Machine) -> bool:
+    for pc, step in machine.steps:
+        meets = match step:
+            case Fork(first, second): doMeet(machine, first, second)
+            case Loop(body, _, lazy): doMeet(machine, body, pc + 1) or lazy
+            case _: false
+        if meets:
+            return false
+    return true
+
+fn doMeet(machine: matching.Machine, a: int, b: int) -> bool:
+    follows: view List[int] = machine.follows
+    if isLast(machine.steps, b):
+        return false
+    if not (0 <= a < len(follows) // 2 and 0 <= b < len(follows) // 2):
+        return true
+    return follows[2 * a] & follows[2 * b] != 0 or follows[2 * a + 1] & follows[2 * b + 1] != 0
+
+fn isLast(steps: List[matching.Step], from: int) -> bool:
+    if from < 0:
+        return false
+    mut pc = from
+    while pc < len(steps) and (steps[pc] is Keep or steps[pc] is Round):
+        invariant 0 <= pc
+        decreases len(steps) - pc
+        pc += 1
+    return pc < len(steps) and steps[pc] is Done

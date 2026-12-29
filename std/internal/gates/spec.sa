@@ -1,0 +1,103 @@
+use std::internal::matching
+use std::internal::ways
+
+pub type Gate(at: int, text: bytes, ahead: bytes, begins: bytes, isAnchored: bool) implements Clone
+
+pub type Known(since: int, hit: int, low: int)
+
+pub fn isRight(steps: List[matching.Step], gate: Gate) -> bool:
+    return isPassed(steps, gate)
+        and len(gate.begins) == 256
+        and all(gate.begins[b] == 1 for b in range(128, 256))
+        and all(gate.begins[b] == 1 or not matching.mayBegin(steps, 0, b) for b in range(128))
+        and (not gate.isAnchored or needsStart(steps, 0))
+
+pub law needsText(steps: List[matching.Step], gate: Gate, s: bytes, i: int, groups: int):
+    require isRight(steps, gate) and gate.at >= 0 and 0 <= groups and 0 <= i <= len(s)
+    require all(not s.hasAt(gate.text, k) for k in range(i, len(s) + 1))
+    require all(0 <= c < 256 for c in s)
+    ensure matching.firstFrom(steps, s, i, groups) is None
+
+pub fn isPassed(steps: List[matching.Step], gate: Gate) -> bool:
+    return gate.at < 0
+        or gate.at < len(steps)
+            and gate.text == matching.lead(steps, gate.at)
+            and len(gate.text) > 0
+            and all(staysBelow(steps[pc], pc, gate.at) for pc in range(gate.at))
+            and len(gate.ahead) == 256
+            and all(gate.ahead[b] == 1 for b in range(128, 256))
+            and all(
+                all(gate.ahead[b] == 1 or not matching.takes(steps[pc], b) for b in range(128))
+                for pc in range(gate.at)
+            )
+
+fn staysBelow(step: matching.Step, pc: int, limit: int) -> bool:
+    match step:
+        case Jump(to):
+            return to <= limit
+        case Fork(first, second):
+            return first <= limit and second <= limit
+        case Loop(body, _, _):
+            return body <= limit
+        case Done:
+            return false
+        case _:
+            return true
+
+fn needsStart(steps: List[matching.Step], pc: int) -> bool:
+    decreases len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        return false
+    match steps[pc]:
+        case Keep(_):
+            return needsStart(steps, pc + 1)
+        case Check(TextStart):
+            return true
+        case _:
+            return false
+
+fn gateOf(machine: matching.Machine) -> Gate:
+    ensure isRight(machine.steps, result)
+
+pub fn isKnown(gate: Gate, s: bytes, known: Known) -> bool:
+    return known.since < 0
+        or gate.at >= 0
+            and known.since <= known.low <= known.hit <= len(s) + 1
+            and all(not s.hasAt(gate.text, k) for k in range(known.since, known.hit))
+            and (known.hit <= len(s) or known.low == known.hit)
+            and (known.hit > len(s) or s.hasAt(gate.text, known.hit))
+            and (
+                known.low == known.since or known.low > len(s) or gate.ahead[s[known.low - 1]] != 1
+            )
+
+fn nothing() -> Known:
+    return Known(-1, 0, 0)
+
+fn knownFrom(gate: Gate, s: bytes, i: int) -> Known:
+    require gate.at >= 0 and len(gate.text) > 0 and len(gate.ahead) == 256 and 0 <= i <= len(s)
+    ensure isKnown(gate, s, result) and result.since == i and i <= result.hit
+
+# What cannot be promised yet: it goes over each byte of the text a few times at most, however
+# often it is asked with the same value.
+fn next(
+    gate: Gate,
+    ghost steps: List[matching.Step],
+    s: bytes,
+    i: int,
+    ghost groups: int,
+    mut known: Known
+) -> Option[int]:
+    require isRight(steps, gate) and 0 <= i <= len(s) and 0 <= groups and isKnown(gate, s, known)
+    ensure isKnown(gate, s, known)
+    ensure result is None implies matching.firstFrom(steps, s, i, groups) is None
+    ensure result is Some
+        implies i <= result.value <= len(s)
+            and matching.firstFrom(steps, s, result.value, groups)
+                == matching.firstFrom(steps, s, i, groups)
+
+# What cannot be promised yet: it goes over the bytes ahead of hit once, and stops at the first
+# that no match can have there.
+fn knownBy(gate: Gate, s: bytes, hit: int) -> Known:
+    require gate.at >= 0 and len(gate.text) > 0 and len(gate.ahead) == 256 and 0 <= hit <= len(s)
+    require s.hasAt(gate.text, hit) and all(not s.hasAt(gate.text, k) for k in range(hit))
+    ensure isKnown(gate, s, result)

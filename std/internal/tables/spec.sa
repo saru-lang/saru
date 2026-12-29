@@ -1,0 +1,414 @@
+use std::internal::gates
+use std::internal::matching
+use std::internal::patterns
+use std::internal::ways
+
+const width = 64
+
+const deepest = 16
+
+const unknown = 0xf0000000
+
+const special = 0x10000000
+
+const mostStates = 1024
+pub const goesAhead = 0
+
+pub const hitsFirst = 1
+
+pub const hitsOther = 2
+
+pub const startsAnew = 3
+
+pub const endsHere = 4
+
+pub type State(ids: List[int], mine: int, isOpen: bool, before: int) implements Clone
+
+type Table(
+    looks: bool,
+    isOrdered: bool,
+    ones: List[int],
+    classes: bytes,
+    codes: List[int],
+    sums: List[int],
+    states: List[State],
+    next: List[int]
+) implements Clone:
+    invariant all(0 <= x < 0x100000000 for x in self.next)
+
+pub type Finder(
+    machine: matching.Machine,
+    gate: gates.Gate,
+    table: List[Table],
+    pairs: List[Pairs],
+    isBare: bool,
+    isPlain: bool,
+    isShort: bool,
+    isClear: bool
+) implements Clone:
+    invariant gates.isRight(self.machine.steps, self.gate)
+    invariant all(isRight(self.machine.steps, t) for t in self.table)
+    invariant len(self.pairs) == 0
+        or len(self.table) > 0 and arePairs(self.machine.steps, self.table[0], self.pairs[0])
+    invariant not self.isBare or isBare(self.machine.steps)
+    invariant not self.isPlain
+        or self.gate.at >= 0
+            and isPlain(self.machine.steps, 0)
+            and self.gate.text == matching.lead(self.machine.steps, 0)
+
+pub type Turn(state: State, what: int, isLost: bool)
+
+pub type Reach(ids: List[int], seen: bytes, isHit: bool, isLost: bool)
+
+pub type Trail(memo: matching.Memo, known: gates.Known, spent: int, own: List[Table])
+
+pub type Pairs(firsts: bytes, seconds: bytes) implements Clone
+
+pub fn arePairs(steps: List[matching.Step], table: Table, pairs: Pairs) -> bool:
+    return len(pairs.firsts) == 3
+        and len(pairs.seconds) == 3
+        and all(isFirst(steps, table, pairs, b) for b in range(128))
+
+pub fn isFirst(steps: List[matching.Step], table: Table, pairs: Pairs, first: int) -> bool:
+    return endsAt(steps, table, first)
+        or first in pairs.firsts
+            and all(
+                second in pairs.seconds or endsBy(steps, table, first, second)
+                for second in range(128)
+            )
+
+pub fn endsAt(steps: List[matching.Step], table: Table, first: int) -> bool:
+    return all(
+        failsAt(steps, table.looks, fresh(before), codeOf(table, first))
+        for before in range(5 if table.looks else 1)
+    )
+
+pub fn endsBy(steps: List[matching.Step], table: Table, first: int, second: int) -> bool:
+    return all(
+        failsBy(steps, table.looks, fresh(before), codeOf(table, first), codeOf(table, second))
+        for before in range(5 if table.looks else 1)
+    )
+
+pub fn codeOf(table: Table, byte: int) -> int:
+    return table.codes[table.classes[byte]]
+        if 0 <= byte < len(table.classes) and 0 <= table.classes[byte] < len(table.codes)
+        else -1
+
+pub fn failsAt(steps: List[matching.Step], looks: bool, st: State, code: int) -> bool:
+    turn = moved(steps, looks, st, code)
+    return not turn.isLost
+        and (turn.what == startsAnew or turn.what == goesAhead and turn.state.mine == 0)
+
+pub fn failsBy(steps: List[matching.Step], looks: bool, st: State, first: int, second: int) -> bool:
+    turn = moved(steps, looks, st, first)
+    return failsAt(steps, looks, st, first)
+        or not turn.isLost and turn.what == goesAhead and failsAt(steps, looks, turn.state, second)
+
+pub fn isSound(finder: Finder) -> bool:
+    steps = finder.machine.steps
+    return gates.isRight(steps, finder.gate)
+        and all(isRight(steps, t) for t in finder.table)
+        and (
+            len(finder.pairs) == 0
+                or len(finder.table) > 0 and arePairs(steps, finder.table[0], finder.pairs[0])
+        )
+        and (not finder.isBare or isBare(steps))
+        and (
+            not finder.isPlain
+                or finder.gate.at >= 0
+                    and isPlain(steps, 0)
+                    and finder.gate.text == matching.lead(steps, 0)
+        )
+
+fn isBare(steps: List[matching.Step]) -> bool:
+    last = len(steps) - 1
+    return last >= 2
+        and steps[0] == matching.Keep(0)
+        and steps[last - 1] == matching.Keep(1)
+        and steps[last] is Done
+        and all(
+            steps[pc] is not Keep
+                and (steps[pc] is not Loop or steps[pc].body >= 1)
+                and gates.staysBelow(steps[pc], pc, last - 1)
+            for pc in range(1, last - 1)
+        )
+
+fn isPlain(steps: List[matching.Step], pc: int) -> bool:
+    decreases len(steps) - pc
+    if pc < 0 or pc >= len(steps):
+        return false
+    match steps[pc]:
+        case Keep(_):
+            return isPlain(steps, pc + 1)
+        case One(_, _, _, depth):
+            return depth >= 0 and matching.lead(steps, pc) != "" and isPlain(steps, pc + 1)
+        case Done:
+            return true
+        case _:
+            return false
+
+pub fn isRight(steps: List[matching.Step], table: Table) -> bool:
+    return isFit(steps, table) and areClasses(steps, table) and areMoves(steps, table)
+
+pub fn isFit(steps: List[matching.Step], table: Table) -> bool:
+    return isSmall(steps, table.looks)
+        and len(steps) <= 0x1000
+        and (len(table.states) >= 5 or not table.looks and len(table.states) >= 1)
+        and len(table.states) <= mostStates
+        and len(table.next) == width * len(table.states)
+        and all(isState(table.states[q]) for q in range(len(table.states)))
+        and all(table.states[q] == fresh(q) for q in range(5 if table.looks else 1))
+
+pub fn isSmall(steps: List[matching.Step], looks: bool) -> bool:
+    return all(0 <= matching.depthOf(x) < deepest for x in steps)
+        and (looks or all(x is not Check for x in steps))
+        and all(isUsual(x) for x in steps)
+
+fn isUsual(step: matching.Step) -> bool:
+    match step:
+        case Check(Edge(word)) | Check(NoEdge(word)):
+            return all(ways.isOneOf(c, [word], false) == isWordCode(c) for c in range(128))
+        case _:
+            return true
+
+pub fn isState(st: State) -> bool:
+    return 0 <= st.mine <= len(st.ids) and (st.isOpen or st.mine == len(st.ids))
+
+pub fn fresh(before: int) -> State:
+    return State([0], 1, true, before)
+
+pub fn areClasses(steps: List[matching.Step], table: Table) -> bool:
+    return len(table.classes) == 256
+        and all(table.classes[b] == width - 1 for b in range(128, 256))
+        and 0 < len(table.codes) < width
+        and len(table.sums) == len(table.codes)
+        and table.codes[len(table.codes) - 1] == -1
+        and all(table.codes[k] >= 0 for k in range(len(table.codes) - 1))
+        and all(0 <= table.classes[b] < len(table.codes) - 1 for b in range(128))
+        and all(areAlike(steps, table.looks, table.codes[table.classes[b]], b) for b in range(128))
+        and all(
+            table.sums[k] == sumOf(steps, table.looks, table.ones, len(table.ones), table.codes[k])
+            for k in range(len(table.codes) - 1)
+        )
+        and len(table.ones) <= 56
+        and (
+            not table.isOrdered
+                or all(areOrdered(steps[pc]) for pc in table.ones if 0 <= pc < len(steps))
+        )
+        and all(0 <= pc < len(steps) for pc in table.ones)
+        and all(
+            step is not One or any(takesAlike(step, steps[pc]) for pc in table.ones)
+            for step in steps
+        )
+
+fn areOrdered(step: matching.Step) -> bool:
+    return step is not One or all(isOrdered(x.spans) for x in step.classes)
+
+fn isOrdered(spans: List[patterns.Span]) -> bool:
+    return all(x.first <= x.last for x in spans)
+        and all(spans[i].last <= spans[i + 1].first for i in range(len(spans) - 1))
+
+fn takesAlike(a: matching.Step, b: matching.Step) -> bool:
+    return a is One
+        and b is One
+        and a.classes == b.classes
+        and a.others == b.others
+        and a.folds == b.folds
+
+pub fn sumOf(steps: List[matching.Step], looks: bool, ones: List[int], n: int, code: int) -> r: int:
+    decreases n
+    ensure 0 <= r
+    if n <= 0 or n > len(ones) or not 0 <= ones[n - 1] < len(steps):
+        return kindOf(looks, code)
+    return 2 * sumOf(steps, looks, ones, n - 1, code)
+        + (1 if matching.takes(steps[ones[n - 1]], code) else 0)
+
+fn kindOf(looks: bool, code: int) -> r: int:
+    ensure 0 <= r <= 4
+    if not looks or code < 0:
+        return 0
+    if code == '\n':
+        return 1
+    if isWordCode(code):
+        return 2
+    return 3 if code < 128 else 4
+
+pub fn isWordCode(code: int) -> bool:
+    return 'a' <= code <= 'z' or 'A' <= code <= 'Z' or '0' <= code <= '9' or code == '_'
+
+pub fn areAlike(steps: List[matching.Step], looks: bool, a: int, b: int) -> bool:
+    return a >= 0
+        and b >= 0
+        and kindOf(looks, a) == kindOf(looks, b)
+        and all(matching.takes(x, a) == matching.takes(x, b) for x in steps)
+
+pub fn areMoves(steps: List[matching.Step], table: Table) -> bool:
+    return all(isRow(steps, table, q) for q in range(len(table.states)))
+
+pub fn isRow(steps: List[matching.Step], table: Table, q: int) -> bool:
+    return all(isMove(steps, table, q, k, table.next[width * q + k]) for k in range(width))
+
+pub fn isMove(steps: List[matching.Step], table: Table, q: int, k: int, entry: int) -> bool:
+    if entry >= unknown:
+        return true
+    if not 0 <= q < len(table.states) or not 0 <= k < len(table.codes) or entry < 0:
+        return false
+    turn = moved(steps, table.looks, table.states[q], table.codes[k])
+    to = placeOf(entry) // width
+    return not turn.isLost
+        and entry // special == turn.what
+        and placeOf(entry) % width == 0
+        and 0 <= to < len(table.states)
+        and table.states[to] == turn.state
+
+fn placeOf(entry: int) -> int:
+    return entry % special
+
+pub fn moved(steps: List[matching.Step], looks: bool, st: State, code: int) -> Turn:
+    none = Reach([], [0 for _ in range(deepest * len(steps))], false, false)
+    a = explored(steps, code, st.before, st.ids, 0, st.mine, none)
+    kind = kindOf(looks, code)
+    if a.isLost:
+        return Turn(st, goesAhead, true)
+    if a.isHit:
+        return Turn(State(a.ids, len(a.ids), false, kind), hitsFirst, false)
+    if not st.isOpen:
+        what = endsHere if len(a.ids) == 0 else goesAhead
+        return Turn(State(a.ids, len(a.ids), false, kind), what, false)
+    b = opened(
+        steps,
+        code,
+        st.before,
+        0,
+        0,
+        explored(steps, code, st.before, st.ids, st.mine, len(st.ids), a)
+    )
+    if b.isLost:
+        return Turn(st, goesAhead, true)
+    if b.isHit:
+        return Turn(State(a.ids, len(a.ids), false, kind), hitsOther, false)
+    if len(b.ids) == 0:
+        return Turn(fresh(kind), startsAnew, false)
+    return Turn(State(b.ids, len(a.ids), true, kind), goesAhead, false)
+
+pub fn explored(
+    steps: List[matching.Step],
+    code: int,
+    before: int,
+    ids: List[int],
+    from: int,
+    n: int,
+    reach: Reach
+) -> Reach:
+    decreases n
+    if n <= from or n <= 0 or n > len(ids):
+        return reach
+    id = ids[n - 1]
+    done = explored(steps, code, before, ids, from, n - 1, reach)
+    return opened(steps, code, before, id // deepest, id % deepest, done)
+
+pub fn opened(
+    steps: List[matching.Step], code: int, before: int, pc: int, far: int, r: Reach
+) -> Reach:
+    decreases far, len(steps) - pc
+    if r.isHit or r.isLost or pc < 0 or pc >= len(steps) or not 0 <= far < deepest:
+        return r
+    id = deepest * pc + far
+    if id >= len(r.seen) or r.seen[id] != 0:
+        return r
+    out = match steps[pc]:
+        case One(_, _, _, depth):
+            Reach(r.ids + [deepest * (pc + 1) + depth], r.seen, false, false)
+                if code >= 0 and 0 <= depth < deepest and matching.takes(steps[pc], code)
+                else r
+        case Check(place):
+            Reach(r.ids, r.seen, false, true)
+                if isBlind(place, before, code)
+                else opened(steps, code, before, pc + 1, far, r)
+                if holds(place, before, code)
+                else r
+        case Keep(_): opened(steps, code, before, pc + 1, far, r)
+        case Jump(to): opened(steps, code, before, to, far, r) if to > pc else r
+        case Fork(first, second):
+            opened(steps, code, before, second, far, opened(steps, code, before, first, far, r))
+                if first > pc and second > pc
+                else r
+        case Round(depth): opened(steps, code, before, pc + 1, matching.least(far, depth), r)
+        case Loop(body, depth, lazy):
+            opened(steps, code, before, pc + 1, matching.least(far, depth), r)
+                if far <= depth or depth < 0
+                else opened(
+                    steps,
+                    code,
+                    before,
+                    body,
+                    depth,
+                    opened(steps, code, before, pc + 1, matching.least(far, depth), r)
+                )
+                if lazy
+                else opened(
+                    steps,
+                    code,
+                    before,
+                    pc + 1,
+                    matching.least(far, depth),
+                    opened(steps, code, before, body, depth, r)
+                )
+        case Fail: r
+        case Done: Reach(r.ids, r.seen, true, false)
+    return Reach(out.ids, set(out.seen, id, 1), out.isHit, out.isLost)
+
+fn isBlind(place: patterns.Place, before: int, code: int) -> bool:
+    return (place is Edge or place is NoEdge) and (before == 4 or code >= 128)
+
+fn holds(place: patterns.Place, before: int, code: int) -> bool:
+    match place:
+        case TextStart:
+            return before == 0
+        case TextEnd:
+            return code < 0
+        case LineStart:
+            return before <= 1
+        case LineEnd:
+            return code < 0 or code == '\n'
+        case Boundary | Edge(_):
+            return (before == 2) != isWordCode(code)
+        case NoBoundary | NoEdge(_):
+            return (before == 2) == isWordCode(code)
+
+fn finderOf(steps: List[matching.Step]) -> Finder:
+    require 0 < len(steps) <= 0x100000 and all(0 <= matching.depthOf(x) <= 1000 for x in steps)
+    ensure result.machine.steps == steps and isSound(result)
+
+pub opaque fn isTrue(trail: Trail, finder: Finder, s: bytes) -> bool:
+    return matching.isTrue(trail.memo, finder.machine, s)
+        and gates.isKnown(finder.gate, s, trail.known)
+        and all(isRight(finder.machine.steps, t) for t in trail.own)
+
+fn begin() -> Trail:
+    return Trail(matching.Memo([], 0), gates.Known(-1, 0, 0), 0, [])
+
+pub law beginsTrue(finder: Finder, s: bytes):
+    ensure isTrue(begin(), finder, s)
+
+# What cannot be promised yet: the time of all calls with the same trail together grows no faster
+# than the text and the steps. If the table costs more than that, matching takes its place.
+fn find(kept: List[Finder], s: bytes, i: int, groups: int, mut trail: Trail) -> Option[ways.Point]:
+    require len(kept) == 1
+    require 0 <= i <= len(s) <= 0x100000000
+        and 0 <= groups <= 0x3fffffffffffffff
+        and isTrue(trail, kept[0], s)
+        and isSound(kept[0])
+    ensure result == matching.firstFrom(kept[0].machine.steps, s, i, groups)
+        and isTrue(trail, kept[0], s)
+
+fn findOnce(kept: List[Finder], s: bytes, i: int, groups: int) -> Option[ways.Point]:
+    require len(kept) == 1
+    require 0 <= i <= len(s) <= 0x100000000
+        and 0 <= groups <= 0x3fffffffffffffff
+        and isSound(kept[0])
+    ensure result == matching.firstFrom(kept[0].machine.steps, s, i, groups)
+
+fn has(finder: Finder, s: bytes) -> bool:
+    require len(s) <= 0x100000000 and isSound(finder)
+    ensure result == (matching.firstFrom(finder.machine.steps, s, 0, 0) is Some)
