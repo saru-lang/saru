@@ -96,6 +96,8 @@ type Traits struct {
 	// Restores says that the program itself ends the handler of a signal, with
 	// a call of the system.
 	Restores bool
+	// spills is Options.Spills.
+	spills int
 }
 
 // Processor writes the code that differs between processors. The Compiler that

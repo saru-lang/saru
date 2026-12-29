@@ -758,7 +758,8 @@ func (l *lowering) less(e *core.Expr) *Value {
 	if e.Args[0].Type.Kind == core.Float {
 		return l.emit(map[Op]Op{Lt: FLt, Le: FLe}[op], 0, x, y)
 	}
-	if e.Args[0].Type.Kind == core.U64 {
+	// The other side may be of a smaller type, such as u8. It is never negative either.
+	if e.Args[0].Type.Kind == core.U64 || e.Args[1].Type.Kind == core.U64 {
 		op = map[Op]Op{Lt: Ult, Le: Ule}[op]
 	}
 	return l.op(op, x, y)

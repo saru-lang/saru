@@ -59,6 +59,7 @@ type Options struct {
 	Held        *Held    // for tests: gets what each call holds, besides the table in the program
 	Trial       ir.Trial // for tests
 	Demanding   bool     // for tests: on x86-64, ask for a processor that does not exist
+	Spills      int      // for tests: every so manieth value gets no register, all with 1
 }
 
 // Image is a program before it becomes a file.
@@ -92,6 +93,11 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	var wg sync.WaitGroup
 	turns := make(chan bool, runtime.GOMAXPROCS(0))
 	limits := traits.Limits
+	if o.Spills > 0 {
+		of := *traits
+		of.spills = o.Spills
+		traits = &of
+	}
 	limits.Without = o.Without
 	copies := &ir.Copies{Counted: o.Copies}
 	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, o.Trial, copies, func(f *ir.Func) {
