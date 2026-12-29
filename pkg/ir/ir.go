@@ -72,13 +72,13 @@ const (
 	Copy    // Args[2] bytes from Args[1] to Args[0], where there is room for Args[3]
 	Same    // whether Args[2] bytes at Args[0] and Args[1] are equal
 	Digest  // a hash of Args[1] bytes at Args[0], begun with Args[2]
-	Scan    // how many of Args[0] rounds pass Lane, given Size addresses and then other bytes
+	Scan    // how many of Args[0] rounds pass Lane, given Size addresses and then other bytes; Shift is one of those below
 	Map     // Args[0] rounds of Lane write their bytes to Args[1]
 	Fill    // Args[0] elements of Imm bytes at Args[1] with Args[2]
 	Fold    // adds Args[0] rounds of Lane to Args[1], and that sum each time to Args[2] if Shift is set
 	Decimal // the number that Args[0] bytes at Args[1] give if each counts ten times the next; at most 16
 	Repunit // the number written as Args[0] ones, of which there are at most 16
-	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true
+	Mask    // which of the next 64 rounds of Lane, or Args[0] if there are fewer, are true; behind the first of them others may be said to be
 	Low     // the place of the lowest bit that is set, 64 if there is none
 	Clear   // how many bits are not set above the highest that is
 	Ones    // how many bits are set
@@ -258,6 +258,9 @@ type Func struct {
 	// are given take.
 	Area int64
 
+	// lists has the memory of lists of bytes whose elements the program asks for, each
+	// with the length that it has there: so many bytes are in that memory.
+	lists  [][2]*Value
 	ids    int
 	blocks int
 	walks  int
