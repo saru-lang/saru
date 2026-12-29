@@ -30,9 +30,9 @@ The data of the first table are those of [the command line suite of Blood](https
 
 | Task | What it does | Saru | Go | Rust | C++ | Against the fastest | Memory | Smallest other |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `twitter` | twitter.json into types and back, 60 times | 63 ms ± 2% (0.76 G) | 229 ms ± 4% (2.88 G) | 90 ms ± 3% (1.14 G) | 715 ms ± 3% (7.97 G) | 1.43x | 4 MB | 9 MB |
-| `canada` | canada.json, all floats, 10 times | 100 ms ± 9% (1.27 G) | 300 ms ± 11% (4.30 G) | 106 ms ± 5% (1.40 G) | 716 ms ± 4% (9.10 G) | 1.06x | 10 MB | 26 MB |
-| `catalog` | citm_catalog.json, 40 times | 54 ms ± 3% (0.78 G) | 278 ms ± 2% (3.60 G) | 110 ms ± 3% (1.50 G) | 905 ms ± 3% (10.05 G) | 2.04x | 5 MB | 13 MB |
+| `twitter` | twitter.json into types and back, 60 times | 75 ms ± 3% (0.82 G) | 289 ms ± 2% (2.94 G) | 109 ms ± 5% (1.14 G) | 768 ms ± 2% (7.95 G) | 1.46x | 4 MB | 12 MB |
+| `canada` | canada.json, all floats, 10 times | 115 ms ± 5% (1.35 G) | 352 ms ± 1% (4.29 G) | 119 ms ± 2% (1.41 G) | 771 ms ± 1% (9.06 G) | 1.03x | 10 MB | 27 MB |
+| `catalog` | citm_catalog.json, 40 times | 65 ms ± 4% (0.92 G) | 317 ms ± 1% (3.58 G) | 125 ms ± 1% (1.50 G) | 1000 ms ± 1% (10.06 G) | 1.91x | 5 MB | 15 MB |
 | `regions` | 1,000,000 rows of CSV, added up by region | 119 ms ± 5% (1.40 G) | 184 ms ± 7% (2.06 G) | 135 ms ± 4% (1.86 G) | 387 ms ± 4% (4.86 G) | 1.13x | 1 MB | 1 MB |
 | `stations` | 10,000,000 of the billion rows | 615 ms ± 3% (5.27 G) | 839 ms ± 4% (8.00 G) | 725 ms ± 2% (7.07 G) | 1317 ms ± 1% (16.02 G) | 1.18x | 1 MB | 1 MB |
 | `search` | the task `expression` of above, also in 5 MB | 12 ms ± 5% (0.08 G) | 34 ms ± 4% (0.50 G) | 12 ms ± 6% (0.09 G) | 935 ms ± 5% (16.97 G) | 0.99x | 7 MB | 2 MB |
