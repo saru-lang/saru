@@ -318,7 +318,7 @@ func TestWhatIsToldOfLoops(t *testing.T) {
 			t.Error("the same words on both sides:", says)
 		}
 	}
-	for _, want := range []string{"len(xs) == len(old(xs))", "round <= len(rows[(outer round)])"} {
+	for _, want := range []string{"len(xs) == len(old(xs))", "round <= len(rows[outer round])"} {
 		if !slices.Contains(told, want) {
 			t.Errorf("%q is not among %q", want, told)
 		}

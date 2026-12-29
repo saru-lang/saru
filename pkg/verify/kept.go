@@ -155,7 +155,10 @@ func (r *ranging) inWords(f *kernel.Term, heads map[string]string) string {
 		}
 		taken[word], names[n] = true, kernel.Var(word, sorts[n])
 	}
-	words := func(t *kernel.Term) string { return ofRound.ReplaceAllString(show(r.env, t), "$1") }
+	words := func(t *kernel.Term) string {
+		as := &writer{Env: r.env, names: map[string]string{}, used: taken}
+		return ofRound.ReplaceAllString(bare(as.write(t)), "$1")
+	}
 	if f = f.Subst(names); f.Op == kernel.OpEq && words(f.Args[0]) == words(f.Args[1]) { // long values are cut
 		return ""
 	}

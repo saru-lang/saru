@@ -27,8 +27,8 @@ func (o *Obligation) takesInduction() (measure, note string) {
 	}
 	calls, w := g.recursive(f), o.reads()
 	for _, t := range calls {
-		if !contains(o.Sequent.Goal, t) {
-			continue
+		if !contains(o.Sequent.Goal, t) || slices.ContainsFunc(o.Sequent.Hyps, func(h *kernel.Term) bool { return contains(h, t) }) {
+			continue // what is known of it already is where the steps go on from
 		}
 		d, in := g.prog.Def(t.Name), env{}
 		for i, p := range d.Params {

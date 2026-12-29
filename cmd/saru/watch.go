@@ -128,7 +128,7 @@ func searched(w io.Writer, claims []verify.Claim) {
 	}
 	by, all := map[string]*function{}, []*function{}
 	for _, c := range claims {
-		if core.Foreign(c.Pos.File) || !verify.IsWritten(c.Function) {
+		if core.Foreign(c.Pos.File) || c.Pos.Made != 0 || !verify.IsWritten(c.Function) {
 			continue
 		}
 		f := by[c.Function]

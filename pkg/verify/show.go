@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -132,6 +133,14 @@ func (e *writer) show(t *kernel.Term) string {
 		if e.names != nil && !e.exact && strings.HasPrefix(t.Name, core.Meaning) {
 			return s(0) // programs have one name for both
 		}
+		if e.names != nil && !e.exact {
+			if text, ok := e.gathered(t); ok {
+				return text
+			}
+			if text, ok := e.method(t); ok {
+				return text
+			}
+		}
 		name, args := untyped(t.Name), t.Args
 		if e.exact {
 			name = core.PlainName(t.Name)
@@ -178,6 +187,12 @@ func (e *writer) show(t *kernel.Term) string {
 		}
 		return "not " + s(0)
 	case kernel.OpAnd, kernel.OpOr:
+		if none := map[kernel.Op]kernel.Op{kernel.OpAnd: kernel.OpTrue, kernel.OpOr: kernel.OpFalse}[t.Op]; e.names != nil {
+			said := slices.DeleteFunc(slices.Clone(t.Args), func(a *kernel.Term) bool { return a.Op == none })
+			if len(said) > 0 && len(said) < len(t.Args) { // a call that was opened has told that part
+				return e.show(&kernel.Term{Op: t.Op, Sort: t.Sort, Args: said})
+			}
+		}
 		word := map[kernel.Op]string{kernel.OpAnd: " and ", kernel.OpOr: " or "}[t.Op]
 		if len(t.Args) == 1 {
 			return s(0)

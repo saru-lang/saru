@@ -15,7 +15,7 @@ func TestKindOfStepThatIsMissing(t *testing.T) {
 		"fn half(n: int) -> int:\n    require 0 <= n <= 100\n    ensure 0 <= result <= n\n"
 	for name, c := range map[string]struct{ code, says string }{
 		"a product":         {"lemma f(a: int, b: int):\n    require a >= 1 and b >= 1\n    ensure a * b >= 3\n    pass\n", "a product of two unknowns"},
-		"one of several":    {"lemma f(a: int, b: int):\n    require a == 1 or a == 2\n    ensure a == b\n    pass\n", "it is known that a == 1 or a == 2, but not which"},
+		"one of several":    {"lemma f(a: int, b: int):\n    require a < 1 or b < a\n    ensure a == b\n    pass\n", "it is known that a < 1 or b < a, but not which"},
 		"a call in another": {"lemma f(n: int, k: int):\n    ensure pairs(n) == k\n    pass\n", "the meaning of a call is taken once"},
 		"a float":           {"fn one(x: f64) -> int:\n    return 1 if x < 2.0 else 0\nlemma f():\n    ensure one(1.0 + 0.5) == 1\n    pass\n", "no proof knows what the + of two f64 gives"},
 		"only a promise":    {"lemma f():\n    ensure total([half(10)]) == 5\n    pass\n", "cannot be computed, since half has only a promise"},

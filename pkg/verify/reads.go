@@ -116,8 +116,11 @@ func base(name string) string {
 // letters are for what a claim about all numbers of a range calls each of them.
 var letters = strings.Split("i j k n m p q r", " ")
 
-func (e *writer) letter() string {
-	for _, l := range letters {
+func (e *writer) letter() string { return e.nameOf(letters) }
+
+// nameOf gives the first of some names that nothing else has here.
+func (e *writer) nameOf(some []string) string {
+	for _, l := range some {
 		if !e.used[l] && !slices.Contains(e.binds, l) {
 			return l
 		}

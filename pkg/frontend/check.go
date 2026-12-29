@@ -130,6 +130,14 @@ type checker struct {
 	// spokenOf has the functions that promises or proofs speak of although nothing
 	// says what they give, and where the first of these is.
 	spokenOf map[string]core.Pos
+	// saidBy has what judgedBy found.
+	saidBy map[string]*defDecl
+	// copies says that the body at hand is one of a promise, see takesCopy, and read how often it
+	// reads each name.
+	copies bool
+	read   map[string]int
+	// steadyAs has what steadyBy found.
+	steadyAs map[string]*specDecl
 	// declares has what declares each spec, also one for particular types.
 	declares map[*core.Spec]*specDecl
 	called   []string
@@ -296,7 +304,12 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 					requires = of.Requires
 				}
 			}
-			c.derived(t, func() { c.body(f, owner, requires) })
+			check := func() { c.body(f, owner, requires) }
+			if (t.spec || t.echoes) && !t.Proof {
+				c.derived(t, func() { c.inCopies(f.Body, check) })
+			} else {
+				c.derived(t, func() { c.asWritten(check) })
+			}
 			if f.Self != "" {
 				c.adopt(f, t)
 			}
@@ -874,7 +887,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			if t.Name != t.Self+"."+p.Name && !(sign && plainName(t.Name) == t.Self+"."+p.Name) {
 				continue
 			}
-			f.Wide = f.Wide || f.Proof
+			f.Wide, f.Promised = f.Wide || f.Proof, true
 			if promised = true; of.open() {
 				c.adoptOperator(f, t, of, p)
 			}
@@ -1131,6 +1144,9 @@ func (c *checker) steadyFor(pos core.Pos, each string, run func()) {
 		}
 		if h.Kind == core.Let && h.Expr.Kind == core.Call && strings.HasPrefix(h.Expr.Name, listOfViews+"[") {
 			made += ".views()"
+		}
+		if part, names, _, only, ok := c.at.mod.madeFrom(pos); each != "" && ok && only == "" && slices.ContainsFunc(c.hoisted[n:], func(s *core.Stmt) bool { return s.Expr != nil && s.Expr.Reads(each) }) {
+			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name, and each %[1]s has another one: write a function that takes %[1]s and gives %[2]s, and call it here", names, part)
 		}
 		if each != "" && h.Expr.Reads(each) {
 			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name, and each %[1]s has another one: write a function that takes %[1]s and begins with %[2]svalue = %[3]s, and call it here", plain(each), mut, made)
@@ -1511,7 +1527,7 @@ func (c *checker) match(s *core.Stmt) {
 	var root *binding
 	if s.Move {
 		if c.proof || s.Expr.Kind != core.Var {
-			core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
+			c.needsVariable(s, s.Expr)
 		}
 		s.Expr = c.value(s.Expr, nil)
 		if t = s.Expr.Type; t.Kind == core.Lent {

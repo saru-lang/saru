@@ -577,6 +577,16 @@ func (c *checker) proves(e *core.Expr, f *core.Fn) {
 func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 	full := c.full(e)
 	t := c.defs[full]
+	if t == nil && c.specs[full] == nil {
+		if t = c.judgedBy(full); t == nil {
+			t = c.judgedBy(c.tableNew(e.Name))
+		}
+		if t == nil {
+			if s := c.steadyBy(full); s != nil {
+				return c.unsaid(e, s, want)
+			}
+		}
+	}
 	if t == nil {
 		switch {
 		case c.specs[full] != nil:
@@ -663,6 +673,12 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	name, _ := c.ownerOf(t, e.Name, false)
+	if args := c.entriesOf(t); args != nil && name == "" {
+		if d := c.judgedBy(c.mods[mapPath].full(mapType + "." + e.Name)); d != nil && len(d.params) == len(args) {
+			e.Kind, e.Name, e.Index = core.Call, c.def(d, args).Name, resolved
+			return
+		}
+	}
 	if t.Kind != core.Named && name == "" {
 		core.Fail(e.Pos, "unknown-name", "%s has no method %s in promises and proofs%s", t, e.Name, former[e.Name]+c.nowAtHome(t, e.Name)+c.behind(e))
 	}
@@ -679,6 +695,19 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	if name += "." + e.Name; c.defs[name] == nil {
 		c.noText(e, t)
+		if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil {
+			if d := c.judgedBy(name); d != nil && len(m.args) == len(d.params) {
+				c.offered(e.Pos, t, e.Name, false)
+				e.Kind, e.Name, e.Index = core.Call, c.def(d, m.args).Name, resolved
+				return
+			}
+			if s := c.steadyBy(name); s != nil {
+				c.offered(e.Pos, t, e.Name, false)
+				e.Kind = core.Call
+				e.Name, e.Index = c.unsaid(e, s, nil).Name, resolved
+				return
+			}
+		}
 	}
 	if c.defs[name] != nil || c.behind(e) == "" {
 		c.offered(e.Pos, t, e.Name, false)

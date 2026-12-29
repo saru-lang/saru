@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/saru-lang/saru/pkg/advice"
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -88,4 +90,23 @@ func lawsAbout(at core.Pos, function string) string {
 	}
 	name := strings.ReplaceAll(module, "/", "::")
 	return fmt.Sprintf("saru doc %s shows what %s takes by %s", name, function, strings.Join(laws, " and "))
+}
+
+// lawBeside says for an ensure that a function with a body does not show by itself what to write in
+// its place, since only the proof of a law can have steps.
+func lawBeside(root *frontend.Package, failures []*core.Diagnostic) {
+	for _, d := range failures {
+		if d.Counterexample != "" || d.Weak != "" || !strings.Contains(d.Message, "a check of def ") {
+			continue
+		}
+		law, function := advice.LawFor(root.Files, d.Pos)
+		if law == "" {
+			continue
+		}
+		head, _, _ := strings.Cut(law, "\n")
+		head = strings.TrimSuffix(strings.TrimPrefix(head, "pub "), " for "+function+":")
+		d.Note = "nothing beside a body can have steps. Take this ensure out of " + function + ", write the law\n    " +
+			strings.ReplaceAll(law, "\n", "\n    ") +
+			"\n  and show it in a file beside spec.sa, by\n    proof " + strings.TrimPrefix(head, "law ") + ":"
+	}
 }

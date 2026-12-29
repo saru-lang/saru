@@ -193,9 +193,35 @@ func (s *search) saysItself(f *kernel.Term) {
 	}
 }
 
-// puts says that a call only puts values into the text of a function that is known.
+// puts says that a call only puts values into the text of a function that is known, or into the
+// comparison of two numbers that a def is, as int.before(a, b) is a < b.
 func (s *search) puts(t *kernel.Term) bool {
-	return s.written && s.env.Defs[t.Name].Nameless && t.Args[0].Op == kernel.OpCon && !s.circular(t.Name)
+	if !s.written {
+		return false
+	}
+	d := s.env.Defs[t.Name]
+	return d.Nameless && t.Args[0].Op == kernel.OpCon && !s.circular(t.Name) || s.compares(t.Name)
+}
+
+// compares says that a def is no more than the order of two numbers that it is given.
+func (s *search) compares(name string) (is bool) {
+	is, known := s.orders[name]
+	if known {
+		return is
+	}
+	if s.orders == nil {
+		s.orders = map[string]bool{}
+	}
+	defer func() { s.orders[name] = is }()
+	f := s.env.Defs[name].Body
+	if f.Op == kernel.OpNot {
+		f = f.Args[0]
+	}
+	if f.Op != kernel.OpLe {
+		return false
+	}
+	ps := kernel.Sub(f.Args[0], f.Args[1]).Poly().Parts
+	return len(ps) == 2 && ps[0].Atom.Op == kernel.OpVar && ps[1].Atom.Op == kernel.OpVar
 }
 
 // decide goes on until nothing new follows.
@@ -248,6 +274,11 @@ func (s *search) decide() *result {
 // cases without them would leave too little for the time when they are known.
 const casesEarly = 1000
 
+// placesMost is how many steps the cases of where an element stands may take, from the first one on.
+// Nearly all claims that are shown by such cases take less, and one that is not shown could take all
+// that there is.
+const placesMost = 3200
+
 // byCases shows each case of the claim apart, where nothing new follows, or gives nil, and then all is
 // as it was. No case takes in more facts, since each would do so again: they are for the claim as a
 // whole.
@@ -270,10 +301,34 @@ func (s *search) byCases() *result {
 	return s.aside(func() *result {
 		step := s.nextPlace()
 		if step == nil {
+			if added, end := s.atLast(); end != nil {
+				return end
+			} else if added {
+				return s.decide()
+			}
+			if added, end := s.inPieces(); end != nil {
+				return end
+			} else if added {
+				return s.decide()
+			}
+			step = s.nextPiece()
+		}
+		if step == nil {
+			if id := s.eitherAny(); id >= 0 {
+				return s.split(id)
+			}
+			if id := s.oneOfFew(); id >= 0 {
+				return s.split(id)
+			}
 			if s.stuck != nil && len(s.later) == 0 {
 				s.stuck()
 			}
 			return nil
+		}
+		if s.placing && !s.placedOnce {
+			most := s.most
+			s.most, s.placedOnce = min(most, s.worked()+placesMost), true
+			defer func() { s.most, s.placedOnce = most, false }()
 		}
 		if r := s.take(step, 0); r != nil {
 			return r
@@ -425,7 +480,7 @@ func (s *search) nextPlace() *kernel.Step {
 			return &kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{r.any, at}}
 		}
 	}
-	return nil
+	return s.nextOfFew()
 }
 
 // leftOver finds an alternative of which all cases but one are ruled out, or all.
@@ -482,6 +537,26 @@ func (s *search) claims(t *kernel.Term) {
 	case kernel.OpIte:
 		s.claims(t.Args[1])
 		s.claims(t.Args[2])
+	case kernel.OpAdd:
+		s.claimsIfs(t, map[int]bool{})
+	}
+}
+
+// claimsWithin takes what a claim about all says of all or of some in turn for a part of the claim, as
+// all(any(x == y for y in ys) for x in xs) does. What else it is put together from is not shown case
+// by case: of ten conditions on each element, a few are what is left to show.
+func (s *search) claimsWithin(t *kernel.Term, been map[int]bool) {
+	if been[t.Key()] {
+		return
+	}
+	been[t.Key()] = true
+	switch t.Op {
+	case kernel.OpForall:
+		s.claims(t)
+	case kernel.OpAnd, kernel.OpOr, kernel.OpNot:
+		for _, a := range t.Args {
+			s.claimsWithin(a, been)
+		}
 	}
 }
 

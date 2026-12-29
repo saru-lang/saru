@@ -1,11 +1,52 @@
 package verify
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
 	"github.com/saru-lang/saru/pkg/prover"
 )
+
+// ofAnyBytes says of a claim that fails in a proof only because a list of bytes may hold any numbers
+// there, which one of code does not, what to require.
+func (c *claim) ofAnyBytes() string {
+	if c.from == nil || !c.from.fn.Proof {
+		return ""
+	}
+	g, f := c.from.g.apart(c.from.env), *c.from.fn
+	f.Locals = map[string]core.Param{}
+	in := env{}
+	for _, p := range f.Params {
+		in[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
+		p.Type = ofCode(p.Type)
+		f.Locals[p.Name] = p
+	}
+	g.fn = &f
+	sq := c.all()
+	more := g.narrow(&state{env: in}, sq.Goal)
+	if len(more) == 0 || prover.Glance(c.Env, kernel.Sequent{Hyps: append(slices.Clip(sq.Hyps), more...), Goal: sq.Goal}, prover.NewEffort(prover.Limit)) == nil {
+		return ""
+	}
+	goal := bare(c.reads().write(sq.Goal))
+	if strings.ContainsAny(goal, "!'~…#@") {
+		goal = "that"
+	}
+	return "a proof speaks of all values, also of bytes beyond 0 to 255, which code never has; require " + goal + " here, and code that calls this shows it by itself"
+}
+
+// ofCode gives the type that code has where a proof has lists of numbers for bytes.
+func ofCode(t *core.Type) *core.Type {
+	if t == nil || t.Elem == nil {
+		return t
+	}
+	own := *t
+	if own.Elem = ofCode(t.Elem); t.Shown() == "bytes" {
+		own.Elem = &core.Type{Kind: core.U8}
+	}
+	return &own
+}
 
 // lacks says what kind of step may be missing, where that can be told from where the rules for
 // written steps stop.

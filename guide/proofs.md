@@ -48,13 +48,13 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 
 1. **A call stands for what it returns, once.** That goes for each call in the claim, and for each known fact that is a call or is made of calls with `and`, `or` and `not`. The calls inside of what it returns stay as they are: a known `canJoin(l, r)` that returns `isSound(l) and isSound(r)` says no more than these two, and `assert isSound(l)` opens the next one.
 2. **Equals take each other's place**, also within calls, values and lists, and along a chain `a == b == c`.
-3. **Linear arithmetic**, with `//` and `%` by a number: sums, multiples by a number, and comparisons of them.
+3. **Linear arithmetic**, with `//` and `%` by a number: sums, multiples by a number, and comparisons of them. What is less than such a multiple stays apart from it, so `9 * row + column` tells both, and `max(x, 1)` is `x` where `x >= 1`.
 4. **The only case left.** Of `if`, `match` and a known `or`, the case that remains when all others are ruled out.
 5. **A claim in parts.** Each side of an `and`, both directions of an equality of truths, and each case where one side of the claim is an `if` or a `match`.
 6. **Induction** by a call of the lemma itself for something smaller, below `decreases`.
-7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known.
+7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known, also where a variable is one of these.
 8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is, or if the same places are replaced, in any order.
-9. **What goes through a list** goes through its pieces: `sum`, `all`, `any`, `[f(x) for x in xs if p(x)]`, and a function that returns one of these. So for `xs + [x]`, `a + b`, `xs[:k + 1]` and `xs[1:]` it is what the pieces give, joined, and for `set(xs, i, x)` a sum or a list without `if` changes by that element.
+9. **What goes through a list** goes through its pieces: `sum`, `all`, `any`, `[f(x) for x in xs if p(x)]`, and a function that returns one of these. So for `xs + [x]`, `a + b`, `xs[:k + 1]` and `xs[1:]` it is what the pieces give, joined, and for `set(xs, i, x)` a sum, or a list without `if`, changes by that element. An element is found in the piece where it then stands, so what is in `xs` and is not `xs[i]` is in `xs[:i] + xs[i + 1:]`, and what holds for all of the one holds for all of the other.
 10. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
 
 ```python spec.sa
@@ -147,6 +147,16 @@ lemma oneReplaced(xs: List[int], i: int, x: int):
     require 0 <= i < len(xs)
     ensure added(set(xs, i, x)) == added(xs) - xs[i] + x
     ensure doubled(set(xs, i, x)) == set(doubled(xs), i, 2 * x)
+    pass
+
+lemma oneTakenOut(xs: List[int], i: int, x: int):
+    require 0 <= i < len(xs) and x in xs and x != xs[i]
+    ensure x in xs[:i] + xs[i + 1:]
+    pass
+
+lemma places(row: int, column: int, other: int, place: int):
+    require 0 <= column < 9 and 0 <= place < 9 and column != place
+    ensure 9 * row + column != 9 * other + place
     pass
 
 lemma computed():

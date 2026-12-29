@@ -463,6 +463,19 @@ func (a *adviser) constants(file string) map[string]string {
 	return out
 }
 
+// claimsItself says that a goal is what a function says of its answer or of its own steps, and no
+// need of something that it calls. Whoever calls it could not know that either, unless an assert
+// speaks of nothing but the numbers and lengths that are given.
+func claimsItself(message, kind, goal string) bool {
+	if strings.Contains(message, " the assertion holds") {
+		return kind != "fn" || slices.ContainsFunc(applied.FindAllString(goal, -1), func(f string) bool { return f != "len(" })
+	}
+	return slices.ContainsFunc([]string{"a promise of ", "a check of def ", "a check of spec ", "the invariant holds after"},
+		func(what string) bool { return strings.Contains(message, "that "+what) })
+}
+
+var applied = regexp.MustCompile(`[\w.]+\(`)
+
 // requires gives what a function of the code itself may ask of whoever calls it.
 func (a *adviser) requires(s *source, in []piece, t trouble) (out []idea) {
 	if x := a.lacks[unit{s.name, in[0].from}]; x != nil {
@@ -475,7 +488,7 @@ func (a *adviser) requires(s *source, in []piece, t trouble) (out []idea) {
 	if !ok || g.kind != "fn" && g.kind != "lemma" {
 		return nil
 	}
-	own := strings.Contains(t.Message, "a promise of ") // to ask for that itself would say nothing
+	own := claimsItself(t.Message, g.kind, t.Raw) // to ask for that itself would say nothing
 	put := func(says string) {
 		out = append(out, idea{places: ahead(s.name, in[0].body, pad(in[0])+"require "+says)})
 	}

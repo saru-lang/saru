@@ -126,6 +126,8 @@ type specDecl struct {
 	opaque bool
 	// def stands for what it gives, where nothing says what that is.
 	def *defDecl
+	// from has the ensure lines of a method that it was made of.
+	from *fnDecl
 }
 
 type fnDecl struct {
@@ -316,10 +318,23 @@ func (p *parser) name() token {
 		hint := foreign[t.text]
 		if hint == "" && t.kind == 'n' && (builtinTypes[t.text] != nil || textTypes[t.text]) {
 			hint = "; it is a type, so nothing else can have this name"
+		} else if hint == "" && reserved[t.text] {
+			hint = "; it belongs to the language, as these do: " + strings.Join(wordsOfLanguage(), " ")
 		}
 		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, hint)
 	}
 	return t
+}
+
+// wordsOfLanguage gives the words that nothing can have as a name, without the types.
+func wordsOfLanguage() (out []string) {
+	for w := range reserved {
+		if builtinTypes[w] == nil && !textTypes[w] && foreign[w] != later && newWord[w] == "" && w != "List" && w != "bytes" && w != selfType {
+			out = append(out, w)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // inCode refuses the sign of use lines behind a name in code.
@@ -1289,9 +1304,13 @@ func (f *fnDecl) def() *defDecl {
 
 // equals says that f gives what the def with its name gives. If f changes a
 // parameter instead, this then has the value that the def gives.
-func (f *fnDecl) equals() *core.Expr {
+func (f *fnDecl) equals() *core.Expr { return f.equalsTo(f.Name) }
+
+// equalsTo says the same of the def with a name, as the promise of a function has one that does not
+// say how its type is stored.
+func (f *fnDecl) equalsTo(name string) *core.Expr {
 	call, answer := node(core.Call, f.Pos), node(core.Var, f.Pos)
-	call.Name, answer.Name = f.Name, "result"
+	call.Name, answer.Name = name, "result"
 	for _, q := range f.Params {
 		v := node(core.Var, f.Pos)
 		if v.Name = q.Name; q.Mode == core.MutRef && f.Result.Kind == core.Unit {

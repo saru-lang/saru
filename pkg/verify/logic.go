@@ -284,68 +284,6 @@ func open(goal *kernel.Term) bool {
 	return about(goal)
 }
 
-// narrow says that the elements of sequences such as bytes stay within their
-// type, if the goal is about the size of such elements. Code that reads one
-// learns it from the read, and this is for proofs.
-func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
-	lists := map[int]*big.Int{} // the largest element of each
-	var add func(v *kernel.Term, t *core.Type)
-	add = func(v *kernel.Term, t *core.Type) {
-		switch {
-		case t.Kind == core.Lent:
-			add(v, t.Elem)
-		case t.IsSeq() && t.Elem.Unsigned() > 0:
-			lists[v.Key()] = t.Elem.Most()
-		case t.Kind == core.Named:
-			if g.hides(v, t) {
-				g.ofShown(v, t, func(v *kernel.Term, t *core.Type) []*kernel.Term { add(v, t); return nil })
-			} else if d := g.prog.Type(t.Name); d.Struct && d.Machine != nil {
-				for i, f := range d.Machine[0].Fields {
-					if !f.Ghost {
-						add(g.fieldOf(v, t, 0, i, f.Type), f.Type)
-					}
-				}
-			}
-		}
-	}
-	for _, n := range slices.Sorted(maps.Keys(st.env)) { // two names of one value may give it two types
-		if t := g.fn.Locals[n].Type; t != nil {
-			add(st.env[n], t)
-		}
-	}
-	var out []*kernel.Term
-	var within func(t *kernel.Term, all bool)
-	within = func(t *kernel.Term, all bool) {
-		switch t.Op {
-		case kernel.OpForall:
-			within(t.Args[1], true)
-		case kernel.OpAnd, kernel.OpOr, kernel.OpNot, kernel.OpLe, kernel.OpAdd:
-			for _, a := range t.Args {
-				within(a, all)
-			}
-		case kernel.OpAt:
-			v, i := t.Args[0], t.Args[1]
-			most, ok := lists[v.Key()]
-			if !ok {
-				return
-			}
-			if all {
-				i = kernel.Var("#each", kernel.Int)
-			}
-			f := kernel.Or(kernel.Not(inRange(v, i)), upTo(most, kernel.At(v, i)))
-			if all {
-				delete(lists, v.Key())
-				f = kernel.Forall(i, f)
-			}
-			out = append(out, f)
-		}
-	}
-	if len(lists) > 0 {
-		within(goal, false)
-	}
-	return out
-}
-
 func (g *gen) fresh(name string, s kernel.Sort) *kernel.Term {
 	g.count++
 	return kernel.Var(fmt.Sprintf("%s@%d", name, g.count), s)
@@ -427,8 +365,12 @@ func (g *gen) open(e *core.Expr) bool {
 	return g.fn.Private || g.fn.Params[0].Mode == core.MutRef
 }
 
-// stored lists what is true of any value held in memory with type t.
+// stored lists what is true of any value held in memory with type t. A view is of a finished one:
+// where a method gives one of its own value away, it shows that first.
 func (g *gen) stored(v *kernel.Term, t *core.Type) []*kernel.Term {
+	for t.Kind == core.Lent {
+		t = t.Elem
+	}
 	return append(g.held(v, t), g.always(v, t)...)
 }
 

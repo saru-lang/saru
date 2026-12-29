@@ -481,7 +481,12 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil || o.again || root.Tests || wrong {
+			if d := prog.Def(name); f == nil && d != nil && d.Body != nil && len(d.Checks) > 0 {
+				f = interp.Shown(d) // which needs nothing that is wrong elsewhere
+			} else if wrong {
+				return ""
+			}
+			if f == nil || o.again || root.Tests {
 				return ""
 			}
 			bad, _ := interp.CounterexampleBeside(prog, f, lacks.of(f))
@@ -497,6 +502,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		},
 		Found: func(failures []*core.Diagnostic) {
 			explain(prog, failures)
+			lawBeside(root, failures)
 			if !o.again {
 				if root.Tests || wrong || !lacks.say(failures) {
 					outsideNote(prog, failures)
@@ -528,15 +534,17 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			return nil, err
 		}
 	}
-	if len(r.Diagnostics) == 0 {
-		// A name that nothing reads may be what a proof still needs.
-		r.Diagnostics = append(append(r.Diagnostics, unread...), unfixed(prog, own)...)
-		tell(r.Diagnostics...)
+	if !wrong && (fn == "" || len(r.Diagnostics) == 0) {
+		more := append(unread, unfixed(prog, own)...)
+		r.Diagnostics = append(r.Diagnostics, more...)
+		tell(more...)
+	}
+	if !wrong && fn == "" { // what a promise leaves open is no matter of the proofs
+		r.Unsaid = unsaid(prog)
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
-		r.Unsaid = unsaid(prog)
 		if o.Entry == "" { // whoever runs or builds a program wants that and no advice
 			r.Style = hints(root, prog, own)
 		}

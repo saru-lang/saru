@@ -54,7 +54,7 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 			continue
 		}
 		at := func(o *core.Diagnostic) bool {
-			return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line && (o.Pos == d.Pos || !s.clear[d.Error()])
+			return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line && (o.Pos == d.Pos || !s.clear[d.Error()] && (o.Code == "unread") == (d.Code == "unread"))
 		}
 		if _, own := s.files[d.Pos.File]; own && !slices.ContainsFunc(out, at) && !s.follows(d) {
 			out = append(out, d)
@@ -64,8 +64,14 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		b.All = []*core.Diagnostic{first}
 		return b
 	}
+	late := func(d *core.Diagnostic) int { // it may be there for a use that is still wrong
+		if d.Code == "unread" {
+			return 1
+		}
+		return 0
+	}
 	slices.SortStableFunc(out, func(a, b *core.Diagnostic) int {
-		return cmp.Or(strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
+		return cmp.Or(late(a)-late(b), strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
 	})
 	b.All = out
 	return b
@@ -233,7 +239,13 @@ var noValueOf = regexp.MustCompile(`^(\S+) does more than compute a value`)
 // follows says that a mistake comes from another one: it speaks of a name that is only not
 // there because what declares it was left out.
 func (s *mistakes) follows(d *core.Diagnostic) bool {
-	if d.Code == "unread" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Code != "unread" }) {
+	if d.Code == "unread" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool {
+		if !s.sameDeclaration(o.Pos, d.Pos) {
+			return false
+		}
+		of, is := undeclared.FindStringSubmatch(o.Message), nothingReads.FindStringSubmatch(d.Message)
+		return o.Code == "syntax" || o.Code == "duplicate" && is != nil && strings.HasPrefix(o.Message, is[1]+" ") || of != nil && is != nil && misspelled(of[1], is[1])
+	}) {
 		return true // what would read it may be what is wrong
 	}
 	if of := noValueOf.FindStringSubmatch(d.Message); of != nil && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool {
@@ -417,4 +429,22 @@ func declares(toks []token) (out []string) {
 		}
 	}
 	return out
+}
+
+var (
+	undeclared   = regexp.MustCompile(`^(\w+) is not declared`)
+	nothingReads = regexp.MustCompile(`^nothing reads (\w+);`)
+)
+
+// misspelled says that two names may be meant to be one: they begin or end alike, but for a few letters.
+func misspelled(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	begins, ends := 0, 0
+	for begins < min(len(a), len(b)) && a[begins] == b[begins] {
+		begins++
+	}
+	for ends < min(len(a), len(b))-begins && a[len(a)-1-ends] == b[len(b)-1-ends] {
+		ends++
+	}
+	return 2*(begins+ends) >= max(len(a), len(b))
 }

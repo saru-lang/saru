@@ -480,14 +480,17 @@ func TestProgramsWhoseTermsShareTheirParts(t *testing.T) {
 	const pair = "opaque fn pair(a: int, b: int) -> int:\n    return a + b\n\n"
 	sums, sum := chain("n", "IT + IT")
 	calls, call := chain("n", "pair(IT, IT)")
+	cases, ofCases := chain("(1 if n > 0 else 2)", "IT + (IT if n > 1 else IT + 1)")
 	truths, truth := chain("n > 0", "IT and IT")
 	for name, x := range map[string]struct {
 		source string
 		proved bool
 	}{
-		"sums":       {"lemma a(n: int):\n    require n > 0\n    ensure true\n" + sums + "    assert " + sum + " > 0\n", true},
-		"a long def": {pair + "fn big(n: int) -> int:\n" + calls + "    return " + call + "\n\nlemma a(n: int):\n    ensure true\n    assert big(n) == big(n + 1)\n", false},
-		"conditions": {"fn holds(n: int) -> bool:\n" + truths + "    return " + truth + "\n\nlemma a(n: int):\n    ensure holds(n)\n    pass\n", false},
+		"sums":            {"lemma a(n: int):\n    require n > 0\n    ensure true\n" + sums + "    assert " + sum + " > 0\n", true},
+		"sums of cases":   {"lemma a(n: int, m: int):\n    ensure true\n" + cases + "    assert " + ofCases + " == m\n", false},
+		"below a for all": {"lemma a(ys: List[int]):\n    ensure true\n    assert all(shared(n) for n in ys)\n\nfn shared(n: int) -> bool:\n" + truths + "    return " + truth + "\n", false},
+		"a long def":      {pair + "fn big(n: int) -> int:\n" + calls + "    return " + call + "\n\nlemma a(n: int):\n    ensure true\n    assert big(n) == big(n + 1)\n", false},
+		"conditions":      {"fn holds(n: int) -> bool:\n" + truths + "    return " + truth + "\n\nlemma a(n: int):\n    ensure holds(n)\n    pass\n", false},
 		"a value": {"type Tree = Leaf | Node(left: Tree, right: Tree)\n\nfn grow(n: int) -> Tree:\n    decreases n\n    if n <= 0:\n        return Leaf\n" +
 			"    t = grow(n - 1)\n    return Node(t, t)\n\nlemma a():\n    ensure true\n    assert grow(40) is Node\n", true},
 	} {

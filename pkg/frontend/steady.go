@@ -47,7 +47,7 @@ func (c *checker) unsaid(e *core.Expr, s *specDecl, want *core.Type) *core.Def {
 }
 
 func (c *checker) eitherWay(at core.Pos, name string, t *core.Type) {
-	core.Fail(at, "type", "promises cannot speak of what %s gives: two values of %s can be equal and yet be stored in different ways, so %s might tell them apart", name, t.Shown(), name)
+	core.Fail(at, "type", "promises cannot speak of what %s gives: two values of %s can be equal and yet be stored in different ways, so %s might tell them apart; they can if it says ensure result == ... or return ... in %s", name, t.Shown(), name, specFile)
 }
 
 // loose finds a type within t of which code may see more than promises do, such
@@ -84,6 +84,7 @@ func (c *checker) loose(t *core.Type, within map[string]bool) *core.Type {
 // steadies requires that the functions which promises speak of give the same
 // each time.
 func (c *checker) steadies() {
+	c.linked()
 	// One impl can be for any types, and promises speak of it for particular ones.
 	spoken := map[*specDecl]core.Pos{}
 	for _, s := range c.prog.Specs {
