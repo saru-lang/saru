@@ -55,10 +55,21 @@ jobs:
         run: |
           run=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
           for job in $(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name | contains("(ubuntu-24.04, ")) | .id'); do
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$job/logs" > log
-            sed -nE 's/^[^ ]+ --- [A-Z]+: (Test[A-Za-z0-9_]+) \(([0-9.]+)s\).*$/\2 \1/p' log >> all
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$job/logs" >> logs
           done
-          took=$(awk '$1 >= 0.5' all | sort -rn)
+          # A test whose own tests run side by side mostly waits for its turn among all others, so
+          # it counts as what these took.
+          took=$(awk '
+            { sub(/^[^ ]+ +/, "") }
+            /^=== PAUSE Test[^ ]*\// { split($3, of, "/"); waits[of[1]] = 1 }
+            /^--- [A-Z]+: Test/ {
+              name = $3; seconds = $4; gsub(/[()s]/, "", seconds); took[name] = seconds
+              while (sub(/\/[^\/]*$/, "", name)) outer[name] = 1
+            }
+            END {
+              for (name in took) { split(name, of, "/"); if (waits[of[1]] ? !outer[name] : name == of[1]) sum[of[1]] += took[name] }
+              for (test in sum) if (sum[test] >= 0.5) print sum[test], test
+            }' logs | sort -rn)
           { echo 'took<<END'; echo "$took"; echo END; } | tee -a "$GITHUB_OUTPUT"
       - id: plan
         run: |
@@ -170,6 +181,8 @@ jobs:
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
+        env:
+          MUTANTS: 7 # the night tries 120 of each package (random.yml)
         run: ../../toolchain.test -test.v -test.timeout 8m -test.run '^TestMutants$' | tee ../../log
       - name: Slowest tests
         if: always()
