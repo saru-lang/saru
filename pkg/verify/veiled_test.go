@@ -194,13 +194,21 @@ func TestWhatAPartIsReadFrom(t *testing.T) {
 // what the value shows, and is not known of a veiled one, and what is known of the latter alone.
 func unlikeBefore(prog *core.Program, about func(*core.TypeDecl) bool) (out []string) {
 	in := func(before bool) *gen {
-		g := &gen{prog: prog, stdProved: true, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}}}
+		g := &gen{prog: prog, stdProved: true, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}}}
 		g.same = sameIn(prog, func(*core.TypeDecl) bool { return before })
+		for _, t := range prog.Types {
+			if !t.Opaque && (g.same == nil || !g.same.has(t.Name)) {
+				g.env.Data[kernel.Sort(t.Name)] = &kernel.Data{Name: t.Name, Variants: g.variants(t)}
+			}
+		}
 		return g
 	}
 	open, shut := in(false), in(true)
 	for _, d := range prog.Types {
 		t := &core.Type{Kind: core.Named, Name: d.Name}
+		if d.Model != nil {
+			t.Spec = d.Model.Type.Name // as code has it, whose fields have the types that are stored
+		}
 		if !about(d) || !shut.veiled(t) {
 			continue
 		}

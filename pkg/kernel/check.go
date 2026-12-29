@@ -44,6 +44,9 @@ type Lemma struct {
 	Tells bool
 	// Whole says that it is about every call, whatever the arguments.
 	Whole bool
+	// Decides tells a search that this is for the steps that are decided by rules, where nothing else
+	// follows, and that others find more without it.
+	Decides bool
 	// List names the def that gives the list, where that is the form.
 	List string
 }

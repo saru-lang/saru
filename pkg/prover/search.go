@@ -85,6 +85,9 @@ type search struct {
 	stuck func()
 	// joinedHere has the lists that only the steps of showForm have written.
 	joinedHere map[int]bool
+	// placing says that the case at hand is one of where an element stands in a list that is put
+	// together, and placedOnce that it is within another such case.
+	placing, placedOnce bool
 	// ranges has what the claim says something of for all, if written is on.
 	ranges []ranged
 	// byPlace says that the claim compares lists of which some elements are replaced, place by place.
@@ -96,6 +99,16 @@ type search struct {
 	// lastIfs counts the ifs in what last rounds add that the claim is shown in cases for.
 	lastIfs int
 	goal    map[int]bool
+	// scaled has the equations that multiples looks at. scalesOf, restOf and nearOf keep what it finds
+	// in a fact, in a quotient or rest and what is divided, and in a fact and a quotient.
+	scaled   []int
+	scalesOf map[int][]nought
+	restOf   map[[2]int][]nought
+	nearOf   map[[2]int]*kernel.Term
+	// orders is what compares says of the defs that somebody asked for.
+	orders map[string]bool
+	// fewOf is what numbersOf gives, once somebody asked.
+	fewOf map[callOf][]*big.Int
 	// ofLists says that the claim itself speaks of an element of a list, or of two lists that are equal.
 	ofLists bool
 	differ  []int
@@ -727,6 +740,10 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	if negated {
 		inner = f.Args[0]
 	}
+	if s.written && f.Op == kernel.OpEq && f.Args[0].Sort == kernel.Int && len(s.scalesIn(f)) > 0 {
+		s.scaled = append(s.scaled, id)
+		s.undo = append(s.undo, func() { s.scaled = s.scaled[:len(s.scaled)-1] })
+	}
 	switch {
 	case !negated && f.Op == kernel.OpAnd, negated && inner.Op == kernel.OpOr:
 		return s.take(&kernel.Step{Rule: kernel.Conj, Hyps: []int{id}}, gen)
@@ -744,6 +761,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 			was := s.ranges
 			s.ranges = append(was[:len(was):len(was)], ranged{w, inner})
 			s.undo = append(s.undo, func() { s.ranges = was })
+			s.claimsWithin(s.not(inner.Args[1].Subst(map[string]*kernel.Term{inner.Args[0].Name: w})), map[int]bool{})
 		}
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
 	case s.cases(f) != nil:
@@ -968,6 +986,13 @@ func (s *search) refuted(f *kernel.Term) bool {
 	return true
 }
 
+// mayHold says that the assignment at hand meets a bound. One that is left from a contradiction, or
+// from before the last facts, tells nothing, and which it is depends on what was asked before. The
+// other searches count their steps, and these would be others.
+func (s *search) mayHold(b *kernel.Bound) bool {
+	return (s.arith.feasible || !s.written) && s.arith.holds(b)
+}
+
 func (s *search) contradicts(f *kernel.Term) bool {
 	s.looks++
 	if f.Op == kernel.OpFalse {
@@ -980,7 +1005,7 @@ func (s *search) contradicts(f *kernel.Term) bool {
 		return true
 	}
 	if b := s.bound(f); b != nil {
-		if s.arith.holds(b) || s.arith.meets(b) {
+		if s.mayHold(b) || s.arith.meets(b) {
 			return false
 		}
 		mark := s.arith.mark()

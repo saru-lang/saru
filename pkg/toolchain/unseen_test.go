@@ -208,7 +208,7 @@ impl run(x: int) -> int:
 		}
 		return strings.Join(out, "\n")
 	}
-	if out := check(spec); !strings.Contains(out, "cannot prove") || !strings.Contains(out, "count(self)") {
+	if out := check(spec); !strings.Contains(out, "cannot prove") || !strings.Contains(out, "self.count()") {
 		t.Errorf("a law that only the values of the struct keep: %q", out)
 	}
 	if out := check(strings.Replace(spec, "return self.n\n", "return self.n if self.n > 0 else 1\n", 1)); out != "" {

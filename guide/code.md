@@ -41,7 +41,7 @@ fn lookUp(xs: List[int], i: int) -> int:
 - Of a function that judges, a proof knows what `ensure` says, and that it gives the same whenever it is given the same. So its `impl` cannot depend on the system or on chance, unless `ensure` speaks of nothing that would then differ.
 - `pub` stands before a type, a constant, an interface or a law in `spec.sa`, and before the `impl` of a type that is stored in another way. What is given to others speaks only of types that they can know. A `pub impl` has its promise in `spec.sa`, which has no `pub` of its own.
 - `ensure false` is the promise of a function that never returns. `check` names each promised function that may wait for ever in a loop, because what it promises may then never come.
-- `law twiceGrows(n: int) for twice:` belongs to a function: proofs use it wherever they meet a call of `twice`, which says its answer with a body. An `ensure` next to a body in `spec.sa` is shown without it, and has no place for steps, so what needs either is a `law` as well.
+- `law twiceGrows(n: int) for twice:` belongs to a function: proofs use it wherever they meet a call of `twice`, which says its answer with a body. An `ensure` next to a body in `spec.sa` is shown without it, and has no place for steps, so what needs either is a `law` instead.
 
 ## Patterns
 
@@ -148,7 +148,7 @@ fn addLine(mut notes: Map[string, string], name: string, line: string):
             notes.put(name.clone(), line.clone())
 ```
 
-- To promises, a `Map` is the list of its entries, each with `key` and `value`, and a `Set` the list of its values. `==` asks for the same order too, and `m.isSame(b)` compares the entries alone.
+- To promises, a `Map` is the list of its entries, each with `key` and `value`, and a `Set` the list of its values. So a promise says `all(e.value > 0 for e in m)`, and code `for e in m.entries()`. `==` asks for the same order too, and `m.isSame(b)` compares the entries alone.
 - `m.replaceValue(at, value)` gives the value that was there, so that it can be changed without a copy and put back, as in `addLine`. `m.index(key)` says where it is.
 - `m.remove(k)` puts the last entry in the place of the one that goes. `s.add(x)` and `s.remove(x)` say whether something changed.
 - In braces no key can be there twice, and where keys are no literals that has to be proved. Where it cannot be known, use `put` or `Set.from(xs)`.
@@ -234,7 +234,7 @@ fn takeBirds(mut tree: Tree) -> List[string]:
     return tree.birds.replace([])
 ```
 
-- `view Tree` is a view of one value, whose fields and methods work as those of the value, and `view T` serves any type. Views can be stored and returned. The promise of such an `impl` says `Tree`.
+- `view Tree` is a view of one value, whose fields and methods work as those of the value, and `view T` serves any type. Views can be stored and returned. The promise of such an `impl` says `Tree`, and `List[bytes]` where the `impl` takes a `List[view bytes]`.
 - A view that is read out of a list, a record or a choice looks where it did before, so it stays when that goes. A view of an element, or of a part that an element owns, ends with the list.
 - `from a, b` says which parameters a returned view may point into, and is needed only when there is more than one candidate.
 - A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.

@@ -487,14 +487,17 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 // moves takes a value that owns memory out of the place e, which has to be a variable
 // that owns it.
 func (c *checker) moves(e *core.Expr) {
-	if !c.owns(e.Type) {
+	if !c.owns(e.Type) || c.takesCopy(e) {
 		return
 	}
 	if e.Kind == core.Shown {
 		if c.onlyMoves(e.Pos, e.Type, "this is a view, so it cannot be moved") {
 			return
 		}
-		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write %s to copy the value", c.cloneOf(e.Pos))
+		c.passesBy(func() {
+			core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write %s to copy the value", c.cloneOf(e.Pos))
+		})
+		return
 	}
 	if e.Kind != core.Var {
 		c.movesPart(e)
@@ -508,13 +511,31 @@ func (c *checker) moves(e *core.Expr) {
 		if of := b.declared(); c.clones(of, map[string]bool{}) != nil {
 			core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved, and a %s has one owner; take it with move %s", plain(e.Name), of.Shown(), plain(e.Name))
 		}
-		core.Fail(e.Pos, "moved", "%[1]s is borrowed, so it cannot be moved; write %[1]s.clone()", plain(e.Name))
+		c.passesBy(func() {
+			core.Fail(e.Pos, "moved", "%[1]s is borrowed, so it cannot be moved; write %[1]s.clone()", plain(e.Name))
+		})
+		return
 	}
 	if b.frozen {
 		core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))
 	}
 	e.Move = true
 	delete(c.live, b.id)
+}
+
+// passesBy notes what fails and goes on, where somebody looks for all mistakes and this one leaves
+// no doubt what is meant.
+func (c *checker) passesBy(fails func()) {
+	if c.mistakes == nil || c.shadowed {
+		fails()
+		return
+	}
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		fails()
+	}()
+	c.mistakes.passes(bad)
 }
 
 // peeked gives a view of what is in some place, if one is wanted, and a view
@@ -555,7 +576,13 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
 	}
 	if e.Type.Kind == core.Lent && core.Same(e.Type.Elem, want) || e.Type.Kind == core.Slice && want.Kind == core.Vec && core.Same(e.Type.Elem, want.Elem) {
+		if c.copies && c.clones(want, map[string]bool{}) == nil {
+			return c.copyOf(behind(e))
+		}
 		core.Fail(e.Pos, "type", "expected %s, found a view of one; write %s to copy the value", want, c.cloneOf(e.Pos))
+	}
+	if all := c.copiesAll(e, want); all != nil {
+		return all
 	}
 	c.wantsViews(e.Pos, e.Type, want, "")
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
@@ -1021,6 +1048,10 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		}
 		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
 			return c.value(a, want)
+		}
+		if a.Kind == core.Each && a.Type == nil && c.prog.Views(want.Elem) && c.copies {
+			a = c.hoist(c.value(a, nil))
+			return c.lend(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
 		if a.Kind == core.Each && a.Type == nil && c.prog.Views(want.Elem) {
 			c.lendsViews(a, want)

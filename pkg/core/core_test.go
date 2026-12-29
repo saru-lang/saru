@@ -19,8 +19,8 @@ func TestTypesInAMessageDiffer(t *testing.T) {
 		a, b *Type
 		want string
 	}{
-		{named("Session[fake.Fake~]"), named("Session[fake.Fake]"), "expected Session[impl fake.Fake], found Session[fake.Fake]"},
-		{named("Box~[Fake]"), named("Box[Fake~]"), "expected impl Box[Fake], found Box[impl Fake]"},
+		{named("Session[fake.Fake~]"), named("Session[fake.Fake]"), "expected Session[impl fake.Fake], found Session[fake.Fake]" + asStored},
+		{named("Box~[Fake]"), named("Box[Fake~]"), "expected impl Box[Fake], found Box[impl Fake]" + asStored},
 		{list(Vec, named("A")), list(List, named("A")), "expected List[A] as code stores it, found List[A]"},
 		{&Type{Kind: I64}, &Type{Kind: Int}, "expected int as code stores it, found int"},
 		{named("Fake~"), &Type{Kind: Bool}, "expected Fake, found bool"},
@@ -29,7 +29,7 @@ func TestTypesInAMessageDiffer(t *testing.T) {
 		if got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)
 		}
-		sides := strings.Split(strings.TrimPrefix(got, "expected "), ", found ")
+		sides := strings.Split(strings.TrimPrefix(strings.TrimSuffix(got, asStored), "expected "), ", found ")
 		if sides[0] == sides[1] {
 			t.Errorf("%q shows one text twice", got)
 		}

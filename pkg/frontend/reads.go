@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -22,14 +23,22 @@ func (p *parser) enter() { p.names = append(p.names, map[string]*local{}) }
 
 func (p *parser) leave() {
 	last := len(p.names) - 1
-	var first string
+	var unread []string
 	for n, l := range p.names[last] {
-		if !l.read && (first == "" || l.pos.Before(p.names[last][first].pos)) {
-			first = n
+		if !l.read {
+			unread = append(unread, n)
 		}
 	}
-	if first != "" && !p.broken {
-		p.src.mistake(p.names[last][first].pos, "unread", "nothing reads %s; if its value is not wanted, write %s in the place of the name", first, unwanted)
+	slices.SortFunc(unread, func(a, b string) int {
+		if p.names[last][a].pos.Before(p.names[last][b].pos) {
+			return -1
+		}
+		return 1
+	})
+	for _, n := range unread {
+		if !p.broken {
+			p.src.mistake(p.names[last][n].pos, "unread", "nothing reads %s; if its value is not wanted, write %s in the place of the name", n, unwanted)
+		}
 	}
 	p.names = p.names[:last]
 }

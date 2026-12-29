@@ -42,13 +42,15 @@ func TestNamesThatNothingReads(t *testing.T) {
 		"a name of a pattern": {"fn f(x: Option[int]) -> int:\n    match x:\n        case Some(n):\n            return 1\n        case None:\n            return 0", "nothing reads n"},
 		"a name of a loop":    {"fn f():\n    for i in range(3):\n        pass", "nothing reads i"},
 		"within a proof":      {"fn f():\n    proof:\n        x = 3", "nothing reads x"},
-		"the first of two":    {"fn f():\n    a = 1\n    b = 2", "nothing reads a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if d := check(t, map[string]string{"a.sa": c.code + "\n"}).Diagnostics; len(d) != 1 || !strings.Contains(d[0].Error(), c.says) {
 				t.Errorf("%v, not %q", d, c.says)
 			}
 		})
+	}
+	if d := check(t, map[string]string{"a.sa": "fn f():\n    a = 1\n    b = 2\n"}).Diagnostics; len(d) != 2 || !strings.Contains(d[0].Error(), "nothing reads a") || !strings.Contains(d[1].Error(), "nothing reads b") {
+		t.Errorf("two names: %v", d)
 	}
 	refusedFor(t, map[string]string{"spec.sa": "fn f(x: int) -> int:\n    y = x\n    return x\n", "a.sa": "impl f(x: int) -> int:\n    return x\n"}, "unread", "nothing reads y")
 	refusedFor(t, map[string]string{"spec.sa": "law f(x: int):\n    y = x\n    ensure x == x\n", "a.sa": "proof f(x: int):\n    pass\n"}, "unread", "nothing reads y")

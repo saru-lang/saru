@@ -592,7 +592,9 @@ func (j *job) end(tooMuch bool) error {
 			f.Note = says
 		}
 		if f.Note == "" && !j.opt.Quick {
-			f.Note = c.lacks()
+			if f.Note = c.ofAnyBytes(); f.Note == "" {
+				f.Note = c.lacks()
+			}
 		}
 		j.failures = append(j.failures, f)
 	}

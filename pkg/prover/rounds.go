@@ -141,7 +141,7 @@ func (s *search) level(a, b *kernel.Term) bool {
 		return true
 	}
 	e := s.bound(kernel.Eq(x, y))
-	return e != nil && s.arith.holds(e) && s.refuted(kernel.Lt(x, y)) && s.refuted(kernel.Lt(y, x))
+	return e != nil && (s.written && !s.arith.feasible || s.arith.holds(e)) && s.refuted(kernel.Lt(x, y)) && s.refuted(kernel.Lt(y, x))
 }
 
 // agree shows by induction that two calls give the same after each round. It

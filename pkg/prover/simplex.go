@@ -57,7 +57,7 @@ type simplex struct {
 	// sums gives what a variable stands for, if it is not an atom.
 	sums   [][]share
 	points []*point
-	// feasible says that the last check found an assignment for all bounds.
+	// feasible says that the assignment at hand is known to meet all bounds.
 	feasible bool
 	// work counts what was done since the search last charged for it. Once it
 	// is more than left, check stops without an answer.
@@ -197,8 +197,11 @@ func (s *simplex) lower(v int, at num, why kernel.Coef) []kernel.Coef {
 	}
 	s.undo = append(s.undo, change{v, false, s.lo[v]})
 	s.lo[v] = &limit{at, why}
-	if s.rows[v] == nil && s.val[v].cmp(at) < 0 {
-		s.move(v, at)
+	if s.val[v].cmp(at) < 0 {
+		if s.rows[v] == nil {
+			s.move(v, at)
+		}
+		s.feasible = false
 	}
 	return nil
 }
@@ -212,8 +215,11 @@ func (s *simplex) upper(v int, at num, why kernel.Coef) []kernel.Coef {
 	}
 	s.undo = append(s.undo, change{v, true, s.hi[v]})
 	s.hi[v] = &limit{at, why}
-	if s.rows[v] == nil && s.val[v].cmp(at) > 0 {
-		s.move(v, at)
+	if s.val[v].cmp(at) > 0 {
+		if s.rows[v] == nil {
+			s.move(v, at)
+		}
+		s.feasible = false
 	}
 	return nil
 }

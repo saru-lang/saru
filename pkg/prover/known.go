@@ -85,10 +85,88 @@ func measured(t *kernel.Term) bool {
 	return false
 }
 
+// hasLemmas says that a def has lemmas which this way to look for a proof goes by.
+func hasLemmas(d *kernel.Def) bool {
+	return slices.ContainsFunc(d.Lemmas, func(l *kernel.Lemma) bool { return !l.Decides })
+}
+
+// mostAtLast is about how many calls the lemmas are taken that count only at last. With more of
+// them, as in the code that sorts, each element of each list would lead to all others.
+const mostAtLast = 2
+
+// says tells whether a lemma says anything of a call. One that is only about lists of a certain length
+// does not for others.
+func (s *search) says(l *kernel.Lemma, call *kernel.Term) bool {
+	in := map[string]*kernel.Term{}
+	for i, p := range l.Params {
+		in[p.Name] = call.Args[i]
+	}
+	parts := []*kernel.Term{l.Claim}
+	if l.Claim.Op == kernel.OpAnd {
+		parts = l.Claim.Args
+	}
+	return slices.ContainsFunc(parts, func(p *kernel.Term) bool {
+		return p.Op != kernel.OpOr || !slices.ContainsFunc(p.Args, func(a *kernel.Term) bool {
+			if a.Op != kernel.OpNot {
+				return false
+			}
+			asked := []*kernel.Term{a.Args[0]}
+			if a.Args[0].Op == kernel.OpAnd {
+				asked = a.Args[0].Args
+			}
+			return slices.ContainsFunc(asked, func(f *kernel.Term) bool {
+				return f.Op == kernel.OpEq && f.Args[0].Op == kernel.OpLen && s.eq.find(simplify(f.Args[0].Subst(in))) != s.eq.find(f.Args[1])
+			})
+		})
+	})
+}
+
+// atLast adds the lemmas about calls that are only looked at where nothing else follows from all that
+// is known.
+func (s *search) atLast() (added bool, end *result) {
+	if len(s.later) > 0 {
+		return false, nil
+	}
+	var calls []known
+	has := func(t *kernel.Term) bool {
+		d := s.env.Defs[t.Name]
+		return t.Op == kernel.OpApp && d != nil && slices.ContainsFunc(d.Lemmas, func(l *kernel.Lemma) bool { return l.Decides })
+	}
+	for _, k := range s.terms {
+		if s.native[k.t.Key()] && has(k.t) {
+			calls = append(calls, k)
+		}
+	}
+	for _, id := range sortedKeys(s.scope) { // a truth is known as a fact
+		f := s.scope[id]
+		if f.Op == kernel.OpNot {
+			f = f.Args[0]
+		}
+		if id < s.givens && f.Sort == kernel.Bool && has(f) && !slices.ContainsFunc(calls, func(k known) bool { return k.t.Key() == f.Key() }) {
+			calls = append(calls, known{t: f})
+		}
+	}
+	if len(calls) > mostAtLast {
+		return false, nil
+	}
+	for _, k := range calls {
+		for i, l := range s.env.Defs[k.t.Name].Lemmas {
+			if !l.Decides || !s.says(l, k.t) || !s.once(fmt.Sprintf("told:%d:%d", i, k.t.Key())) {
+				continue
+			}
+			added = true
+			if end := s.take(&kernel.Step{Rule: kernel.Known, Terms: append([]*kernel.Term{k.t, kernel.Num(int64(i))}, k.t.Args...)}, k.gen); end != nil {
+				return true, end
+			}
+		}
+	}
+	return added, nil
+}
+
 // told adds the lemmas that are about every call of a def.
 func (s *search) told(k known, try maker) *result {
 	for i, l := range s.env.Defs[k.t.Name].Lemmas {
-		if !l.Whole {
+		if !l.Whole || l.Decides {
 			continue
 		}
 		step := &kernel.Step{Rule: kernel.Known, Terms: append([]*kernel.Term{k.t, kernel.Num(int64(i))}, k.t.Args...)}

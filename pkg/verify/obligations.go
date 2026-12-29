@@ -82,6 +82,22 @@ func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
 	}
 }
 
+// leadsAway has the laws for a function of the library that say much of what it gives. Many claims
+// only compare that with itself, and all that such a law speaks of leads a search away from that, so
+// they are taken where nothing else is left.
+var leadsAway = map[string]bool{
+	"sortHasAll for sort": true, "containsByte for contains": true, "findAt for find": true, "findByte for find": true,
+	"findLastFinds for findLast": true, "findLastByte for findLast": true, "cutAtByte for cut": true,
+}
+
+func isLeft(s *core.Spec) bool {
+	short := func(name string) string {
+		name, _, _ = strings.Cut(name, "[")
+		return name[strings.LastIndexByte(name, '.')+1:]
+	}
+	return leadsAway[short(s.Name)+" for "+short(s.About)]
+}
+
 // told adds to what is known of each def those laws for it that may be used.
 // Only the module that has the def looks further than these.
 func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
@@ -92,7 +108,7 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 		if s.About == "" || !kept[s.Pos] {
 			continue // nothing proves it
 		}
-		k, at := &kernel.Lemma{Whole: true}, env{}
+		k, at := &kernel.Lemma{Whole: true, Decides: isLeft(s)}, env{}
 		for _, p := range s.Params {
 			at[p.Name] = kernel.Var(p.Name, g.sortOf(p.Type))
 			k.Params = append(k.Params, at[p.Name])
@@ -775,8 +791,25 @@ func (g *gen) requires(f *core.Fn, in env) []contract {
 	} else if f.Proof && !f.Wide && !f.Extern {
 		out = g.lastingOf(f.Params, in, f.Name)
 	}
+	if !f.Proof && !f.Extern && !f.Promised {
+		// Nothing of them is stored, so a call has to show what a value of code brings with it.
+		out = append(out, g.lastingOf(ghosts(f), in, f.Name)...)
+		for _, p := range ghosts(f) {
+			out = append(out, g.meantOf(in[p.Name], p, f.Name)...)
+		}
+	}
 	for _, e := range es {
 		out = append(out, contract{pos: e.Pos, what: what, f: g.meaning(e, at)})
+	}
+	return out
+}
+
+// ghosts gives the parameters that only the proofs of a function of code have.
+func ghosts(f *core.Fn) (out []core.Param) {
+	for _, p := range f.Params {
+		if p.Ghost && p.Name != "self" {
+			out = append(out, p)
+		}
 	}
 	return out
 }

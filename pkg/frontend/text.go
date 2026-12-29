@@ -175,6 +175,11 @@ func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, numbe
 	case t.Kind == core.Float:
 		core.Fail(e.Pos, "type", "an f64 can be written in several ways; choose one, as in {x.formatFixed(2)}")
 	}
+	said := node(core.Method, e.Pos, duplicate(e))
+	said.Name = textOf
+	if as, bad := c.attempt(said, machine); bad == nil && isString(seenAs(as)) {
+		core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements Written, and this is %s, which has a method for it: write {%s.%s()}", t, asText(e), textOf)
+	}
 	core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements Written, and this is %s", t)
 	return nil, false
 }

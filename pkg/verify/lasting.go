@@ -58,6 +58,26 @@ func (g *gen) lasting(v *kernel.Term, t, declared *core.Type, depth int) []contr
 	return out
 }
 
+// meantOf says of a parameter that only proofs have what the spec of its type says of all values,
+// where an impl stores these in another way. A call shows it of the value that it gives.
+func (g *gen) meantOf(v *kernel.Term, p core.Param, name string) (out []contract) {
+	t := unlent(p.Type)
+	if t.Kind != core.Named || g.prog.Type(t.Name) == nil || g.sortOf(t) != v.Sort {
+		return nil
+	}
+	for _, e := range g.prog.Type(t.Name).Meant {
+		f, closed := g.meaning(e, env{"self": v}), false
+		f.Calls(func(name string) {
+			d := g.prog.Def(name)
+			closed = closed || d != nil && d.Opaque
+		})
+		if !closed {
+			out = append(out, contract{pos: e.Pos, f: f, lasting: true, what: p.Name + " keeps what always holds of " + p.Type.Shown() + ", as " + name + " asks for"})
+		}
+	}
+	return out
+}
+
 // closed says of each invariant of a type if it is told with a def which other modules know by
 // its laws alone, as that a string is text. No proof looks into that, so whoever needs it asks
 // for it.
@@ -85,6 +105,9 @@ func ofEach(v *kernel.Term, depth int, says func(*kernel.Term) []contract) (out 
 
 // openly gives the invariants of a value that are not closed.
 func (g *gen) openly(v *kernel.Term, t *core.Type) []contract {
+	for t.Kind == core.Lent {
+		t = t.Elem
+	}
 	if t.Kind != core.Named {
 		return nil
 	}
@@ -107,6 +130,9 @@ func (g *gen) inside(v *kernel.Term, t *core.Type, depth int, within []string) (
 		return nil
 	}
 	d := g.prog.Type(t.Name)
+	if d.Mixed || d.Opaque {
+		return nil // proofs do not know which of several types it is
+	}
 	if g.hides(v, t) {
 		within = append(slices.Clip(within), t.Name)
 		for _, p := range g.showsOf(v, t) {

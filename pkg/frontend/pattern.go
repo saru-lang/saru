@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -820,6 +821,15 @@ func (c *checker) standsApart(s *core.Stmt) bool {
 	})
 }
 
+// needsVariable refuses match move of something else than a variable.
+func (c *checker) needsVariable(s *core.Stmt, e *core.Expr) {
+	if c.proof {
+		core.Fail(s.Pos, "moved", "match move moves a value, and nothing moves in a promise or a proof: write match")
+	}
+	of := cmp.Or(c.at.mod.textAt(e.Pos), asText(e))
+	broken("value = "+of, s.Pos, "moved", "match move needs a variable that holds the value; write match move value: here, with this line ahead of it, or match %s: to look at the parts where they are", of)
+}
+
 // subject gives a value of a match, with the statement that names it if it has no
 // name yet.
 func (c *checker) subject(s *core.Stmt, e *core.Expr) (column, *core.Stmt) {
@@ -831,8 +841,8 @@ func (c *checker) subject(s *core.Stmt, e *core.Expr) (column, *core.Stmt) {
 	if e.Kind == core.Var && c.scope[e.Name] != nil {
 		return column{name: e.Name, typ: t, moves: s.Move}, nil
 	}
-	if s.Move {
-		core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
+	if k := e.Kind; s.Move && (c.proof || k == core.Var || k == core.Field || k == core.Index) {
+		c.needsVariable(s, e) // what a call makes belongs to nobody else, so it moves anyway
 	}
 	c.taken[".match"]++
 	col := column{name: fmt.Sprintf(".match%d", c.taken[".match"]), typ: t}

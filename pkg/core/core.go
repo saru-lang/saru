@@ -457,6 +457,8 @@ type TypeDecl struct {
 	// see. Model is what specifications take a value for. Both speak of self.
 	Always []*Expr
 	Model  *Expr
+	// Meant is what Always says of what a value stands for, where an impl stores it in another way.
+	Meant []*Expr
 	// Leaves says that giving up a value may do something outside of the program.
 	Leaves bool
 	// Drop names the method that runs when a value is given up, such as one that
@@ -639,7 +641,10 @@ type Fn struct {
 	Proof bool
 	// Wide says of a proof that it is there for what an interface asks, which generic code
 	// uses for all values of a type, also those that break its invariant.
-	Wide       bool
+	Wide bool
+	// Promised says that it is what an interface asks for. Generic code calls it and knows nothing of
+	// its type, so nobody shows there what always holds of a ghost parameter.
+	Promised   bool
 	Params     []Param
 	Result     *Type
 	Implements *Spec
@@ -1179,6 +1184,10 @@ type Edit struct {
 
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }
 
+// asStored says what the word impl ahead of a type means in a message that has the type without
+// it too.
+const asStored = "; code has a value as its impl stores it, which the word impl says here, and promises have what it stands for"
+
 func Fail(pos Pos, code, format string, args ...any) {
 	var types []*Type
 	for _, a := range args {
@@ -1186,14 +1195,19 @@ func Fail(pos Pos, code, format string, args ...any) {
 			types = append(types, t)
 		}
 	}
+	apart := ""
 	for i, a := range args {
 		if t, ok := a.(*Type); ok && t != nil {
-			args[i] = t.beside(types)
+			text := t.beside(types)
+			if text != t.Shown() && strings.Contains(text, "impl ") {
+				apart = asStored
+			}
+			args[i] = text
 		} else if s, ok := a.(string); ok && strings.HasSuffix(s, "]") {
 			args[i] = shown.Replace(s)
 		}
 	}
-	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
+	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...)) + apart})
 }
 
 // Turned and Taken are what a loop does that takes the elements out of a list. To proofs the

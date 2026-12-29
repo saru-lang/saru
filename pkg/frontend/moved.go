@@ -83,11 +83,13 @@ func (c *checker) movesPart(e *core.Expr) {
 		if c.onlyMoves(e.Pos, e.Type, asText(e)+" would be copied here") {
 			return
 		}
-		c.notMoved(e)
+		c.passesBy(func() { c.notMoved(e) })
+		return
 	}
 	switch b := c.byID(core.Root(e).Name); {
 	case b.bound:
-		c.notMoved(e)
+		c.passesBy(func() { c.notMoved(e) })
+		return
 	case b.frozen:
 		core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside %s", asText(e), plain(b.id))
 	}
@@ -103,7 +105,8 @@ func (c *checker) movesPart(e *core.Expr) {
 		}
 	}
 	if c.prog.Type(e.Args[0].Type.Name).Machine[0].Fields[e.Index].Mode == core.Ref {
-		c.notMoved(e)
+		c.passesBy(func() { c.notMoved(e) })
+		return
 	}
 	for _, at := range slices.Backward(in) {
 		of := c.route(at)
@@ -174,12 +177,31 @@ func (c *checker) notMoved(e *core.Expr) {
 			owner, instead = owner+", which is a view", "clone it"
 		case b.mode == core.Ref || b.bound:
 			owner, instead = owner+", which is only lent here", "clone it"
+		default:
+			for at := e; at.Kind == core.Field; at = at.Args[0] {
+				if !c.record(at.Args[0].Type) {
+					instead = c.movesByCase(at, asText(e))
+					break
+				}
+			}
 		}
 	}
 	if s := c.naming; s != nil && s.Expr == e && !s.Mut && !strings.HasPrefix(s.Name, ".") && !c.prog.Single(e.Type) {
 		core.Fail(e.Pos, "moved", "a part cannot be moved out of %s; %s: view %s = %s looks at it, and to own it %s", owner, s.Name, e.Type.Logic(), asText(e), instead)
 	}
 	core.Fail(e.Pos, "moved", "a part cannot be moved out of %s; %s", owner, instead)
+}
+
+// movesByCase says how the part of a value with several cases moves that e reads, for whoever
+// wants the whole of it or a part in turn.
+func (c *checker) movesByCase(e *core.Expr, wanted string) string {
+	of := e.Args[0]
+	d := c.prog.Type(of.Type.Name)
+	name, ahead := asText(of), ""
+	if of.Kind != core.Var {
+		name, ahead = "value", " after value = "+name
+	}
+	return fmt.Sprintf("match move %s:%s gives it away in case %s(%s), and %s.clone() copies it", name, ahead, core.Plain(d.Machine[e.Variant].Name), e.Name, wanted)
 }
 
 // asText writes a place as the program text does.

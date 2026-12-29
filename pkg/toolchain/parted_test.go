@@ -169,7 +169,7 @@ func TestPartsThatCannotMove(t *testing.T) {
 		{"moved: a part cannot be moved out of p, which is only lent here; clone it", with("p: Pair", "    mut x = p.one\n    x.push('a')\n    return eat(x)\n")},
 		{"moved: a part cannot be moved out of p; use replace, pop or clone", with("mut p: Pair", "    return eat(p.one)\n")},
 		{"moved: a part cannot be moved out of xs; use replace, pop or clone", with("move xs: List[Pair]", "    return eat(xs[0].one) if len(xs) > 0 else 0\n")},
-		{"moved: a part cannot be moved out of w; use replace, pop or clone", with("move w: Way", "    return eat(w.x) if w is Left else 0\n")},
+		{"moved: a part cannot be moved out of w; match move w: gives it away in case Left(x), and w.x.clone() copies it", with("move w: Way", "    return eat(w.x) if w is Left else 0\n")},
 		{"borrowed: p.two cannot move while a match looks inside p", in("    match p:\n        case Pair(one, _, _, _): return eat(p.two) + min(len(one), 9)\n")},
 		{"ended-view: v looks into memory that was moved away", in("    v = p.one[0:1]\n    x = eat(p.one)\n    return min(len(v), 9) + x\n")},
 		{"ended-view: v looks into memory that was moved away", in("    v: view Pair = p\n    x = eat(p.one)\n    return v.n + x\n")},

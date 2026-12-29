@@ -100,23 +100,39 @@ func (s *search) sumsUp(call, f *kernel.Term) {
 	if is.Op == kernel.OpIte { // whether there is a round
 		is = is.Args[2]
 	}
-	if is.Op != kernel.OpAdd {
+	if is.Op == kernel.OpAdd {
+		s.claimsIfs(is, map[int]bool{})
+	}
+}
+
+// claimsIfs takes the ifs that a sum has as parts for those of the claim, up to mostLast.
+func (s *search) claimsIfs(sum *kernel.Term, been map[int]bool) {
+	if been[sum.Key()] {
 		return
 	}
-	for _, x := range is.Args {
+	been[sum.Key()] = true
+	for _, x := range sum.Args {
 		if x.Op == kernel.OpMul && len(x.Args) == 2 && x.Args[0].Op == kernel.OpNum {
 			x = x.Args[1]
 		}
-		if x.Op == kernel.OpIte && !s.claimed[x.Key()] && s.lastIfs < mostLast {
+		if x.Op == kernel.OpAdd {
+			s.claimsIfs(x, been)
+		}
+		if x.Op != kernel.OpIte || s.claimed[x.Key()] {
+			continue
+		}
+		if s.refuted(x.Args[0]) || s.refuted(s.not(x.Args[0])) { // it leaves no case
 			s.claims(x)
+		} else if s.lastIfs < mostLast {
 			s.lastIfs++
 			s.undo = append(s.undo, func() { s.lastIfs-- })
+			s.claims(x)
 		}
 	}
 }
 
 // mostLast is for how many such ifs a claim is shown in cases, as each of them doubles the cases.
-const mostLast = 3
+const mostLast = 4
 
 // fewest is how many rounds are gone through one by one where it is known how many there are.
 const fewest = 2

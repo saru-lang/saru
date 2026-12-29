@@ -442,6 +442,9 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	}
 	d.Pos, d.Struct = from.Pos, from.Struct
 	c.bounds(pos, e.params, args, context{mod: from.mod})
+	if e.logic != nil && len(e.logic.Meant) > 0 && t.Spec == "" {
+		c.later(func() { c.meantFacts(e, d, t, args) })
+	}
 	kept := e.machine != nil
 	for _, a := range args {
 		kept = kept && !mathematical(a)
@@ -503,6 +506,21 @@ func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args [
 		}
 		if e.machine.Model != nil {
 			d.Model = c.standsFor(made{e, args}, d, t.Logic())
+		}
+	})
+}
+
+// meantFacts checks what a file with promises says of all values of a type that is stored in another
+// way.
+func (c *checker) meantFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args []*core.Type) {
+	if c.grows {
+		return
+	}
+	c.in(inside(e.logic.mod, e.params, args), func() {
+		c.begin([]core.Param{{Name: "self", Type: t}}, d.Pos)
+		c.owner = e.name
+		for _, x := range e.logic.Meant {
+			d.Meant = append(d.Meant, c.ghost(duplicate(x), boolean))
 		}
 	})
 }
@@ -772,7 +790,14 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		if ps[i].Type.IsSeq() && c.wording(args[i], machine) {
 			return c.listedText(args[i], nil, machine)
 		}
-		t := c.guess(args[i], machine)
+		arg := args[i]
+		if machine && ps[i].Ghost {
+			arg = asNow(arg)
+		}
+		t := c.guess(arg, machine)
+		if b := c.scope[arg.Name]; t == nil && machine && ps[i].Ghost && arg.Kind == core.Var && b != nil {
+			t = b.typ // code cannot read it, and it has the type all the same
+		}
 		if t == nil || machine || ps[i].Name == "self" {
 			return t
 		}
@@ -871,6 +896,18 @@ func (c *checker) asking(at core.Pos) core.Pos {
 
 // guess gives the type an argument would have, or nil when it depends on what
 // is wanted. It leaves no trace.
+// asNow gives an expression with what its variables hold now in the place of what they held at first,
+// which has the same type and which code knows.
+func asNow(e *core.Expr) *core.Expr {
+	out := duplicate(e)
+	visit(out, func(x *core.Expr) {
+		if x.Kind == core.Old {
+			x.Kind = core.Var
+		}
+	})
+	return out
+}
+
 func (c *checker) guess(e *core.Expr, machine bool) *core.Type {
 	t, _ := c.attempt(duplicate(e), machine)
 	return t

@@ -279,7 +279,7 @@ func TestMessagesSayWhatToWrite(t *testing.T) {
 	})
 	const spec = "type Bag(items: List[int]):\n    fn total(self) -> int:\n        ensure result >= len(self.items)\n"
 	ds := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl Bag:\n    impl total(self) -> int:\n        return len(self.items)\n\nlemma some(bag: Bag):\n    ensure bag.total() >= 0\n    pass\n"}).Diagnostics
-	if len(ds) != 1 || !strings.Contains(ds[0].Message, "since it has only ensure lines or steps") {
+	if len(ds) != 1 || !strings.Contains(ds[0].Note, "shows what bag.total() promises only for what fits in memory") {
 		t.Errorf("a method with only an ensure line: %v", ds)
 	}
 }

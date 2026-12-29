@@ -239,12 +239,12 @@ func (m *module) joinTypes() {
 				for _, x := range d.Always {
 					s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
 				}
-				d.Always = nil
+				d.Always, d.Meant = nil, d.Always
 				if d.derived {
 					gone[d] = true
 					for _, l := range m.logic {
 						if l.Name == d.Name {
-							l.implements, l.clone = d.implements, d.clone
+							l.implements, l.clone, l.Meant = d.implements, d.clone, d.Meant
 						}
 					}
 				}
@@ -378,7 +378,7 @@ func (m *module) joinFns() {
 			case of != nil && of.pure != nil:
 				f.adds()
 				f.defined = f.lentFunction(of)
-				f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equals()}, f.Ensures...)
+				f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equalsTo(strings.Replace(f.Name, stored+".", ".", 1))}, f.Ensures...)
 			case f.Self != "" && m.promised(f):
 				// What an interface asks for says what it does.
 			default:

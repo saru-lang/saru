@@ -129,6 +129,9 @@ func (s *search) lemmaRound() (bool, *result) {
 		if r := s.instances(terms, s.named, try); r != nil || added {
 			return true, r
 		}
+		if r := s.multiples(terms, try); r != nil || added {
+			return true, r
+		}
 	}
 	return false, nil
 }
@@ -520,7 +523,7 @@ func (s *search) define(k known, try maker) *result {
 		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {
 			break // what is said of the whole list may be enough
 		}
-		if len(s.env.Defs[t.Name].Lemmas) > 0 {
+		if hasLemmas(s.env.Defs[t.Name]) {
 			if wait, r := s.shorter(k, try); r != nil || wait {
 				return r
 			}
@@ -693,7 +696,7 @@ func (s *search) sameNumbers(a, b *kernel.Term) bool {
 
 func (s *search) numbersAgree(x, y *kernel.Term) bool {
 	e := s.bound(kernel.Eq(x, y))
-	return e != nil && s.arith.holds(e) && s.refuted(kernel.Lt(x, y)) && s.refuted(kernel.Lt(y, x))
+	return e != nil && (s.written && !s.arith.feasible || s.arith.holds(e)) && s.refuted(kernel.Lt(x, y)) && s.refuted(kernel.Lt(y, x))
 }
 
 func (s *search) candidates(all *kernel.Term, terms []known) []known {

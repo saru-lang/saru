@@ -81,6 +81,13 @@ func Law(s *core.Spec) *core.Fn {
 	return &core.Fn{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: &core.Type{}, Implements: s, Proof: true, Instance: s.Instance}
 }
 
+// Shown makes what a function of a spec says beside its body something that can be tried.
+func Shown(d *core.Def) *core.Fn {
+	s := &core.Spec{Pos: d.Pos, Name: d.Name, Params: d.Params, Result: core.Param{Name: d.ResultName, Type: d.Result},
+		Requires: d.Requires, Checks: d.Checks, Instance: d.Instance}
+	return &core.Fn{Pos: d.Pos, Name: d.Name, Params: d.Params, Result: d.Result, Implements: s, Proof: true, Instance: d.Instance}
+}
+
 // trial runs f once and says what is wrong with the outcome. It says nothing
 // when a contract cannot be judged by running it.
 func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why string) {
@@ -108,6 +115,16 @@ func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted
 		why, _ := judge(left, prog, s, meant, &Value{})
 		return true, why
 	}
+	if d := prog.Def(f.Name); d != nil && f.Proof && f.Body == nil {
+		out, err := computed(left, prog, d, meant)
+		if err != nil {
+			return true, ""
+		}
+		if why, err = judge(left, prog, s, meant, out); why != "" && err == nil {
+			return true, "is " + seen(prog, homeOf(f), out, d.Result).String() + ", but " + why
+		}
+		return true, ""
+	}
 	out, final, err := run(left, prog, f, args)
 	switch {
 	case errors.As(err, new(unknown)):
@@ -121,6 +138,14 @@ func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted
 		return true, ""
 	}
 	return true, why
+}
+
+// computed is what a function of a spec gives by its body.
+func computed(p *purse, prog *core.Program, d *core.Def, args []*Value) (out *Value, err error) {
+	defer guard(&err)
+	m := p.machine(prog, 10*Budget)
+	defer p.pay(m)
+	return m.eval(d.Body, bind(d.Params, args)), nil
 }
 
 // outcome says what is wrong with what a call of f gave and left. It gives an error if that

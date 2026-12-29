@@ -631,14 +631,19 @@ func (c *checker) needs(in circles, from, to string) bool {
 	return leads(from)
 }
 
+// mostCalls is how many calls a small element may have, such as those that write numbers.
+const mostCalls = 4
+
 // heavy says that an element of a list takes a lot of room to describe.
 func heavy(body *core.Expr) bool {
-	nodes, cases := 0, false
+	nodes, calls, cases := 0, 0, false
 	visit(body, func(x *core.Expr) {
-		nodes++
+		if nodes++; x.Kind == core.Call {
+			calls++
+		}
 		cases = cases || x.Kind == core.Cond || x.Kind == core.Case
 	})
-	return cases && nodes > 40
+	return nodes > 40 && (cases || calls > mostCalls)
 }
 
 // apart gives such an element a def of its own, so that what is known of the

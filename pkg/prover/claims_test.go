@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,25 +131,6 @@ func readClaim(t *testing.T, path string) (*kernel.Env, kernel.Sequent, []string
 	return env, sq, written
 }
 
-// byCases has the claims that also need cases to be written, and the facts that these are the
-// cases of. In m0010-14 two numbers are each known to be 0 or 1, which nothing tries by itself.
-var byCases = map[string][]int{"m0010-14": {27, 28}}
-
-// inCases gives a claim once for each way in which the cases of the facts can come together.
-func inCases(sq kernel.Sequent, facts []int) []kernel.Sequent {
-	out := []kernel.Sequent{sq}
-	for _, f := range facts {
-		var next []kernel.Sequent
-		for _, sq := range out {
-			for _, c := range sq.Hyps[f].Args {
-				next = append(next, kernel.Sequent{Hyps: append(slices.Clone(sq.Hyps), c), Goal: sq.Goal})
-			}
-		}
-		out = next
-	}
-	return out
-}
-
 func TestWrittenClaims(t *testing.T) {
 	files, err := filepath.Glob("testdata/written/*.claim")
 	if err != nil || len(files) == 0 {
@@ -160,28 +140,16 @@ func TestWrittenClaims(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(f), ".claim")
 		t.Run(name, func(t *testing.T) {
 			env, sq, written := readClaim(t, f)
-			facts := byCases[name]
-			for _, i := range facts {
-				if sq.Hyps[i].Op != kernel.OpOr {
-					t.Fatalf("%v has no cases", sq.Hyps[i])
-				}
+			start := time.Now()
+			p := withoutLimit(env, sq)
+			took := time.Since(start)
+			if p == nil {
+				t.Fatalf("this is not shown after %v with %d facts by %q", took, len(sq.Hyps), written)
 			}
-			if len(facts) > 0 && withoutLimit(env, sq) != nil {
-				t.Error("this is shown without its cases")
+			if err := kernel.Check(env, sq, p); err != nil {
+				t.Error(err)
 			}
-			for i, sq := range inCases(sq, facts) {
-				start := time.Now()
-				p := withoutLimit(env, sq)
-				took := time.Since(start)
-				if p == nil {
-					t.Errorf("case %d is not shown after %v with %d facts by %q", i, took, len(sq.Hyps), written)
-					continue
-				}
-				if err := kernel.Check(env, sq, p); err != nil {
-					t.Error(err)
-				}
-				t.Log(took, len(sq.Hyps), "facts")
-			}
+			t.Log(took, len(sq.Hyps), "facts")
 		})
 	}
 }

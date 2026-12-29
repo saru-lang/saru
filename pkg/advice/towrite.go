@@ -1,6 +1,7 @@
 package advice
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type function struct {
 	name      string
 	line      int
 	pub       bool
+	head      string
 	says, has string // its clauses, and its body
 }
 
@@ -51,7 +53,7 @@ func (s *source) functions() (out []function) {
 				of := aType.FindStringSubmatch(p.head)
 				find(p.body, p.to, of[1]+".")
 			case m != nil && m[3] == "fn":
-				f := function{name: of + word.FindString(p.head[len(m[0]):]), line: p.from, pub: m[1] != ""}
+				f := function{name: of + word.FindString(p.head[len(m[0]):]), line: p.from, pub: m[1] != "", head: p.head}
 				clause, indent := false, 0
 				for _, l := range s.lines[p.body:p.to] {
 					in := len(l) - len(strings.TrimLeft(l, " "))
@@ -87,8 +89,8 @@ func Wanted(files map[string]string, spec string, has, asked map[string]bool) ma
 		for _, w := range word.FindAllString(f.says, -1) {
 			said[w] = true
 		}
-		for _, w := range word.FindAllString(f.has, -1) {
-			used[w] = used[w] || w != short(f)
+		for _, g := range fs {
+			used[short(g)] = used[short(g)] || short(g) != short(f) && f.speaksOf(short(g))
 		}
 	}
 	// from gives a function and all that it speaks of, and what that speaks of, where goes says so.
@@ -100,7 +102,7 @@ func Wanted(files map[string]string, spec string, has, asked map[string]bool) ma
 			}
 			if into[f.name] = true; goes(f) {
 				for _, g := range fs {
-					if names(f.has, short(g)) {
+					if f.speaksOf(short(g)) {
 						visit(g)
 					}
 				}
@@ -108,10 +110,18 @@ func Wanted(files map[string]string, spec string, has, asked map[string]bool) ma
 		}
 		visit(f)
 	}
+	code, proofs := map[string]bool{}, map[string]bool{}
+	for name, text := range files {
+		if path.Dir(name) == path.Dir(spec) && name != spec {
+			sortCalls(text, code, proofs)
+		}
+	}
+	// Once there are proofs, those that only they speak of are there for them.
+	forProofs := func(f function) bool { return f.has != "" && proofs[short(f)] && !code[short(f)] }
 	wanted, replaced := map[string]bool{}, map[string]bool{}
 	unwritten := func(f function) bool { return !has[f.name] }
 	for _, f := range fs {
-		if f.pub || strings.Contains(f.name, ".") || asked[f.name] || !said[short(f)] && !used[short(f)] {
+		if f.pub || strings.Contains(f.name, ".") || asked[f.name] || !said[short(f)] && !used[short(f)] && !forProofs(f) {
 			from(wanted, f, unwritten)
 		}
 		if has[f.name] {
@@ -119,11 +129,55 @@ func Wanted(files map[string]string, spec string, has, asked map[string]bool) ma
 		}
 	}
 	for _, f := range fs {
-		if !said[short(f)] && !replaced[f.name] { // these call each other, and nothing else does
+		if !said[short(f)] && !replaced[f.name] && !forProofs(f) { // these call each other, and nothing else does
 			from(wanted, f, unwritten)
 		}
 	}
 	return wanted
+}
+
+// ofProofs begins what only proofs have, up to where the lines stand no further to the right.
+var ofProofs = regexp.MustCompile(`^\s*(?:pub )?(?:lemma|law|proof|assert|invariant|ensure|require|decreases)\b`)
+
+var calling = regexp.MustCompile(`([A-Za-z_]\w*)[(\[]`)
+
+// calledIn gives what lines call. The words of a text and the names of variables are none of it.
+func calledIn(lines string) (out []string) {
+	for _, m := range calling.FindAllStringSubmatch(lines, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// sortCalls adds what the lines of a file call to what code does or to what proofs do.
+func sortCalls(text string, code, proofs map[string]bool) {
+	indent := -1 // of what only proofs have, while in it
+	for _, l := range strings.Split(text, "\n") {
+		if blank(l) {
+			continue
+		}
+		if in := len(l) - len(strings.TrimLeft(l, " ")); indent < 0 || in <= indent && !strings.HasPrefix(l[in:], ")") {
+			if indent = -1; ofProofs.MatchString(l) {
+				indent = in
+			}
+		}
+		into := code
+		if indent >= 0 {
+			into = proofs
+		}
+		for _, w := range calledIn(l) {
+			into[w] = true
+		}
+	}
+}
+
+// speaksOf says whether the body of f calls the function with a name or gives it to another one.
+func (f function) speaksOf(name string) bool {
+	if slices.Contains(calledIn(f.has), name) {
+		return true
+	}
+	given, own := regexp.MustCompile(`[(,=] ?`+name+`[,)]`), regexp.MustCompile(`\b`+name+`(:| = | in |, \w+ in )`)
+	return given.MatchString(f.has) && !own.MatchString(f.head) && !own.MatchString(f.has)
 }
 
 // Block writes how the impls and proofs begin that some parts of a spec need, in the order of

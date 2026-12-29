@@ -74,12 +74,36 @@ func (s *search) lacking(goal *kernel.Term) Lacking {
 			return Lacking{Kind: Opening, Of: k.t}
 		}
 	}
+	about := map[int]bool{} // which the cases have to speak of to say anything for the claim
+	spokenOf(goal, about, map[int]bool{})
 	for _, id := range s.ors {
-		if f := s.scope[id]; !s.closed[id] && id < s.givens && f.Op == kernel.OpOr {
+		if f := s.scope[id]; !s.closed[id] && id < s.givens && f.Op == kernel.OpOr && has(f, func(t *kernel.Term) bool { return about[t.Key()] }) {
 			return Lacking{Kind: Choosing, Of: f}
 		}
 	}
 	return Lacking{}
+}
+
+// spokenOf adds the values that a claim compares and those that it gives to functions, by their keys.
+func spokenOf(t *kernel.Term, into, been map[int]bool) {
+	if been[t.Key()] {
+		return
+	}
+	been[t.Key()] = true
+	switch t.Op {
+	case kernel.OpNum, kernel.OpTrue, kernel.OpFalse:
+		return
+	case kernel.OpApp:
+		into[t.Key()] = true
+	case kernel.OpAnd, kernel.OpOr, kernel.OpNot, kernel.OpLe, kernel.OpEq, kernel.OpIte, kernel.OpAdd, kernel.OpMul, kernel.OpDiv, kernel.OpMod,
+		kernel.OpTag, kernel.OpLen, kernel.OpForall, kernel.OpPush, kernel.OpConcat, kernel.OpCon:
+	default:
+		into[t.Key()] = true
+		return
+	}
+	for _, a := range t.Args {
+		spokenOf(a, into, been)
+	}
 }
 
 // speaksInClaim says that the claim itself has the call.
