@@ -78,6 +78,9 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 	} else if seed%10 == 5 {
 		code = searchedProgram(r)
 	}
+	if r.Intn(2) == 0 {
+		code = withGhosts(r, code)
+	}
 	var some []string
 	for _, p := range ir.Passes {
 		if r.Intn(2) == 0 {
@@ -146,13 +149,27 @@ func compared(code string, inputs [][]int64) (*comparison, error) {
 	if file {
 		spec = searchedSpec
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}, Shown: true}, std.Module)
-	if d != nil {
-		return nil, fmt.Errorf("%s: %s", d.Pos, d.Message)
+	load := func(code string) (*core.Program, *core.Fn, error) {
+		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}, Shown: true}, std.Module)
+		if d != nil {
+			return nil, nil, fmt.Errorf("%s: %s", d.Pos, d.Message)
+		}
+		f := prog.Fn("f")
+		if f == nil || f.Missing {
+			return nil, nil, errors.New("there is no f")
+		}
+		return prog, f, nil
 	}
-	f := prog.Fn("f")
-	if f == nil || f.Missing {
-		return nil, errors.New("there is no f")
+	prog, f, err := load(haunted.Replace(code))
+	if err != nil {
+		return nil, err
+	}
+	told, from := prog, f
+	if strings.Contains(code, "«") {
+		// The interpreter takes no types with ghosts, and does the same without them.
+		if told, from, err = load(ghosts.ReplaceAllString(code, "")); err != nil {
+			return nil, err
+		}
 	}
 	// Making the machine code takes what only proofs know out of the program, and the
 	// interpreter has to do without that by itself, as it does for constants.
@@ -162,7 +179,7 @@ func compared(code string, inputs [][]int64) (*comparison, error) {
 		if file {
 			in = interp.TextValue(string(paged(xs, 200)))
 		}
-		if v, err := interp.Run(prog, f, []*interp.Value{in}); err == nil {
+		if v, err := interp.Run(told, from, []*interp.Value{in}); err == nil {
 			wants[i] = v
 		}
 	}
@@ -779,8 +796,12 @@ func (g *random) statement(depth int) {
 }
 
 // leaves takes a record apart: some of its fields move to variables, one after the
-// other, or into a record that is like it.
+// other, or into a record that is like it, or a pattern names them.
 func (g *random) leaves(depth int) {
+	if depth < 5 && g.Intn(2) == 0 {
+		g.drawn(depth)
+		return
+	}
 	of := variable{name: g.fresh(), kind: pickOf(g, "Item", "Cell"), mutable: true}
 	g.line(depth, "mut "+of.name+": "+of.kind+" = "+g.value(of.kind, 1))
 	g.touch(depth, partsAt(of.name, of.kind, true))
@@ -804,6 +825,31 @@ func (g *random) leaves(depth int) {
 		all = append(all, v)
 	}
 	g.vars = all
+}
+
+// drawn has a pattern name the fields of a record, looking at them or moving them.
+func (g *random) drawn(depth int) {
+	of := variable{name: g.fresh(), kind: pickOf(g, "Item", "Cell", "Point")}
+	g.line(depth, of.name+": "+of.kind+" = "+g.value(of.kind, 1))
+	x := variable{name: g.fresh(), kind: "int", high: randomMost, mutable: true}
+	g.line(depth, "mut "+x.name+" = 0")
+	vars := g.vars
+	defer func() { g.vars = append(vars, x) }()
+	var names []string
+	var made []variable
+	for _, f := range randomRecords[of.kind] {
+		if names = append(names, "_"); g.Intn(4) > 0 {
+			v := variable{name: g.fresh(), kind: f.kind, low: -randomMost, high: randomMost}
+			names[len(names)-1], made = v.name, append(made, v)
+		}
+	}
+	g.line(depth, "match "+pickOf(g, "", "move ")+of.name+":")
+	g.line(depth+1, "case "+of.kind+"("+strings.Join(names, ", ")+"):")
+	for _, v := range made {
+		g.line(depth+2, fmt.Sprintf("%s = (%s * 7 + %s) %% 1001", x.name, x.name, g.measure(v)))
+	}
+	g.vars = append(slices.Clone(vars), made...)
+	g.block(depth + 2)
 }
 
 // beside matches two values that stand beside each other.
