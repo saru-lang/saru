@@ -126,6 +126,110 @@ func TestGhostsTakeNoPlace(t *testing.T) {
 	}
 }
 
+// The same holds where something else than the type or the function itself counts.
+func TestGhostsElsewhere(t *testing.T) {
+	t.Parallel()
+	for name, code := range map[string]string{
+		"generic": `
+type Box[T](ghost seen: T, value: T, ghost every: List[T], n: int)
+
+fn unpacked[T](move b: Box[T]) -> T:
+    match move b:
+        case Box(_, value, _, _):
+            return value
+
+impl f(_: int) -> int:
+    a = unpacked(Box([1], [2, 3], [[4]], 5))
+    b = unpacked(Box(1, 7, [2], 3))
+    return 0 if len(a) == 2 and b == 7 else 1
+`,
+		"face": `
+interface Sized:
+    fn size(self, ghost why: int, more: int) -> int:
+        ensure true
+
+type A(ghost g: int, xs: List[int]) implements Sized
+type B(n: int) implements Sized
+
+impl A:
+    fn size(self, ghost why: int, more: int) -> int:
+        return len(self.xs) % 100 + more % 100
+
+impl B:
+    fn size(self, ghost why: int, more: int) -> int:
+        return self.n % 1000 + more % 100
+
+fn total[T: Sized](t: T) -> int:
+    return t.size(9, 1)
+
+impl f(_: int) -> int:
+    some: List[Sized] = [A(3, [1, 2]), B(5)]
+    mut sum = 0
+    for s in some:
+        sum = (sum * 10 + s.size(1, 2) % 1000) % 1000
+    return 0 if total(A(3, [1, 2])) == 3 and total(B(5)) == 6 and sum == 47 else 1
+`,
+		"spawned": `
+type T(ghost seen: int, n: int, xs: List[int])
+
+fn work(ghost why: int, move t: T, more: int) -> T:
+    return T(8, t.n % 100 + more % 100, t.xs)
+
+impl f(_: int) -> int:
+    c = spawn work(1, T(2, 3, [4]), 5)
+    match move c.wait():
+        case T(_, n, xs):
+            return 0 if n == 8 and len(xs) == 1 else 1
+`,
+		"mapped": `
+type T(ghost seen: int, n: int, xs: List[int]) implements Clone
+
+impl f(_: int) -> int:
+    mut m: Map[int, T] = Map.new()
+    m.put(1, T(2, 3, [4]))
+    m.put(2, T(2, 5, [4, 5]))
+    mut sum = 0
+    for key, t in m:
+        match t:
+            case T(_, n, xs):
+                sum = (sum * 10 + n + len(xs) + key) % 1000
+    return 0 if sum == 59 else 1
+`,
+		"shared": `
+type T(ghost seen: List[int], n: int, xs: List[int]) implements Clone
+
+fn tried(n: int) -> Result[T, string]:
+    return Ok(T([1], n, [n])) if n > 0 else Err("no")
+
+impl f(_: int) -> int:
+    mut s = Shared.new(T([1], 2, [3]))
+    other = s.clone()
+    s.value.n = 7
+    s.value.xs.push(4)
+    match tried(3):
+        case Ok(T(_, n, xs)):
+            return 0 if n == 3 and len(xs) == 1 and s.value.n == 7 and len(s.value.xs) == 2 and other.value.n == 2 else 1
+        case Err(_):
+            return 2
+`,
+		"default": `
+fn added(ghost why: int, a: int, b: int = 5) -> int:
+    return a % 100 + b % 100
+
+impl f(_: int) -> int:
+    return 0 if added(1, 2) == 7 and added(1, 2, 3) == 5 else 1
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exe := program(t, code, "fn f(n: int) -> int:\n    ensure true\n", "f")
+			if out, err := output(t, exe, "1"); err != nil || strings.TrimSpace(out) != "0" {
+				t.Errorf("%q, %v", out, err)
+			}
+		})
+	}
+}
+
 // Code that runs cannot read what exists only in proofs, also not by a name that a pattern
 // gives to it. A proof can.
 func TestGhostsAreNotRead(t *testing.T) {
