@@ -1,5 +1,7 @@
 use std::math::bits
 
+type Taken = Onward(next: int) | Ended(next: int) | Failed(why: Problem)
+
 pub impl decompress(data: bytes, most: int) -> Result[Decompressed, Problem]:
     mut out: bytes = []
     if most < len(data) * 4 + 64:
@@ -26,10 +28,12 @@ pub impl decompress(data: bytes, most: int) -> Result[Decompressed, Problem]:
             flcode = makeCode(flens)
             flfirsts = buildFirsts(flens, flcode)
             fltable = buildTable(flens, flcode, flfirsts, tableBits)
+            fpairs = buildPairs(fltable)
             fdists = fixedDistancesFast()
             fdcode = makeCode(fdists)
             fdfirsts = buildFirsts(fdists, fdcode)
             fdtable = buildTable(fdists, fdcode, fdfirsts, tableBits)
+            ffars = buildFars(fdtable)
             res = blockFast(
                 out,
                 data,
@@ -39,10 +43,12 @@ pub impl decompress(data: bytes, most: int) -> Result[Decompressed, Problem]:
                 flcode,
                 flfirsts,
                 fltable,
+                fpairs,
                 fdists,
                 fdcode,
                 fdfirsts,
-                fdtable
+                fdtable,
+                ffars
             )
         else:
             res = blockOther(out, data, at, most)
@@ -105,10 +111,12 @@ fn blockFast(
     flcode: Code,
     flfirsts: List[int],
     fltable: List[int],
+    fpairs: List[int],
     fdists: List[int],
     fdcode: Code,
     fdfirsts: List[int],
-    fdtable: List[int]
+    fdtable: List[int],
+    ffars: List[int]
 ) -> Result[Step, Problem]:
     require len(s) < 0x1000000000000
     require 0 <= most and most < 0x1000000000000
@@ -127,9 +135,13 @@ fn blockFast(
     require len(flfirsts) >= longest + 2
     require all(flfirsts[t] == firstCode(flens, t) for t in range(1, longest + 2))
     require tableOk(flens, flfirsts, tableBits, fltable)
+    require len(fpairs) == 1 << tableBits
+        and all(isPair(fltable, v, fpairs[v]) for v in range(1 << tableBits))
     require len(fdfirsts) >= longest + 2
     require all(fdfirsts[t] == firstCode(fdists, t) for t in range(1, longest + 2))
     require tableOk(fdists, fdfirsts, tableBits, fdtable)
+    require len(ffars) == 1 << tableBits
+        and all(isFar(fdtable[v], ffars[v]) for v in range(1 << tableBits))
     ensure result == block(s, at, old(out), most)
     ensure stepOk(result, s, most)
     mut buf = out
@@ -152,10 +164,12 @@ fn blockFast(
             flcode,
             flfirsts,
             fltable,
+            fpairs,
             fdists,
             fdcode,
             fdfirsts,
             fdtable,
+            ffars,
             most
         )
         assert res == symbols(s, at + 3, flens, fdists, old(out), most)
@@ -212,10 +226,12 @@ fn symbolsFast(
     lcode: Code,
     lfirsts: List[int],
     ltable: List[int],
+    pairs: List[int],
     distances: List[int],
     dcode: Code,
     dfirsts: List[int],
     dtable: List[int],
+    fars: List[int],
     most: int
 ) -> Result[Step, Problem]:
     require len(s) < 0x1000000000000
@@ -229,6 +245,8 @@ fn symbolsFast(
     require len(lfirsts) >= longest + 2
     require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
     require tableOk(lengths, lfirsts, tableBits, ltable)
+    require len(pairs) == 1 << tableBits
+        and all(isPair(ltable, v, pairs[v]) for v in range(1 << tableBits))
     require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
     require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
     require dcode.ordered == listed(distances, longest)
@@ -236,11 +254,26 @@ fn symbolsFast(
     require len(dfirsts) >= longest + 2
     require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
     require tableOk(distances, dfirsts, tableBits, dtable)
+    require len(fars) == 1 << tableBits
+        and all(isFar(dtable[v], fars[v]) for v in range(1 << tableBits))
     require len(out) <= most and len(out) < 0x1000000000000
     ensure result == symbols(s, at0, lengths, distances, old(out), most)
     ensure stepOk(result, s, most)
     run = symbolsRun(
-        out, s, at0, lengths, lcode, lfirsts, ltable, distances, dcode, dfirsts, dtable, most
+        out,
+        s,
+        at0,
+        lengths,
+        lcode,
+        lfirsts,
+        ltable,
+        pairs,
+        distances,
+        dcode,
+        dfirsts,
+        dtable,
+        fars,
+        most
     )
     match move run:
         case Run(made, _, end):
@@ -258,10 +291,12 @@ fn symbolsRun(
     lcode: Code,
     lfirsts: List[int],
     ltable: List[int],
+    pairs: List[int],
     distances: List[int],
     dcode: Code,
     dfirsts: List[int],
     dtable: List[int],
+    fars: List[int],
     most: int
 ) -> Run:
     require len(s) < 0x1000000000000
@@ -275,6 +310,8 @@ fn symbolsRun(
     require len(lfirsts) >= longest + 2
     require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
     require tableOk(lengths, lfirsts, tableBits, ltable)
+    require len(pairs) == 1 << tableBits
+        and all(isPair(ltable, v, pairs[v]) for v in range(1 << tableBits))
     require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
     require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
     require dcode.ordered == listed(distances, longest)
@@ -282,6 +319,8 @@ fn symbolsRun(
     require len(dfirsts) >= longest + 2
     require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
     require tableOk(distances, dfirsts, tableBits, dtable)
+    require len(fars) == 1 << tableBits
+        and all(isFar(dtable[v], fars[v]) for v in range(1 << tableBits))
     require len(out) <= most and len(out) < 0x1000000000000
     ensure symReach(s, lengths, distances, at0, old(out), result.at, result.out)
     ensure at0 <= result.at and result.at <= 8 * len(s) and len(result.out) <= most
@@ -293,486 +332,107 @@ fn symbolsRun(
                 == Ok(Step(result.out, result.end.value))
     ensure result.end is Ok
         or symbols(s, at0, lengths, distances, old(out), most) == Err(result.end.why)
-    mut bufout = out
+    mut made = out
     mut at = at0
-    if at >= 8 * len(s):
-        proof:
-            symbolsCut(lengths, distances, s, at0, old(out), most)
-        return Run(bufout, at0, Err(Truncated))
-    startByte = at0 // 8
-    skip = at0 % 8
-    proof:
-        bits.divided(at0, 8, startByte, skip)
-        assert 0 <= startByte and startByte < len(s)
-        assert 0 <= skip and skip < 8
-        assert at0 == 8 * startByte + skip
-        assert 0 <= s[startByte] and s[startByte] < 256
-    b0: u64 = s[startByte]
-    mut buf: u64 = b0 >> skip
-    mut nbits = 8 - skip
-    mut loaded = startByte + 1
-    proof:
-        bitsFromByte(s, startByte, skip)
-        bitsBound(s, at0, nbits)
-        assert buf == bits(s, at0, nbits)
-        assert 0 <= buf and buf < bits.two(nbits)
-        assert at0 + nbits == 8 * loaded
-    while at < 8 * len(s):
-        invariant 0 <= at and at <= 8 * len(s)
-        invariant 0 <= loaded and loaded <= len(s)
-        invariant 0 <= nbits and nbits <= 23
-        invariant at + nbits == 8 * loaded
-        invariant 0 <= buf and buf < bits.two(nbits)
-        invariant buf == bits(s, at, nbits)
-        invariant len(bufout) <= most and len(bufout) < 0x1000000000000
-        invariant at0 <= at and symReach(s, lengths, distances, at0, old(out), at, bufout)
-        invariant symbols(s, at, lengths, distances, bufout, most)
+    while true:
+        invariant at0 <= at <= 8 * len(s) and len(made) <= most
+        invariant symReach(s, lengths, distances, at0, old(out), at, made)
+        invariant symbols(s, at, lengths, distances, made, most)
             == symbols(s, at0, lengths, distances, old(out), most)
         decreases 8 * len(s) - at
-        startAt = at
         proof:
-            curAt = at
-            curOut = bufout
-        while nbits < 16 and loaded < len(s):
-            invariant 0 <= at and at <= 8 * len(s)
-            invariant 0 <= loaded and loaded <= len(s)
-            invariant 0 <= nbits and nbits <= 23
-            invariant at + nbits == 8 * loaded
-            invariant 0 <= buf and buf < bits.two(nbits)
-            invariant buf == bits(s, at, nbits)
-            decreases len(s) - loaded
+            slowAt = at
+            slowOut = made
+        at = runFast(
+            mut made, s, at, lengths, lfirsts, ltable, pairs, distances, dfirsts, dtable, fars, most
+        )
+        proof:
+            reachJoins(s, lengths, distances, at0, old(out), slowAt, slowOut, at, made)
+            before = made
+        step = oneSymbol(mut made, s, at, lengths, lcode, distances, dcode, most)
+        match step:
+            case Onward(next):
+                proof:
+                    reachSnoc(s, lengths, distances, at0, old(out), at, before, next, made)
+                at = next
+            case Ended(next): return Run(made, at, Ok(next))
+            case Failed(why): return Run(made, at, Err(why))
+
+fn oneSymbol(
+    mut out: bytes,
+    s: bytes,
+    at: int,
+    lengths: List[int],
+    lcode: Code,
+    distances: List[int],
+    dcode: Code,
+    most: int
+) -> Taken:
+    require len(s) < 0x1000000000000
+    require 0 <= most and most < 0x1000000000000
+    require 0 <= at and at <= 8 * len(s)
+    require len(lengths) <= 1000 and len(distances) <= 1000
+    require len(lcode.counts) == longest + 2 and len(lcode.offsets) == longest + 2
+    require all(lcode.counts[j] == howMany(lengths, j) for j in range(1, longest + 1))
+    require lcode.ordered == listed(lengths, longest)
+    require all(lcode.offsets[j] == len(listed(lengths, j - 1)) for j in range(1, longest + 1))
+    require len(dcode.counts) == longest + 2 and len(dcode.offsets) == longest + 2
+    require all(dcode.counts[j] == howMany(distances, j) for j in range(1, longest + 1))
+    require dcode.ordered == listed(distances, longest)
+    require all(dcode.offsets[j] == len(listed(distances, j - 1)) for j in range(1, longest + 1))
+    require len(out) <= most
+    ensure result is Onward or out == old(out)
+    ensure result is Onward
+        implies at < result.next <= 8 * len(s)
+            and len(out) <= most
+            and onward(s, lengths, distances, at, old(out)) == Some(Step(out, result.next))
+            and symbols(s, at, lengths, distances, old(out), most)
+                == symbols(s, result.next, lengths, distances, out, most)
+    ensure result is Ended
+        implies at < result.next <= 8 * len(s)
+            and symbol(lengths, s, at) == Ok(Found(256, result.next))
+            and symbols(s, at, lengths, distances, old(out), most) == Ok(Step(out, result.next))
+    ensure result is Failed
+        implies symbols(s, at, lengths, distances, old(out), most) == Err(result.why)
+    match symbolFast(lengths, lcode, s, at):
+        case Err(why): return Failed(why)
+        case Ok(Found(sym, next)):
             proof:
-                assert 0 <= s[loaded] and s[loaded] < 256
-                bitsByte(s, loaded)
-                bitsAppend(s, at, nbits, 8)
-                assert bits(s, at + nbits, 8) == s[loaded]
-                assert at + nbits == 8 * loaded
-                bits.twoFits(nbits)
-                assert bits.two(nbits) <= 0x10000
-                assert bits(s, at, nbits + 8) == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                assert bits(s, at, nbits) + bits.two(nbits) * s[loaded] < wordRange
-            b: u64 = s[loaded]
-            proof:
-                assert b == s[loaded]
-                assert buf + (b << nbits) == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                modWordBelow(buf + (b << nbits))
-            buf = (buf + (b << nbits)) % wordRange
-            loaded += 1
-            nbits += 8
-            proof:
-                assert at + nbits == 8 * loaded
-                assert at + nbits <= 8 * len(s)
-                bitsBound(s, at, nbits)
-                assert at + nbits == 8 * loaded
-                assert at + nbits <= 8 * len(s)
-                bitsBound(s, at, nbits)
-                assert buf == bits(s, at, nbits)
-                assert 0 <= buf and buf < bits.two(nbits)
-                assert nbits <= 23
-        assert nbits >= 16 or loaded == len(s)
-        mut sym = 0
-        mut next = at
-        mut entry = 0
-        mut idx = 0
-        if nbits >= tableBits:
-            idx = buf % (1 << tableBits)
-            entry = ltable[idx]
-        if entry != 0:
-            assert nbits >= tableBits
-            assert 0 <= idx and idx < bits.two(tableBits)
-            proof:
-                bitsLow(s, at, nbits, tableBits)
-                tableHit(lengths, lfirsts, ltable, s, at, tableBits, idx, entry)
-            sym = entry // 16
-            next = at + entry % 16
-            assert entry % 16 >= 1 and entry % 16 <= tableBits and entry % 16 <= nbits
-            assert next > curAt
-            assert symbol(lengths, s, curAt) == Ok(Found(sym, next))
-            proof:
-                takeAt1 = at
-                takeNb1 = nbits
-                takeBuf1 = buf
-                takeK1 = entry % 16
-                bitsLow(s, takeAt1, takeNb1, takeK1)
-            buf = buf >> (entry % 16)
-            nbits -= entry % 16
-            at = next
-            proof:
-                assert takeBuf1 >> takeK1 == takeBuf1 // bits.two(takeK1)
-                bitsDrop(s, takeAt1, takeNb1, takeK1)
-                assert at + nbits == 8 * loaded
-                assert at + nbits <= 8 * len(s)
-                bitsBound(s, at, nbits)
-                assert buf == bits(s, at, nbits)
-                assert 0 <= buf and buf < bits.two(nbits)
-        else:
-            match symbolFast(lengths, lcode, s, at):
-                case Ok(found):
-                    sym = found.symbol
-                    next = found.next
-                    assert symbol(lengths, s, curAt) == Ok(Found(sym, next))
-                    proof:
-                        symbolNextPos(lengths, s, curAt)
-                        symbolNextBound(lengths, s, curAt)
-                        assert next > curAt
-                        buffered(s, curAt, nbits, loaded, next - curAt)
-                        takeAt2 = at
-                        takeNb2 = nbits
-                        takeBuf2 = buf
-                        takeK2 = next - at
-                        bitsLow(s, takeAt2, takeNb2, takeK2)
-                    buf = buf >> (next - at)
-                    nbits -= next - at
-                    at = next
-                    proof:
-                        assert takeBuf2 >> takeK2 == takeBuf2 // bits.two(takeK2)
-                        bitsDrop(s, takeAt2, takeNb2, takeK2)
-                        assert at + nbits == 8 * loaded
-                        assert at + nbits <= 8 * len(s)
-                        bitsBound(s, at, nbits)
-                        assert buf == bits(s, at, nbits)
-                        assert 0 <= buf and buf < bits.two(nbits)
-                case Err(why):
-                    assert symbol(lengths, s, curAt) == Err(why)
-                    assert symbols(s, curAt, lengths, distances, curOut, most) == Err(why)
-                    assert symbols(s, at0, lengths, distances, old(out), most) == Err(why)
-                    return Run(bufout, startAt, Err(why))
-        assert at == next
-        assert next > curAt
-        assert symbol(lengths, s, curAt) == Ok(Found(sym, next))
-        assert bufout == curOut
-        assert startAt == curAt
-        if sym == 256:
-            assert symbols(s, curAt, lengths, distances, curOut, most) == Ok(Step(curOut, next))
-            return Run(bufout, startAt, Ok(next))
-        if sym < 256:
-            if len(bufout) >= most:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(TooLong)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(TooLong)
-                return Run(bufout, startAt, Err(TooLong))
-            assert symbols(s, curAt, lengths, distances, curOut, most)
-                == symbols(s, next, lengths, distances, curOut + [sym], most)
-            bufout.push(sym)
-            assert bufout == curOut + [sym]
-            proof:
-                assert onward(s, lengths, distances, curAt, curOut) == Some(Step(bufout, at))
-                reachSnoc(s, lengths, distances, at0, old(out), curAt, curOut, at, bufout)
-        else:
+                symbolNextPos(lengths, s, at)
+            if sym == 256:
+                return Ended(next)
+            if sym < 256:
+                if len(out) >= most:
+                    return Failed(TooLong)
+                out.push(sym)
+                return Onward(next)
             if sym > 285:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
-                return Run(bufout, startAt, Err(Malformed))
-            lm = lengthMoreFast(sym)
-            assert lm == lengthMore(sym)
-            after = next + lm
+                return Failed(Malformed)
+            more = lengthMoreFast(sym)
+            after = next + more
             if after > 8 * len(s):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Truncated)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Truncated)
-                return Run(bufout, startAt, Err(Truncated))
-            while nbits < 16 and loaded < len(s):
-                invariant 0 <= at and at <= 8 * len(s)
-                invariant 0 <= loaded and loaded <= len(s)
-                invariant 0 <= nbits and nbits <= 23
-                invariant at + nbits == 8 * loaded
-                invariant 0 <= buf and buf < bits.two(nbits)
-                invariant buf == bits(s, at, nbits)
-                decreases len(s) - loaded
-                proof:
-                    assert 0 <= s[loaded] and s[loaded] < 256
-                    bitsByte(s, loaded)
-                    bitsAppend(s, at, nbits, 8)
-                    assert bits(s, at + nbits, 8) == s[loaded]
-                    assert at + nbits == 8 * loaded
-                    bits.twoFits(nbits)
-                    assert bits.two(nbits) <= 0x10000
-                    assert bits(s, at, nbits + 8)
-                        == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    assert bits(s, at, nbits) + bits.two(nbits) * s[loaded] < wordRange
-                b: u64 = s[loaded]
-                proof:
-                    assert b == s[loaded]
-                    assert buf + (b << nbits) == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    modWordBelow(buf + (b << nbits))
-                buf = (buf + (b << nbits)) % wordRange
-                loaded += 1
-                nbits += 8
-                proof:
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert buf == bits(s, at, nbits)
-                    assert 0 <= buf and buf < bits.two(nbits)
-                    assert nbits <= 23
-            assert nbits >= 16 or loaded == len(s)
-            proof:
-                buffered(s, at, nbits, loaded, lm)
-                assert lm <= 16
-                takeAt3 = at
-                takeNb3 = nbits
-                takeBuf3 = buf
-                takeK3 = lm
-                bitsLow(s, takeAt3, takeNb3, takeK3)
-            proof:
-                bits.twoFits(lm)
-            lval: int = buf % (1 << lm)
-            assert lval == bits(s, at, lm)
-            buf = buf >> lm
-            nbits -= lm
-            at = after
-            proof:
-                assert takeBuf3 >> takeK3 == takeBuf3 // bits.two(takeK3)
-                bitsDrop(s, takeAt3, takeNb3, takeK3)
-                assert at + nbits == 8 * loaded
-                assert at + nbits <= 8 * len(s)
-                bitsBound(s, at, nbits)
-                assert buf == bits(s, at, nbits)
-                assert 0 <= buf and buf < bits.two(nbits)
-            lb = lengthBaseFast(sym)
-            assert lb == lengthBase(sym)
-            n = lb + lval
-            assert n == lengthBase(sym) + bits(s, next, lm)
-            while nbits < 16 and loaded < len(s):
-                invariant 0 <= at and at <= 8 * len(s)
-                invariant 0 <= loaded and loaded <= len(s)
-                invariant 0 <= nbits and nbits <= 23
-                invariant at + nbits == 8 * loaded
-                invariant 0 <= buf and buf < bits.two(nbits)
-                invariant buf == bits(s, at, nbits)
-                decreases len(s) - loaded
-                proof:
-                    assert 0 <= s[loaded] and s[loaded] < 256
-                    bitsByte(s, loaded)
-                    bitsAppend(s, at, nbits, 8)
-                    assert bits(s, at + nbits, 8) == s[loaded]
-                    assert at + nbits == 8 * loaded
-                    bits.twoFits(nbits)
-                    assert bits.two(nbits) <= 0x10000
-                    assert bits(s, at, nbits + 8)
-                        == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    assert bits(s, at, nbits) + bits.two(nbits) * s[loaded] < wordRange
-                b: u64 = s[loaded]
-                proof:
-                    assert b == s[loaded]
-                    assert buf + (b << nbits) == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    modWordBelow(buf + (b << nbits))
-                buf = (buf + (b << nbits)) % wordRange
-                loaded += 1
-                nbits += 8
-                proof:
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert buf == bits(s, at, nbits)
-                    assert 0 <= buf and buf < bits.two(nbits)
-                    assert nbits <= 23
-            assert nbits >= 16 or loaded == len(s)
-            mut far = 0
-            mut more = at
-            mut dentry = 0
-            mut didx = 0
-            if nbits >= tableBits:
-                didx = buf % (1 << tableBits)
-                dentry = dtable[didx]
-            if dentry != 0:
-                assert nbits >= tableBits
-                assert 0 <= didx and didx < bits.two(tableBits)
-                proof:
-                    bitsLow(s, at, nbits, tableBits)
-                    tableHit(distances, dfirsts, dtable, s, at, tableBits, didx, dentry)
-                far = dentry // 16
-                more = at + dentry % 16
-                assert dentry % 16 >= 1 and dentry % 16 <= tableBits and dentry % 16 <= nbits
-                assert symbol(distances, s, at) == Ok(Found(far, more))
-                proof:
-                    takeAt4 = at
-                    takeNb4 = nbits
-                    takeBuf4 = buf
-                    takeK4 = dentry % 16
-                    bitsLow(s, takeAt4, takeNb4, takeK4)
-                buf = buf >> (dentry % 16)
-                nbits -= dentry % 16
-                at = more
-                proof:
-                    assert takeBuf4 >> takeK4 == takeBuf4 // bits.two(takeK4)
-                    bitsDrop(s, takeAt4, takeNb4, takeK4)
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert buf == bits(s, at, nbits)
-                    assert 0 <= buf and buf < bits.two(nbits)
-            else:
-                match symbolFast(distances, dcode, s, at):
-                    case Ok(found):
-                        far = found.symbol
-                        more = found.next
-                        assert symbol(distances, s, at) == Ok(Found(far, more))
-                        proof:
-                            symbolNextPos(distances, s, at)
-                            symbolNextBound(distances, s, at)
-                            assert more > at
-                            buffered(s, at, nbits, loaded, more - at)
-                            takeAt5 = at
-                            takeNb5 = nbits
-                            takeBuf5 = buf
-                            takeK5 = more - at
-                            bitsLow(s, takeAt5, takeNb5, takeK5)
-                        buf = buf >> (more - at)
-                        nbits -= more - at
-                        at = more
-                        proof:
-                            assert takeBuf5 >> takeK5 == takeBuf5 // bits.two(takeK5)
-                            bitsDrop(s, takeAt5, takeNb5, takeK5)
-                            assert at + nbits == 8 * loaded
-                            assert at + nbits <= 8 * len(s)
-                            bitsBound(s, at, nbits)
-                            assert buf == bits(s, at, nbits)
-                            assert 0 <= buf and buf < bits.two(nbits)
-                    case Err(why):
-                        assert symbol(distances, s, at) == Err(why)
-                        assert symbols(s, curAt, lengths, distances, curOut, most) == Err(why)
-                        assert symbols(s, at0, lengths, distances, old(out), most) == Err(why)
-                        return Run(bufout, startAt, Err(why))
-            assert at == more
-            assert symbol(distances, s, after) == Ok(Found(far, more))
-            if far > 29:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
-                return Run(bufout, startAt, Err(Malformed))
-            dm = distanceMoreFast(far)
-            assert dm == distanceMore(far)
-            end = more + dm
-            if end > 8 * len(s):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Truncated)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Truncated)
-                return Run(bufout, startAt, Err(Truncated))
-            while nbits < 16 and loaded < len(s):
-                invariant 0 <= at and at <= 8 * len(s)
-                invariant 0 <= loaded and loaded <= len(s)
-                invariant 0 <= nbits and nbits <= 23
-                invariant at + nbits == 8 * loaded
-                invariant 0 <= buf and buf < bits.two(nbits)
-                invariant buf == bits(s, at, nbits)
-                decreases len(s) - loaded
-                proof:
-                    assert 0 <= s[loaded] and s[loaded] < 256
-                    bitsByte(s, loaded)
-                    bitsAppend(s, at, nbits, 8)
-                    assert bits(s, at + nbits, 8) == s[loaded]
-                    assert at + nbits == 8 * loaded
-                    bits.twoFits(nbits)
-                    assert bits.two(nbits) <= 0x10000
-                    assert bits(s, at, nbits + 8)
-                        == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    assert bits(s, at, nbits) + bits.two(nbits) * s[loaded] < wordRange
-                b: u64 = s[loaded]
-                proof:
-                    assert b == s[loaded]
-                    assert buf + (b << nbits) == bits(s, at, nbits) + bits.two(nbits) * s[loaded]
-                    modWordBelow(buf + (b << nbits))
-                buf = (buf + (b << nbits)) % wordRange
-                loaded += 1
-                nbits += 8
-                proof:
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert at + nbits == 8 * loaded
-                    assert at + nbits <= 8 * len(s)
-                    bitsBound(s, at, nbits)
-                    assert buf == bits(s, at, nbits)
-                    assert 0 <= buf and buf < bits.two(nbits)
-                    assert nbits <= 23
-            assert nbits >= 16 or loaded == len(s)
-            proof:
-                buffered(s, at, nbits, loaded, dm)
-                assert dm <= 16
-                takeAt6 = at
-                takeNb6 = nbits
-                takeBuf6 = buf
-                takeK6 = dm
-                bitsLow(s, takeAt6, takeNb6, takeK6)
-            proof:
-                bits.twoFits(dm)
-            dextra: int = buf % (1 << dm)
-            assert dextra == bits(s, at, dm)
-            buf = buf >> dm
-            nbits -= dm
-            at = end
-            proof:
-                assert takeBuf6 >> takeK6 == takeBuf6 // bits.two(takeK6)
-                bitsDrop(s, takeAt6, takeNb6, takeK6)
-                assert at + nbits == 8 * loaded
-                assert at + nbits <= 8 * len(s)
-                bitsBound(s, at, nbits)
-                assert buf == bits(s, at, nbits)
-                assert 0 <= buf and buf < bits.two(nbits)
-            db = distanceBaseFast(far)
-            assert db == distanceBase(far)
-            distance = db + dextra
-            assert distance == distanceBase(far) + bits(s, more, dm)
-            if distance > len(bufout):
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
-                return Run(bufout, startAt, Err(Malformed))
-            if len(bufout) + n > most:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(TooLong)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(TooLong)
-                return Run(bufout, startAt, Err(TooLong))
-            if end <= startAt:
-                assert symbols(s, curAt, lengths, distances, curOut, most) == Err(Malformed)
-                assert symbols(s, at0, lengths, distances, old(out), most) == Err(Malformed)
-                return Run(bufout, startAt, Err(Malformed))
-            assert symbols(s, curAt, lengths, distances, curOut, most)
-                == symbols(s, end, lengths, distances, copied(curOut, distance, n), most)
-            copyMatch(mut bufout, distance, n)
-            assert bufout == copied(curOut, distance, n)
-            proof:
-                copiedLen(curOut, distance, n)
-            assert len(bufout) == len(curOut) + n
-            assert len(bufout) <= most
-            proof:
-                assert onward(s, lengths, distances, curAt, curOut) == Some(Step(bufout, at))
-                reachSnoc(s, lengths, distances, at0, old(out), curAt, curOut, at, bufout)
-    assert at == 8 * len(s)
-    proof:
-        symbolsCut(lengths, distances, s, at, bufout, most)
-    assert symbols(s, at, lengths, distances, bufout, most)
-        == symbols(s, at0, lengths, distances, old(out), most)
-    return Run(bufout, at, Err(Truncated))
-
-lemma symbolsCut(
-    lengths: List[int], distances: List[int], data: bytes, at: int, out: bytes, most: int
-):
-    require at >= 8 * len(data)
-    ensure symbols(data, at, lengths, distances, out, most) == Err(Truncated)
-    symbolCut(lengths, data, at)
-    assert symbols(data, at, lengths, distances, out, most) == Err(Truncated)
-
-lemma symbolCut(sizes: List[int], data: bytes, at: int):
-    require 0 <= at and at >= 8 * len(data)
-    ensure symbol(sizes, data, at) == Err(Truncated)
-    assert symbol(sizes, data, at) == symbolFrom(sizes, data, at, 1, 0, 0)
-    assert symbolFrom(sizes, data, at, 1, 0, 0) == Err(Truncated)
-
-lemma bitsFromByte(data: bytes, i: int, skip: int):
-    require 0 <= i and i < len(data)
-    require 0 <= data[i] and data[i] < 256
-    require 0 <= skip and skip < 8
-    ensure bits(data, 8 * i + skip, 8 - skip) == data[i] // bits.two(skip)
-    bitsByte(data, i)
-    bitsDrop(data, 8 * i, 8, skip)
-    assert bits(data, 8 * i, 8) == data[i]
-
-lemma modWordBelow(x: int):
-    require 0 <= x and x < wordRange
-    ensure x % wordRange == x
-    bits.divided(x, wordRange, 0, x)
+                return Failed(Truncated)
+            n = lengthBaseFast(sym) + bitsAt(s, next, more)
+            match symbolFast(distances, dcode, s, after):
+                case Err(why): return Failed(why)
+                case Ok(Found(far, behind)):
+                    proof:
+                        symbolNextPos(distances, s, after)
+                    if far > 29:
+                        return Failed(Malformed)
+                    farMore = distanceMoreFast(far)
+                    end = behind + farMore
+                    if end > 8 * len(s):
+                        return Failed(Truncated)
+                    distance = distanceBaseFast(far) + bitsAt(s, behind, farMore)
+                    if distance > len(out):
+                        return Failed(Malformed)
+                    if len(out) + n > most:
+                        return Failed(TooLong)
+                    proof:
+                        copiedLen(out, distance, n)
+                    copyMatch(mut out, distance, n)
+                    return Onward(end)
 
 lemma symbolNextPos(sizes: List[int], data: bytes, at: int):
     require 0 <= at
@@ -831,6 +491,12 @@ fn distanceBaseFast(symbol: int) -> int:
         assert 2 + symbol % 2 <= 3
         assert (2 + symbol % 2) * bits.two(symbol // 2 - 1) <= 3 * 8192
     return 1 + (2 + symbol % 2 << symbol // 2 - 1)
+
+lemma copiedLen(out: bytes, distance: int, n: int):
+    require 0 <= n
+    ensure len(copied(out, distance, n)) == len(out) + n
+    decreases n
+    pass
 
 fn copyMatch(mut out: bytes, distance: int, n: int):
     require 1 <= distance and distance <= len(out)
@@ -1024,12 +690,6 @@ lemma modAvail(done: int, distance: int):
     assert 2 * done + distance == distance * (2 * q + 1)
     bits.divided(2 * done + distance, distance, 2 * q + 1, 0)
 
-lemma copiedLen(out: bytes, distance: int, n: int):
-    require 0 <= n
-    ensure len(copied(out, distance, n)) == len(out) + n
-    decreases n
-    pass
-
 fn ownCodesFast(move out: bytes, s: bytes, at: int, most: int) -> Result[Step, Problem]:
     require len(s) < 0x1000000000000
     require 0 <= most and most < 0x1000000000000
@@ -1050,10 +710,12 @@ fn ownCodesFast(move out: bytes, s: bytes, at: int, most: int) -> Result[Step, P
         tables.lcode,
         tables.lfirsts,
         tables.ltable,
+        tables.pairs,
         tables.distances,
         tables.dcode,
         tables.dfirsts,
         tables.dtable,
+        tables.fars,
         most
     )
     assert res == ownCodes(s, at, old(out), most)
@@ -1101,10 +763,8 @@ fn codesFast(s: bytes, at: int) -> Result[Coded, Problem]:
                 return Err(Malformed)
             lpart = sizes[:n]
             dpart = sizes[n:]
-            lc = makeCode(lpart)
-            dc = makeCode(dpart)
-            ok1 = isCodeFast(lpart, lc.counts)
-            ok2 = isCodeFast(dpart, dc.counts)
+            ok1 = isCodeFast(lpart, countSizes(lpart))
+            ok2 = isCodeFast(dpart, countSizes(dpart))
             if not ok1 or not ok2:
                 assert codesAt(s, at) == Err(Malformed)
                 return Err(Malformed)
@@ -1255,3 +915,31 @@ fn blockOther(move out: bytes, s: bytes, at: int, most: int) -> Result[Step, Pro
     assert kind == 3
     assert block(s, at, old(out), most) == Err(Malformed)
     return Err(Malformed)
+
+lemma symbolsCut(
+    lengths: List[int], distances: List[int], data: bytes, at: int, out: bytes, most: int
+):
+    require at >= 8 * len(data)
+    ensure symbols(data, at, lengths, distances, out, most) == Err(Truncated)
+    symbolCut(lengths, data, at)
+    assert symbols(data, at, lengths, distances, out, most) == Err(Truncated)
+
+lemma symbolCut(sizes: List[int], data: bytes, at: int):
+    require 0 <= at and at >= 8 * len(data)
+    ensure symbol(sizes, data, at) == Err(Truncated)
+    assert symbol(sizes, data, at) == symbolFrom(sizes, data, at, 1, 0, 0)
+    assert symbolFrom(sizes, data, at, 1, 0, 0) == Err(Truncated)
+
+lemma bitsFromByte(data: bytes, i: int, skip: int):
+    require 0 <= i and i < len(data)
+    require 0 <= data[i] and data[i] < 256
+    require 0 <= skip and skip < 8
+    ensure bits(data, 8 * i + skip, 8 - skip) == data[i] // bits.two(skip)
+    bitsByte(data, i)
+    bitsDrop(data, 8 * i, 8, skip)
+    assert bits(data, 8 * i, 8) == data[i]
+
+lemma modWordBelow(x: int):
+    require 0 <= x and x < wordRange
+    ensure x % wordRange == x
+    bits.divided(x, wordRange, 0, x)

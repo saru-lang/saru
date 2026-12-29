@@ -556,7 +556,7 @@ func (c *checker) proofOf(s *core.Stmt, e *core.Expr, t *fnDecl, given []*core.T
 	}
 	given = slices.Clone(given) // what the text says is for other types as well
 	for i := range given {
-		given[i] = c.resolve(e.Pos, given[i], false)
+		given[i] = c.stands(c.resolve(e.Pos, given[i], false))
 	}
 	ordered(e, c.asks(t))
 	c.proves(e, c.fn(t, c.solve(e, t.decl, given, t.Params, e.Args, nil, nil, false)))

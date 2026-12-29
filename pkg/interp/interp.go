@@ -207,7 +207,11 @@ func part(e *core.Expr, v *Value) *Value {
 	if v.Variant != e.Variant {
 		fail(e.Pos, "%s is read of a value that is another case", e.Name)
 	}
-	return v.Parts[e.Index]
+	p := v.Parts[e.Index]
+	if p.Hidden {
+		unknowable(e, "%s is a field that only proofs know", e.Name)
+	}
+	return p
 }
 
 // eval computes a specification expression. Values are shared, never changed.

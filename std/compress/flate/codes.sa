@@ -53,49 +53,26 @@ fn makeCode(sizes: List[int]) -> Code:
     ensure all(result.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
     ensure result.ordered == listed(sizes, longest)
     ensure all(result.offsets[s] == len(listed(sizes, s - 1)) for s in range(1, longest + 1))
-    mut counts: List[int] = []
+    counts = countSizes(sizes)
     mut offsets: List[int] = []
-    counts.reserve(longest + 2)
     offsets.reserve(longest + 2)
-    for i in range(longest + 2):
-        invariant len(counts) == i and len(offsets) == i
-        counts.push(0)
-        offsets.push(0)
-    zeroes = countSize(sizes, 0)
-    counts[0] = zeroes
+    offsets.push(0)
     mut ordered: List[int] = []
     ordered.reserve(len(sizes))
     for size in range(1, longest + 1):
-        invariant ordered == listed(sizes, size - 1)
-        invariant counts[0] == howMany(sizes, 0)
-        invariant all(counts[j] == howMany(sizes, j) for j in range(1, size))
+        invariant ordered == listed(sizes, size - 1) and len(offsets) == size
         invariant all(offsets[j] == len(listed(sizes, j - 1)) for j in range(1, size))
-        invariant len(counts) == longest + 2 and len(offsets) == longest + 2
-        base = len(ordered)
-        offsets[size] = base
         proof:
-            prefix = ordered
-        assert base == len(prefix)
-        mut i = 0
-        while i < len(sizes):
-            invariant 0 <= i <= len(sizes)
-            invariant ordered + sameTail(sizes, size, i) == prefix + sameTail(sizes, size, 0)
-            decreases len(sizes) - i
-            if sizes[i] == size:
-                assert sameTail(sizes, size, i) == [i] + sameTail(sizes, size, i + 1)
-                ordered.push(i)
-                assert ordered + sameTail(sizes, size, i + 1) == prefix + sameTail(sizes, size, 0)
-            else:
-                assert sameTail(sizes, size, i) == sameTail(sizes, size, i + 1)
-            i += 1
-        assert ordered == prefix + sameTail(sizes, size, 0)
-        assert listed(sizes, size) == listed(sizes, size - 1) + sameTail(sizes, size, 0)
-        assert ordered == listed(sizes, size)
-        proof:
+            before = ordered
             sameTailLen0(sizes, size)
-        counts[size] = len(ordered) - base
-        assert counts[size] == howMany(sizes, size)
-        assert offsets[size] == len(listed(sizes, size - 1))
+        offsets.push(len(ordered))
+        if counts[size] > 0:
+            addSymbols(mut ordered, sizes, size, counts[size])
+        else:
+            assert sameTail(sizes, size, 0) == []
+        assert ordered == before + sameTail(sizes, size, 0)
+        assert listed(sizes, size) == listed(sizes, size - 1) + sameTail(sizes, size, 0)
+    offsets.push(0)
     return Code(counts, offsets, ordered)
 
 fn listed(sizes: List[int], upto: int) -> List[int]:
@@ -104,23 +81,21 @@ fn listed(sizes: List[int], upto: int) -> List[int]:
         return []
     return listed(sizes, upto - 1) + sameTail(sizes, upto, 0)
 
-fn countSize(sizes: List[int], size: int) -> int:
-    ensure result == howMany(sizes, size)
-    mut c = 0
-    for i, length in sizes:
-        invariant c == count(sizes, size, i)
-        if length == size:
-            c += 1
-        assert count(sizes, size, i + 1) == count(sizes, size, i) + (1 if sizes[i] == size else 0)
-    return c
-
-fn sameTail(sizes: List[int], size: int, i: int) -> List[int]:
-    decreases len(sizes) - i
-    if i >= len(sizes):
-        return []
-    if sizes[i] == size:
-        return [i] + sameTail(sizes, size, i + 1)
-    return sameTail(sizes, size, i + 1)
+fn countSizes(sizes: List[int]) -> List[int]:
+    ensure len(result) == longest + 2
+    ensure all(result[size] == howMany(sizes, size) for size in range(longest + 1))
+    mut counts = zeros(longest + 2)
+    for i, size in sizes:
+        invariant len(counts) == longest + 2
+        invariant all(counts[j] == count(sizes, j, i) for j in range(longest + 1))
+        proof:
+            assert all(
+                count(sizes, j, i + 1) == count(sizes, j, i) + (1 if size == j else 0)
+                for j in range(longest + 1)
+            )
+        if 0 <= size <= longest:
+            counts[size] += 1
+    return counts
 
 lemma sameTailLen0(sizes: List[int], size: int):
     ensure len(sameTail(sizes, size, 0)) == howMany(sizes, size)
@@ -133,6 +108,37 @@ lemma sameTailLen(sizes: List[int], size: int, i: int):
     ensure len(sameTail(sizes, size, i)) == count(sizes, size, len(sizes)) - count(sizes, size, i)
     decreases len(sizes) - i
     pass
+
+fn addSymbols(mut ordered: List[int], sizes: List[int], size: int, many: int):
+    require many == howMany(sizes, size)
+    ensure ordered == old(ordered) + sameTail(sizes, size, 0)
+    mut left = many
+    mut i = 0
+    proof:
+        sameTailLen0(sizes, size)
+    while left > 0:
+        invariant 0 <= i <= len(sizes) and left == len(sameTail(sizes, size, i))
+        invariant ordered + sameTail(sizes, size, i) == old(ordered) + sameTail(sizes, size, 0)
+        decreases len(sizes) - i
+        proof:
+            was = ordered
+            rest = sameTail(sizes, size, i + 1)
+            assert i < len(sizes)
+        if sizes[i] == size:
+            assert sameTail(sizes, size, i) == [i] + rest
+            ordered.push(i)
+            left -= 1
+            assert ordered + rest == was + ([i] + rest)
+        i += 1
+    assert sameTail(sizes, size, i) == []
+
+fn sameTail(sizes: List[int], size: int, i: int) -> List[int]:
+    decreases len(sizes) - i
+    if i >= len(sizes):
+        return []
+    if sizes[i] == size:
+        return [i] + sameTail(sizes, size, i + 1)
+    return sameTail(sizes, size, i + 1)
 
 fn isCodeFast(sizes: List[int], counts: List[int]) -> bool:
     require len(sizes) <= 1000
@@ -708,15 +714,10 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
     require all(code.counts[s] == howMany(sizes, s) for s in range(1, longest + 1))
     require all(code.offsets[s] == len(listed(sizes, s - 1)) for s in range(1, longest + 1))
     ensure len(result) == bits.two(L)
-    ensure tableOk(sizes, firsts, L, result)
+    ensure tableOk(sizes, firsts, L, result) and all(0 <= e < 0x10000 for e in result)
     tableSize = 1 << L
     assert tableSize == bits.two(L)
-    mut table: List[int] = []
-    table.reserve(tableSize)
-    for i in range(tableSize):
-        invariant len(table) == i
-        invariant all(table[j] == 0 for j in range(i))
-        table.push(0)
+    mut table = zeros(tableSize)
     proof:
         pow2Shift(L)
         assert tableOk(sizes, firsts, L, table):
@@ -730,7 +731,7 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
     while s <= L:
         invariant 1 <= s and s <= L + 1
         invariant len(table) == tableSize
-        invariant tableOk(sizes, firsts, L, table)
+        invariant tableOk(sizes, firsts, L, table) and all(0 <= e < 0x10000 for e in table)
         decreases L + 1 - s
         cnt = code.counts[s]
         first = firsts[s]
@@ -751,7 +752,7 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
         while k < cnt:
             invariant 0 <= k and k <= cnt
             invariant len(table) == tableSize
-            invariant tableOk(sizes, firsts, L, table)
+            invariant tableOk(sizes, firsts, L, table) and all(0 <= e < 0x10000 for e in table)
             decreases cnt - k
             proof:
                 codeSymbol(sizes, code, s, k)
@@ -779,6 +780,7 @@ fn buildTable(sizes: List[int], code: Code, firsts: List[int], L: int) -> List[i
                     invariant 0 <= j and j <= span
                     invariant len(table) == tableSize
                     invariant tableOk(sizes, firsts, L, table)
+                        and all(0 <= e < 0x10000 for e in table)
                     decreases span - j
                     proof:
                         bits.twoAdds(s, L - s)

@@ -1,0 +1,594 @@
+use std::math::bits
+
+const literals = 4096
+const oneOf = 0x1000000
+const twoOf = 0x2000000
+const mostOfItem = 38
+const lengthMores = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+]
+
+const lengthBases = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+]
+
+const distanceMores = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+]
+
+const distanceBases = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+]
+
+fn buildPairs(table: List[int]) -> List[int]:
+    require len(table) == 1 << tableBits and all(0 <= e < 0x10000 for e in table)
+    ensure len(result) == 1 << tableBits
+    ensure all(isPair(table, place, result[place]) for place in range(1 << tableBits))
+    mut pairs: List[int] = []
+    pairs.reserve(1 << tableBits)
+    for place in range(1 << tableBits):
+        invariant len(pairs) == place and all(isPair(table, i, pairs[i]) for i in range(place))
+        pair = pairOf(table, place)
+        pairs.push(pair)
+    return pairs
+
+fn isPair(table: List[int], v: int, pair: int) -> bool:
+    entry = table[v]
+    size = entry % 16
+    if pair == 0:
+        return true
+    if entry == 0:
+        return false
+    if entry >= literals:
+        return 257 <= entry // 16 <= 285
+            and pair == 256 * lengthBase(entry // 16) + 16 * lengthMore(entry // 16) + size
+    second = table[v >> size]
+    if second == 0 or second >= literals or size + second % 16 > tableBits:
+        return pair == oneOf + 256 * (entry // 16) + size
+    return pair == twoOf + 0x10000 * (second // 16) + 256 * (entry // 16) + size + second % 16
+
+fn pairOf(table: List[int], v: int) -> int:
+    require len(table) == 1 << tableBits and all(0 <= e < 0x10000 for e in table)
+    require 0 <= v < 1 << tableBits
+    ensure isPair(table, v, result) and 0 <= result
+    entry = table[v]
+    size = entry % 16
+    if entry == 0:
+        return 0
+    if entry >= literals:
+        sym = entry // 16
+        return 0 if sym == 256 or sym > 285 else packedLength(sym, size)
+    proof:
+        shiftStays(v, size)
+    entry2 = table[v >> size]
+    size2 = entry2 % 16
+    if entry2 == 0 or entry2 >= literals or size + size2 > tableBits:
+        return oneOf + 256 * (entry // 16) + size
+    return twoOf + 0x10000 * (entry2 // 16) + 256 * (entry // 16) + size + size2
+
+fn packedLength(sym: int, size: int) -> int:
+    require 257 <= sym <= 285 and 0 <= size < 16
+    ensure result == 256 * lengthBase(sym) + 16 * lengthMore(sym) + size and 0 < result < oneOf
+    proof:
+        lengthIsListed(sym)
+    return 256 * lengthBases[sym - 257] + 16 * lengthMores[sym - 257] + size
+
+lemma lengthIsListed(sym: int):
+    require 257 <= sym <= 285
+    ensure lengthMores[sym - 257] == lengthMore(sym) and 0 <= lengthMore(sym) <= 5
+    ensure lengthBases[sym - 257] == lengthBase(sym) and 3 <= lengthBase(sym) <= 258
+    ensure lengthBase(sym) + (1 << lengthMore(sym)) - 1 <= 258
+    assert all(
+        lengthMores[k] == lengthMore(k + 257)
+            and 0 <= lengthMore(k + 257) <= 5
+            and lengthBases[k] == lengthBase(k + 257)
+            and 3 <= lengthBase(k + 257) <= 258
+            and lengthBase(k + 257) + (1 << lengthMore(k + 257)) - 1 <= 258
+        for k in range(29)
+    )
+
+lemma shiftStays(v: int, size: int):
+    require 0 <= v < 1 << tableBits and 0 <= size < 16
+    ensure 0 <= v >> size < 1 << tableBits
+    assert bits.two(size) >= 1
+
+fn buildFars(table: List[int]) -> List[int]:
+    require len(table) == 1 << tableBits and all(0 <= e < 0x10000 for e in table)
+    ensure len(result) == 1 << tableBits
+    ensure all(isFar(table[place], result[place]) for place in range(1 << tableBits))
+    mut fars: List[int] = []
+    fars.reserve(1 << tableBits)
+    for place in range(1 << tableBits):
+        invariant len(fars) == place and all(isFar(table[i], fars[i]) for i in range(place))
+        far = farOf(table[place])
+        fars.push(far)
+    return fars
+
+fn isFar(entry: int, far: int) -> bool:
+    if far == 0:
+        return true
+    return 0 < entry < 480
+        and far == 256 * distanceBase(entry // 16) + 16 * distanceMore(entry // 16) + entry % 16
+
+fn farOf(entry: int) -> int:
+    require 0 <= entry < 0x10000
+    ensure isFar(entry, result) and 0 <= result
+    if entry == 0 or entry >= 480:
+        return 0
+    proof:
+        distanceIsListed(entry // 16)
+    return 256 * distanceBases[entry // 16] + 16 * distanceMores[entry // 16] + entry % 16
+
+lemma distanceIsListed(far: int):
+    require 0 <= far <= 29
+    ensure distanceMores[far] == distanceMore(far) and 0 <= distanceMore(far) <= 13
+    ensure distanceBases[far] == distanceBase(far) and 1 <= distanceBase(far) <= 24577
+    assert all(
+        distanceMores[k] == distanceMore(k)
+            and 0 <= distanceMore(k) <= 13
+            and distanceBases[k] == distanceBase(k)
+            and 1 <= distanceBase(k) <= 24577
+        for k in range(30)
+    )
+
+fn runFast(
+    mut out: bytes,
+    s: bytes,
+    from: int,
+    ghost lengths: List[int],
+    ghost lfirsts: List[int],
+    ghost ltable: List[int],
+    pairs: List[int],
+    ghost distances: List[int],
+    ghost dfirsts: List[int],
+    ghost dtable: List[int],
+    fars: List[int],
+    most: int
+) -> int:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    require 0 <= from <= 8 * len(s) and len(out) <= most
+    require len(lengths) <= 1000 and len(distances) <= 1000
+    require len(lfirsts) >= longest + 2 and len(dfirsts) >= longest + 2
+    require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
+    require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
+    require tableOk(lengths, lfirsts, tableBits, ltable)
+    require tableOk(distances, dfirsts, tableBits, dtable)
+    require len(pairs) == 1 << tableBits
+        and all(isPair(ltable, place, pairs[place]) for place in range(1 << tableBits))
+    require len(fars) == 1 << tableBits
+        and all(isFar(dtable[place], fars[place]) for place in range(1 << tableBits))
+    ensure from <= result <= 8 * len(s) and len(out) <= most
+    ensure symReach(s, lengths, distances, from, old(out), result, out)
+    ensure symbols(s, result, lengths, distances, out, most)
+        == symbols(s, from, lengths, distances, old(out), most)
+    mut at = from
+    last = 8 * len(s) - 64
+    proof:
+        assert len(ltable) == 1 << tableBits and len(dtable) == 1 << tableBits
+    while at <= last and len(out) + 66 <= most:
+        invariant from <= at <= 8 * len(s) and len(out) <= most
+        invariant symReach(s, lengths, distances, from, old(out), at, out)
+        invariant symbols(s, at, lengths, distances, out, most)
+            == symbols(s, from, lengths, distances, old(out), most)
+        decreases 8 * len(s) - at
+        mut width = 64 - at % 8
+        mut rest = window(s, at)
+        proof:
+            started = at
+        while width >= mostOfItem:
+            invariant started <= at and at + width <= 8 * len(s) and 0 <= width <= 64
+            invariant at > started or width >= 57
+            invariant rest == bits(s, at, width) and len(out) + width + 2 <= most
+            invariant symReach(s, lengths, distances, from, old(out), at, out)
+            invariant symbols(s, at, lengths, distances, out, most)
+                == symbols(s, from, lengths, distances, old(out), most)
+            decreases width
+            proof:
+                peeled(s, at, width, tableBits, rest)
+                before = out
+                v = rest % (1 << tableBits)
+            pair = pairs[rest % (1 << tableBits)]
+            if pair == 0:
+                return at
+            proof:
+                pairHit(s, lengths, lfirsts, ltable, at, v, pair)
+                entry = ltable[v]
+                next = at + entry % 16
+            if pair >= twoOf:
+                taken = pair & 15
+                proof:
+                    first = (pair >> 8) & 255
+                    second = (pair >> 16) & 255
+                    oneLiteral(s, lengths, distances, from, old(out), at, before, first, next, most)
+                    oneLiteral(
+                        s,
+                        lengths,
+                        distances,
+                        from,
+                        old(out),
+                        next,
+                        before + [first],
+                        second,
+                        at + taken,
+                        most
+                    )
+                    peeled(s, at, width, taken, rest)
+                out.append([(pair >> 8) & 255, (pair >> 16) & 255])
+                proof:
+                    made = before + [first] + [second]
+                    assert out == made
+                    assert symbols(s, at, lengths, distances, before, most)
+                        == symbols(s, next, lengths, distances, before + [first], most)
+                    assert symbols(s, at, lengths, distances, before, most)
+                        == symbols(s, at + taken, lengths, distances, made, most)
+                rest = rest >> taken
+                width -= taken
+                at += taken
+                continue
+            if pair >= oneOf:
+                size = pair & 15
+                proof:
+                    oneLiteral(
+                        s, lengths, distances, from, old(out), at, before, entry // 16, next, most
+                    )
+                    peeled(s, at, width, size, rest)
+                out.push((pair >> 8) & 255)
+                rest = rest >> size
+                width -= size
+                at += size
+                continue
+            match takeCopy(
+                mut out,
+                s,
+                at,
+                rest,
+                width,
+                pair,
+                lengths,
+                entry,
+                distances,
+                dfirsts,
+                dtable,
+                fars,
+                most
+            ):
+                case None: return at
+                case Some(end):
+                    proof:
+                        reachSnoc(s, lengths, distances, from, old(out), at, before, end, out)
+                    at = end
+            break
+    return at
+
+fn window(s: bytes, at: int) -> u64:
+    require 0 <= at and at + 64 <= 8 * len(s) and len(s) < 0x1000000000000
+    ensure result == bits(s, at, 64 - at % 8) and 0 <= result
+    i = at // 8
+    skip = at % 8
+    proof:
+        bitsDrop(s, 8 * i, 64, skip)
+        assert 8 * i + skip == at
+    return wordAt(s, i) >> skip
+
+fn wordAt(s: bytes, i: int) -> u64:
+    require 0 <= i and i + 8 <= len(s)
+    ensure result == bits(s, 8 * i, 64) and 0 <= result
+    proof:
+        wordIsBits(s, i)
+        bitsBound(s, 8 * i, 64)
+        assert bits.two(64) == wordRange
+    return (
+        s[i]
+            + 256 * s[i + 1]
+            + 0x10000 * s[i + 2]
+            + 0x1000000 * s[i + 3]
+            + 0x100000000 * s[i + 4]
+            + 0x10000000000 * s[i + 5]
+            + 0x1000000000000 * s[i + 6]
+            + 0x100000000000000 * s[i + 7]
+    )
+        % 0x10000000000000000
+
+lemma wordIsBits(s: bytes, i: int):
+    require 0 <= i and i + 8 <= len(s) and all(0 <= b < 256 for b in s)
+    ensure bits(s, 8 * i, 64)
+        == s[i]
+            + 256 * s[i + 1]
+            + 0x10000 * s[i + 2]
+            + 0x1000000 * s[i + 3]
+            + 0x100000000 * s[i + 4]
+            + 0x10000000000 * s[i + 5]
+            + 0x1000000000000 * s[i + 6]
+            + 0x100000000000000 * s[i + 7]
+    assert bits.two(8) == 256
+    assert bits.two(16) == 0x10000
+    assert bits.two(24) == 0x1000000
+    assert bits.two(32) == 0x100000000
+    assert bits.two(40) == 0x10000000000
+    assert bits.two(48) == 0x1000000000000
+    assert bits.two(56) == 0x100000000000000
+    bitsByte(s, i)
+    oneByteMore(s, i, 1)
+    oneByteMore(s, i, 2)
+    oneByteMore(s, i, 3)
+    oneByteMore(s, i, 4)
+    oneByteMore(s, i, 5)
+    oneByteMore(s, i, 6)
+    oneByteMore(s, i, 7)
+
+lemma oneByteMore(s: bytes, i: int, n: int):
+    require 0 <= i and 0 <= n and i + n < len(s) and all(0 <= b < 256 for b in s)
+    ensure bits(s, 8 * i, 8 * n + 8) == bits(s, 8 * i, 8 * n) + bits.two(8 * n) * s[i + n]
+    bitsAppend(s, 8 * i, 8 * n, 8)
+    assert 0 <= s[i + n] < 256
+    bitsByte(s, i + n)
+    assert 8 * i + 8 * n == 8 * (i + n)
+
+lemma peeled(s: bytes, at: int, n: int, k: int, word: int):
+    require 0 <= at and 0 <= k <= n <= 64 and at + n <= 8 * len(s) and word == bits(s, at, n)
+    ensure word % (1 << k) == bits(s, at, k) and 0 <= word % (1 << k) < 1 << k
+    ensure word >> k == bits(s, at + k, n - k)
+    bitsLow(s, at, n, k)
+    bitsDrop(s, at, n, k)
+    bitsBound(s, at, n)
+    bitsBound(s, at, k)
+    assert 1 << k == bits.two(k)
+    assert word >> k == word // bits.two(k)
+
+lemma pairHit(
+    s: bytes, lengths: List[int], lfirsts: List[int], table: List[int], at: int, v: int, pair: int
+):
+    require len(lengths) <= 1000 and len(lfirsts) >= longest + 2
+    require all(lfirsts[t] == firstCode(lengths, t) for t in range(1, longest + 2))
+    require tableOk(lengths, lfirsts, tableBits, table) and len(table) == 1 << tableBits
+    require 0 <= at and at + tableBits <= 8 * len(s) and v == bits(s, at, tableBits)
+    require 0 <= v < 1 << tableBits and isPair(table, v, pair) and pair != 0
+    entry = table[v]
+    size = entry % 16
+    ensure 0 < entry and 1 <= size <= tableBits
+    ensure symbol(lengths, s, at) == Ok(Found(entry // 16, at + size))
+    ensure pair < oneOf
+        implies 257 <= entry // 16 <= 285
+            and pair == 256 * lengthBase(entry // 16) + 16 * lengthMore(entry // 16) + size
+    ensure oneOf <= pair < twoOf
+        implies entry < literals and (pair >> 8) & 255 == entry // 16 and pair & 15 == size
+    second = table[v >> size]
+    ensure pair >= twoOf
+        implies entry < literals
+            and 0 < second < literals
+            and (pair >> 8) & 255 == entry // 16
+            and (pair >> 16) & 255 == second // 16
+            and pair & 15 == size + second % 16
+            and 1 <= second % 16
+            and pair & 15 <= tableBits
+            and symbol(lengths, s, at + size) == Ok(Found(second // 16, at + (pair & 15)))
+    tableHit(lengths, lfirsts, table, s, at, tableBits, v, entry)
+    assert entry > 0
+    if entry < literals:
+        first = entry // 16
+        assert 0 <= first < 256
+        if second == 0 or second >= literals or size + second % 16 > tableBits:
+            parted(1, first, 0, size)
+        else:
+            shiftStays(v, size)
+            bitsDrop(s, at, tableBits, size)
+            assert v >> size == bits(s, at + size, tableBits - size)
+            assert entryOk(lengths, lfirsts, tableBits, v >> size, second)
+            tableHitLow(lengths, lfirsts, table, s, at + size, tableBits - size, v >> size, second)
+            assert 0 <= second // 16 < 256
+            parted(2, first, second // 16, size + second % 16)
+
+lemma parted(kind: int, first: int, second: int, size: int):
+    require 0 <= size < 16 and 0 <= first < 256 and 0 <= second < 256 and 0 <= kind < 4
+    pair = oneOf * kind + 0x10000 * second + 256 * first + size
+    ensure pair & 15 == size and (pair >> 8) & 255 == first and (pair >> 16) & 255 == second
+    bits.divided(pair, 16, 0x100000 * kind + 0x1000 * second + 16 * first, size)
+    bits.bothLow(pair, 4)
+    bits.divided(pair, 256, 0x10000 * kind + 256 * second + first, size)
+    bits.divided(pair, 0x10000, 256 * kind + second, 256 * first + size)
+    assert bits.two(8) == 256 and bits.two(16) == 0x10000 and bits.two(4) == 16
+    assert pair >> 8 == pair // bits.two(8) and pair >> 16 == pair // bits.two(16)
+    bits.divided(0x10000 * kind + 256 * second + first, 256, 256 * kind + second, first)
+    bits.divided(256 * kind + second, 256, kind, second)
+    bits.bothLow(pair >> 8, 8)
+    bits.bothLow(pair >> 16, 8)
+
+lemma tableHitLow(
+    sizes: List[int],
+    firsts: List[int],
+    table: List[int],
+    s: bytes,
+    at: int,
+    known: int,
+    v: int,
+    entry: int
+):
+    require len(sizes) <= 1000 and 0 <= known <= tableBits and len(firsts) >= longest + 2
+    require all(firsts[t] == firstCode(sizes, t) for t in range(1, longest + 2))
+    require tableOk(sizes, firsts, tableBits, table)
+    require 0 <= at and at + known <= 8 * len(s) and v == bits(s, at, known)
+    require 0 <= v < 1 << tableBits and entry == table[v] and entry != 0 and entry % 16 <= known
+    ensure 0 <= entry and 1 <= entry % 16
+    ensure symbol(sizes, s, at) == Ok(Found(entry // 16, at + entry % 16))
+    assert entryOk(sizes, firsts, tableBits, v, entry)
+    n = entry % 16
+    pow2Shift(n)
+    bitsLow(s, at, known, n)
+    bitsBound(s, at, n)
+    revSmallEq(v % bits.two(n), n)
+    c = revBits(v % bits.two(n), n)
+    assert v % (1 << n) == v % bits.two(n)
+    assert firsts[n] <= c and c < firsts[n] + howMany(sizes, n)
+    symbolCanonical(sizes, firsts, s, at, c, entry // 16, n)
+
+lemma oneLiteral(
+    s: bytes,
+    lengths: List[int],
+    distances: List[int],
+    from: int,
+    given: bytes,
+    at: int,
+    out: bytes,
+    sym: int,
+    next: int,
+    most: int
+):
+    require symReach(s, lengths, distances, from, given, at, out)
+    require 0 <= at < next and symbol(lengths, s, at) == Ok(Found(sym, next)) and sym < 256
+    require len(out) < most
+    ensure symReach(s, lengths, distances, from, given, next, out + [sym])
+    ensure symbols(s, at, lengths, distances, out, most)
+        == symbols(s, next, lengths, distances, out + [sym], most)
+    assert onward(s, lengths, distances, at, out) == Some(Step(out + [sym], next))
+    reachSnoc(s, lengths, distances, from, given, at, out, next, out + [sym])
+
+fn takeCopy(
+    mut out: bytes,
+    s: bytes,
+    at: int,
+    rest: u64,
+    width: int,
+    pair: int,
+    ghost lengths: List[int],
+    ghost entry: int,
+    ghost distances: List[int],
+    ghost dfirsts: List[int],
+    ghost dtable: List[int],
+    fars: List[int],
+    most: int
+) -> Option[int]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000 and len(out) <= most
+    require 0 <= at and mostOfItem <= width <= 64 and at + width <= 8 * len(s)
+    require rest == bits(s, at, width) and len(distances) <= 1000 and len(dfirsts) >= longest + 2
+    require all(dfirsts[t] == firstCode(distances, t) for t in range(1, longest + 2))
+    require tableOk(distances, dfirsts, tableBits, dtable) and len(dtable) == 1 << tableBits
+    require len(fars) == 1 << tableBits
+        and all(isFar(dtable[place], fars[place]) for place in range(1 << tableBits))
+    require 0 < entry and 1 <= entry % 16 <= tableBits and 257 <= entry // 16 <= 285
+    require symbol(lengths, s, at) == Ok(Found(entry // 16, at + entry % 16))
+    require pair == 256 * lengthBase(entry // 16) + 16 * lengthMore(entry // 16) + entry % 16
+    ensure result is Some or out == old(out)
+    ensure result is None
+        or at < result.value <= 8 * len(s)
+            and len(out) <= most
+            and onward(s, lengths, distances, at, old(out)) == Some(Step(out, result.value))
+            and symbols(s, at, lengths, distances, old(out), most)
+                == symbols(s, result.value, lengths, distances, out, most)
+    size = pair & 15
+    more = (pair >> 4) & 15
+    proof:
+        next = at + entry % 16
+        sym = entry // 16
+        lengthIsListed(sym)
+        packed(lengthBase(sym), lengthMore(sym), entry % 16)
+        peeled(s, at, width, size, rest)
+    rest1 = rest >> size
+    proof:
+        peeled(s, next, width - size, more, rest1)
+        after = next + more
+        lowBits(rest1, more)
+    extra: int = rest1 & (1 << more) - 1
+    n = (pair >> 8) + extra
+    rest2 = rest1 >> more
+    proof:
+        peeled(s, after, width - size - more, tableBits, rest2)
+        entry3 = dtable[rest2 % (1 << tableBits)]
+    far = fars[rest2 % (1 << tableBits)]
+    if far == 0:
+        return None
+    size3 = far & 15
+    more3 = (far >> 4) & 15
+    proof:
+        symFar = entry3 // 16
+        distanceIsListed(symFar)
+        packed(distanceBase(symFar), distanceMore(symFar), entry3 % 16)
+        tableHit(distances, dfirsts, dtable, s, after, tableBits, rest2 % (1 << tableBits), entry3)
+        peeled(s, after, width - size - more, size3, rest2)
+        beyond = after + size3
+    rest3 = rest2 >> size3
+    proof:
+        peeled(s, beyond, width - size - more - size3, more3, rest3)
+        lowBits(rest3, more3)
+    extra3: int = rest3 & (1 << more3) - 1
+    distance = (far >> 8) + extra3
+    if distance > len(out) or n > most - len(out):
+        return None
+    proof:
+        before = out
+        shortEnough(sym, extra)
+        assert symbol(distances, s, after) == Ok(Found(symFar, beyond))
+        copiedLen(before, distance, n)
+        end = beyond + more3
+        oneCopy(s, lengths, distances, at, before, sym, next, symFar, beyond, n, distance, most)
+    if n <= distance:
+        start = len(out) - distance
+        proof:
+            assert 0 % distance == 0
+            copiedSlice(before, distance, 0, n)
+            assert copied(before, distance, 0) == before
+            sliceComp(before, start, start + n)
+        out.append(out[start:start + n])
+        assert out == copied(before, distance, n)
+    else:
+        copyMatch(mut out, distance, n)
+    assert out == copied(before, distance, n)
+    proof:
+        assert end == at + size + more + size3 + more3
+        assert len(out) <= most and end <= 8 * len(s)
+        assert onward(s, lengths, distances, at, before) == Some(Step(out, end))
+        assert symbols(s, at, lengths, distances, before, most)
+            == symbols(s, end, lengths, distances, out, most)
+    return Some(at + size + more + size3 + more3)
+
+lemma packed(base: int, more: int, size: int):
+    require 0 <= base and 0 <= more < 16 and 0 <= size < 16
+    item = 256 * base + 16 * more + size
+    ensure item & 15 == size and (item >> 4) & 15 == more and item >> 8 == base
+    assert bits.two(8) == 256 and bits.two(4) == 16
+    bits.divided(item, 16, 16 * base + more, size)
+    bits.divided(16 * base + more, 16, base, more)
+    bits.divided(item, 256, base, 16 * more + size)
+    bits.bothLow(item, 4)
+    assert item >> 4 == item // bits.two(4) and item >> 8 == item // bits.two(8)
+    bits.bothLow(item >> 4, 4)
+
+lemma lowBits(x: int, n: int):
+    require 0 <= x and 0 <= n <= 62
+    ensure x & (1 << n) - 1 == x % (1 << n)
+    bits.bothLow(x, n)
+    assert 1 << n == bits.two(n)
+
+lemma shortEnough(sym: int, extra: int):
+    require 257 <= sym <= 285 and 0 <= extra < 1 << lengthMore(sym)
+    ensure 3 <= lengthBase(sym) + extra <= 258
+    lengthIsListed(sym)
+
+lemma oneCopy(
+    s: bytes,
+    lengths: List[int],
+    distances: List[int],
+    at: int,
+    out: bytes,
+    sym: int,
+    next: int,
+    far: int,
+    more: int,
+    n: int,
+    distance: int,
+    most: int
+):
+    require 0 <= at < next and symbol(lengths, s, at) == Ok(Found(sym, next)) and 257 <= sym <= 285
+    after = next + lengthMore(sym)
+    require next <= after < more and symbol(distances, s, after) == Ok(Found(far, more))
+    require 0 <= far <= 29
+    end = more + distanceMore(far)
+    require more <= end <= 8 * len(s)
+    require n == lengthBase(sym) + bits(s, next, lengthMore(sym))
+    require distance == distanceBase(far) + bits(s, more, distanceMore(far))
+    require 1 <= distance <= len(out) and len(out) + n <= most
+    ensure onward(s, lengths, distances, at, out) == Some(Step(copied(out, distance, n), end))
+    ensure symbols(s, at, lengths, distances, out, most)
+        == symbols(s, end, lengths, distances, copied(out, distance, n), most)
+    pass

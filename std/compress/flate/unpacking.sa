@@ -313,10 +313,12 @@ pub impl Decompressor:
             self.tables.lcode,
             self.tables.lfirsts,
             self.tables.ltable,
+            self.tables.pairs,
             self.tables.distances,
             self.tables.dcode,
             self.tables.dfirsts,
             self.tables.dtable,
+            self.tables.fars,
             most
         )
         match move done:
@@ -421,11 +423,22 @@ fn makeTables(lengths: List[int], distances: List[int]) -> Tables:
     lcode = makeCode(lengths)
     lfirsts = buildFirsts(lengths, lcode)
     ltable = buildTable(lengths, lcode, lfirsts, tableBits)
+    pairs = buildPairs(ltable)
     dcode = makeCode(distances)
     dfirsts = buildFirsts(distances, dcode)
     dtable = buildTable(distances, dcode, dfirsts, tableBits)
+    fars = buildFars(dtable)
     return Tables(
-        lengths.clone(), distances.clone(), lcode, lfirsts, ltable, dcode, dfirsts, dtable
+        lengths.clone(),
+        distances.clone(),
+        lcode,
+        lfirsts,
+        ltable,
+        pairs,
+        dcode,
+        dfirsts,
+        dtable,
+        fars
     )
 
 lemma splitAt(s: bytes, k: int):
@@ -1449,9 +1462,11 @@ type Tables(
     lcode: Code,
     lfirsts: List[int],
     ltable: List[int],
+    pairs: List[int],
     dcode: Code,
     dfirsts: List[int],
-    dtable: List[int]
+    dtable: List[int],
+    fars: List[int]
 )
 
 impl Tables:
@@ -1460,9 +1475,11 @@ impl Tables:
     lcode: Code
     lfirsts: List[int]
     ltable: List[int]
+    pairs: List[int]
     dcode: Code
     dfirsts: List[int]
     dtable: List[int]
+    fars: List[int]
 
     invariant len(self.lengths) <= 1000 and len(self.distances) <= 1000
     invariant len(self.lcode.counts) == longest + 2 and len(self.lcode.offsets) == longest + 2
@@ -1474,6 +1491,8 @@ impl Tables:
     invariant len(self.lfirsts) >= longest + 2
     invariant all(self.lfirsts[t] == firstCode(self.lengths, t) for t in range(1, longest + 2))
     invariant tableOk(self.lengths, self.lfirsts, tableBits, self.ltable)
+    invariant len(self.pairs) == 1 << tableBits
+        and all(isPair(self.ltable, v, self.pairs[v]) for v in range(1 << tableBits))
     invariant len(self.dcode.counts) == longest + 2 and len(self.dcode.offsets) == longest + 2
     invariant all(self.dcode.counts[j] == howMany(self.distances, j) for j in range(1, longest + 1))
     invariant self.dcode.ordered == listed(self.distances, longest)
@@ -1483,3 +1502,25 @@ impl Tables:
     invariant len(self.dfirsts) >= longest + 2
     invariant all(self.dfirsts[t] == firstCode(self.distances, t) for t in range(1, longest + 2))
     invariant tableOk(self.distances, self.dfirsts, tableBits, self.dtable)
+    invariant len(self.fars) == 1 << tableBits
+        and all(isFar(self.dtable[v], self.fars[v]) for v in range(1 << tableBits))
+
+lemma reachJoins(
+    s: bytes,
+    lengths: List[int],
+    distances: List[int],
+    at: int,
+    out: bytes,
+    mid: int,
+    made: bytes,
+    to: int,
+    now: bytes
+):
+    require symReach(s, lengths, distances, at, out, mid, made)
+    require symReach(s, lengths, distances, mid, made, to, now) and mid <= to
+    ensure symReach(s, lengths, distances, at, out, to, now)
+    decreases mid - at
+    if at != mid:
+        assert onward(s, lengths, distances, at, out) is Some
+        step = onward(s, lengths, distances, at, out).value
+        reachJoins(s, lengths, distances, step.next, step.out, mid, made, to, now)

@@ -119,7 +119,7 @@ func exportsIn(prog *core.Program, root *Package, use string, lib Library) (out 
 		e := Export{Name: p.name, Kind: p.kind, Text: strings.Join(d.shown(p, ""), "\n")}
 		if d.runs[p.name] {
 			e.Kind = "impl"
-			e.Varies = d.mayDiffer(p.name)
+			e.Varies = d.mayDiffer(p, p.name)
 		}
 		out = append(out, e)
 	}
@@ -208,9 +208,21 @@ func (d *exports) done(p *part, owner string) {
 	}
 }
 
-func (d *exports) mayDiffer(name string) bool {
+// mayDiffer says that nothing tells what a function gives. Where the promise has a body, that
+// does, whatever the types that it is called for do.
+func (d *exports) mayDiffer(promise *part, name string) bool {
 	p := d.impls[name]
-	return p != nil && d.varies[p.pos]
+	return p != nil && d.varies[p.pos] && promise.body() == nil
+}
+
+// body gives the lines of a promise behind its conditions.
+func (p *part) body() []string {
+	for _, q := range p.inside {
+		if q.kind != "require" && q.kind != "ensure" && q.kind != "decreases" {
+			return p.all[len(p.all)-q.left-len(q.comment):]
+		}
+	}
+	return nil
 }
 
 // shown gives the lines of a declaration of spec.sa, without what other modules
@@ -244,7 +256,7 @@ func (d *exports) shown(p *part, owner string) []string {
 	case p.kind != "fn" || !d.runs[name] || signs[p.name] != "":
 		return append(out, p.all...)
 	}
-	if d.mayDiffer(name) {
+	if d.mayDiffer(p, name) {
 		out = append(out, p.indented("# It may give something else each time.")...)
 	}
 	impl := d.impls[name]
@@ -255,13 +267,7 @@ func (d *exports) shown(p *part, owner string) []string {
 		out = append(out, p.indented(looks)...)
 	}
 	// Whoever calls it gives and gets what the impl says, on the terms of both.
-	var more []string
-	for _, q := range p.inside {
-		if q.kind != "require" && q.kind != "ensure" && q.kind != "decreases" {
-			more = p.all[len(p.all)-q.left-len(q.comment):]
-			break
-		}
-	}
+	more := p.body()
 	said := slices.Clone(p.all[len(p.head) : len(p.all)-len(more)])
 	for _, q := range impl.inside {
 		if line := p.within(impl, q.all); q.kind == "ensure" && !strings.Contains(strings.Join(said, "\n"), strings.Join(line, "\n")) {
@@ -415,6 +421,9 @@ func answers(promise, impl string) string {
 		return line, nil, ""
 	}
 	_, said, _ := each(promise)
+	if len(said) == 0 { // it stands on a later line
+		return impl
+	}
 	before, of, after := each(impl)
 	for i := range of {
 		if name, _, ok := strings.Cut(said[min(i, len(said)-1)], ": "); ok && len(said) == len(of) && !strings.Contains(of[i], ": ") {

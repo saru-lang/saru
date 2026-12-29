@@ -191,6 +191,7 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
 		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
 		{"its field b is a B, which does not implement sql.Cell", "use std::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
+		{"only the module json can use fieldOf", use + "type A(n: int) implements json.Coded\n\nlemma f(v: json.Value):\n    ensure json.fieldOf[int](v, \"n\") is Ok\n    pass\n"},
 		{"its case Y has fields, and OptionValue can hold only cases without them", "use std::cli\n\ntype A = X | Y(n: int) implements cli.Word\n"},
 	})
 }

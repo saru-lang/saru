@@ -72,17 +72,13 @@ fn findTokens(
             addCopy(mut packed, mut tally, held.length, held.dist, data, start, pos)
             pos += held.length
             mut q = at + 1 if held.length <= search.inside else pos - 1
-            if q < pos and q + 8 <= n:
-                mut word = binary.readLittle64(data, q)
-                while q < pos and q + 8 <= n:
-                    invariant 0 <= q
-                    invariant 0 < len(head) and 0 < len(before)
-                    invariant 0 <= word and word < 0x10000000000000000
-                    decreases pos - q
-                    remember(q, word, mut head, mut before)
-                    q += 1
-                    if q + 8 <= n:
-                        word = ((word >> 8) + data[q + 7] * 0x100000000000000) % 0x10000000000000000
+            last = pos if pos + 7 <= n else n - 7
+            while q < last:
+                invariant 0 <= q and last <= pos and last + 7 <= n
+                invariant 0 < len(head) and 0 < len(before)
+                decreases last - q
+                remember(q, binary.readLittle64(data, q), mut head, mut before)
+                q += 1
             held = Match(0, 0)
             misses = 0
             passed = 0
@@ -736,9 +732,6 @@ fn findFast(
     mask = len(head) - 1
     mut pos = start
     mut misses = 0
-    mut word: u64 = 0
-    if pos + 8 <= n:
-        word = binary.readLittle64(data, pos)
     while pos + 8 <= n and len(packed) < mostTokens:
         invariant start <= pos <= n and len(packed) <= mostTokens
         invariant len(head) == mask + 1 and len(head) == len(old(head))
@@ -747,6 +740,7 @@ fn findFast(
         decreases n - pos
         proof:
             before = pos
+        word = binary.readLittle64(data, pos)
         slot = hash5(word) & mask
         d = (pos + 0x10000 - head[slot]) % 0x10000
         head[slot] = pos % 0x10000
@@ -763,30 +757,22 @@ fn findFast(
             misses = 0
             if pos + 7 <= n:
                 head[hash5(binary.readLittle64(data, pos - 1)) & mask] = (pos - 1) % 0x10000
-            if pos + 8 <= n:
-                word = binary.readLittle64(data, pos)
         else:
             addByte(mut packed, mut tally, data[pos], data, start, pos)
             pos += 1
             misses += 1
-            if pos + 8 <= n:
-                proof:
-                    assert 0 <= pos + 7 and pos + 7 < n
-                word = ((word >> 8) + data[pos + 7] * 0x100000000000000) % 0x10000000000000000
-            mut passed = misses >> shift
-            while passed > 0 and pos < n and len(packed) < mostTokens:
-                invariant start <= pos <= n and len(packed) <= mostTokens
+            room = mostTokens - len(packed)
+            wanted = pos + (misses >> shift)
+            near = wanted if wanted < n else n
+            until = near if near - pos < room else pos + room
+            misses += until - pos
+            while pos < until:
+                invariant before < pos <= until <= n and start <= pos
+                invariant until - pos <= mostTokens - len(packed)
                 invariant covers(packed, tally, data, start, pos)
-                invariant before < pos and 0 <= misses <= pos - start
-                decreases passed
+                decreases until - pos
                 addByte(mut packed, mut tally, data[pos], data, start, pos)
                 pos += 1
-                misses += 1
-                if pos + 8 <= n:
-                    proof:
-                        assert 0 <= pos + 7 and pos + 7 < n
-                    word = ((word >> 8) + data[pos + 7] * 0x100000000000000) % 0x10000000000000000
-                passed -= 1
     while pos < n and len(packed) < mostTokens:
         invariant start <= pos <= n and len(packed) <= mostTokens
         invariant covers(packed, tally, data, start, pos)

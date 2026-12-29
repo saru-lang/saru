@@ -172,9 +172,11 @@ func (m *module) called() string {
 	return m.prefix
 }
 
-// shown refuses a name of another module that is not among its promises.
+// shown refuses a name of another module that is not among its promises. What the compiler
+// writes for a type may use all that the module of the interface has, so nobody else has to
+// see what is only there for that.
 func (c *checker) shown(m *module, name string) {
-	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.open[name] {
+	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.open[name] && c.here.Made == 0 {
 		if _, known := m.open[name]; known {
 			core.Fail(c.here, "private", "only the module %s can use %s; it has no pub", m.called(), name)
 		}
@@ -185,7 +187,7 @@ func (c *checker) shown(m *module, name string) {
 // callable refuses, in code, a function of another module that is only there for
 // promises and proofs.
 func (c *checker) callable(m *module, name string) {
-	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.runs[name] {
+	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.runs[name] && c.here.Made == 0 {
 		core.Fail(c.here, "private", "%s of the module %s is for promises and proofs; code can call it once that module says pub impl %s", name, m.called(), name)
 	}
 }

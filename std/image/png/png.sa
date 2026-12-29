@@ -1,11 +1,16 @@
+use std::compress::flate
 use std::compress::zlib
 use std::encoding::binary
 use std::hash::crc32
 use std::image
+use std::math::bits
 
 const piece = 0x40000000
 
 pub impl encode(picture: image.Image) -> bytes:
+    return encodeWith(picture, flate.Default)
+
+pub impl encodeWith(picture: image.Image, effort: flate.Effort) -> bytes:
     n = picture.width * picture.height
     proof:
         small(picture.width, 0x1000000, picture.height, 0x1000000)
@@ -25,8 +30,8 @@ pub impl encode(picture: image.Image) -> bytes:
         assert len(plain) == picture.height * length
         bufSmall(picture.width, picture.height, length)
         assert picture.height * (length + 1) == picture.height * length + picture.height
-    rows = sieve(plain, length, size, picture.height)
-    packed = zlib.compress(rows)
+    rows = sieve(plain, length, size, picture.height, 3 if effort is flate.Fast else 5)
+    packed = zlib.compressWith(rows, effort)
     mut head: bytes = []
     head.append(binary.toBig64(picture.width, 4))
     head.append(binary.toBig64(picture.height, 4))
@@ -73,14 +78,72 @@ fn colorsOf(pixels: bytes, n: int) -> out: bytes:
     ensure all(all(out[i * 3 + j] == pixels[i * 4 + j] for j in range(3)) for i in range(n))
     mut out: bytes = []
     out.reserve(n * 3)
-    for i in range(n):
-        invariant len(out) == i * 3
+    mut i = 0
+    while i + 4 <= n:
+        invariant 0 <= i <= n and len(out) == i * 3
         invariant all(all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i))
+        decreases n - i
+        at = i * 4
         proof:
             before = out
-        out.push(pixels[i * 4])
-        out.push(pixels[i * 4 + 1])
-        out.push(pixels[i * 4 + 2])
+        out.append(
+            [
+                pixels[at],
+                pixels[at + 1],
+                pixels[at + 2],
+                pixels[at + 4],
+                pixels[at + 5],
+                pixels[at + 6],
+                pixels[at + 8],
+                pixels[at + 9],
+                pixels[at + 10],
+                pixels[at + 12],
+                pixels[at + 13],
+                pixels[at + 14]
+            ]
+        )
+        proof:
+            z = i * 3
+            assert len(before) == z
+            assert out[z] == pixels[at]
+                and out[z + 1] == pixels[at + 1]
+                and out[z + 2] == pixels[at + 2]
+            assert out[z + 3] == pixels[at + 4]
+                and out[z + 4] == pixels[at + 5]
+                and out[z + 5] == pixels[at + 6]
+            assert out[z + 6] == pixels[at + 8]
+                and out[z + 7] == pixels[at + 9]
+                and out[z + 8] == pixels[at + 10]
+            assert out[z + 9] == pixels[at + 12]
+                and out[z + 10] == pixels[at + 13]
+                and out[z + 11] == pixels[at + 14]
+            assert all(
+                all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i + 4)
+            ):
+                if m < i:
+                    assert all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)):
+                        assert all(before[m * 3 + t] == pixels[m * 4 + t] for t in range(3))
+                        assert out[m * 3 + j] == before[m * 3 + j]
+                elif m == i:
+                    assert m * 3 == z and m * 4 == at
+                    sameColor(out, pixels, m)
+                elif m == i + 1:
+                    assert m * 3 == z + 3 and m * 4 == at + 4
+                    sameColor(out, pixels, m)
+                elif m == i + 2:
+                    assert m * 3 == z + 6 and m * 4 == at + 8
+                    sameColor(out, pixels, m)
+                else:
+                    assert m * 3 == z + 9 and m * 4 == at + 12
+                    sameColor(out, pixels, m)
+        i += 4
+    while i < n:
+        invariant 0 <= i <= n and len(out) == i * 3
+        invariant all(all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i))
+        decreases n - i
+        proof:
+            before = out
+        out.append([pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]])
         proof:
             assert all(
                 all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)) for m in range(i + 1)
@@ -93,9 +156,20 @@ fn colorsOf(pixels: bytes, n: int) -> out: bytes:
                         assert m * 3 == len(before)
                         assert out[m * 3] == pixels[m * 4] and out[m * 3 + 1] == pixels[m * 4 + 1]
                         assert out[m * 3 + 2] == pixels[m * 4 + 2]
+        i += 1
     return out
 
-fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
+lemma sameColor(out: bytes, pixels: bytes, m: int):
+    require 0 <= m and m * 3 + 3 <= len(out) and m * 4 + 3 <= len(pixels)
+    require out[m * 3] == pixels[m * 4]
+        and out[m * 3 + 1] == pixels[m * 4 + 1]
+        and out[m * 3 + 2] == pixels[m * 4 + 2]
+    ensure all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3))
+    assert all(out[m * 3 + j] == pixels[m * 4 + j] for j in range(3)):
+        assert j == 0 or j == 1 or j == 2
+
+fn sieve(plain: bytes, length: int, step: int, n: int, ways: int) -> out: bytes:
+    require 1 <= ways <= 5
     require 0 < length <= 0x8000000 and 1 <= step <= 8 and 0 <= n < 0x1000000
     require len(plain) == n * length and len(plain) < 0x1000000000000
     ensure len(out) == n * (length + 1)
@@ -103,6 +177,11 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
     ensure lines(out, 0, length, step, n) == plain
     mut out: bytes = []
     out.reserve(n * (length + 1))
+    none = zeros(length)
+    mut chosen: bytes = []
+    mut other: bytes = []
+    chosen.reserve(length + 1)
+    other.reserve(length + 1)
     for r in range(n):
         invariant len(out) == r * (length + 1)
         invariant all(way(out, 0, length, j) <= 4 for j in range(r))
@@ -117,21 +196,17 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
                 small(1, r, length, length)
             before = out
         base = r * length
-        way = bestWay(plain, base, length, step)
+        row = plain[base:base + length]
+        above = plain[base - length:base] if r > 0 else none[0:]
+        way = chooseWay(mut chosen, mut other, row, above, step, ways)
         out.push(way)
+        out.append(chosen)
         proof:
-            row = plain[base:base + length]
-            above = plain[base - length:base]
-        for place in range(length):
-            invariant len(out) == r * (length + 1) + 1 + place
-            invariant out == before + [way] + diffs(way, row, above, step, place)
-            byte = leftOf(plain, base, length, step, way, place)
-            proof:
-                assert diffs(way, row, above, step, place + 1)
-                    == diffs(way, row, above, step, place) + [byte]
-            out.push(byte)
+            if r == 0:
+                assert plain[base - length:base] == ""
+                diffsNoAbove(way, row, above, plain[base - length:base], step, length)
         proof:
-            rest = diffs(way, row, above, step, length)
+            rest = diffs(way, row, plain[base - length:base], step, length)
             sieved(before, out, way, rest, plain, length, step, r)
             assert all(way(out, 0, length, j) <= 4 for j in range(r + 1)):
                 assert way(out, 0, length, j) == byteAt(out, j * (length + 1))
@@ -147,69 +222,127 @@ fn sieve(plain: bytes, length: int, step: int, n: int) -> out: bytes:
         assert plain[:n * length] == plain
     return out
 
-fn bestWay(plain: bytes, base: int, length: int, step: int) -> way: int:
-    require 0 <= base
-        and base + length <= len(plain) < 0x1000000000000
-        and 0 <= length <= 0x8000000
-        and 1 <= step <= 8
-    require base == 0 or base >= length
-    ensure 0 <= way <= 4
-    mut t0 = 0
-    mut t1 = 0
-    mut t2 = 0
-    mut t3 = 0
-    mut t4 = 0
-    for k in range(length):
-        invariant 0 <= t0 <= k * 128 and 0 <= t1 <= k * 128 and 0 <= t2 <= k * 128
-        invariant 0 <= t3 <= k * 128 and 0 <= t4 <= k * 128
-        x = plain[base + k]
-        mut left = 0
-        mut up = 0
-        mut corner = 0
-        if k >= step:
-            left = plain[base + k - step]
-        if base > 0:
-            up = plain[base - length + k]
-            if k >= step:
-                corner = plain[base - length + k - step]
-        proof:
-            assert 0 <= x < 256 and 0 <= left < 256 and 0 <= up < 256 and 0 <= corner < 256
-        p4 = left + up - corner
-        pa = p4 - left if p4 > left else left - p4
-        pb = p4 - up if p4 > up else up - p4
-        pc = p4 - corner if p4 > corner else corner - p4
-        g4 = left if pa <= pb and pa <= pc else up if pb <= pc else corner
-        proof:
-            assert 0 <= g4 < 256
-            assert 0 <= x - left + 256 <= 511 and 0 <= x - up + 256 <= 511
-            assert 0 <= x - g4 + 256 <= 511 and 0 <= x - (left + up) // 2 + 256 <= 511
-        d0 = x
-        d1 = (x - left + 256) & 255
-        d2 = (x - up + 256) & 255
-        d3 = (x - (left + up) // 2 + 256) & 255
-        d4 = (x - g4 + 256) & 255
-        proof:
-            assert 0 <= d0 < 256 and 0 <= d1 < 256 and 0 <= d2 < 256
-            assert 0 <= d3 < 256 and 0 <= d4 < 256
-        t0 += d0 if d0 < 128 else 256 - d0
-        t1 += d1 if d1 < 128 else 256 - d1
-        t2 += d2 if d2 < 128 else 256 - d2
-        t3 += d3 if d3 < 128 else 256 - d3
-        t4 += d4 if d4 < 128 else 256 - d4
+fn chooseWay(
+    mut chosen: bytes, mut other: bytes, row: bytes, above: bytes, step: int, ways: int
+) -> way: int:
+    require 1 <= ways <= 5
+    require 0 < len(row) <= 0x8000000 and len(above) == len(row) and 1 <= step <= 8
+    ensure 0 <= way <= 4 and chosen == diffs(way, row, above, step, len(row))
+    putDiffs(mut chosen, 0, row, above, step)
     mut best = 0
-    mut least = t0
-    if t1 < least:
-        best = 1
-        least = t1
-    if t2 < least:
-        best = 2
-        least = t2
-    if t3 < least:
-        best = 3
-        least = t3
-    if t4 < least:
-        best = 4
+    mut least = weight(chosen)
+    for way in range(1, ways):
+        invariant 0 <= best <= 4 and chosen == diffs(best, row, above, step, len(row))
+        putDiffs(mut other, way, row, above, step)
+        now = weight(other)
+        if now < least:
+            best = way
+            least = now
+            kept = chosen.replace([])
+            chosen = other.replace(kept)
     return best
+
+fn putDiffs(mut out: bytes, way: int, row: bytes, above: bytes, step: int):
+    require 0 < len(row) <= 0x8000000 and len(above) == len(row)
+    require 1 <= step <= 8 and 0 <= way <= 4
+    ensure out == diffs(way, row, above, step, len(row))
+    n = len(row)
+    out.clear()
+    out.reserve(n + 1)
+    if way == 0:
+        for k in range(n):
+            invariant out == diffs(way, row, above, step, k)
+            proof:
+                assert 0 <= row[k] < 256
+                assert guess(way, byteAt(row, k - step), above[k], byteAt(above, k - step)) == 0
+                oneDiff(way, row, above, step, k, row[k])
+            out.push(row[k])
+        return
+    if way == 2:
+        for k in range(n):
+            invariant out == diffs(way, row, above, step, k)
+            byte = (row[k] - above[k] + 256) & 255
+            proof:
+                bits.bothLow(row[k] - above[k] + 256, 8)
+                oneDiff(way, row, above, step, k, byte)
+            out.push(byte)
+        return
+    first = step if step < n else n
+    for k in range(first):
+        invariant out == diffs(way, row, above, step, k)
+        up = 0 if way == 1 else above[k] // 2 if way == 3 else above[k]
+        byte = (row[k] - up + 256) & 255
+        proof:
+            closest(0, above[k], 0)
+            assert up == guess(way, 0, above[k], 0)
+            bits.bothLow(row[k] - up + 256, 8)
+            oneDiff(way, row, above, step, k, byte)
+        out.push(byte)
+    if way == 1:
+        for k in range(first, n):
+            invariant out == diffs(way, row, above, step, k)
+            byte = (row[k] - row[k - step] + 256) & 255
+            proof:
+                bits.bothLow(row[k] - row[k - step] + 256, 8)
+                oneDiff(way, row, above, step, k, byte)
+            out.push(byte)
+        return
+    if way == 3:
+        for k in range(first, n):
+            invariant out == diffs(way, row, above, step, k)
+            half = row[k - step] + above[k] >> 1
+            byte = (row[k] - half + 256) & 255
+            proof:
+                assert half == (row[k - step] + above[k]) // 2
+                bits.bothLow(row[k] - half + 256, 8)
+                oneDiff(way, row, above, step, k, byte)
+            out.push(byte)
+        return
+    for k in range(first, n):
+        invariant out == diffs(way, row, above, step, k)
+        left = row[k - step]
+        up = above[k]
+        corner = above[k - step]
+        edge = 3 * corner - left - up
+        low = left if left < up else up
+        high = up if left < up else left
+        lower = low if high <= edge else corner
+        guessed = high if edge <= low else lower
+        byte = (row[k] - guessed + 256) & 255
+        proof:
+            closest(left, up, corner)
+            bits.bothLow(row[k] - guessed + 256, 8)
+            oneDiff(way, row, above, step, k, byte)
+        out.push(byte)
+
+lemma oneDiff(way: int, row: bytes, above: bytes, step: int, k: int, byte: int):
+    require 0 <= k < len(row) and len(above) == len(row) and 1 <= step
+    require byte
+        == (row[k] - guess(way, byteAt(row, k - step), above[k], byteAt(above, k - step)) + 256)
+            % 256
+    ensure diffs(way, row, above, step, k) + [byte] == diffs(way, row, above, step, k + 1)
+    assert byteAt(row, k) == row[k] and byteAt(above, k) == above[k]
+
+fn weight(line: bytes) -> int:
+    require len(line) <= 0x8000000
+    ensure 0 <= result <= 256 * len(line)
+    mut sum = 0
+    for i in range(len(line)):
+        invariant 0 <= sum <= 255 * i
+        sum += line[i] if line[i] < 128 else line[i] ^ 255
+    mut far = 0
+    for i in range(len(line)):
+        invariant 0 <= far <= i
+        far += 1 if line[i] >= 128 else 0
+    return sum + far
+
+lemma diffsNoAbove(way: int, row: bytes, a: bytes, b: bytes, step: int, n: int):
+    require all(byteAt(a, i) == 0 for i in range(len(a))) and b == ""
+    ensure diffs(way, row, a, step, n) == diffs(way, row, b, step, n)
+    decreases n
+    if n > 0:
+        diffsNoAbove(way, row, a, b, step, n - 1)
+        assert byteAt(a, n - 1) == 0 and byteAt(a, n - 1 - step) == 0
 
 fn diffs(way: int, row: bytes, above: bytes, step: int, n: int) -> bytes:
     decreases n
@@ -225,57 +358,6 @@ fn diffs(way: int, row: bytes, above: bytes, step: int, n: int) -> bytes:
             )
                 % 256
         ]
-
-fn leftOf(plain: bytes, base: int, length: int, step: int, way: int, k: int) -> d: int:
-    require 0 <= base
-        and base + length <= len(plain) < 0x1000000000000
-        and 0 <= k < length
-        and 1 <= step <= 8
-    require base == 0 or base >= length
-    ensure 0 <= d < 256
-    ensure d
-        == (
-            byteAt(plain[base:base + length], k)
-                - guess(
-                    way,
-                    byteAt(plain[base:base + length], k - step),
-                    byteAt(plain[base - length:base], k),
-                    byteAt(plain[base - length:base], k - step)
-                )
-                + 256
-        )
-            % 256
-    mut left = 0
-    mut up = 0
-    mut corner = 0
-    if k >= step:
-        left = plain[base + k - step]
-    if base > 0:
-        up = plain[base - length + k]
-        if k >= step:
-            corner = plain[base - length + k - step]
-    mut g = 0
-    if way == 1:
-        g = left
-    elif way == 2:
-        g = up
-    elif way == 3:
-        g = (left + up) // 2
-    elif way == 4:
-        g = nearer(left, up, corner)
-    proof:
-        row = plain[base:base + length]
-        above = plain[base - length:base]
-        assert byteAt(row, k) == plain[base + k]
-        assert byteAt(row, k - step) == left
-        if base > 0:
-            assert len(above) == length
-            assert byteAt(above, k) == up
-            assert byteAt(above, k - step) == corner
-        else:
-            assert above == ""
-        assert g == guess(way, left, up, corner)
-    return (plain[base + k] - g + 256) % 256
 
 lemma sieved(
     before: bytes, out: bytes, way: int, rest: bytes, plain: bytes, length: int, step: int, r: int

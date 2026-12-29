@@ -1230,13 +1230,42 @@ fn emitBlockTokens(
         initLast = last
         initCount = count
         mut gbits: List[int] = []
-    for i, given in packed:
+    mut i = 0
+    while i < len(packed):
+        invariant 0 <= i <= len(packed)
         invariant isRow(out, last, count)
         invariant gbits == tokensCoded(tokensOf(packed)[:i], lengths, distances)
         invariant row(out, last, count) == row(initOut, initLast, initCount) + gbits
         invariant len(gbits) <= 64 * i
         invariant len(out) <= len(initOut) + 8 * i + 16
-        p = given
+        decreases len(packed) - i
+        if i + 3 <= len(packed) and packed[i] < 256 and packed[i + 1] < 256 and packed[i + 2] < 256:
+            proof:
+                literalCoded(packed, i, lengths, distances, lcodes, codes)
+                literalCoded(packed, i + 1, lengths, distances, lcodes, codes)
+                literalCoded(packed, i + 2, lengths, distances, lcodes, codes)
+                belowLimit(out, last, count, initOut, initLast, initCount, gbits)
+                three = codedBits(codes[packed[i]])
+                    + codedBits(codes[packed[i + 1]])
+                    + codedBits(codes[packed[i + 2]])
+                base = row(initOut, initLast, initCount)
+            putThree(
+                mut out,
+                mut last,
+                mut count,
+                codes[packed[i]],
+                codes[packed[i + 1]],
+                codes[packed[i + 2]]
+            )
+            proof:
+                threeCoded(tokensOf(packed), i, lengths, distances)
+                catAssoc3(base, gbits, three)
+                gbits = gbits + three
+                assert len(gbits) <= 64 * (i + 2) + 64
+                rowBoundLoose(out, last, count, initOut, initLast, initCount, gbits, i + 2)
+            i += 3
+            continue
+        p = packed[i]
         proof:
             t = unpacked(p)
             assert tokensOf(packed)[i] == t
@@ -1442,11 +1471,118 @@ fn emitBlockTokens(
                 assert len(gbits) <= 64 * i + 64
                 rowBoundLoose(out, last, count, initOut, initLast, initCount, gbits, i)
                 assert gbits == tokensCoded(tokensOf(packed)[:i + 1], lengths, distances)
+        i += 1
     proof:
         assert tokensOf(packed)[:len(packed)] == tokensOf(packed)
         assert gbits == tokensCoded(tokensOf(packed), lengths, distances)
         assert len(gbits) <= 64 * len(packed)
         rowBoundEnd(out, last, count, initOut, initLast, initCount, gbits, len(packed))
+
+lemma literalCoded(
+    packed: List[int],
+    i: int,
+    lengths: List[int],
+    distances: List[int],
+    lcodes: List[int],
+    codes: List[int]
+):
+    require 0 <= i < len(packed) and 0 <= packed[i] < 256
+    require isPrefix(lengths) and len(lcodes) == len(lengths) and len(codes) >= len(lcodes)
+    require tokenKnown(tokensOf(packed)[i], lengths, distances)
+    require all(
+        lcodes[j] == revBits(codeOf(lengths, j), lengths[j])
+        for j in range(len(lengths))
+        if lengths[j] > 0
+    )
+    require all(0 <= lcodes[j] < 65536 for j in range(len(lcodes)))
+    require all(
+        lengths[j] == 0 or codes[j] == lcodes[j] + 65536 * lengths[j] for j in range(len(lcodes))
+    )
+    ensure packed[i] < len(codes) and isCoded(codes[packed[i]])
+    ensure codedBits(codes[packed[i]]) == tokenCoded(tokensOf(packed)[i], lengths, distances)
+    ensure len(codedBits(codes[packed[i]])) <= 15
+    p = packed[i]
+    unpackedLit(p)
+    assert tokensOf(packed)[i] == Lit(p)
+    assert known(lengths, p)
+    assert 1 <= lengths[p] <= 15
+    codeOfBound(lengths, p)
+    revBitsBound(codeOf(lengths, p), lengths[p])
+    lsbBitsRev(codeOf(lengths, p), lengths[p])
+    assert codes[p] == lcodes[p] + 65536 * lengths[p]
+    bits.divided(codes[p], 65536, lengths[p], lcodes[p])
+    assert codes[p] % 65536 == lcodes[p] and codes[p] // 65536 == lengths[p]
+    lsbBitsLen(lcodes[p], lengths[p])
+
+fn isCoded(p: int) -> bool:
+    return 0 <= p // 65536 <= 15 and 0 <= p % 65536 < bits.two(p // 65536)
+
+fn codedBits(p: int) -> List[int]:
+    return lsbBits(p % 65536, p // 65536)
+
+fn putThree(mut out: bytes, mut last: u64, mut count: int, a: int, b: int, c: int):
+    require isRow(out, last, count) and len(out) < 0x0fffffffffffff00
+    require isCoded(a) and isCoded(b) and isCoded(c)
+    ensure isRow(out, last, count)
+    ensure row(out, last, count)
+        == row(old(out), old(last), old(count)) + (codedBits(a) + codedBits(b) + codedBits(c))
+    first = a // 65536
+    second = first + b // 65536
+    width = second + c // 65536
+    proof:
+        lsbBitsJoin4(a % 65536, first, b % 65536, b // 65536, c % 65536, c // 65536, 0, 0)
+        bits.twoGrows(width, 48)
+        bits.twoFits(48)
+        assert bits.two(48) == 0x1000000000000
+        assert bits.two(0) == 1 and lsbBits(0, 0) == []
+    value = a % 65536 + ((b % 65536) << first) + ((c % 65536) << second)
+    putBits(mut out, mut last, mut count, value, width)
+
+lemma threeCoded(tokens: List[Token], i: int, lengths: List[int], distances: List[int]):
+    require 0 <= i and i + 3 <= len(tokens)
+    ensure tokensCoded(tokens[:i + 3], lengths, distances)
+        == tokensCoded(tokens[:i], lengths, distances)
+            + (
+                tokenCoded(tokens[i], lengths, distances)
+                    + tokenCoded(tokens[i + 1], lengths, distances)
+                    + tokenCoded(tokens[i + 2], lengths, distances)
+            )
+    a = tokenCoded(tokens[i], lengths, distances)
+    b = tokenCoded(tokens[i + 1], lengths, distances)
+    c = tokenCoded(tokens[i + 2], lengths, distances)
+    before = tokensCoded(tokens[:i], lengths, distances)
+    tokenSliceGrow(tokens, i)
+    tokenSliceGrow(tokens, i + 1)
+    tokenSliceGrow(tokens, i + 2)
+    tokensCodedAppend(tokens[:i], tokens[i], lengths, distances)
+    tokensCodedAppend(tokens[:i + 1], tokens[i + 1], lengths, distances)
+    tokensCodedAppend(tokens[:i + 2], tokens[i + 2], lengths, distances)
+    catAssoc3(before, a, b)
+    catAssoc3(before, a + b, c)
+
+lemma rowBoundLoose(
+    out: bytes,
+    last: int,
+    count: int,
+    baseOut: bytes,
+    baseLast: int,
+    baseCount: int,
+    bits: List[int],
+    i: int
+):
+    require isRow(out, last, count) and isRow(baseOut, baseLast, baseCount)
+    require row(out, last, count) == row(baseOut, baseLast, baseCount) + bits
+    require baseCount <= 63 and len(bits) <= 64 * i + 64
+    ensure len(out) <= len(baseOut) + 8 * i + 16
+    rowBound(out, last, count, baseOut, baseLast, baseCount, bits)
+    assert 0 <= count
+    assert 8 * len(out) <= 8 * len(baseOut) + baseCount + len(bits)
+    assert baseCount + len(bits) <= 63 + 64 * i + 64
+    assert 63 + 64 * i + 64 <= 8 * (8 * i + 16)
+    if len(out) > len(baseOut) + 8 * i + 16:
+        assert len(out) >= len(baseOut) + 8 * i + 17
+        assert 8 * len(out) >= 8 * (len(baseOut) + 8 * i + 16) + 8
+        assert false
 
 lemma tokenSliceGrow(xs: List[Token], pos: int):
     require 0 <= pos and pos < len(xs)
@@ -1529,30 +1665,6 @@ lemma distanceMoreBound(sym: int):
     else:
         assert distanceMore(sym) == sym // 2 - 1
         assert sym // 2 - 1 <= 13
-
-lemma rowBoundLoose(
-    out: bytes,
-    last: int,
-    count: int,
-    baseOut: bytes,
-    baseLast: int,
-    baseCount: int,
-    bits: List[int],
-    i: int
-):
-    require isRow(out, last, count) and isRow(baseOut, baseLast, baseCount)
-    require row(out, last, count) == row(baseOut, baseLast, baseCount) + bits
-    require baseCount <= 63 and len(bits) <= 64 * i + 64
-    ensure len(out) <= len(baseOut) + 8 * i + 16
-    rowBound(out, last, count, baseOut, baseLast, baseCount, bits)
-    assert 0 <= count
-    assert 8 * len(out) <= 8 * len(baseOut) + baseCount + len(bits)
-    assert baseCount + len(bits) <= 63 + 64 * i + 64
-    assert 63 + 64 * i + 64 <= 8 * (8 * i + 16)
-    if len(out) > len(baseOut) + 8 * i + 16:
-        assert len(out) >= len(baseOut) + 8 * i + 17
-        assert 8 * len(out) >= 8 * (len(baseOut) + 8 * i + 16) + 8
-        assert false
 
 lemma rowBoundEnd(
     out: bytes,
