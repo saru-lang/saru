@@ -106,7 +106,7 @@ func told(w io.Writer, d *core.Diagnostic) {
 // toWrite prints what spec.sa asks for and nobody has written, and how that begins.
 func toWrite(w io.Writer, r *toolchain.Result) {
 	for _, d := range r.Diagnostics { // a check of a part does not look for the rest
-		if isMissing(d) && !slices.ContainsFunc(r.ToWrite, func(x toolchain.ToWrite) bool { return x.Pos == d.Pos }) {
+		if isMissing(d) && !isListed(r, d) {
 			told(w, d)
 		}
 	}
@@ -119,6 +119,22 @@ func toWrite(w io.Writer, r *toolchain.Result) {
 	}
 	fmt.Fprintln(w, "it begins so:")
 	indented(w, r.Begins)
+}
+
+// isListed says that what is missing is among what there is to write.
+func isListed(r *toolchain.Result, d *core.Diagnostic) bool {
+	return isMissing(d) && slices.ContainsFunc(r.ToWrite, func(x toolchain.ToWrite) bool { return x.Pos == d.Pos })
+}
+
+// shown counts what a check tells of as wrong, which is what toWrite lists and all else.
+func shown(r *toolchain.Result) int {
+	n := len(r.ToWrite)
+	for _, d := range r.Diagnostics {
+		if !isListed(r, d) {
+			n++
+		}
+	}
+	return n
 }
 
 // indented prints lines of code.

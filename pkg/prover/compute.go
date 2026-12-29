@@ -89,16 +89,21 @@ func (s *search) buy(t *kernel.Term) *kernel.Term {
 			return pay(c.(computed))
 		}
 	}
-	f, took, err := kernel.Value(s.env, t, steps)
+	return pay(computes(s.env, t, steps))
+}
+
+// computes asks the kernel for the value of a term, and keeps it for all claims.
+func computes(env *kernel.Env, t *kernel.Term, steps int) computed {
+	f, took, err := kernel.Value(env, t, steps)
 	if f != nil {
 		f.Settle()
 	}
 	c := computed{t, f, steps, took}
 	t.Settle() // others may look at it
-	if s.env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
-		s.env.Computed.Store(t.Key(), c)
+	if env.Computed != nil && (err == nil || err == kernel.ErrLarge) {
+		env.Computed.Store(t.Key(), c)
 	}
-	return pay(c)
+	return c
 }
 
 // compute learns the value of a term that has no variables, so that nothing

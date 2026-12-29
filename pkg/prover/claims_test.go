@@ -188,7 +188,7 @@ func TestWrittenClaims(t *testing.T) {
 
 // withoutLimit is Written for as long as it takes, so that what is shown is no matter of the limit.
 func withoutLimit(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
-	p, _ := writtenWithin(env, sq, nil, boundless)
+	p, _ := writtenWithin(newSaid(), env, sq, nil, boundless)
 	return p
 }
 
@@ -206,7 +206,7 @@ func TestWrittenEnds(t *testing.T) {
 		t.Run(strings.TrimSuffix(filepath.Base(f), ".claim"), func(t *testing.T) {
 			t.Parallel()
 			env, sq, _ := readClaim(t, f)
-			if _, worked := writtenWithin(env, sq, nil, most); worked >= most {
+			if _, worked := writtenWithin(newSaid(), env, sq, nil, most); worked >= most {
 				t.Errorf("no end after %d steps with %d facts", worked, len(sq.Hyps))
 			} else {
 				t.Log(worked, "steps")
@@ -217,7 +217,7 @@ func TestWrittenEnds(t *testing.T) {
 
 func TestWrittenGivesUp(t *testing.T) {
 	env, sq, _ := readClaim(t, "testdata/ends/m0184-3.claim")
-	if p, worked := writtenWithin(env, sq, nil, 5); p != nil || worked < 5 || worked > 5000 {
+	if p, worked := writtenWithin(newSaid(), env, sq, nil, 5); p != nil || worked < 5 || worked > 5000 {
 		t.Errorf("a limit of 5 steps: shown %v after %d", p != nil, worked)
 	}
 }

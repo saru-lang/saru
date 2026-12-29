@@ -63,7 +63,8 @@ func claims(prog *core.Program, stdProved bool, allowed map[string]int, among fu
 			}
 		}
 	}
-	return g.out, g.doubts
+	out, g.out = g.out, nil // each function has g, and would keep the claims of all others
+	return out, g.doubts
 }
 
 // shown says that what is at a place was proved with the toolchain.

@@ -70,5 +70,8 @@ func docOfType(word string) *Documented {
 		}
 		r.Exports, r.Diagnostics = append(r.Exports, of.Exports...), append(r.Diagnostics, of.Diagnostics...)
 	}
+	if r != nil {
+		r.Exports = append(frontend.Implements(word, std.Module), r.Exports...)
+	}
 	return r
 }

@@ -20,6 +20,8 @@ type ToWrite struct {
 	Name string   `json:"name"`
 	Pos  core.Pos `json:"position"`
 	Why  string   `json:"why"`
+	// head begins the proof of a law of an interface.
+	head string
 }
 
 const (
@@ -40,7 +42,7 @@ func stillNeeds(root *frontend.Package, wrong []*core.Diagnostic) (out []ToWrite
 	if !slices.ContainsFunc(wrong, func(d *core.Diagnostic) bool { return d.Code == unimplemented || path.Base(d.Pos.File) == specFile }) {
 		return nil, "", nil, nil
 	}
-	n := &needed{root: root, now: *root, found: map[core.Pos]*frontend.ToWrite{}, parts: map[string][]*advice.Part{}, asked: map[string]bool{}, wants: map[string]map[string]bool{}}
+	n := &needed{root: root, now: *root, found: map[place]*frontend.ToWrite{}, parts: map[string][]*advice.Part{}, asked: map[string]bool{}, wants: map[string]map[string]bool{}}
 	for range mostStandIns {
 		if n.last = frontend.StillNeeds(&n.now, std.Module); !n.learns() {
 			break
@@ -55,7 +57,7 @@ func stillNeeds(root *frontend.Package, wrong []*core.Diagnostic) (out []ToWrite
 			d = &core.Diagnostic{Pos: w.Pos, Code: unimplemented, Message: fmt.Sprintf("%s needs an impl with a body, because code cannot run what its promise says in line %d: %s", w.Name, w.Line, d.Message)}
 			wrong[i] = d
 		}
-		if w := n.found[d.Pos]; w != nil && d.Code == unimplemented {
+		if w := n.found[place{Pos: d.Pos}]; w != nil && d.Code == unimplemented {
 			n.asked[w.Name] = true
 		}
 		if d.Code == "private" && strings.Contains(d.Message, hasToKnow) && !always(d) {
@@ -77,6 +79,44 @@ func stillNeeds(root *frontend.Package, wrong []*core.Diagnostic) (out []ToWrite
 	return out, begins, comes, nil
 }
 
+// eachProof puts in the place of what says that a type lacks the proof of a law of its interface
+// one for each such proof that is to be written, and how it begins.
+func eachProof(wrong []*core.Diagnostic, needed []ToWrite) (out []*core.Diagnostic) {
+	for _, d := range wrong {
+		had := len(out)
+		for _, w := range needed {
+			if _, name, _ := strings.Cut(w.Name, "."); w.head != "" && w.Pos == d.Pos && d.Code == "missing-method" && strings.Contains(d.Message, " needs proof ") {
+				out = append(out, &core.Diagnostic{Pos: d.Pos, Code: d.Code, Message: d.Message[:strings.Index(d.Message, " needs proof ")] + " needs proof " + name, Write: w.head + ":"})
+			}
+		}
+		if len(out) == had {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// place is where a spec asks for something. A type that implements an interface asks for the proof
+// of each law of it at one place, so these have their names too.
+type place struct {
+	core.Pos
+	proof string
+}
+
+func spotOf(w *frontend.ToWrite) place {
+	if w.Head == "" {
+		return place{Pos: w.Pos}
+	}
+	return place{w.Pos, w.Name}
+}
+
+func of(p *advice.Part) place {
+	if p.Head == "" {
+		return place{Pos: p.At}
+	}
+	return place{p.At, p.Name}
+}
+
 // needed is what the specs of a package need, as far as it is found.
 type needed struct {
 	root *frontend.Package
@@ -85,7 +125,7 @@ type needed struct {
 	// asked names the functions that code calls already.
 	asked map[string]bool
 	// found has it by its place in a spec, and parts by the file with the spec.
-	found map[core.Pos]*frontend.ToWrite
+	found map[place]*frontend.ToWrite
 	parts map[string][]*advice.Part
 	// wants has what wanted gives, by the file with the spec.
 	wants map[string]map[string]bool
@@ -114,11 +154,11 @@ func (n *needed) learns() (more bool) {
 		if path.Base(w.Pos.File) != specFile {
 			continue
 		}
-		had := n.found[w.Pos]
+		had := n.found[spotOf(w)]
 		if had == nil {
 			had, more = w, true
-			n.found[w.Pos] = w
-			n.parts[w.Pos.File] = append(n.parts[w.Pos.File], &advice.Part{Name: w.Name, At: w.Pos, Type: w.Type})
+			n.found[spotOf(w)] = w
+			n.parts[w.Pos.File] = append(n.parts[w.Pos.File], &advice.Part{Name: w.Name, At: w.Pos, Type: w.Type, Head: w.Head})
 		}
 		if w.Line > 0 && (had == w || had.Line == 0) {
 			had.Line, had.Why = w.Line, cannotRun+w.Why
@@ -157,15 +197,15 @@ func (n *needed) said() (out []ToWrite, begins string) {
 	var blocks []string
 	for _, file := range slices.Sorted(maps.Keys(n.parts)) {
 		wanted := n.wanted(file)
-		parts := slices.DeleteFunc(slices.Clone(n.parts[file]), func(p *advice.Part) bool { return n.found[p.At].Line > 0 && !wanted[p.Name] })
+		parts := slices.DeleteFunc(slices.Clone(n.parts[file]), func(p *advice.Part) bool { return n.found[of(p)].Line > 0 && !wanted[p.Name] })
 		slices.SortStableFunc(parts, func(a, b *advice.Part) int { return a.At.Line - b.At.Line })
 		for _, p := range parts {
-			w := n.found[p.At]
+			w := n.found[of(p)]
 			why := w.Why
 			if w.Line > 0 {
 				why = fmt.Sprintf("line %d %s", w.Line, w.Why)
 			}
-			out = append(out, ToWrite{w.Name, w.Pos, why})
+			out = append(out, ToWrite{w.Name, w.Pos, why, w.Head})
 		}
 		nothing := func(string) []string { return nil }
 		blocks = append(blocks, advice.Block(n.root.Files, parts, func(string) string { return "" }, nothing))
@@ -182,7 +222,7 @@ func (n *needed) proves() error {
 	}
 	at := map[core.Pos]bool{}
 	for pos, name := range n.last.Code {
-		if n.found[pos] == nil && !n.last.Has[path.Dir(pos.File)][name] && n.wanted(pos.File)[name] {
+		if n.found[place{Pos: pos}] == nil && !n.last.Has[path.Dir(pos.File)][name] && n.wanted(pos.File)[name] {
 			at[pos] = true
 		}
 	}
@@ -201,7 +241,7 @@ func (n *needed) proves() error {
 	}
 	for _, d := range report.Failures {
 		f := n.last.Program.Fn(d.Function)
-		if f == nil || !at[f.Pos] || n.found[f.Pos] != nil {
+		if f == nil || !at[f.Pos] || n.found[place{Pos: f.Pos}] != nil {
 			continue
 		}
 		if says, ok := strings.CutPrefix(d.Message, "cannot prove that "); ok {
@@ -209,7 +249,7 @@ func (n *needed) proves() error {
 				says += " holds"
 			}
 			w := &frontend.ToWrite{Name: n.last.Code[f.Pos], Pos: f.Pos, Line: d.Pos.Line, Why: "runs only if " + says}
-			n.found[f.Pos] = w
+			n.found[place{Pos: f.Pos}] = w
 			n.parts[f.Pos.File] = append(n.parts[f.Pos.File], &advice.Part{Name: w.Name, At: w.Pos})
 		}
 	}

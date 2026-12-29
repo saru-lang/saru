@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"slices"
+	"sync"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
@@ -583,12 +584,23 @@ func (g *gen) bind(a *core.Arm, t *kernel.Term, of *core.Type, in env) env {
 }
 
 func bytesOf(s string) *kernel.Term {
-	t := kernel.Empty(kernel.ListOf(kernel.Int))
+	t, octet := kernel.Empty(kernel.ListOf(kernel.Int)), octets()
 	for i := 0; i < len(s); i++ {
-		t = kernel.Push(t, kernel.Num(int64(s[i])))
+		t = kernel.Push(t, octet[s[i]])
 	}
 	return t
 }
+
+// octets has a term for each byte. A text of a program may have a million of them, and a term of
+// its own for each would be most of what a check holds in memory.
+var octets = sync.OnceValue(func() []*kernel.Term {
+	out := make([]*kernel.Term, 256)
+	for i := range out {
+		out[i] = kernel.Num(int64(i))
+		out[i].Settle() // many claims may read it at once
+	}
+	return out
+})
 
 func (g *gen) apply(e *core.Expr, args []*kernel.Term, in env) *kernel.Term {
 	if len(args) > 0 && args[0].Sort == real || e.Kind == core.Math || e.Kind == core.Real {

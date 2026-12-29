@@ -38,6 +38,27 @@ func Exports(root *Package, use string, lib Library) (out []Export, diag *core.D
 	return exportsIn(prog, root, use, lib)
 }
 
+var ofLanguage = regexp.MustCompile(`(?m)^impl ([\w, ]+) implements (\w+):$`)
+
+// Implements says which interfaces a type of the language implements in code of the library alone,
+// since the type has no declaration that could.
+func Implements(word string, lib Library) (out []Export) {
+	files := lib(operatorsPath)
+	for _, n := range slices.Sorted(maps.Keys(files)) {
+		for _, m := range ofLanguage.FindAllStringSubmatch(files[n], -1) {
+			if !slices.Contains(strings.Split(m[1], ", "), word) {
+				continue
+			}
+			text := "impl " + word + " implements " + m[2]
+			if word == bytesWord && m[2] == "Ordered" {
+				text = "# The first byte that differs decides. Where one begins with the other, the shorter comes first.\n" + text
+			}
+			out = append(out, Export{Name: m[2], Kind: "impl", Text: text})
+		}
+	}
+	return out
+}
+
 // using gives a package that does nothing but use modules of this one. Only what is
 // used is loaded, and a program would say what it uses.
 func (p *Package) using(modules ...string) *Package {

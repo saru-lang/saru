@@ -3,6 +3,7 @@ package prover
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -374,8 +375,27 @@ func forAll(claim *kernel.Term, vs ...*kernel.Term) *kernel.Term {
 	return claim
 }
 
-// emptyLaw says that a list without elements is the empty one.
-func emptyLaw(sort kernel.Sort) *kernel.Term {
+// lawsOf keeps the laws for each sort of lists, since a search asks for them at every turn.
+type lawsOf struct{ of sync.Map }
+
+func (l *lawsOf) get(sort kernel.Sort, law func(sort kernel.Sort) *kernel.Term) *kernel.Term {
+	if t, ok := l.of.Load(sort); ok {
+		return t.(*kernel.Term)
+	}
+	t := law(sort)
+	t.Settle() // others may look at it
+	is, _ := l.of.LoadOrStore(sort, t)
+	return is.(*kernel.Term)
+}
+
+var emptyLaws, oneLaws, setLaws lawsOf
+
+func emptyLaw(sort kernel.Sort) *kernel.Term { return emptyLaws.get(sort, emptyLawOf) }
+func oneLaw(sort kernel.Sort) *kernel.Term   { return oneLaws.get(sort, oneLawOf) }
+func setLaw(sort kernel.Sort) *kernel.Term   { return setLaws.get(sort, setLawOf) }
+
+// emptyLawOf says that a list without elements is the empty one.
+func emptyLawOf(sort kernel.Sort) *kernel.Term {
 	l := kernel.Var("#l", sort)
 	return forAll(kernel.Or(kernel.Lt(kernel.Num(0), kernel.Len(l)), kernel.Eq(l, kernel.Empty(sort))), l)
 }
@@ -384,15 +404,15 @@ func notWithin(i, l *kernel.Term) []*kernel.Term {
 	return []*kernel.Term{kernel.Lt(i, kernel.Num(0)), kernel.Le(kernel.Len(l), i)}
 }
 
-// oneLaw says that an element of a list alone is a part of it.
-func oneLaw(sort kernel.Sort) *kernel.Term {
+// oneLawOf says that an element of a list alone is a part of it.
+func oneLawOf(sort kernel.Sort) *kernel.Term {
 	l, i := kernel.Var("#l", sort), kernel.Var("#i", kernel.Int)
 	alone := kernel.Push(kernel.Empty(sort), kernel.At(l, i))
 	return forAll(kernel.Or(append(notWithin(i, l), kernel.Eq(alone, kernel.Slice(l, i, kernel.Add(i, kernel.Num(1)))))...), l, i)
 }
 
-// setLaw says that a list with another element at a place is three parts.
-func setLaw(sort kernel.Sort) *kernel.Term {
+// setLawOf says that a list with another element at a place is three parts.
+func setLawOf(sort kernel.Sort) *kernel.Term {
 	l, i, x := kernel.Var("#l", sort), kernel.Var("#i", kernel.Int), kernel.Var("#x", sort.Elem())
 	parts := kernel.Concat(kernel.Push(kernel.Slice(l, kernel.Num(0), i), x), kernel.Slice(l, kernel.Add(i, kernel.Num(1)), kernel.Len(l)))
 	return forAll(kernel.Or(append(notWithin(i, l), kernel.Eq(kernel.Set(l, i, x), parts))...), l, i, x)
@@ -527,7 +547,7 @@ func (s *search) sameJoined(j *joiner, a, b *kernel.Term, gen int) (added, all b
 				if _, known := s.byKey[keyOf(t.law)]; t.law == nil || known {
 					continue
 				}
-				ok, end := s.showAlone(t.law, gen, folded, lawEffort)
+				ok, end := s.showLaw(t.law, gen)
 				if !ok {
 					panic(Invalid{fmt.Errorf("a law of lists is not shown: %v", t.law)})
 				}

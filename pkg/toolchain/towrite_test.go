@@ -14,16 +14,7 @@ import (
 // needsOf checks a package of these files and gives what it still needs, as "NAME: WHY".
 func needsOf(t *testing.T, files map[string]string) (*Result, []string) {
 	t.Helper()
-	dir := t.TempDir()
-	for name, text := range files {
-		at := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := inFiles(t, files)
 	r, err := Check(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -180,5 +171,103 @@ func TestStandInsAreNoWayAroundAProof(t *testing.T) {
 	})
 	if r.OK || r.Diagnostics[0].Code != "unproved" {
 		t.Errorf("proved %v: %v", r.OK, r.Diagnostics)
+	}
+}
+
+// The laws of an interface are to be proved, so each is listed with how its proof begins, and what
+// begins so is all that they lack.
+//
+// [spec: proving/laws-of-an-interface]
+func TestTheLawsOfAnInterfaceAreToWrite(t *testing.T) {
+	t.Parallel()
+	spec := "type Tally(count: int) implements Ordered:\n    fn before(self, b: Tally) -> bool:\n        return self.count < b.count\n"
+	r, got := needsOf(t, map[string]string{"spec.sa": spec})
+	want := []string{"Tally.oneWay: Ordered asks for this proof", "Tally.leadsOn: Ordered asks for this proof", "Tally.decides: Ordered asks for this proof"}
+	if !slices.Equal(got, want) {
+		t.Errorf("needed are %v, not %v", got, want)
+	}
+	if r.OK || len(r.Diagnostics) != len(want) {
+		t.Errorf("OK is %v with %d mistakes: %v", r.OK, len(r.Diagnostics), r.Diagnostics)
+	}
+	for _, d := range r.Diagnostics {
+		if d.Write == "" {
+			t.Errorf("this does not say what to write: %v", d)
+		}
+	}
+	code := strings.ReplaceAll(r.Begins+"\n", "):\n", "):\n        pass\n\n")
+	if r, _ := needsOf(t, map[string]string{"spec.sa": spec, "tally.sa": code}); !r.OK {
+		t.Errorf("with\n%s\nthere is still %v", code, r.Diagnostics)
+	}
+}
+
+// A type parameter and its interface stand in the head of the block, and Self is the whole type.
+func TestTheLawsOfAGenericType(t *testing.T) {
+	t.Parallel()
+	r, got := needsOf(t, map[string]string{"spec.sa": "type Pile[T: Clone](items: List[T]) implements Sized:\n    fn size(self) -> int:\n        return len(self.items)\n\ninterface Sized:\n    fn size(self) -> int\n\n    law grows(self, others: List[Self]):\n        ensure self.size() >= 0\n"})
+	if want := []string{"Pile.grows: Sized asks for this proof"}; !slices.Equal(got, want) {
+		t.Errorf("needed are %v, not %v", got, want)
+	}
+	if want := "impl Pile[T: Clone]:\n    proof grows(self, others: List[Pile[T]]):"; r.Begins != want {
+		t.Errorf("it begins\n%s\nand not\n%s", r.Begins, want)
+	}
+}
+
+func inFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		at := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// [spec: proving/style-beside-failures]
+func TestStrictSaysTheStyleOfWhatFails(t *testing.T) {
+	t.Parallel()
+	dir := inFiles(t, map[string]string{
+		"spec.sa": "fn half(number: int) -> int:\n    require 0 <= number <= 100\n    ensure result > number\n",
+		"half.sa": "impl half(number: int) -> int:\n    q = number // 2\n    return q\n",
+	})
+	for _, strict := range []bool{false, true} {
+		r, err := CheckWith(dir, Options{Strict: strict})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.OK || strict != (len(r.Style) > 0) {
+			t.Errorf("strict is %v: OK %v with the hints %v", strict, r.OK, r.Style)
+		}
+	}
+}
+
+// [spec: proving/mistakes-in-tests]
+func TestCheckFindsMistakesInTests(t *testing.T) {
+	t.Parallel()
+	spec := "fn half(number: int) -> int:\n    return number // 2\n"
+	test := "use std::test\n\nfn halves():\n    run = test.run([\"4\"])\n    test.equal(run.status, %)\n"
+	for value, right := range map[string]bool{"0": true, `"a"`: false} {
+		r, err := Check(inFiles(t, map[string]string{"spec.sa": spec, "tests/halves.sa": strings.ReplaceAll(test, "%", value)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.OK != right || !right && (len(r.Diagnostics) != 1 || r.Diagnostics[0].Pos.File != "tests/halves.sa" || r.Diagnostics[0].Code != "type") {
+			t.Errorf("%s: OK %v, %v", value, r.OK, r.Diagnostics)
+		}
+	}
+}
+
+func TestDocSaysThatBytesHaveAnOrder(t *testing.T) {
+	t.Parallel()
+	r, err := Doc("bytes", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Exports, func(e frontend.Export) bool { return strings.HasSuffix(e.Text, "impl bytes implements Ordered") }) {
+		t.Error("nothing says that bytes have an order")
 	}
 }

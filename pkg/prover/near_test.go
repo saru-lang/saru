@@ -80,7 +80,7 @@ func TestListsMadeOfTheirOwnPartsEnd(t *testing.T) {
 	if err := Check(env, c, p); err != nil {
 		t.Fatal(err)
 	}
-	if p, more, _, _ := attempt(env, sq(again, Eq(first, x)), newNotes(), try{usual, 2, 250000, 0, true}); p != nil || more {
+	if p, more, _, _ := attempt(env, sq(again, Eq(first, x)), newNotes(newSaid()), try{usual, 2, 250000, 0, true}); p != nil || more {
 		t.Error("the search for a proof of what is not true does not end")
 	}
 }
@@ -138,7 +138,7 @@ func TestTruthsAsArguments(t *testing.T) {
 	}}
 	c := sq([]*Term{Eq(x, Num(2))}, Eq(App("either", Int, App("small", Bool, x), Num(7)), Num(7)))
 	for _, m := range []mode{folded, usual, thorough} {
-		p, _, _, _ := attempt(env, c, newNotes(), try{m, 2, 25000, 0, false})
+		p, _, _, _ := attempt(env, c, newNotes(newSaid()), try{m, 2, 25000, 0, false})
 		if p == nil && m != folded {
 			t.Errorf("mode %d does not work out the call", m)
 		} else if p != nil {
