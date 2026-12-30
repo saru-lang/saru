@@ -809,9 +809,14 @@ func (p piece) unlike(q piece) string {
 	}
 	for i, set := range p.set {
 		if part, ok := p.parts[i&^7]; ok {
-			if other, ok := q.parts[i&^7]; !ok {
-				return fmt.Sprintf("at %d is no address", i)
-			} else if err := part.unlike(other); err != "" {
+			other, ok := q.parts[i&^7]
+			if !ok {
+				if i&^7+8 > len(q.data) {
+					return fmt.Sprintf("at %d is nothing", i)
+				}
+				other.n = int64(binary.LittleEndian.Uint64(q.data[i&^7:]))
+			}
+			if err := part.unlike(other); err != "" {
 				return fmt.Sprintf("at %d: %s", i, err)
 			}
 			continue
