@@ -917,6 +917,14 @@ func (l *lowering) cheap(e *core.Expr, budget int) bool {
 			if core.Root(e.Args[0]) == nil {
 				return 100
 			}
+			// A field in memory of its own is only there if the value is of its case, which the
+			// other side of an and may be what tells.
+			if e.Kind == core.Field && l.prog.Type(e.Args[0].Type.Name).Machine[e.Variant].Fields[e.Index].Boxed {
+				if inside {
+					return 100
+				}
+				n = 1
+			}
 		case core.Index:
 			if inside {
 				return 100
