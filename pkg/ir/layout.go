@@ -7,7 +7,7 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// A value of any type is a row of words. Each has a size in memory, 1 or 8
+// A value of any type is a row of words. Each has a size in memory, 1 to 8
 // bytes. An enum has its tag first, and then as many words of either size as
 // its largest variant needs.
 type shape struct {
@@ -53,7 +53,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 	case core.Named:
 		d := l.prog.Type(t.Name)
 		if !d.Struct {
-			s.sizes = []int{1}
+			s.sizes = []int{tagSize(len(d.Machine))}
 		}
 		for _, v := range d.Machine {
 			used := make([]bool, len(s.sizes))
@@ -85,6 +85,17 @@ func (l *layouts) shape(t *core.Type) *shape {
 		}
 	}
 	return s
+}
+
+// tagSize is how many bytes the number of one of so many cases takes.
+func tagSize(cases int) int {
+	switch {
+	case cases <= 1<<8:
+		return 1
+	case cases <= 1<<16:
+		return 2
+	}
+	return 4
 }
 
 func (l *layouts) words(t *core.Type) int { return len(l.shape(t).sizes) }
