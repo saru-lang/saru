@@ -52,6 +52,8 @@ type Obligation struct {
 	// calls the ones ahead of it.
 	now   env
 	calls *earlier
+	// here has the variables at the place of a claim that reads a list with replaced elements.
+	here env
 	// tooMany says that this stands for all claims of the function, whose facts alone
 	// are more than its search may take.
 	tooMany bool
@@ -252,6 +254,9 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	if g.anyType && len(g.promised(goal)) > 0 {
 		o.now, o.calls = maps.Clone(st.env), st.calls
 		maps.Copy(o.now, st.counted)
+	}
+	if len(replaced(goal)) > 0 {
+		o.here = maps.Clone(st.env)
 	}
 	g.out = append(g.out, o)
 }

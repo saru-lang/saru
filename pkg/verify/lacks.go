@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -111,4 +112,87 @@ func (c *claim) leaving(path []*kernel.Term) string {
 		where += " and "
 	}
 	return "nothing shows it where " + where + in[last] + "; assert what the claim needs there, or that this case cannot be"
+}
+
+// replaced gives the places at which a claim reads lists of which elements are replaced, each with
+// the places of these.
+func replaced(goal *kernel.Term) (out []reading) {
+	been := map[*kernel.Term]bool{}
+	var in func(t *kernel.Term)
+	in = func(t *kernel.Term) {
+		if been[t] {
+			return
+		}
+		been[t] = true
+		if t.Op == kernel.OpAt && t.Args[0].Op == kernel.OpSet && t.Args[1].Closed() {
+			r := reading{at: t.Args[1]}
+			for l := t.Args[0]; l.Op == kernel.OpSet; l = l.Args[0] {
+				r.changed = append(r.changed, l.Args[1])
+			}
+			slices.Reverse(r.changed)
+			out = append(out, r)
+		}
+		for _, a := range t.Args {
+			in(a)
+		}
+	}
+	in(goal)
+	return out
+}
+
+// reading is the place of an element that is read, and the places of those that were replaced.
+type reading struct {
+	at      *kernel.Term
+	changed []*kernel.Term
+}
+
+// mostReplaced is how many replaced elements a note names.
+const mostReplaced = 3
+
+// whichPlace says of a claim that reads a list with replaced elements at a place that may be one of
+// these, or none, that it has to be told which. No invariant could say that.
+func (c *claim) whichPlace() string {
+	sq := c.all()
+	shows := func(goal *kernel.Term, hyps ...*kernel.Term) bool {
+		return prover.Glance(c.Env, kernel.Sequent{Hyps: hyps, Goal: goal}, prover.NewEffort(prover.Limit)) != nil
+	}
+	as := c.reads()
+	as.words = map[int]string{}
+	for _, name := range slices.Backward(slices.Sorted(maps.Keys(c.here))) {
+		if t := c.here[name]; simple.MatchString(name) && t.Op == kernel.OpVar {
+			as.words[t.Key()] = name
+		}
+	}
+	for _, r := range replaced(sq.Goal) {
+		var others []*kernel.Term
+		var places []string
+		for _, i := range r.changed {
+			is := kernel.Eq(r.at, i)
+			if shows(is, sq.Hyps...) {
+				others = nil
+				break
+			}
+			if text := bare(as.write(i)); !shows(kernel.Not(is), sq.Hyps...) && !slices.Contains(places, text) {
+				others, places = append(others, kernel.Not(is)), append(places, text)
+			}
+		}
+		at := bare(as.write(r.at))
+		if len(others) == 0 || len(places) > mostReplaced || strings.ContainsAny(at+strings.Join(places, ""), "!'~…#@") {
+			continue
+		}
+		cases := "`if " + at + " == " + places[0] + ":`"
+		for _, p := range places[1:] {
+			cases += ", `elif " + at + " == " + p + ":`"
+		}
+		cases += " and `else:`"
+		if !shows(sq.Goal, others...) && !shows(sq.Goal, append(slices.Clip(sq.Hyps), others...)...) {
+			return "elements of the list were replaced, and nothing here says whether " + at + " is " + strings.Join(places, " or ") + "; prove the claim for each case, with " + cases
+		}
+		none := at + " is not " + places[0]
+		if last := len(places) - 1; last > 0 {
+			none = at + " is neither " + strings.Join(places[:last], ", ") + " nor " + places[last]
+		}
+		return "this holds where " + none + ", and nothing here says that; assert it, or prove the claim for each case, with " + cases
+	}
+	return ""
 }

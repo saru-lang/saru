@@ -257,6 +257,9 @@ func (s *search) decide() *result {
 			}
 			added, end = s.further()
 		}
+		if end == nil && !added {
+			added, end = s.agreeByRule()
+		}
 		if end != nil {
 			return s.wrap(mark, end)
 		}

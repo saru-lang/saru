@@ -1,6 +1,8 @@
 package prover
 
 import (
+	"fmt"
+
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
@@ -150,7 +152,11 @@ func (s *search) agree(a, b known) (bool, *result) {
 	p, q := s.counting(a.t.Name), s.counting(b.t.Name)
 	zero := kernel.Num(0)
 	pair := [2]int{p.after(a.t, zero).Key(), q.after(b.t, zero).Key()}
-	if s.apart[pair] == agreementTries || !s.first(agreed, pair[0], pair[1]) {
+	if s.written { // more may be known when it is asked again
+		if !s.once(fmt.Sprintf("agree:%d:%d:%d:%d", pair[0], pair[1], len(s.later), s.stage)) {
+			return false, nil
+		}
+	} else if s.apart[pair] == agreementTries || !s.first(agreed, pair[0], pair[1]) {
 		return false, nil
 	}
 	gen := max(a.gen, b.gen)
@@ -166,10 +172,7 @@ func (s *search) agree(a, b known) (bool, *result) {
 	first := step.Out + len(branches[0])
 	s.next = first + len(branches[1])
 
-	left := s.budget
-	s.budget = min(left, agreementEffort)
-	left -= s.budget
-	other := s.branch(func() *result {
+	begin := func() *result {
 		for i, f := range branches[1] {
 			if r := s.add(first+i, f, gen); r != nil {
 				return r
@@ -186,8 +189,17 @@ func (s *search) agree(a, b known) (bool, *result) {
 			}
 		}
 		return nil
-	})
-	s.budget += left
+	}
+	var other *result
+	if s.written {
+		other = s.roundByRule(begin, w, p.after(a.t, w), q.after(b.t, w))
+	} else {
+		left := s.budget
+		s.budget = min(left, agreementEffort)
+		left -= s.budget
+		other = s.branch(begin)
+		s.budget += left
+	}
 	if other == nil {
 		s.apart[pair]++
 		return false, nil
@@ -200,4 +212,63 @@ func (s *search) agree(a, b known) (bool, *result) {
 		return true, r
 	}
 	return true, s.take(&kernel.Step{Rule: kernel.Inst, Hyps: []int{step.Out}, Terms: []*kernel.Term{n}}, gen)
+}
+
+// roundMost is how many steps the rules may take to show that one round adds the same to two calls.
+const roundMost = 4000
+
+// roundByRule closes the branch of the round w, after which two calls would differ for the first
+// time, by the rules for steps that are written out. Before the first round both are what they begin
+// with. What the round adds is what the claim is about there, so it is known of each element that it
+// reads what is known of all, and each if in it is shown in cases.
+func (s *search) roundByRule(begin func() *result, w *kernel.Term, calls ...*kernel.Term) *result {
+	most, was := s.most, s.inCase
+	s.most, s.inCase = min(most, s.worked()+roundMost), true
+	defer func() { s.most, s.inCase = most, was }()
+	return s.aside(func() *result {
+		for _, c := range calls {
+			s.claims(c)
+			s.speaks(s.env.Defs[c.Name].Body.Subst(argumentsOf(s.env.Defs[c.Name], c)))
+		}
+		if r := begin(); r != nil {
+			return r
+		}
+		if r := s.take(&kernel.Step{Rule: kernel.Decide, Terms: []*kernel.Term{w, kernel.Num(0)}}, 0); r != nil {
+			return r
+		}
+		return s.split(s.ors[len(s.ors)-1])
+	})
+}
+
+func argumentsOf(d *kernel.Def, call *kernel.Term) map[string]*kernel.Term {
+	at := map[string]*kernel.Term{}
+	for i, p := range d.Params {
+		at[p.Name] = call.Args[i]
+	}
+	return at
+}
+
+// agreeByRule shows that two sums, or two lists made with for, are equal which the claim says are, or
+// which it speaks of, where each round adds the same to both.
+func (s *search) agreeByRule() (added bool, end *result) {
+	if s.tooLong() {
+		return false, nil
+	}
+	var calls []known
+	for _, k := range s.terms {
+		if k.t.Op == kernel.OpApp && k.t.Sort != kernel.Bool && s.counting(k.t.Name) != nil && (s.goal[k.t.Key()] || len(s.eq.foes[s.eq.find(k.t)]) > 0) {
+			calls = append(calls, k)
+		}
+	}
+	for i, a := range calls {
+		for _, b := range calls[i+1:] {
+			if a.t.Sort != b.t.Sort || s.eq.find(a.t) == s.eq.find(b.t) || !s.differs(a.t, b.t) && !(s.goal[a.t.Key()] && s.goal[b.t.Key()]) || !s.level(a.t, b.t) {
+				continue
+			}
+			if ok, end := s.agree(a, b); ok || end != nil {
+				return true, end
+			}
+		}
+	}
+	return false, nil
 }

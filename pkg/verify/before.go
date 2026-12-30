@@ -26,9 +26,10 @@ const foundHead = "found "
 const mostNamed, longestStep = 6, 120
 
 // asFound names the note for a claim. It goes by the text, as another line may give the variables of
-// the claim other numbers.
-func asFound(o *Obligation, goal string) print {
-	return sha256.Sum256([]byte(foundHead + o.What + "\n" + numbered.ReplaceAllString(goal, "")))
+// the claim other numbers, and by the directory of the program: all programs of a person share the
+// shelf of a function by its name, and what was found in another one was not found here.
+func (j *job) asFound(o *Obligation) print {
+	return sha256.Sum256([]byte(foundHead + j.opt.Home + "\n" + o.What + "\n" + numbered.ReplaceAllString(o.says(), "")))
 }
 
 var numbered = regexp.MustCompile(`@\d+`)
@@ -48,16 +49,20 @@ func (j *job) remembers(c *claim, env *kernel.Env, sq kernel.Sequent, proof *ker
 	if err != nil {
 		return err
 	}
-	return j.kept.keep(c.Obligation, asFound(c.Obligation, c.says()), append([]byte(foundHead), text...))
+	return j.kept.keep(c.Obligation, j.asFound(c.Obligation), append([]byte(foundHead), text...))
 }
 
-// foundBefore says what a search went by that once found a proof of a claim, or gives "".
-func (j *job) foundBefore(o *Obligation, goal string) string {
-	if j.opt.Std || j.opt.Quick || core.Foreign(o.Pos.File) {
+// foundBefore says what a search went by that once found a proof of a claim, or gives "". Where a
+// claim that reads the same is proved now, it may have been that one.
+func (j *job) foundBefore(c *claim) string {
+	if j.opt.Std || j.opt.Quick || core.Foreign(c.Pos.File) {
 		return ""
 	}
-	name := asFound(o, goal)
-	k := readShelf(j.kept.shelf(o).file, map[print]bool{name: true})[name]
+	name := j.asFound(c.Obligation)
+	if slices.ContainsFunc(j.claims, func(o *claim) bool { return o.proved && j.asFound(o.Obligation) == name }) {
+		return ""
+	}
+	k := readShelf(j.kept.shelf(c.Obligation).file, map[print]bool{name: true})[name]
 	if k == nil {
 		return ""
 	}

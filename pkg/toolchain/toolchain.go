@@ -188,6 +188,8 @@ type Options struct {
 	allowed map[string]int
 	// credulous lets the search take all guesses about loops for true, for a test.
 	credulous bool
+	// home is the directory that is checked.
+	home string
 }
 
 // begin says how what a promise asks for begins, if that is what is missing.
@@ -285,6 +287,9 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	start := time.Now()
 	root, own, err := packageIn(dir)
 	if err != nil {
+		return nil, err
+	}
+	if o.home, err = filepath.Abs(dir); err != nil {
 		return nil, err
 	}
 	read := time.Since(start)
@@ -477,7 +482,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		unused <- left{}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun, Credulous: o.credulous,
+		Proofs: cache.Proofs(kept), Home: o.home, Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: allowed, StdProved: stdShown, Begun: o.Begun, Credulous: o.credulous,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
