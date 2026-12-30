@@ -4,7 +4,7 @@
 
 | Command | What it does |
 | --- | --- |
-| `saru check DIR` | Proves a package |
+| `saru check DIR` | Proves a package with all modules in it, and names the directories that hold a program or a package of their own |
 | `saru test DIR` | Proves a package and runs the tests in its `tests/`, which start the program and look at it from outside, and at its memory. With `--program FILE` they start that file, such as one that was downloaded |
 | `saru doc guide [PAGE]` | Prints the guide to the language, which is for agents |
 | `saru doc std` | Lists the modules of the standard library, and `saru doc std::uuid` shows one |

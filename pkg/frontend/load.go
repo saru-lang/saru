@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +30,10 @@ type Package struct {
 	Entry string              // a function that is to run, though no other code may call it
 	Saru  string              // the version of Saru that it was written for, if it says so
 	Idle  []string            // of the package at hand: what it names in its manifest and nothing needs
+	// Others has the directories below its own that have a manifest themselves.
+	Others []string
+	// Whole says that all modules of the package are wanted, also those that nothing uses.
+	Whole bool
 	// Declared is how much the package and all modules that it needs declare, once loaded.
 	Declared int
 	// Shown says that the standard library was proved before, so that its proofs
@@ -60,6 +65,41 @@ func (p *Package) Module(path string) map[string]string {
 		}
 	}
 	return out
+}
+
+// alone gives the modules of the package that a check has to look at although nothing may use them:
+// all but the tests, and what is a program or a package of its own.
+func (p *Package) alone() (out []string) {
+	if !p.Whole {
+		return nil
+	}
+	for _, at := range p.modules() {
+		if !slices.ContainsFunc(p.Apart(), func(of string) bool { return strings.HasPrefix(at+"/", of+"/") }) {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// modules gives the directories below that of the package that have files of it.
+func (p *Package) modules() []string {
+	seen := map[string]bool{}
+	for n := range p.Files {
+		if at := path.Dir(n); at != "." && at != TestsDir && !strings.HasPrefix(at, TestsDir+"/") {
+			seen[at] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// Apart gives the directories in that of the package that hold a program or a package of their own.
+func (p *Package) Apart() (out []string) {
+	for _, at := range p.modules() {
+		if p.Files[at+"/"+EntryFile] != "" {
+			out = append(out, at)
+		}
+	}
+	return append(out, p.Others...)
 }
 
 // find gives the module that a use line of the package names. The directory
@@ -145,7 +185,48 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	for word := range homes {
 		names[word] = 1 // for the module of that type, whatever others are called
 	}
-	for i := 0; i < len(order); i++ {
+	// made gives a module without its text.
+	made := func(pkg *Package, path, short, use string) *module {
+		// Modules of several packages may have one short name.
+		m := &module{pkg: pkg, path: path, prefix: short, mistakes: c.mistakes}
+		m.shown = root.Shown && m.std()
+		if path == bitsPath {
+			m.prefix = "bits"
+		} else if path == syscallPath {
+			m.prefix = "syscall"
+		} else if path == stringPath {
+			m.prefix = stringType
+		} else if word := HomeAt(path); word != "" {
+			m.prefix = word
+		} else if word := TypeAt(path); tables[word] != "" {
+			m.prefix = word + core.AtHome
+		} else if path == sortedPath {
+			m.prefix = "sorted"
+		} else if path == coroutinesPath || path == machinePath || path == entryPath {
+			m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
+		} else if name := use[strings.LastIndexByte(use, '/')+1:]; names[name] == 0 {
+			names[name], m.prefix = 1, name
+		} else {
+			names[name]++
+			m.prefix = fmt.Sprintf("%s'%d", name, names[name])
+		}
+		return m
+	}
+	alone := root.alone()
+	for i := 0; i < len(order) || len(alone) > 0; i++ {
+		if i == len(order) {
+			// Nothing leads to this module, and whoever looks at the package takes it for a part of it.
+			path := alone[0]
+			alone = alone[1:]
+			if i--; c.mods[path] == nil {
+				c.tried(func() {
+					m := made(root, path, path[strings.LastIndexByte(path, '/')+1:], path)
+					m.read(root.Module(path))
+					c.mods[path], order = m, append(order, m)
+				})
+			}
+			continue
+		}
 		order[i].needsHomes(lib)
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			c.tried(func() {
@@ -169,29 +250,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 				if found == nil {
 					core.Fail(u.pos, "unknown-module", "there is no module named %s%s", usePath(u.text), moduleNow(u.text))
 				}
-				// Modules of several packages may have one short name.
-				m := &module{pkg: pkg, path: path, prefix: short, mistakes: c.mistakes}
-				m.shown = root.Shown && m.std()
-				if path == bitsPath {
-					m.prefix = "bits"
-				} else if path == syscallPath {
-					m.prefix = "syscall"
-				} else if path == stringPath {
-					m.prefix = stringType
-				} else if word := HomeAt(path); word != "" {
-					m.prefix = word
-				} else if word := TypeAt(path); tables[word] != "" {
-					m.prefix = word + core.AtHome
-				} else if path == sortedPath {
-					m.prefix = "sorted"
-				} else if path == coroutinesPath || path == machinePath || path == entryPath {
-					m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
-				} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {
-					names[name], m.prefix = 1, name
-				} else {
-					names[name]++
-					m.prefix = fmt.Sprintf("%s'%d", name, names[name])
-				}
+				m := made(pkg, path, short, u.text)
 				if Compiled(path) {
 					m.names()
 				} else if pkg == nil {
@@ -237,6 +296,10 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 			return true
 		}
 		first.fns, first.contracts = slices.DeleteFunc(first.fns, gone), slices.DeleteFunc(first.contracts, gone)
+	}
+	looked := []*module{first}
+	if root.Whole {
+		looked = slices.DeleteFunc(slices.Clone(order), func(m *module) bool { return m.pkg != root || m.language })
 	}
 	root.Declared = 0
 	for _, m := range order {
@@ -304,40 +367,45 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		}
 	}
 	if c.mistakes != nil {
-		if c.unusedOnes(first); len(c.mistakes.left)+len(c.mistakes.unused) > 0 {
+		for _, m := range looked {
+			c.unusedOnes(m)
+		}
+		if len(c.mistakes.left)+len(c.mistakes.unused) > 0 {
 			return c.prog, "", nil // what follows takes the package for whole
 		}
 	}
-	if among == nil {
-		// What nothing uses is still worth a look.
-		c.unusedConstants(first)
-		c.work()
-	}
-	for _, d := range first.defs {
-		if c.without[d.Pos] > 0 || !d.lazy || !c.wants(d.Pos) {
-			continue
+	// What nothing uses is still worth a look.
+	for _, m := range looked {
+		if among == nil {
+			c.unusedConstants(m)
+			c.work()
 		}
-		c.at = context{mod: first}
-		any, f := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)]
-		n := instanceName(first.full(d.Name), any)
-		if f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
-			continue
-		}
-		if c.prog.Def(n) != nil {
+		for _, d := range m.defs {
+			if c.without[d.Pos] > 0 || !d.lazy || !c.wants(d.Pos) {
+				continue
+			}
+			c.at = context{mod: m}
+			any, f := c.anyTypes(d.params, c.at), c.fns[m.full(d.Name)]
+			n := instanceName(m.full(d.Name), any)
+			if f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
+				continue
+			}
+			if c.prog.Def(n) != nil {
+				c.seek(n)
+				c.work()
+				continue
+			}
+			if f != nil && !proofs[n] {
+				trying = n
+				c.fn(f, any)
+				c.work()
+				trying = ""
+				continue
+			}
+			c.def(d, any)
 			c.seek(n)
 			c.work()
-			continue
 		}
-		if f != nil && !proofs[n] {
-			trying = n
-			c.fn(f, any)
-			c.work()
-			trying = ""
-			continue
-		}
-		c.def(d, any)
-		c.seek(n)
-		c.work()
 	}
 	for before := -1; before < len(c.prog.Fns); c.findCases() { // each may lead to more of the others
 		before = len(c.prog.Fns)
@@ -360,6 +428,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 	c.steadies()
 	c.quiet()
 	c.fixed()
+	c.actsOnce()
 	c.borrows()
 	if root.Tests || root.Program() {
 		c.prog.Main = c.prog.Fn(begin)
@@ -669,6 +738,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
+	c.ends(from, t.decl, t.Name, name, args)
 	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, Steady: t.Steady, Opaque: t.Opaque, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if (t.lazy || c.sparing(t.mod)) && d.Instance {
 		c.anyOf[name] = c.def(t, c.anyTypes(t.params, context{mod: t.mod})).Name
@@ -790,6 +860,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	if s := c.prog.Spec(name); s != nil {
 		return s
 	}
+	c.ends(t.Pos, t.decl, t.Name, name, args)
 	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
 	_, s.Public = t.mod.pubs[t.Name]
 	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{mod: t.mod}))

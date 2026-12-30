@@ -464,6 +464,9 @@ func sum(w io.Writer, r *toolchain.Result) error {
 	if r.Reminder != "" {
 		fmt.Fprintln(w, r.Reminder)
 	}
+	if len(r.Apart) > 0 {
+		fmt.Fprintf(w, "not looked at, as each is a program or a package of its own: %s\n", few(r.Apart))
+	}
 	for _, l := range r.Waits {
 		fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)
 	}
@@ -474,14 +477,11 @@ func sum(w io.Writer, r *toolchain.Result) error {
 		fmt.Fprintf(w, "outside: %s\n", toolchain.OutsideText(o))
 	}
 	if n := len(r.Unmade); n > 0 {
-		names, more, have := r.Unmade, "", "functions of spec.sa cannot run and have"
+		have := "functions of spec.sa cannot run and have"
 		if n == 1 {
 			have = "function of spec.sa cannot run and has"
 		}
-		if n > 4 {
-			names, more = names[:3], fmt.Sprintf(" and %d more", n-3)
-		}
-		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s%s\n", n, have, strings.Join(names, ", "), more)
+		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s\n", n, have, few(r.Unmade))
 	}
 	for _, n := range r.NotCode {
 		fmt.Fprintf(w, "not code: %s cannot run, and no proof uses it: %s:%d:%d: %s\n", n.Function, n.Why.Pos.File, n.Why.Pos.Line, n.Why.Pos.Col, n.Why.Message)
@@ -497,6 +497,14 @@ func sum(w io.Writer, r *toolchain.Result) error {
 		return errRejected
 	}
 	return nil
+}
+
+// few gives some names, of which the last ones are only counted if there are many.
+func few(names []string) string {
+	if n := len(names); n > 4 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:3], ", "), n-3)
+	}
+	return strings.Join(names, ", ")
 }
 
 func showProfile(p *toolchain.Profile, asJSON bool) error {

@@ -241,6 +241,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e = x
 			break
 		}
+		if x := e.Args[0]; x.Kind == core.Num && !word64.Has(x.Num) && word64.Has(new(big.Int).Neg(x.Num)) {
+			// The least int is there, and without its sign it is not.
+			e = &core.Expr{Kind: core.Num, Pos: e.Pos, Type: word64, Num: new(big.Int).Neg(x.Num)}
+			break
+		}
 		e.Args[0] = c.value(e.Args[0], nil)
 		e.Type = numeric(e, word64)
 		e.Args[0] = c.fit(e.Args[0], e.Type)
@@ -461,6 +466,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		if e.Move {
 			return c.fit(c.takesInto(e, want), want)
+		}
+		if x := c.roundByRound(e, want); x != nil {
+			return c.fit(x, want)
 		}
 		e = c.goesOver(e, want, false)
 	case core.Total:

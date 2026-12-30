@@ -100,6 +100,10 @@ type Result struct {
 	// Idle has what saru.toml names and nothing needs.
 	Idle []string `json:"idle,omitempty"`
 
+	// Apart has the directories below that of the package which hold a program or a package of
+	// their own, so that this check says nothing of them.
+	Apart []string `json:"apart,omitempty"`
+
 	// Written names the packages with something wrong in them that were written
 	// for another version of Saru, which may be the reason.
 	Written []Written `json:"written,omitempty"`
@@ -398,10 +402,13 @@ func owner(root *frontend.Package, file string) *frontend.Package {
 
 func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	fn := o.Only
-	root.Entry = o.Entry
+	root.Entry, root.Whole = o.Entry, o.Entry == "" && !own && !root.Tests
 	stdShown := std.Embedded() || o.Entry == ""
 	root.Shown = stdShown && !root.Std
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
+	if root.Whole && fn == "" && !o.again {
+		r.Apart = root.Apart()
+	}
 	start := time.Now()
 	var part func(core.Pos) bool
 	if o.part {
