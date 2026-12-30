@@ -5,9 +5,13 @@ name: Random programs
 on:
   schedule:
     - cron: "17 18 * * *"
+  # By hand, some of the tests can try more programs than they do at night.
   workflow_dispatch:
+    inputs:
+      tests: { description: "a pattern for the names of the tests", default: "" }
+      programs: { description: "how many programs each test tries in each part", default: "" }
   pull_request:
-    paths: [.github/workflows/random.yml, pkg/toolchain/random_test.go, pkg/toolchain/random_claims_test.go, pkg/toolchain/parted_test.go, pkg/toolchain/lookout_test.go, pkg/toolchain/meant_lists_test.go]
+    paths: [.github/workflows/random.yml, pkg/toolchain/random_test.go, pkg/toolchain/random_claims_test.go, pkg/toolchain/parted_test.go, pkg/toolchain/lookout_test.go, pkg/toolchain/meant_lists_test.go, "pkg/toolchain/known*_test.go"]
 
 permissions:
   contents: read
@@ -27,7 +31,8 @@ jobs:
     timeout-minutes: 10
     env:
       # So many for each of the tests, which take about six minutes together.
-      PROGRAMS: 340
+      PROGRAMS: ${{ inputs.programs || 340 }}
+      TRIES: ${{ inputs.tests || 'TestRandom(Programs|PartsOfRecords|Views|ListsOfShares|Types|Owners|Answers)' }}
       # Every night and every part tries other programs.
       SEED: ${{ github.run_number }}${{ matrix.part }}0000
     steps:
@@ -40,7 +45,7 @@ jobs:
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
-        run: ../../toolchain.test -test.v -test.timeout 8m -test.run '^(TestRandomPrograms|TestRandomPartsOfRecords|TestRandomViews|TestRandomListsOfShares|TestRandomTypes|TestRandomOwners)$' > ../../log 2>&1
+        run: ../../toolchain.test -test.v -test.timeout 8m -test.run "^($TRIES)\$" > ../../log 2>&1
       - name: What went wrong
         if: failure()
         run: |
@@ -48,8 +53,8 @@ jobs:
           # hand are the last that began.
           { echo "${{ matrix.system }}, part ${{ matrix.part }}: $(grep -cE '^ +--- PASS: .*/[0-9]+ ' log) programs were right before that, with $PROGRAMS for each test"
             # Without one of these lines grep fails, and the rest is what tells then.
+            grep '^=== CONT' log | tail -8 || true
             grep -E 'seed [0-9]+[:,]|^panic|^fatal' log | head -100 || true; grep -vE '^=== (RUN|PAUSE|CONT|NAME)|^ *--- PASS' log | head -1000; } | tee wrong
-          grep '^=== CONT' log | tail -8
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

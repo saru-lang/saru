@@ -28,7 +28,7 @@ A check spends at most 150,000 steps of the prover on a claim and 700,000 on a f
 
 `SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
 
-`PROGRAMS=1000 SEED=1 go test -run RandomPrograms ./pkg/toolchain` compares the machine code of 1000 random programs with the interpreter. CI does so every night with other ones. A failure shows a short program and the optimization that spoils it, and `saru run --without thread` runs a program of your own without the optimization `thread`, or without any with `all`.
+`PROGRAMS=1000 SEED=1 go test -run RandomPrograms ./pkg/toolchain` compares the machine code of 1000 random programs with the interpreter. With `RandomAnswers` in its place, each program is written in two ways that mean the same, and Go works out by itself what they give, so that a mistake shows which the interpreter makes too. CI does so every night with other ones. A failure shows a short program and the optimization that spoils it, and `saru run --without thread` runs a program of your own without the optimization `thread`, or without any with `all`.
 
 `go run ./cmd/advice` measures how far what `check` says helps: it takes one line at a time out of packages that are proved, makes the edits that `check --json` proposes, and checks again. It says how often that was enough, and how long the checks took that failed. `-saru FILE` asks another build of `saru`, to compare the two.
 
