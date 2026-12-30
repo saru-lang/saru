@@ -1,13 +1,13 @@
 name: Random programs
 # Every night, compares the machine code of new random programs with the interpreter, and
-# makes small changes to right programs, which have to be refused. A pull request that
-# changes one of these tests runs it too.
+# makes small changes to right programs, which have to be refused, as have false claims in
+# programs written by chance. A pull request that changes one of these tests runs it too.
 on:
   schedule:
     - cron: "17 18 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/random.yml, pkg/toolchain/random_test.go, pkg/toolchain/parted_test.go, pkg/toolchain/lookout_test.go, pkg/toolchain/meant_lists_test.go]
+    paths: [.github/workflows/random.yml, pkg/toolchain/random_test.go, pkg/toolchain/random_claims_test.go, pkg/toolchain/parted_test.go, pkg/toolchain/lookout_test.go, pkg/toolchain/meant_lists_test.go]
 
 permissions:
   contents: read
@@ -89,10 +89,40 @@ jobs:
           name: wrong mutants ${{ matrix.part }}
           path: wrong
 
+  claims:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+      - name: Test
+        working-directory: pkg/toolchain
+        env:
+          CLAIMS: 500
+          SEED: ${{ github.run_number }}${{ matrix.part }}0000
+        run: ../../toolchain.test -test.v -test.timeout 8m -test.run '^TestRandomClaims$' > ../../log 2>&1
+      - name: What went wrong
+        if: failure()
+        run: grep -vE '^=== (RUN|PAUSE|CONT|NAME)|^ *--- PASS' log | head -1000 | tee wrong
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: wrong claims ${{ matrix.part }}
+          path: wrong
+
   # Also when a part did not come to its end.
   tell:
-    needs: [random, mutants]
-    if: always() && (needs.random.result != 'success' || needs.mutants.result != 'success') && github.event_name == 'schedule'
+    needs: [random, mutants, claims]
+    if: always() && (needs.random.result != 'success' || needs.mutants.result != 'success' || needs.claims.result != 'success') && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
