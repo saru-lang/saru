@@ -219,6 +219,20 @@ impl run(n: int) -> List[int]:
     c.value.xs[0] = 7
     return [len(b.value.xs), len(a.value.xs), a.value.xs[0], a.value.xs[1], told(b == c), told(a == b), c.value.xs[0]]
 `, "1 2 7 1 1 0 7"},
+	"rounds ahead of the size": {`type Trace = Ended | Asked(n: int, then: List[Trace])
+
+fn cut(k: int, of: Trace) -> Trace:
+    decreases max(k, 0), size(of)
+    match of:
+        case Ended: return cut(k - 1, Asked(k, [])) if k > 0 else Ended
+        case Asked(n, then): return Asked(n, [cut(k, t) for t in then])
+
+impl run(n: int) -> List[int]:
+    match cut(2, Asked(n, [Ended, Asked(5, [Ended, Ended]), Ended])):
+        case Ended: return [0, 0, 0, 0]
+        case Asked(m, then):
+            return [m, len(then), told(then[0] == Asked(2, [])), told(then[1] == Asked(5, [Asked(2, []), Asked(2, [])]))]
+`, "7 3 1 1"},
 	"small numbers": {`type W(a: u8, b: u16, c: u32, d: u64)
 impl run(n: int) -> List[int]:
     m = 255 - (n - 7)
@@ -423,5 +437,66 @@ func TestTypesThatGrow(t *testing.T) {
 				t.Errorf("%v", r.Diagnostics)
 			}
 		})
+	}
+}
+
+// A function that goes through a list of its own kind may be measured by something else ahead of the size.
+func TestRecursionThroughLists(t *testing.T) {
+	t.Parallel()
+	const spec = "type Trace = Ended | Asked(then: List[Trace])\n\n"
+	for name, c := range map[string]struct {
+		code string
+		ends bool
+	}{
+		"a list":              {"fn cut(k: int, of: Trace) -> Trace:\n    decreases max(k, 0), size(of)\n    match of:\n        case Ended: return cut(k - 1, Asked([])) if k > 0 else Ended\n        case Asked(then): return Asked([cut(k, t) for t in then])\n", true},
+		"a sum":               {"fn count(k: int, of: Trace) -> int:\n    decreases max(k, 0), size(of)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(count(k, t) for t in then)\n", true},
+		"the rounds to go":    {"fn count(k: int, of: Trace) -> int:\n    decreases max(k, 0)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(count(k - 1, t) for t in then) if k > 0 else 0\n", true},
+		"the size first":      {"fn count(k: int, of: Trace) -> int:\n    decreases size(of), max(k, 0)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(count(k, t) for t in then) + (count(k - 1, of) if k > 0 else 0)\n", true},
+		"two of a length":     {"fn some(k: int, of: Trace) -> int:\n    decreases max(k, 0)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(other(k - 1, t) for t in then) if k > 0 else 0\n\nfn other(k: int, of: Trace) -> int:\n    decreases max(k, 0), size(of)\n    match of:\n        case Ended: return some(k - 1, of) if k > 0 else 0\n        case Asked(then): return sum(other(k, t) for t in then)\n", true},
+		"more rounds each":    {"fn count(k: int, of: Trace) -> int:\n    decreases max(k, 0), size(of)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(count(k + 1, t) for t in then)\n", false},
+		"the whole each time": {"fn count(k: int, of: Trace) -> int:\n    decreases max(k, 0), size(of)\n    match of:\n        case Ended: return 1\n        case Asked(then): return sum(count(k, of) for t in then)\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"spec.sa": spec + c.code})
+			for _, d := range r.Diagnostics {
+				if c.ends || !strings.Contains(d.Message, "ends") {
+					t.Errorf("%v", d)
+				}
+			}
+			if r.OK != c.ends {
+				t.Errorf("%v", r.Diagnostics)
+			}
+		})
+	}
+}
+
+// What is said of a loop does not help with a claim about something that it never changes.
+func TestNotesAwayFromLoops(t *testing.T) {
+	t.Parallel()
+	const spec = `fn upTo(n: int) -> int:
+    decreases n
+    return 0 if n <= 0 else upTo(n - 1) + n
+
+fn total(names: List[int], n: int) -> int:
+    require 5 < n < 100
+    ensure result == (upTo(n) if n in names else 0)
+`
+	const code = `impl total(names: List[int], n: int) -> int:
+    mut seen = false
+    for i, name in names:
+        invariant seen == (n in names[:i])
+        if name == n:
+            seen = true
+    if seen:
+        return n * (n + 1) // 2
+    return 0
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	if r.OK {
+		return // so much the better
+	}
+	if note := fmt.Sprint(r.Diagnostics[0].Note); strings.Contains(note, "loop") || !strings.Contains(note, "nothing shows it where") {
+		t.Error(note)
 	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 // left has what is still to do about functions of spec.sa that have no impl and that
-// nothing uses. A check says nothing else about them, since code that calls one is what
+// neither code nor anything for others uses. A check says nothing else about them, since code that calls one is what
 // asks for its impl, or for the numbers and places in it to be in range.
 type left struct {
 	unmade  []string         // those that cannot run as they are

@@ -622,7 +622,7 @@ func (j *job) end(tooMuch bool) error {
 		if j.loops != nil {
 			if says := j.loops.missing(c.Obligation); says != "" {
 				f.Message += says
-			} else if f.Note == "" && j.loops.following {
+			} else if f.Note == "" && j.loops.following && j.loops.speaksOf(c.Pos, c.Sequent.Goal) {
 				f.Note = j.loops.nearest(c.Pos)
 			}
 		}
@@ -635,6 +635,9 @@ func (j *job) end(tooMuch bool) error {
 		if f.Note == "" && !j.opt.Quick {
 			if f.Note = c.ofAnyBytes(); f.Note == "" {
 				f.Note = c.lacks()
+			}
+			if f.Note == "" && j.loops != nil && j.loops.following {
+				f.Note = j.loops.nearest(c.Pos)
 			}
 		}
 		j.failures = append(j.failures, f)

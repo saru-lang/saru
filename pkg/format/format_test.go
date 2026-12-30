@@ -347,6 +347,36 @@ fn odd(n: int) -> bool:
 `)
 }
 
+// Nothing says which of two lemmas of one name is meant, so what the file has stays in its order.
+func TestOrderOfWhatIsThereTwice(t *testing.T) {
+	src := `lemma two(n: int):
+    ensure n == n
+    one(n)
+
+impl twice(n: int) -> int:
+    proof:
+        two(n)
+    return n
+
+lemma one(n: int):
+    ensure n == n
+
+lemma three(n: int):
+    ensure n == n
+    two(n)
+
+lemma two(n: int):
+    ensure n == n
+    three(n)
+
+lemma one(n: int):
+    ensure n  ==  n
+    three(n)
+`
+	spec := "fn twice(n: int) -> int:\n    return n\n"
+	expect(t, formatted(t, map[string]string{"spec.sa": spec, "a.sa": src}, "a.sa").Text, strings.ReplaceAll(src, "  ==  ", " == "))
+}
+
 func TestOrderOfOtherFilesFollowsSpec(t *testing.T) {
 	files := map[string]string{
 		"spec.sa": `interface Box:

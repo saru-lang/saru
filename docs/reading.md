@@ -72,7 +72,7 @@ If you cannot read a promise, do not approve it. Ask the agent to say it more si
 
 At its end, `saru check` may list functions as `unsaid`. No promise says anything about what they give, change or do outside, so any code would pass there. Ask for a promise, or accept that only trying the program will show whether it is right.
 
-Two more lines are about functions of `spec.sa` that nothing uses yet. `outside` names one that reads an element which a list does not have, with an input for which it does. The promise has no meaning there, so ask for a `require` or a condition that keeps such inputs out. `no impl` counts those that only say what is wanted, while no code computes it. Ask whether that code is still to come.
+Two more lines are about functions of `spec.sa` that neither code nor anything `pub` uses yet, though a law or a lemma may. `outside` names one that reads an element which a list does not have, with an input for which it does. The promise has no meaning there, so ask for a `require` or a condition that keeps such inputs out. `no impl` counts those that only say what is wanted, while no code computes it. Ask whether that code is still to come.
 
 `not code` names a function in one of the other files that cannot run and that no proof uses either, with the reason. Whoever calls it will be refused.
 

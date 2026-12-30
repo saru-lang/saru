@@ -84,7 +84,7 @@ type Result struct {
 	Begins  string    `json:"begins,omitempty"`
 
 	// Unmade names the functions of spec.sa that cannot run as they are and have no
-	// impl, and that nothing uses, which is why no check asks for one.
+	// impl, and that neither code nor anything for others uses, which is why no check asks for one.
 	Unmade []string `json:"unmade,omitempty"`
 
 	// NotCode has the helpers that cannot be code and that no proof uses.

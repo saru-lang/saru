@@ -166,7 +166,11 @@ type promises struct {
 func (t *text) sorted(ds []*declaration, by *promises) ([]*declaration, *promises) {
 	s := &sorter{text: t, by: by, named: map[string]*declaration{}, placed: map[*declaration]bool{}, helps: map[*declaration]bool{},
 		laws: map[*declaration][]*declaration{}, host: map[*declaration]*declaration{}, spoken: map[*declaration][]string{}}
-	s.sort(ds)
+	if twice(ds) {
+		s.out = ds
+	} else {
+		s.sort(ds)
+	}
 	if by.spec {
 		by = promised(s.out, s.host)
 	}
@@ -174,6 +178,21 @@ func (t *text) sorted(ds []*declaration, by *promises) ([]*declaration, *promise
 		s.members(d, by)
 	}
 	return s.out, by
+}
+
+// twice says that a name is declared twice. Nothing says then which of the two something is about,
+// so they stay where they are until one of them is gone, which check asks for.
+func twice(ds []*declaration) bool {
+	seen := map[string]bool{}
+	for _, d := range ds {
+		if d.is("fn", "law", "proof", "lemma") {
+			if seen[d.name] {
+				return true
+			}
+			seen[d.name] = true
+		}
+	}
+	return false
 }
 
 // members sorts what a type or a struct has: how it is stored, what is always

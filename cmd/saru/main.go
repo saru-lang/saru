@@ -481,7 +481,7 @@ func sum(w io.Writer, r *toolchain.Result) error {
 		if n == 1 {
 			have = "function of spec.sa cannot run and has"
 		}
-		fmt.Fprintf(w, "no impl: %d %s none, and nothing uses them: %s\n", n, have, few(r.Unmade))
+		fmt.Fprintf(w, "no impl: %d %s none, and neither code nor anything pub uses them: %s\n", n, have, few(r.Unmade))
 	}
 	for _, n := range r.NotCode {
 		fmt.Fprintf(w, "not code: %s cannot run, and no proof uses it: %s:%d:%d: %s\n", n.Function, n.Why.Pos.File, n.Why.Pos.Line, n.Why.Pos.Col, n.Why.Message)
