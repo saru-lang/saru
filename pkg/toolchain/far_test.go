@@ -105,3 +105,42 @@ func TestLongFunctionIsReached(t *testing.T) {
 		t.Fatalf("f(2) gives %q, %v, not %d", out, err, want)
 	}
 }
+
+// A search jumps into a table by how far it got. Nothing that leads to a far place may lie in
+// it, wherever the code of the search comes to stand.
+func TestSearchesKeepTheirTables(t *testing.T) {
+	target := tested(t)
+	if target == LinuxX86 {
+		t.Skip("jumps go everywhere there")
+	}
+	whole := arm64.Reach
+	defer func() { arm64.Reach = whole }()
+	const code = `fn at(s: bytes, c: u8) -> int:
+    mut i = 0
+    while i < len(s) and s[i] != c:
+        decreases len(s) - i
+        i += 1
+    return i
+
+impl f(xs: List[int]) -> List[int]:
+    mut s: bytes = []
+    for x in xs:
+        s.push(x & 255)
+    return [at(s, 7), at(s, 9)]
+`
+	var inputs [][]int64
+	for k := range 16 {
+		xs := make([]int64, 20)
+		xs[k], xs[15-k] = 7, 9
+		inputs = append(inputs, xs)
+	}
+	for arm64.Reach = 96; arm64.Reach <= 124; arm64.Reach += 4 {
+		_, at, wrong, err := differs(t.TempDir(), code, target, nil, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wrong != "" {
+			t.Errorf("with a reach of %d, f(%v): %s", arm64.Reach, at, wrong)
+		}
+	}
+}

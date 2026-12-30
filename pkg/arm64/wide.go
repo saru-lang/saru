@@ -419,6 +419,7 @@ func (c *compiler) scan(v *ir.Value) {
 	c.Cbz(16, more)
 	place()
 	c.Adr(17, done+" table")
+	c.quiet++ // the jump counts on two instructions for each
 	c.AddShift(17, 17, 16, 1)
 	c.emit(0xD61F0000 | 17<<5) // br x17
 	c.Label(done + " table")
@@ -426,6 +427,7 @@ func (c *compiler) scan(v *ir.Value) {
 		c.Load(0, uint64(k))
 		c.B(done)
 	}
+	c.quiet--
 	c.After(func() {
 		// With fewer rounds than that, their number is as if it were the place
 		// of a byte that ends the search.
