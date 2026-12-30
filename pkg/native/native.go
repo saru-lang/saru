@@ -50,16 +50,17 @@ type Compiler struct {
 
 // Options say what a program is made for.
 type Options struct {
-	CheckMemory bool     // overwrite freed memory and fail on a leak
-	Profile     bool     // write down where the program is, a thousand times a second
-	Copies      bool     // count the copies of what a share has
-	Target      string   // the system and the processor
-	Without     []string // the ir.Passes to leave out
-	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
-	Held        *Held    // for tests: gets what each call holds, besides the table in the program
-	Trial       ir.Trial // for tests
-	Demanding   bool     // for tests: on x86-64, ask for a processor that does not exist
-	Spills      int      // for tests: every so manieth value gets no register, all with 1
+	CheckMemory bool        // overwrite freed memory and fail on a leak
+	Profile     bool        // write down where the program is, a thousand times a second
+	Copies      bool        // count the copies of what a share has
+	Target      string      // the system and the processor
+	Without     []string    // the ir.Passes to leave out
+	Starve      bool        // have an allocation of coroutines fail, the next time after one more, and so on
+	Held        *Held       // for tests: gets what each call holds, besides the table in the program
+	Trial       ir.Trial    // for tests
+	Demanding   bool        // for tests: on x86-64, ask for a processor that does not exist
+	Wrong       func(error) // for tests: ir.Limits.Wrong
+	Spills      int         // for tests: every so manieth value gets no register, all with 1
 }
 
 // Image is a program before it becomes a file.
@@ -98,7 +99,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		of.spills = o.Spills
 		traits = &of
 	}
-	limits.Without = o.Without
+	limits.Without, limits.Wrong = o.Without, o.Wrong
 	copies := &ir.Copies{Counted: o.Copies}
 	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, o.Trial, copies, func(f *ir.Func) {
 		turns <- true

@@ -334,6 +334,8 @@ type Limits struct {
 	Loose   bool // operations on floats give a NaN other bits than was promised
 	// Without names the Passes to leave out.
 	Without []string
+	// Wrong has each function run after every pass, for tests, and gets what one of them changes.
+	Wrong func(error)
 }
 
 // fits says that there are enough registers for all that body needs at once:
