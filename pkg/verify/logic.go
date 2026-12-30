@@ -146,8 +146,10 @@ type gen struct {
 	same *sameness
 	// leads has for each def the opaque ones that it leads to.
 	leads map[string]map[string]bool
-	env   *kernel.Env
-	out   []*Obligation
+	// led goes on with the steps that several ways lead to.
+	led map[string]func(*state)
+	env *kernel.Env
+	out []*Obligation
 	// facts counts those of all claims of the function at hand, and most is how many
 	// steps these may take.
 	facts, most int

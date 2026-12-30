@@ -1132,6 +1132,18 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	case core.Block:
 		g.block(s.Then, st, rest)
 	case core.If:
+		if s.Leads {
+			g.split(st, func(end func(*state)) {
+				if g.led == nil {
+					g.led = map[string]func(*state){}
+				}
+				g.split(st, func(lead func(*state)) {
+					g.led[s.Name] = lead
+					g.block(s.Then, st.fork(), end)
+				}, func(st *state) { g.block(s.Else, st, end) })
+			}, rest)
+			return
+		}
 		c := g.run(st, s.Expr)
 		yes, no := st.fork(), st.fork()
 		yes.assume(c)
@@ -1142,6 +1154,8 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 		}, rest)
 	case core.Match:
 		g.split(st, func(end func(*state)) { g.match(s, st, end) }, rest)
+	case core.Lead:
+		g.led[s.Name](st)
 	case core.Break:
 		g.left(st, s.Drops)
 		g.rounds[len(g.rounds)-1].end(st)

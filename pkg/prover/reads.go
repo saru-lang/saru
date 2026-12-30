@@ -127,7 +127,7 @@ func (s *search) isInOnePart(l, i *kernel.Term) bool {
 	case kernel.OpSlice:
 		return s.atMost(kernel.Num(0), l.Args[1]) && below(lengthOf(l))
 	case kernel.OpSet:
-		return below(lengthOf(l.Args[0])) && (s.agreeOn(i, l.Args[1]) || below(l.Args[1]) || s.atMost(kernel.Add(l.Args[1], kernel.Num(1)), i) || s.differs(i, l.Args[1]))
+		return below(lengthOf(l.Args[0])) && (s.agreeOn(i, l.Args[1]) || below(l.Args[1]) || s.atMost(kernel.Add(l.Args[1], kernel.Num(1)), i) || s.differs(i, l.Args[1]) || s.inOtherPlaces(i, l.Args[1]))
 	}
 	return false
 }

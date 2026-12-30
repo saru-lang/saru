@@ -114,6 +114,7 @@ func (t *trimmed) copies(surely map[taker]bool) bool {
 	}
 	ends := true // whether each way that has ended so far had a copy
 	var left []bool
+	led := map[string]bool{} // where one can come to without one
 	// block says whether one can come to the end of b without one.
 	var block func(b []*core.Stmt) (without bool)
 	block = func(b []*core.Stmt) bool {
@@ -130,12 +131,15 @@ func (t *trimmed) copies(surely map[taker]bool) bool {
 				return false
 			case core.Continue:
 				return false
+			case core.Lead:
+				led[s.Name] = true
+				return false
 			case core.Block:
 				if !block(s.Then) {
 					return false
 				}
 			case core.If:
-				if yes, no := block(s.Then), block(s.Else); !yes && !no {
+				if yes, no := block(s.Then), (!s.Leads || led[s.Name]) && block(s.Else); !yes && !no {
 					return false
 				}
 			case core.Match:

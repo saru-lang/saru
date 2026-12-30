@@ -116,6 +116,10 @@ type checker struct {
 	// requires has what is required ahead of the body at hand, and is checked elsewhere.
 	requires []*core.Expr
 	taken    map[string]int
+	// maybe is more than 0 where the expression at hand may run again or not at all.
+	maybe int
+	// led has what is known at every Lead to the steps that have a name.
+	led map[string][]*fact
 	// sought has the defs that proofs or promises speak of, but for code that only
 	// says that it gives what its def does. The checks of the others wait in
 	// unmade. leads has what the body of a def speaks of, making is the def whose
@@ -1131,7 +1135,9 @@ func (c *checker) steady(pos core.Pos, run func()) { c.steadyFor(pos, "", run) }
 // steadyFor does so where the expression runs for each element, which has a name.
 func (c *checker) steadyFor(pos core.Pos, each string, run func()) {
 	n := len(c.hoisted)
+	c.maybe++
 	run()
+	c.maybe--
 	for _, h := range c.hoisted[n:] {
 		if h.Kind != core.Let || !c.prog.Owns(h.Type) && (fixed(h.Expr) || c.constant(h.Expr)) {
 			continue
@@ -1380,6 +1386,20 @@ func (c *checker) stmt(s *core.Stmt) {
 		s.Then = c.block(s.Then)
 	case core.If:
 		s.Expr = c.condition(s.Expr)
+		if s.Leads {
+			if delete(c.led, s.Name); c.led == nil {
+				c.led = map[string][]*fact{}
+			}
+			c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
+				if i == 0 {
+					s.Then = c.block(s.Then)
+					return
+				}
+				c.facts = c.led[s.Name]
+				s.Else = c.block(s.Else)
+			})
+			return
+		}
 		var after []*fact
 		c.branches(s.Pos, []*[]*core.Stmt{&s.Then, &s.Else}, func(i int) {
 			body := &s.Then
@@ -1398,6 +1418,13 @@ func (c *checker) stmt(s *core.Stmt) {
 		c.loopOver(s)
 	case core.Match:
 		c.match(s)
+	case core.Lead:
+		if known, more := c.led[s.Name]; more {
+			c.led[s.Name] = stillKnown(known, c.facts)
+		} else {
+			c.led[s.Name] = c.facts
+		}
+		c.done = true
 	case core.Break, core.Continue:
 		after := "after the loop"
 		if s.Kind == core.Continue {

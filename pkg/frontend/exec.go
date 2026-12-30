@@ -348,6 +348,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		e.Type = boolean
 	case core.And, core.Or:
+		c.middle(e)
 		e.Args[0] = c.value(e.Args[0], boolean)
 		before := maps.Clone(c.live)
 		c.knowing(factsOf(e.Args[0], e.Kind == core.And), func() {

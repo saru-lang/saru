@@ -158,19 +158,6 @@ func (m *meaning) of(v *Value) int64 {
 }
 
 func (m *meaning) compute(v *Value) int64 {
-	arg := func(i int) int64 { return m.of(v.Args[i]) }
-	low := func(n int64) int64 {
-		if v.Size == 4 {
-			return n & lowHalf
-		}
-		return n
-	}
-	turn := func(n int64) int64 {
-		if v.Size == 8 {
-			return int64(bits.RotateLeft64(uint64(n), -int(v.Imm)))
-		}
-		return int64(bits.RotateLeft32(uint32(n), -int(v.Imm)))
-	}
 	// Any word will do that the instruction could give.
 	some := func(h uint64) int64 {
 		switch {
@@ -183,79 +170,109 @@ func (m *meaning) compute(v *Value) int64 {
 		}
 		return int64(h)
 	}
-	switch v.Op {
-	case Const:
-		return v.Imm
-	case Neg:
-		return -arg(0)
-	case Ror:
-		return turn(arg(0))
-	case XorRor:
-		if v.Size == 8 {
-			return arg(0) ^ turn(arg(1))
-		}
-		return (arg(0) ^ turn(arg(1))) & lowHalf
-	case Without:
-		return arg(0) &^ arg(1)
-	case Rev:
-		return int64(bits.ReverseBytes64(uint64(arg(0))) >> (64 - 8*v.Size))
-	case Ones:
-		return int64(bits.OnesCount64(uint64(arg(0))))
-	case AddShl:
-		return low(arg(0) + arg(1)<<uint(v.Imm))
-	case MulAdd:
-		return low(arg(0)*arg(1) + arg(2))
-	case MulSub:
-		return low(arg(2) - arg(0)*arg(1))
-	case AddUlt:
-		return arg(0) + truth(uint64(arg(1)) < uint64(arg(2)))
-	case AddWith:
-		return arg(0) + arg(1) + arg(2)
-	case SubWith:
-		return arg(0) - arg(1) - arg(2)
-	case Over:
-		s := v.Args[0]
-		x, y, in := m.of(s.Args[0]), m.of(s.Args[1]), int64(0)
-		if len(s.Args) > 2 {
-			in = m.of(s.Args[2])
-		}
-		if s.Op == Sub || s.Op == SubWith {
-			_, out := bits.Sub64(uint64(x), uint64(y), uint64(in))
-			return int64(out)
-		}
-		_, out := bits.Add64(uint64(x), uint64(y), uint64(in))
-		return int64(out)
-	case Select:
-		if arg(0) != 0 {
-			return arg(1)
-		}
-		return arg(2)
-	case High:
-		n, _ := bits.Mul64(uint64(arg(0)), uint64(arg(1)))
-		return int64(n)
-	case Phi, Result, Param, Alloc, Slot:
+	if v.ordered() || v.Op == Alloc || v.Op == Slot {
 		return some(mixed(m.try, uint64(v.ID)))
-	case Load:
+	}
+	if v.Op == Load {
 		h := mixed(m.try, uint64(m.address(v, 0)), uint64(v.Size))
 		if v.Mem != nil {
 			h = mixed(h, uint64(find(v.Mem).ID))
 		}
 		return some(h)
 	}
-	if len(v.Args) == 2 {
-		if n, ok := compute(v.Op, arg(0), arg(1)); ok {
-			return low(n)
-		}
-	}
-	if v.ordered() {
-		return some(mixed(m.try, uint64(v.ID)))
+	if n, ok := v.worth(m.of); ok {
+		return n
 	}
 	h := mixed(m.try, uint64(v.Op), uint64(v.Imm), uint64(v.Size))
-	for i := range v.Args {
-		h = mixed(h, uint64(arg(i)))
+	for _, a := range v.Args {
+		h = mixed(h, uint64(m.of(a)))
 	}
 	for _, c := range []byte(v.Sym) {
 		h = mixed(h, uint64(c))
 	}
 	return some(h)
+}
+
+// worth gives what an instruction makes of numbers alone, and false if it is none of that kind or
+// one that has no result for these.
+func (v *Value) worth(of func(*Value) int64) (int64, bool) {
+	arg := func(i int) int64 { return of(v.Args[i]) }
+	low := func(n int64) int64 {
+		if v.Size == 4 {
+			return n & lowHalf
+		}
+		return n
+	}
+	turn := func(n int64) int64 {
+		if v.Size == 8 {
+			return int64(bits.RotateLeft64(uint64(n), -int(v.Imm)))
+		}
+		return int64(bits.RotateLeft32(uint32(n), -int(v.Imm)))
+	}
+	switch v.Op {
+	case Const:
+		return v.Imm, true
+	case Neg:
+		return -arg(0), true
+	case Ror:
+		return turn(arg(0)), true
+	case XorRor:
+		if v.Size == 8 {
+			return arg(0) ^ turn(arg(1)), true
+		}
+		return (arg(0) ^ turn(arg(1))) & lowHalf, true
+	case Without:
+		return arg(0) &^ arg(1), true
+	case Rev:
+		return int64(bits.ReverseBytes64(uint64(arg(0))) >> (64 - 8*v.Size)), true
+	case Ones:
+		return int64(bits.OnesCount64(uint64(arg(0)))), true
+	case Low:
+		return int64(bits.TrailingZeros64(uint64(arg(0)))), true
+	case Clear:
+		return int64(bits.LeadingZeros64(uint64(arg(0)))), true
+	case Flip:
+		return int64(bits.Reverse64(uint64(arg(0)))), true
+	case In:
+		n := uint64(arg(0))
+		return truth(n < 64 && uint64(arg(1))<<(n&63)>>63 == 1), true
+	case AddShl:
+		return low(arg(0) + arg(1)<<uint(v.Imm)), true
+	case MulAdd:
+		return low(arg(0)*arg(1) + arg(2)), true
+	case MulSub:
+		return low(arg(2) - arg(0)*arg(1)), true
+	case AddUlt:
+		return arg(0) + truth(uint64(arg(1)) < uint64(arg(2))), true
+	case AddWith:
+		return arg(0) + arg(1) + arg(2), true
+	case SubWith:
+		return arg(0) - arg(1) - arg(2), true
+	case Over:
+		s := v.Args[0]
+		x, y, in := of(s.Args[0]), of(s.Args[1]), int64(0)
+		if len(s.Args) > 2 {
+			in = of(s.Args[2])
+		}
+		if s.Op == Sub || s.Op == SubWith {
+			_, out := bits.Sub64(uint64(x), uint64(y), uint64(in))
+			return int64(out), true
+		}
+		_, out := bits.Add64(uint64(x), uint64(y), uint64(in))
+		return int64(out), true
+	case Select:
+		if arg(0) != 0 {
+			return arg(1), true
+		}
+		return arg(2), true
+	case High:
+		n, _ := bits.Mul64(uint64(arg(0)), uint64(arg(1)))
+		return int64(n), true
+	}
+	if len(v.Args) == 2 {
+		if n, ok := compute(v.Op, arg(0), arg(1)); ok {
+			return low(n), true
+		}
+	}
+	return 0, false
 }

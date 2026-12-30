@@ -90,10 +90,11 @@ type lowering struct {
 
 // frame is one activation of a function that is being lowered.
 type frame struct {
-	fn     *core.Fn
-	vars   map[string][]int
-	frozen map[string]*Block
-	loops  []*round
+	fn      *core.Fn
+	vars    map[string][]int
+	frozen  map[string]*Block
+	loops   []*round
+	leading map[string]*lead // where each Lead goes, by its name
 	// A function lowered in place leaves its result in the variables out and
 	// goes to done, or it goes to yes or no by its result.
 	out           []int
@@ -1042,6 +1043,10 @@ func (l *lowering) stmt(s *core.Stmt) {
 			l.apply(e, l.reads(vars))
 			return
 		}
+		if s.Leads {
+			l.led(s)
+			return
+		}
 		yes, no, end := l.block(), l.block(), l.block()
 		l.cond(s.Expr, yes, no)
 		w := &ways{first: l.held}
@@ -1058,6 +1063,14 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.match(s)
 	case core.Free:
 		l.drops(s.Drops)
+	case core.Lead:
+		l.drops(s.Drops)
+		to := l.leading[s.Name]
+		if !l.dead() {
+			to.held = l.held
+		}
+		l.jump(to.at)
+		l.begin(l.block())
 	case core.Break:
 		l.drops(s.Drops)
 		r := l.loops[len(l.loops)-1]
@@ -1078,6 +1091,29 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.finish(s)
 		l.begin(l.block())
 	}
+}
+
+// lead is a block that several ways go to, and what is held there.
+type lead struct {
+	at   *Block
+	held []hold
+}
+
+// led lowers an If whose Else runs where a Lead in Then goes there.
+func (l *lowering) led(s *core.Stmt) {
+	to, end := &lead{at: l.block(), held: l.held}, l.block()
+	if l.leading == nil {
+		l.leading = map[string]*lead{}
+	}
+	l.leading[s.Name] = to
+	w := &ways{first: l.held}
+	l.lower(s.Then)
+	l.leads(w, end)
+	l.held = to.held
+	l.begin(to.at)
+	l.lower(s.Else)
+	l.leads(w, end)
+	l.meet(w, end)
 }
 
 // ways keeps apart what is held on several ways that begin alike. Those that
@@ -1495,7 +1531,7 @@ func (l *layouts) passing(f *core.Fn) passing {
 			}
 		}
 		if big < 0 {
-			unsupported("%s takes more than %d single values", f.Name, Registers)
+			unsupported("%s takes more than %d single values", f.Name, Registers-1) // one is for where a large result goes
 		}
 		p.in[big] = true
 		in -= most - 1

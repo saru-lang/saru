@@ -73,7 +73,7 @@ func (k known) decide(b []*core.Stmt) []*core.Stmt {
 		}
 		c := *s
 		c.Expr, c.Place = k.value(s.Expr), k.value(s.Place)
-		if s.Kind == core.If && c.Expr.Kind == core.Truth {
+		if s.Kind == core.If && c.Expr.Kind == core.Truth && !s.Leads {
 			chosen := s.Else
 			if c.Expr.Endless() {
 				chosen = s.Then
@@ -103,7 +103,7 @@ func leaves(b []*core.Stmt) bool {
 		return false
 	}
 	last := b[len(b)-1]
-	return last.Kind == core.Return || last.Kind == core.Break || last.Kind == core.Continue || last.Kind == core.If && leaves(last.Then) && leaves(last.Else)
+	return last.Kind == core.Return || last.Kind == core.Break || last.Kind == core.Continue || last.Kind == core.Lead || last.Kind == core.If && leaves(last.Then) && leaves(last.Else)
 }
 
 // value copies an expression without the parts that never run.

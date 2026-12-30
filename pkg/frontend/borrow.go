@@ -831,6 +831,8 @@ func (t *tracker) stmt(s *core.Stmt) bool {
 		return t.loop(s)
 	case core.Match:
 		return t.match(s)
+	case core.Lead:
+		return false
 	case core.Break:
 		free()
 		t.breaks[len(t.breaks)-1].leads(t)

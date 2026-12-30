@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +86,8 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		code = rowsProgram(r)
 	} else if seed%10 == 4 {
 		code = casesProgram(r)
+	} else if seed%10 == 6 {
+		code = livesProgram(r)
 	}
 	if r.Intn(2) == 0 {
 		code = withGhosts(r, code)
@@ -117,9 +120,10 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 	if err != nil {
 		t.Fatalf("seed %d: %v\n%s", seed, err, code)
 	}
+	c.passes = seed/10%2 == 0 // for half of each kind, since it takes time
 	for _, without := range [][]string{nil, some} {
 		if without != nil {
-			c.spills = spilled(seed)
+			c.spills, c.passes = spilled(seed), false
 		}
 		n, xs, wrong, err := c.differs(dir, target, without)
 		if err != nil {
@@ -163,6 +167,8 @@ type comparison struct {
 	wants  []*interp.Value
 	file   bool // it takes the bytes of a file, as paged makes it
 	spills int  // native.Options.Spills
+	// passes says to look after every pass of the compiler too at what each function does.
+	passes bool
 }
 
 // spilled says for half of the programs that some values get no register. What goes wrong with
@@ -220,12 +226,34 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 	return c.differs(dir, target, without)
 }
 
+// passFault keeps the first thing that a pass of the compiler changed in what a function does.
+type passFault struct {
+	sync.Mutex
+	err error
+}
+
+func (p *passFault) found(err error) {
+	p.Lock()
+	defer p.Unlock()
+	if p.err == nil {
+		p.err = err
+	}
+}
+
 // differs runs the program on the inputs and says how the first wrong result differs from what
 // the interpreter gives.
 func (c *comparison) differs(dir, target string, without []string) (ran int, at []int64, wrong string, err error) {
-	made, err := executable(c.prog, c.f, native.Options{CheckMemory: true, Target: target, Without: without, Spills: c.spills})
+	opts := native.Options{CheckMemory: true, Target: target, Without: without, Spills: c.spills}
+	var pass passFault
+	if c.passes {
+		opts.Wrong = pass.found
+	}
+	made, err := executable(c.prog, c.f, opts)
 	if err != nil {
 		return 0, nil, "", err
+	}
+	if pass.err != nil {
+		return 1, nil, pass.err.Error(), nil
 	}
 	exe := filepath.Join(dir, "f")
 	if err := install(exe, made); err != nil {

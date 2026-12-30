@@ -32,6 +32,7 @@ type lives struct {
 	start      map[any]set
 	reads      map[*core.Expr]set
 	loops      []*core.Stmt
+	led        map[string]set // what is needed where a Lead goes to
 }
 
 // set is one of cells.
@@ -491,8 +492,17 @@ func (l *lives) stmt(s *core.Stmt, live set) set {
 	case core.Block:
 		return l.block(s.Then, live)
 	case core.If:
-		l.start[&s.Then], l.start[&s.Else] = l.block(s.Then, live), l.block(s.Else, live)
-		live = l.start[&s.Then].with(l.start[&s.Else])
+		l.start[&s.Else] = l.block(s.Else, live) // first, as a Lead asks for it
+		if s.Leads {
+			if l.led == nil {
+				l.led = map[string]set{}
+			}
+			l.led[s.Name] = l.start[&s.Else]
+		}
+		l.start[&s.Then] = l.block(s.Then, live)
+		if live = l.start[&s.Then]; !s.Leads {
+			live = live.with(l.start[&s.Else])
+		}
 	case core.While:
 		head := l.needs(s.Expr)
 		if !s.Expr.Endless() {
@@ -521,6 +531,8 @@ func (l *lives) stmt(s *core.Stmt, live set) set {
 			}
 			live = live.with(begins)
 		}
+	case core.Lead:
+		live = l.led[s.Name].with(l.ending(s.Drops))
 	case core.Break:
 		live = l.after[l.loops[len(l.loops)-1]].with(l.ending(s.Drops))
 	case core.Continue:

@@ -587,7 +587,8 @@ const (
 	Break
 	Continue
 	Free
-	For // a loop over a list or a channel, for the names in Arms[0]; checking makes it a While
+	For  // a loop over a list or a channel, for the names in Arms[0]; checking makes it a While
+	Lead // goes on with the Else of the If around it that has this Name and Leads
 )
 
 type Stmt struct {
@@ -618,6 +619,10 @@ type Stmt struct {
 	// a round or ahead of a Continue. No program text has it, so where a round
 	// never comes there, it is left out.
 	Counts bool
+	// Leads says that an If asks nothing: Then runs, and Else where a Lead in it goes there.
+	// So the steps of a case that several ways come to are there once. Nothing changes ahead
+	// of a Lead.
+	Leads bool
 	// Index says that a Let is the place in what a for loop goes over. Only the loop
 	// moves it on: what takes the elements out of a list takes the next one each
 	// time, and that is the one at this place.

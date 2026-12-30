@@ -69,6 +69,7 @@ type machine struct {
 	steps int
 	given int
 	depth int
+	lead  string // the steps that a Lead goes to
 	// constants has those that were worked out, by their names in code and in promises.
 	constants map[string]*Value
 	free      *answers
