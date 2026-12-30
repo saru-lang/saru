@@ -2,6 +2,7 @@ package ir
 
 import (
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -569,7 +570,38 @@ func (n *induction) limit(v *Value) *Value {
 	}
 	p, q := n.start(v.Args[0]), n.start(v.Args[1])
 	n.cur = n.before
-	return n.op(Add, n.op(Sub, q, p), n.num(truth(v.Op == Le)))
+	more := truth(v.Op == Le)
+	t := n.op(Add, n.op(Sub, q, p), n.num(more))
+	large, small := n.differs(p, q, more)
+	if !large && !small {
+		return t
+	}
+	// A distance that does not fit is far, or none if q is the smaller one.
+	begins := n.op(v.Op, p, q)
+	if large {
+		t = n.emit(Select, 0, n.op(And, begins, n.op(Le, t, n.num(0))), n.num(farthest), t)
+	}
+	if small {
+		t = n.emit(Select, 0, begins, t, n.num(0))
+	}
+	return t
+}
+
+// farthest is more rounds than any loop comes to, and can be counted on from.
+const farthest = 1 << 62
+
+// differs says whether q - p, and so many more, may be too large for a word, or too small.
+func (n *induction) differs(p, q *Value, more int64) (large, small bool) {
+	x, y := n.span(p, 4), n.span(q, 4)
+	large = y.high >= x.low && uint64(y.high)-uint64(x.low) > uint64(math.MaxInt64-more)
+	if y.low < x.high && uint64(x.high)-uint64(y.low) > 1<<63 {
+		// The loop often runs only because p is no larger than q, or than what comes behind it.
+		c := linear{off: -1}
+		c.add(p, 1)
+		c.add(q, -1)
+		small = !n.atMost0(c)
+	}
+	return large, small
 }
 
 func (n *induction) smaller(x, y *Value) *Value {
