@@ -359,8 +359,11 @@ func (c *checker) possible(m *mixed) bool {
 			return true
 		}
 	}
-	if !slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return !c.prog.Generic(x.t) }) {
+	if len(m.cases) == 0 {
 		core.Fail(m.of.pos, "type", "%s is the type of a value, but no type implements it, so nothing shows that what it promises is possible", m.of.name)
+	}
+	if !slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return !c.prog.Generic(x.t) }) {
+		core.Fail(m.of.pos, "type", "%s is the type of a value, but only types with a type parameter implement it, such as %s, and these need another one first, so nothing shows that what it promises is possible; one type without a type parameter that implements %s shows it", m.of.name, m.cases[0].t, m.of.name)
 	}
 	return false // each type of it always contains another one, which layouts tells
 }
