@@ -132,6 +132,32 @@ var loops = []struct {
 		}
 		return fmt.Sprint(i)
 	}},
+	// So far that the distance does not fit in a word, on either side.
+	{"farthest", "scan", `
+    most = 9223372036854775807 - len(s) // 1000000
+    mut i = -5
+    while i < most and i + 5 < len(s) and s[i + 5] != ',':
+        decreases len(s) - i
+        i += 1
+    int.appendTo(mut out, i + 5)`, func(s []byte) string {
+		if i := bytes.IndexByte(s, ','); i >= 0 {
+			return fmt.Sprint(i)
+		}
+		return fmt.Sprint(len(s))
+	}},
+	{"lowest", "scan", `
+    least = -9223372036854775807 + len(s) // 1000000
+    mut i = 0
+    while i < len(s) and (s[i] == 'a' or i + 2 < least and s[i] == 'b'):
+        decreases len(s) - i
+        i += 1
+    int.appendTo(mut out, i)`, func(s []byte) string {
+		i := 0
+		for i < len(s) && s[i] == 'a' {
+			i++
+		}
+		return fmt.Sprint(i)
+	}},
 	{"lower", "map", `
     out.push('>')
     for i in range(len(s)):
