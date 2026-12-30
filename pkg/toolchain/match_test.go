@@ -50,6 +50,49 @@ func refusals(t *testing.T, list []refusal) {
 	}
 }
 
+// The counter of a loop whose value nothing reads has no name in the program text, and neither has
+// what goes over the elements of a list in it. Each is a variable of its own.
+func TestCountersWithoutANameAreApart(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, codedRun, `fn grid(width: int, height: int) -> List[List[int]]:
+    require 0 <= width <= 100 and 0 <= height <= 100
+    mut rows: List[List[int]] = []
+    for _ in range(1):
+        rows.push([])
+    for _ in range(1):
+        rows.push([])
+    for _ in range(height):
+        rows.push([0 for _ in range(width)])
+    return rows
+
+fn passed(xs: List[int], times: int) -> int:
+    require 0 <= times <= 100
+    _ = len(xs)
+    _ = xs
+    mut found = 0
+    for _ in range(times):
+        if all(len(xs) > 1 for _ in range(9)):
+            found = min(found + 1, 1000)
+    return found
+
+fn neverMade(times: int) -> int:
+    require 0 <= times <= 100
+    none: List[int] = []
+    mut made: List[int] = []
+    mut found = 0
+    for _ in range(2):
+        found = 0
+    for _ in range(times):
+        for _ in none:
+            made = [7 for _ in range(3) if len(none) % 2 == 0]
+        found = min(found + 1, 1000)
+    return found + len(made)
+
+impl run(n: int) -> bytes:
+    return f"{len(grid(8, 5))} {len(grid(2, 6))} {passed([1, 2], 12)} {neverMade(5)}"
+`, "7 8 12 5")
+}
+
 func TestLoopsOverLists(t *testing.T) {
 	t.Parallel()
 	const spec = `type Item(name: bytes, n: int)

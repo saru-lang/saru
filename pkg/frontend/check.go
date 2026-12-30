@@ -1179,12 +1179,16 @@ func (c *checker) declare(pos core.Pos, name string, b *binding) {
 	}
 }
 
+// unique gives a name that nothing else in the function has. The parser writes some of this form
+// itself, such as _'3 for the third value without a name.
 func (c *checker) unique(name string) string {
-	c.taken[name]++
-	if c.taken[name] == 1 {
-		return name
+	id := name
+	for c.taken[id] > 0 {
+		c.taken[name]++
+		id = fmt.Sprintf("%s'%d", name, c.taken[name])
 	}
-	return fmt.Sprintf("%s'%d", name, c.taken[name])
+	c.taken[id]++
+	return id
 }
 
 func (c *checker) snapshot() map[string]bool {
