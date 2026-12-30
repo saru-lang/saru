@@ -34,8 +34,8 @@ func (b *builder) narrow() {
 					v.Op, v.Args, v.Imm = Ror, []*Value{y}, n
 					continue
 				}
-				if p.Op != Add && p.Args[1].Op == Const {
-					continue
+				if p.Op != Add && unmasked(p.Args[1]).Op == Const {
+					continue // arm64 takes it for all 64 bits
 				}
 			case Sub, Mul:
 			default:
