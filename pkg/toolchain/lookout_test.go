@@ -550,7 +550,7 @@ impl f(xs: List[int]) -> List[int]:
 				}
 				w.WriteString("    return out\n")
 				code := readAll(w.String())
-				wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, make([]int64, r.Intn(4)), false, native.Options{CheckMemory: true, Target: target})
+				wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, make([]int64, r.Intn(4)), false, native.Options{CheckMemory: true, Target: target, Spills: spilled(int64(seed))})
 				if wrong == "step budget exhausted" {
 					return // its lists double in each round
 				}

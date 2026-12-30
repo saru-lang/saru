@@ -112,6 +112,9 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		t.Fatalf("seed %d: %v\n%s", seed, err, code)
 	}
 	for _, without := range [][]string{nil, some} {
+		if without != nil {
+			c.spills = spilled(seed)
+		}
 		n, xs, wrong, err := c.differs(dir, target, without)
 		if err != nil {
 			t.Fatalf("seed %d: %v\n%s", seed, err, code)
@@ -119,19 +122,28 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		if ran = max(ran, n); wrong == "" {
 			continue
 		}
-		still := func(code string, without []string) bool {
-			_, _, wrong, err := differs(dir, code, target, without, [][]int64{xs})
-			return err == nil && wrong != ""
+		again := func(code string, without []string) string {
+			short, err := compared(code, [][]int64{xs})
+			if err != nil {
+				return ""
+			}
+			short.spills = c.spills
+			_, _, wrong, err := short.differs(dir, target, without)
+			if err != nil {
+				return ""
+			}
+			return wrong
 		}
+		still := func(code string, without []string) bool { return again(code, without) != "" }
 		code = shorter(code, func(code string) bool { return still(code, without) })
-		_, _, wrong, _ = differs(dir, code, target, without, [][]int64{xs})
+		wrong = again(code, without)
 		var blamed []string
 		for _, p := range ir.Passes {
 			if !slices.Contains(without, p) && !still(code, append(slices.Clone(without), p)) {
 				blamed = append(blamed, p)
 			}
 		}
-		t.Fatalf("seed %d, without %v: %s\nit is right without any one of %v\nf(%v)\n%s", seed, without, wrong, blamed, xs, code)
+		t.Fatalf("seed %d, spills %d, without %v: %s\nit is right without any one of %v\nf(%v)\n%s", seed, c.spills, without, wrong, blamed, xs, code)
 	}
 	return ran
 }
@@ -144,7 +156,12 @@ type comparison struct {
 	inputs [][]int64
 	wants  []*interp.Value
 	file   bool // it takes the bytes of a file, as paged makes it
+	spills int  // native.Options.Spills
 }
+
+// spilled says for half of the programs that some values get no register. What goes wrong with
+// values on the stack otherwise takes a program that needs more registers than there are.
+func spilled(seed int64) int { return []int{0, 1, 0, 2, 0, 3}[seed%6] }
 
 func compared(code string, inputs [][]int64) (*comparison, error) {
 	spec, file := randomSpec, strings.HasPrefix(code, searchedStart)
@@ -185,7 +202,7 @@ func compared(code string, inputs [][]int64) (*comparison, error) {
 			wants[i] = v
 		}
 	}
-	return &comparison{prog, f, inputs, wants, file}, nil
+	return &comparison{prog: prog, f: f, inputs: inputs, wants: wants, file: file}, nil
 }
 
 // differs does it for a program that is loaded for it alone.
@@ -200,7 +217,7 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 // differs runs the program on the inputs and says how the first wrong result differs from what
 // the interpreter gives.
 func (c *comparison) differs(dir, target string, without []string) (ran int, at []int64, wrong string, err error) {
-	made, err := executable(c.prog, c.f, native.Options{CheckMemory: true, Target: target, Without: without})
+	made, err := executable(c.prog, c.f, native.Options{CheckMemory: true, Target: target, Without: without, Spills: c.spills})
 	if err != nil {
 		return 0, nil, "", err
 	}

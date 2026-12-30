@@ -591,7 +591,7 @@ func TestRandomPartsOfRecords(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "f")
 			code := readAll(p.String())
 			for _, starves := range []bool{false, true} {
-				if wrong, ran := unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without}); wrong != "" || !ran {
+				if wrong, ran := unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); wrong != "" || !ran {
 					t.Errorf("seed %d, starves %v, without %v: %s\nf(%v)\n%s", seed, starves, without, wrong, xs, code)
 				}
 			}

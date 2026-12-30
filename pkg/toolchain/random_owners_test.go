@@ -620,7 +620,7 @@ func ownersAgree(t *testing.T, seed int64, target string) bool {
 				says, ran = fmt.Sprint(why), true
 			}
 		}()
-		return unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Without: without, Starve: starves})
+		return unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Without: without, Starve: starves, Spills: spilled(seed)})
 	}
 	says, ran := wrong(code)
 	if !ran {

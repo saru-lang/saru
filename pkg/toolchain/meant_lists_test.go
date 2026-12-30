@@ -262,7 +262,7 @@ func TestRandomListsOfShares(t *testing.T) {
 			}
 			exe := filepath.Join(t.TempDir(), "f")
 			for _, starves := range []bool{false, true} {
-				if wrong, ran := unlikeWith(t, exe, meantSpec+randomMeantSpec+randomSpec, code, nil, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without}); wrong != "" || !ran {
+				if wrong, ran := unlikeWith(t, exe, meantSpec+randomMeantSpec+randomSpec, code, nil, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); wrong != "" || !ran {
 					t.Errorf("seed %d: %s\n%s", seed, wrong, code)
 				}
 			}
