@@ -134,7 +134,10 @@ func (s *search) quotientNear(t, le *kernel.Term) (near *kernel.Term) {
 
 // nought is a number of which an equation says that it is 0 if the rest is small enough, which it is
 // where the number can be neither more nor less.
-type nought struct{ times, more, less *kernel.Term }
+type nought struct {
+	times, more, less *kernel.Term
+	by                *big.Int // what times was divided by
+}
 
 // scalesIn gives those of an equation.
 func (s *search) scalesIn(f *kernel.Term) []nought {
@@ -179,7 +182,7 @@ func noughts(sum *kernel.Term) (out []nought) {
 			continue
 		}
 		if times := simplify(kernel.Add(parts...)); times.Op != kernel.OpNum {
-			out = append(out, nought{times, kernel.Lt(kernel.Num(0), times), kernel.Lt(times, kernel.Num(0))})
+			out = append(out, nought{times, kernel.Lt(kernel.Num(0), times), kernel.Lt(times, kernel.Num(0)), by})
 		}
 	}
 	return out
@@ -188,4 +191,24 @@ func noughts(sum *kernel.Term) (out []nought) {
 // isNought says that a number is neither more nor less than 0.
 func (s *search) isNought(n *kernel.Term) bool {
 	return s.refuted(kernel.Lt(kernel.Num(0), n)) && s.refuted(kernel.Lt(n, kernel.Num(0)))
+}
+
+// inOtherPlaces says of two numbers such as 64*i + j and 64*q + k that they differ because j and k
+// do or i and q do, where j and k are less than 64 apart.
+func (s *search) inOtherPlaces(a, b *kernel.Term) bool {
+	sum := kernel.Sub(a, b)
+	return slices.ContainsFunc(noughts(sum), func(n nought) bool {
+		rest, by := simplify(kernel.Sub(sum, kernel.Mul(kernel.BigNum(n.by), n.times))), kernel.BigNum(n.by)
+		return (s.isOther(rest) || s.isOther(n.times)) && s.refuted(kernel.Le(by, rest)) && s.refuted(kernel.Le(rest, kernel.BigNum(new(big.Int).Neg(n.by))))
+	})
+}
+
+// isOther says that a number is not 0.
+func (s *search) isOther(n *kernel.Term) bool {
+	of := n.Poly()
+	if one := big.NewInt(1); len(of.Parts) == 2 && of.Const.Sign() == 0 && of.Parts[0].By.CmpAbs(one) == 0 && of.Parts[1].By.CmpAbs(one) == 0 &&
+		of.Parts[0].By.Sign() != of.Parts[1].By.Sign() && s.differs(of.Parts[0].Atom, of.Parts[1].Atom) {
+		return true
+	}
+	return s.refuted(kernel.Le(n, kernel.Num(0))) || s.refuted(kernel.Le(kernel.Num(0), n))
 }
