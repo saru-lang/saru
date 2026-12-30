@@ -1305,16 +1305,17 @@ func assigned(b []*core.Stmt, out map[string]bool) {
 	eachAssigned(b, func(name string) { out[name] = true })
 }
 
-// eachAssigned visits the names of what is assigned to, in the order in which they stand.
+// eachAssigned visits the names of what is assigned to, in the order in which they stand. An if and a
+// match of a proof change its variables for what comes after them, and the steps of an assertion do not.
 func eachAssigned(b []*core.Stmt, visit func(string)) {
 	for _, s := range b {
 		if s.Kind == core.Assign {
 			visit(core.Root(s.Place).Name)
 		}
-		if s.Ghost {
+		if s.Kind == core.Assert {
 			continue
 		}
-		if s.Expr != nil && s.Expr.Name != core.Taken {
+		if !s.Ghost && s.Expr != nil && s.Expr.Name != core.Taken {
 			for _, a := range s.Expr.Args {
 				if a.Kind == core.Borrow && a.Mut {
 					visit(core.Root(a.Args[0]).Name)
