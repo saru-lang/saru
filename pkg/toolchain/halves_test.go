@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,6 +57,8 @@ func TestLowerHalvesWithinWholeNumbers(t *testing.T) {
 		"((((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b) & 0xffffffff",
 		"(((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b",
 		"((a << 5) % W & 0xffffffff) + (b >> 9)",
+		"h: u64 = ((a >> 3 & 0xffffffff) ^ (b >> 5 & 0xffffffff)) & 0xffffffff; (h >> 1) + ((h + a) % W & 0xffffffff)",
+		"h: u64 = ((a >> 3 & 0xffffffff) | (b >> 5 & 0xffffffff)) & 0xffffffff; (h >> 1) + (h * a % W & 0xffffffff)",
 	} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
@@ -78,6 +81,32 @@ fn part(a: u64, b: u64, n: u64) -> u64:
 				if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, []int64{0, 1, 2, 3, 12345, 1 << 40}, false, native.Options{Target: tested(t), Spills: spills}); !ran || wrong != "" {
 					t.Errorf("%s, spills %d: %s", says, spills, wrong)
 				}
+			}
+		})
+	}
+}
+
+// Each of these variables is the same in all rounds, which the compiler finds out one after another.
+// So the last ones become constants when nothing simplifies any more, and a mask stays on them.
+// arm64 has no instruction that takes such a constant with half a register.
+func TestLowerHalvesWithConstantsFoundLate(t *testing.T) {
+	t.Parallel()
+	for i, op := range []string{"^", "|"} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			var starts, uses, steps strings.Builder
+			for k := range 14 {
+				fmt.Fprintf(&starts, "    mut k%d: u64 = %#x\n", k, uint64(0xff00ff00ff00ff00)^-uint64(k%2))
+				fmt.Fprintf(&uses, "        y%d: u64 = (a >> 3) %s (k%d & 0xffffffff)\n        h = h // 3 + (y%d & 0xffffffff) + (y%d >> 40)\n", k, op, k, k, k)
+				if k < 13 {
+					fmt.Fprintf(&steps, "        k%d = k%d ^ 0xffffffffffffffff\n", 13-k, 12-k)
+				}
+			}
+			code := "impl f(xs: List[int]) -> List[int]:\n    mut h: u64 = 0\n" + starts.String() + `    for n in xs:
+        a: u64 = (n + 7) * 0x9e3779b97f4a7c15 % 0x10000000000000000
+` + uses.String() + steps.String() + "        k0 = 0xff00ff00ff00ff00\n    return [h]\n"
+			if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, []int64{0, 1, 2, 3, 12345, 1 << 40}, false, native.Options{Target: tested(t)}); !ran || wrong != "" {
+				t.Errorf("%s: %s", op, wrong)
 			}
 		})
 	}
