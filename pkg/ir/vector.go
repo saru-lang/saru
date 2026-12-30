@@ -571,8 +571,12 @@ func (n *induction) limit(v *Value) *Value {
 	p, q := n.start(v.Args[0]), n.start(v.Args[1])
 	n.cur = n.before
 	more := truth(v.Op == Le)
-	t := n.op(Add, n.op(Sub, q, p), n.num(more))
 	large, small := n.differs(p, q, more)
+	if end := n.span(q, 4); large && end.low >= 0 && end.high <= 1<<60 {
+		// From so far below 0 the loop does not come to the limit anyway.
+		p, large, small = n.emit(Select, 0, n.op(Lt, p, n.num(-farthest)), n.num(-farthest), p), false, false
+	}
+	t := n.op(Add, n.op(Sub, q, p), n.num(more))
 	if !large && !small {
 		return t
 	}
