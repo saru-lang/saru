@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,28 @@ import (
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
+
+// unseen keeps the windows of a test off the screen and its program behind the others, so that whoever
+// works on this Mac sees nothing of it and keeps the keyboard. The tests post their own events. Where
+// nobody works, as in CI, the windows are shown.
+const unseen = `
+extern fn method(class: int, name: int) -> int:
+    macos-arm64 = "class_getInstanceMethod" in "/usr/lib/libobjc.A.dylib"
+extern fn body(class: int, name: int) -> int:
+    macos-arm64 = "class_getMethodImplementation" in "/usr/lib/libobjc.A.dylib"
+extern fn become(method: int, body: int) -> int:
+    macos-arm64 = "method_setImplementation" in "/usr/lib/libobjc.A.dylib"
+
+fn replace(class: int, message: bytes, by: bytes):
+    require len(message) > 0 and message[len(message) - 1] == 0
+    require len(by) > 0 and by[len(by) - 1] == 0
+    _ = become(method(class, objc.name(message)), body(class, objc.name(by)))
+
+fn stayUnseen():
+    replace(objc.class("NSWindow\0"), "makeKeyAndOrderFront:\0", "orderOut:\0")
+    replace(objc.class("NSApplication\0"), "activateIgnoringOtherApps:\0", "isActive\0")
+    replace(objc.class("NSApplication\0"), "setActivationPolicy:\0", "isActive\0")
+`
 
 const windows = `
 use std::image
@@ -93,6 +116,8 @@ fn codeOf(k: window.Key) -> int:
 
 impl main(n: int) -> bytes:
     mut out: bytes = []
+    if n == 1:
+        stayUnseen()
     other = spawn begins()
     r = other.wait()
     if r != 2:
@@ -141,7 +166,7 @@ fn begins() -> int:
             return 1
         case Err(why):
             return 2 if why is NotMain or why is NoScreen else 3
-`
+` + unseen
 
 // A window tells of the keys, the mouse, its size and the button that closes it,
 // and only main can have one.
@@ -167,11 +192,19 @@ func TestWindows(t *testing.T) {
 	}
 	const want = "Another 300 200;down 97 0;a 0 0;up 97 0;down 97 1;A 0 0;up 97 1;down 13 0;up 13 0;down 2000 0;up 2000 0;" +
 		"down 1002 0;up 1002 0;down 99 0;up 99 0;press 10 50;let go 11 50;closing 0 0;size 400 250;"
-	out, err := output(t, exe, "1")
+	out, err := output(t, exe, showsWindows())
 	if strings.TrimSpace(out) == "no screen" {
 		t.Skip("nobody is logged in here")
 	}
 	if err != nil || strings.TrimSpace(out) != want {
 		t.Errorf("got %s, %v", out, err)
 	}
+}
+
+// showsWindows is the argument for a program with windows: 1 if they stay unseen.
+func showsWindows() string {
+	if os.Getenv("CI") != "" {
+		return "2"
+	}
+	return "1"
 }
