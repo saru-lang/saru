@@ -695,8 +695,11 @@ func (n *induction) scan() bool {
 	always, never := constant(255), constant(0)
 	// sure holds the blocks that a round comes to whatever the bytes are.
 	sure := map[*Block]bool{}
+	// A limit that only some rounds ask for ends the search, but not the loop.
+	ends := true
 	var goes func(x *Block, certain bool) *Lane
 	goes = func(x *Block, certain bool) *Lane {
+		asked := certain // whatever the bytes are
 		if seen++; seen > 64 {
 			bad = true
 		}
@@ -727,11 +730,11 @@ func (n *induction) scan() bool {
 		given := x.If
 		if no == never {
 			var more []*Value
-			if more, given = n.bounds(x.If); given == nil {
-				limits = append(limits, more...)
+			more, given = n.bounds(x.If)
+			limits, ends = append(limits, more...), ends && (asked || len(more) == 0)
+			if given == nil {
 				return yes
 			}
-			limits = append(limits, more...)
 		}
 		c := l.truth(given)
 		if c == nil {
@@ -784,7 +787,7 @@ func (n *induction) scan() bool {
 	for _, p := range n.head.Phis {
 		p.Args[slices.Index(n.head.Preds, n.before)] = n.after(p, skip)
 	}
-	if skip.Shift != Guarded && len(l.checks) == 0 {
+	if ends && skip.Shift != Guarded && len(l.checks) == 0 {
 		n.once()
 	}
 	return true
