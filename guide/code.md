@@ -234,7 +234,7 @@ fn takeBirds(mut tree: Tree) -> List[string]:
     return tree.birds.replace([])
 ```
 
-- `view Tree` is a view of one value, whose fields and methods work as those of the value, and `view T` serves any type. Views can be stored and returned. The promise of such an `impl` says `Tree`, and `List[bytes]` where the `impl` takes a `List[view bytes]`.
+- `view Tree` is a view of one value, whose fields and methods work as those of the value, and `view T` serves any type. Views can be stored and returned. Where a `List[view string]` is wanted, `[p.name for p in people]` makes views of the names and copies none. The promise of such an `impl` says `Tree`, and `List[bytes]` where the `impl` takes a `List[view bytes]`.
 - A view that is read out of a list, a record or a choice looks where it did before, so it stays when that goes. A view of an element, or of a part that an element owns, ends with the list.
 - `from a, b` says which parameters a returned view may point into, and is needed only when there is more than one candidate.
 - A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.

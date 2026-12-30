@@ -1,6 +1,9 @@
 package toolchain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A list that moves from one field of an element to the other lies where it lay
 // before. What was stored in it just ahead of the move is read there after it.
@@ -39,4 +42,31 @@ impl run(n: int) -> bytes:
     b = chosen(mut qs, n % 2, n // 8, n)
     return f"{a} {b}"
 `, "8108 7107")
+}
+
+// What a value was before match move is its case with its parts as they were then, and not as they
+// are after a change.
+//
+// [spec: proving/parts-of-what-moved]
+func TestPartsAreAsTheyWere(t *testing.T) {
+	t.Parallel()
+	text := ruleFile(t, "apart.sa")
+	for _, c := range []struct{ was, now string }{
+		{"assert tree == Fork(out[:len(out) - 1], name)", "assert tree == Fork(out, name)"},
+		{"withPart(Fork(out[:len(out) - 1], name), 0, Blank)", "withPart(Fork(out, name), 0, Blank)"},
+		{"partAt(tree, i) == Some(known[i])", "partAt(tree, i) == Some(out[i])"},
+		{"withPart(tree, i, new) == Some(Fork(out, name))", "withPart(tree, i, new) == Some(Fork(known, name))"},
+		{"return weightOf(Fork(kids, name))", "return weightOf(Fork([], name))"},
+		{"case other: return weightOf(other)", "case _: return weightOf(Blank)"},
+	} {
+		t.Run(c.now, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(text, c.was) {
+				t.Fatalf("there is no %q", c.was)
+			}
+			if r := check(t, map[string]string{"a.sa": strings.Replace(text, c.was, c.now, 1)}); r.OK || len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "unproved" {
+				t.Errorf("%v", r.Diagnostics)
+			}
+		})
+	}
 }

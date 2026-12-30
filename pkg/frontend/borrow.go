@@ -388,6 +388,8 @@ func (t *tracker) sees(e *core.Expr) looks {
 		return t.out(e.Type, l.in)
 	case core.Cond:
 		return t.sees(e.Args[1]).add(t.sees(e.Args[2]))
+	case core.Each: // walk has said where the name looks that an element has in it
+		return looks{in: t.held(e.Args[len(e.Args)-1])}
 	case core.Make, core.ListOf:
 		var out sources
 		for _, a := range e.Args {
@@ -465,6 +467,14 @@ func plain(name string) string {
 			return "this part"
 		}
 		return called
+	}
+	return name
+}
+
+// mentioned is plain for a message, where a value may have no name in the program text.
+func mentioned(name string) string {
+	if name = plain(name); strings.HasPrefix(name, ".held") || strings.HasPrefix(name, ".made") {
+		return "a value made here"
 	}
 	return name
 }
@@ -577,6 +587,9 @@ func (t *tracker) walkAll(e *core.Expr) {
 		if t.prog.Unseen(e, i) {
 			continue
 		}
+		if i == 1 && (e.Kind == core.Each || e.Kind == core.All || e.Kind == core.Any) {
+			t.names(e)
+		}
 		before := len(t.moves)
 		if i == 0 && isPlace(e) {
 			t.walkIn(a)
@@ -599,6 +612,21 @@ func (t *tracker) walkAll(e *core.Expr) {
 				core.Fail(e.Args[k].Pos, "moved", "%s is read and moved by one expression; give what this reads or what the move gives a name in a line of its own", shown(s))
 			}
 		}
+	}
+}
+
+// names says where the name looks that each element has in all, any or a list made with for: where
+// it would look if it were read out of the list there.
+func (t *tracker) names(e *core.Expr) {
+	list, of := e.Args[0], t.fn.Locals[e.Name].Type
+	if !list.Type.IsSeq() || !t.prog.Views(of) {
+		return // a number of a range, or a value without views
+	}
+	t.fresh(e.Name)
+	if in := t.sees(list).in; core.Same(of, list.Type.Elem) {
+		t.views[e.Name] = t.out(of, in)
+	} else {
+		t.views[e.Name] = looks{t.storage(list).into("*"), in}
 	}
 }
 
@@ -911,7 +939,10 @@ func (t *tracker) escapes(pos core.Pos, x source) {
 		}
 		return
 	}
-	core.Fail(pos, "ended-view", "this returns a view of %s, whose memory is freed here; return a copy made with clone()", plain(name))
+	if of := t.fn.Result; of.IsSeq() && of.Elem.IsView() {
+		core.Fail(pos, "ended-view", "this returns views of %s, whose memory is freed here; give a List[%s] with a copy of each, made with clone()", mentioned(name), strings.TrimPrefix(of.Elem.Shown(), "view "))
+	}
+	core.Fail(pos, "ended-view", "this returns a view of %s, whose memory is freed here; return a copy made with clone()", mentioned(name))
 }
 
 // leave requires that nothing the caller gets back looks into memory that ends
@@ -928,7 +959,7 @@ func (t *tracker) leave(pos core.Pos) {
 				return q.Name == name && (q.Mode != core.Own || x.root != name || q.Type.IsView())
 			})
 			if !ok {
-				core.Fail(pos, "ended-view", "%s would keep a view of %s, whose memory is freed here", p.Name, plain(name))
+				core.Fail(pos, "ended-view", "%s would keep a view of %s, whose memory is freed here", p.Name, mentioned(name))
 			}
 		}
 	}

@@ -344,19 +344,21 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type, taken bool) *core.Expr
 		if bodies == 2 {
 			known = factsOf(e.Args[last-1], true)
 		}
-		c.knowing(known, func() { e.Args[last] = c.value(e.Args[last], elem) })
+		c.knowing(known, func() {
+			if elem != nil && elem.IsView() {
+				e.Args[last] = c.viewOfEach(e, e.Args[last], elem)
+			} else {
+				e.Args[last] = c.value(e.Args[last], elem)
+			}
+		})
 		if elem == nil || !elem.IsInt() { // a number has room in a wider one as it is
 			elem = e.Args[last].Type
 		}
 		e.Type = &core.Type{Kind: core.Vec, Elem: elem}
 	})
 	if e.Kind == core.Each {
-		if t := e.Args[last].Type; c.prog.Views(t) {
-			var elem *core.Type
-			if want != nil && want.IsSeq() {
-				elem = want.Elem
-			}
-			c.holdsViews(e, elem)
+		if (want == nil || !want.IsSeq()) && c.prog.Views(e.Args[last].Type) {
+			c.holdsViews(e)
 		}
 		if of, t := e.Args[last].Type, means[len(means)-1].Type; !core.Same(c.stands(of), t) && !core.Same(of.Logic(), t) {
 			core.Fail(e.Pos, "type", "code gives %s for each element, and promises that say the same would give %s", of, t)

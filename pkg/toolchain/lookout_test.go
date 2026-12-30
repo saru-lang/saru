@@ -414,6 +414,23 @@ func (w *watching) view() string {
 	return w.of(w.views)
 }
 
+// each writes a list of views that is made with for.
+func (w *watching) each() string {
+	x := w.name()
+	made := pickOf(w,
+		"["+x+" for "+x+" in "+w.of(w.lists)+"]",
+		"["+x+"[0:min(1, len("+x+"))] for "+x+" in "+w.of(w.lists)+"]",
+		"["+x+pickOf(w, ".held", ".own")+" for "+x+" in more]",
+		"["+x+pickOf(w, ".held", ".own")+" for "+x+" in [Slot("+w.view()+", \"temporary\".clone())]]",
+		"["+w.view()+" for _ in range("+fmt.Sprint(w.Intn(4))+")]",
+		"["+x+" if len("+x+") > 1 else "+w.view()+" for "+x+" in "+w.of(w.lists)+"]",
+	)
+	if w.Intn(3) == 0 {
+		made = made[:len(made)-1] + " if len(out) % 2 == 0]"
+	}
+	return made
+}
+
 // block writes statements that may also use the views given.
 func (w *watching) block(depth, n int, more ...string) {
 	outer := []*[]string{&w.bytes, &w.views, &w.lists, &w.maybes, &w.slots, &w.rows}
@@ -434,7 +451,7 @@ func (w *watching) statement(depth int) {
 		w.line(depth, "for %s in %s:", x, from)
 		w.block(depth+1, 1+w.Intn(2), x)
 	}
-	switch k := w.Intn(24); {
+	switch k := w.Intn(26); {
 	case k < 2:
 		x := w.name()
 		w.line(depth, "mut %s = text(%d)", x, w.Intn(20))
@@ -443,7 +460,7 @@ func (w *watching) statement(depth int) {
 		w.line(depth, pickOf(w, "%s.push('q')", "%[1]s = text(9)", "%[1]s.clear()"), w.of(w.bytes))
 	case k == 3:
 		x := w.name()
-		w.line(depth, "mut %s: List[view bytes] = [%s]", x, w.view())
+		w.line(depth, "mut %s: List[view bytes] = %s", x, pickOf(w, "["+w.view()+"]", w.each()))
 		w.lists = append(w.lists, x)
 	case k == 4:
 		x := w.name()
@@ -457,6 +474,10 @@ func (w *watching) statement(depth int) {
 		w.line(depth, pickOf(w, "putOwn", "putHeld")+"(mut %s, %s)", list, w.of(w.slots))
 	case k == 8 && list != more:
 		w.line(depth, "%s.append(%s)", list, more)
+	case k == 24:
+		w.line(depth, pickOf(w, "%s = %s", "%s.append(%s)", "rows.push(%[2]s)"), list, w.each())
+	case k == 25:
+		w.line(depth, "rows = [%s for each in %s]", pickOf(w, "[one for one in each]", "[each[i] for i in range(min(len(each), 2))]"), w.of(w.rows))
 	case k == 9:
 		w.line(depth, "more = [%s.clone()]", w.of(w.slots))
 		w.line(depth, "%s = %s", w.of(w.maybes), pickOf(w, "head("+list+")", "Some("+w.view()+")", pickOf(w, "first", "firstOwn")+"(more)", "heldBy(more, 2)", "ownBy(more, 1)", "None"))
