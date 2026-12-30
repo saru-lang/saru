@@ -498,7 +498,7 @@ func failRandom(t *testing.T, seed int64) {
 		xs = append(xs, r.Int63n(40)-9)
 	}
 	exe := filepath.Join(t.TempDir(), "f")
-	opts := native.Options{CheckMemory: true, Starve: true, Target: tested(t), Without: without}
+	opts := native.Options{CheckMemory: true, Starve: true, Target: tested(t), Without: without, Spills: spilled(seed)}
 	wrong := func(code string) string {
 		if says, ran := unlike(t, exe, code, xs, true, opts); ran {
 			return says

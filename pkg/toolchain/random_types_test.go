@@ -123,7 +123,7 @@ func TestRandomTypes(t *testing.T) {
 			}
 			wrong, tooMuch := make(chan string, 1), false
 			go func() {
-				says, ran := unlikeWith(t, filepath.Join(t.TempDir(), "f"), spec+randomSpec, code, nil, false, native.Options{CheckMemory: true, Target: target, Without: without})
+				says, ran := unlikeWith(t, filepath.Join(t.TempDir(), "f"), spec+randomSpec, code, nil, false, native.Options{CheckMemory: true, Target: target, Without: without, Spills: spilled(int64(seed))})
 				if tooMuch = !ran && strings.Contains(says, "budget exhausted"); tooMuch {
 					says = ""
 				}
