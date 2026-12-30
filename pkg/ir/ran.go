@@ -598,7 +598,8 @@ func (r *run) step(v *Value) {
 		r.gives(v, r.alloc(arg(0)))
 		return
 	case Free:
-		if arg(1) != 0 {
+		// Memory for no elements is none, but how large a record is may come from elsewhere.
+		if a, _ := r.arena(arg(0)); arg(1) != 0 || a != nil && a.size > 0 {
 			r.free(arg(0))
 		}
 		return
