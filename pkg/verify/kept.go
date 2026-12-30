@@ -18,6 +18,8 @@ type Kept struct {
 	Function string   `json:"function"`
 	// Holds is what is true each time ahead of the condition.
 	Holds []string `json:"holds"`
+	// changes has the variables that get another value in it.
+	changes []string
 }
 
 // ofHidden is the variable of a loop that has no name for its place.
@@ -55,7 +57,7 @@ func (r *ranging) tells(some []guess) {
 			return
 		}
 	}
-	l.kept = append(l.kept, Kept{r.loop.Pos, r.gen.name, holds})
+	l.kept = append(l.kept, Kept{r.loop.Pos, r.gen.name, holds, slices.Sorted(maps.Values(heads))})
 }
 
 // tidy writes sums with each part once, in the order in which the parts first stand in it.
@@ -171,15 +173,32 @@ const (
 	toldClaims = 4
 )
 
-// nearest says what was found of the loops that lead to a claim, for one that has no proof.
-func (l *loops) nearest(at core.Pos) string {
-	var before []Kept
-	for _, k := range l.kept {
-		if k.Pos.File == at.File && k.Pos.Line <= at.Line {
-			before = append(before, k)
+// speaksOf says whether a claim is about something that one of these loops changes. What is said
+// of the loops helps with no other one, whose reason is elsewhere.
+func (l *loops) speaksOf(at core.Pos, goal *kernel.Term) bool {
+	for n := range goal.Free() {
+		n = ofRound.ReplaceAllString(n, "$1")
+		if slices.ContainsFunc(l.ahead(at), func(k Kept) bool { return slices.Contains(k.changes, n) }) {
+			return true
 		}
 	}
-	slices.SortStableFunc(before, func(a, b Kept) int { return cmp.Compare(b.Pos.Line, a.Pos.Line) })
+	return false
+}
+
+// ahead gives the loops that lead to a place, the nearest one first.
+func (l *loops) ahead(at core.Pos) (out []Kept) {
+	for _, k := range l.kept {
+		if k.Pos.File == at.File && k.Pos.Line <= at.Line {
+			out = append(out, k)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Kept) int { return cmp.Compare(b.Pos.Line, a.Pos.Line) })
+	return out
+}
+
+// nearest says what was found of the loops that lead to a claim, for one that has no proof.
+func (l *loops) nearest(at core.Pos) string {
+	before := l.ahead(at)
 	var says []string
 	for _, k := range before[:min(toldLoops, len(before))] {
 		switch n := len(k.Holds); {

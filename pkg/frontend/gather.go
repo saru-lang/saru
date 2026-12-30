@@ -745,7 +745,8 @@ func (c *checker) together(group map[string]int) (some bool) {
 // that adds up a tree does. Such a def gets smaller by the size of its
 // argument. The sum over a list is measured by the size of that list, then by
 // the rounds to go, and it stops at once if asked for more rounds than the
-// list has elements.
+// list has elements. What the def is measured by ahead of anything that rests on
+// the element comes first for the sum as well.
 func (c *checker) nested(in circles) {
 	group := in.group
 	most := map[int]int{}
@@ -760,8 +761,10 @@ func (c *checker) nested(in circles) {
 		return
 	}
 	circular := func(d *core.Def) bool { _, ok := most[group[d.Name]]; return ok }
+	measured := map[string][]*core.Expr{}
 	for _, d := range c.prog.Defs {
 		if circular(d) && c.over[d.Name] == "" {
+			measured[d.Name] = d.Decreases
 			most[group[d.Name]] = max(most[group[d.Name]], len(d.Decreases))
 		}
 	}
@@ -786,7 +789,16 @@ func (c *checker) nested(in circles) {
 		}
 		at := slices.IndexFunc(d.Params, func(p core.Param) bool { return p.Name == over })
 		list := variable(like, over, d.Params[at].Type)
-		d.Decreases = append(pad([]*core.Expr{built(core.Size, like, integer, list)}, n), d.Decreases...)
+		first := c.beforeElement(d, func(name string) []*core.Expr {
+			if group[name] != group[d.Name] {
+				return nil
+			}
+			return measured[name]
+		})
+		if len(first) < max(n, 1) {
+			first = append(first, built(core.Size, like, integer, list))
+		}
+		d.Decreases = append(pad(first, n), d.Decreases...)
 		beyond := built(core.Lt, like, boolean, built(core.Len, like, integer, list), variable(like, rounds, integer))
 		stop := built(core.Or, like, boolean, d.Body.Args[0], beyond)
 		d.Body = built(core.Cond, d.Body, d.Result, append([]*core.Expr{stop}, d.Body.Args[1:]...)...)
@@ -794,6 +806,40 @@ func (c *checker) nested(in circles) {
 			d.Checks[0] = built(core.Or, like, boolean, beyond, d.Checks[0])
 		}
 	}
+}
+
+// beforeElement gives what the first call in d of one of its circle is measured by, up to the part
+// that rests on the element or on anything else that is not the same in all rounds.
+func (c *checker) beforeElement(d *core.Def, measure func(name string) []*core.Expr) (out []*core.Expr) {
+	var to *core.Expr
+	visit(d.Body, func(x *core.Expr) {
+		if to == nil && x.Kind == core.Call && measure(x.Name) != nil {
+			to = x
+		}
+	})
+	if to == nil {
+		return nil
+	}
+	by := map[string]*core.Expr{}
+	for i, p := range c.prog.Def(to.Name).Params {
+		by[p.Name] = to.Args[i]
+	}
+	still := func(e *core.Expr) (same bool) {
+		same = true
+		visit(e, func(x *core.Expr) {
+			if x.Kind == core.Var {
+				same = same && x.Name != rounds && slices.ContainsFunc(d.Params, func(p core.Param) bool { return p.Name == x.Name })
+			}
+		})
+		return same
+	}
+	for _, e := range measure(to.Name) {
+		if e = replaced(e, by); !still(e) {
+			break
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func at(name string, e *core.Expr) map[string]*core.Expr { return map[string]*core.Expr{name: e} }
