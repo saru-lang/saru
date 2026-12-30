@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -426,7 +427,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	if c.prog.Type(t.Name) != nil {
 		return t
 	}
-	if len(t.Name) > 1000 {
+	if len(t.Name) > longest+longest/5 { // a function that needs it is named first
 		c.grows = true
 		core.Fail(pos, "type", "%s needs itself for ever larger types", e.name)
 	}
@@ -882,6 +883,50 @@ func (c *checker) widen(at context, d decl, ps []core.Param, result, want *core.
 		}
 		solved[p.name] = t
 	}
+}
+
+// longest is how many letters the name of something for particular types may have. Whatever needs
+// itself for a larger type than its own would otherwise be made without an end.
+const longest = 1000
+
+// ends refuses a function that needs itself for ever larger types, at the call where they grow.
+func (c *checker) ends(at core.Pos, d decl, called, name string, args []*core.Type) {
+	if len(name) <= longest {
+		return
+	}
+	if c.here != (core.Pos{}) {
+		at = c.here
+	}
+	how := ""
+	for i, q := range d.params {
+		if i < len(args) {
+			for _, n := range slices.Sorted(maps.Keys(c.at.args)) {
+				if grown := around(args[i], c.at.args[n], n); how == "" && grown != nil && grown.Kind != core.Named {
+					how = fmt.Sprintf(": this call has %s for its %s where the function around it has %s, so there is no end to what they need", grown.Shown(), q.name, n)
+				} else if how == "" && grown != nil && grown.Name != n {
+					how = fmt.Sprintf(": this call has %s for its %s where the function around it has %s, so there is no end to what they need", core.PlainName(strings.ReplaceAll(grown.Name, c.at.args[n].String(), n)), q.name, n)
+				}
+			}
+		}
+	}
+	core.Fail(at, "type", "%s needs itself for ever larger types%s", called, how)
+}
+
+// around gives t with name in the place of the type part, or nil if that is no part of it.
+func around(t, part *core.Type, name string) *core.Type {
+	switch {
+	case core.Same(t, part):
+		return named(name)
+	case t.Elem != nil:
+		if of := around(t.Elem, part, name); of != nil {
+			out := *t
+			out.Elem = of
+			return &out
+		}
+	case t.Kind == core.Named && slices.ContainsFunc(t.Args, func(a *core.Type) bool { return around(a, part, name) != nil }):
+		return t
+	}
+	return nil
 }
 
 // asking gives the call that type arguments come from, for what is wrong with them, or

@@ -61,6 +61,8 @@ type source struct {
 	files map[string]string
 	data  map[string]string // the files that go into programs as they are
 	text  string            // its manifest
+	// others has the directories below that have a manifest of their own.
+	others []string
 	*manifest
 }
 
@@ -104,6 +106,9 @@ func read(dir string) (*source, error) {
 		}
 		ext := filepath.Ext(p)
 		if n != Manifest && n != formerManifest && ext != ".sa" || !d.Type().IsRegular() {
+			if d.Name() == Manifest {
+				s.others = append(s.others, filepath.ToSlash(filepath.Dir(n)))
+			}
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -320,7 +325,7 @@ func (g *graph) given(from node, n Need) node {
 }
 
 func (g *graph) link(s *source, at node) (*frontend.Package, error) {
-	p := &frontend.Package{Name: at.id, Files: untested(s.files), Data: s.data, Saru: s.saru, Needs: map[string]*frontend.Package{}}
+	p := &frontend.Package{Name: at.id, Files: untested(s.files), Data: s.data, Saru: s.saru, Others: s.others, Needs: map[string]*frontend.Package{}}
 	g.made[at.id] = p
 	for _, n := range s.needs {
 		for f := range s.files {

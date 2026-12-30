@@ -265,7 +265,7 @@ fn show(counts: Map[string, int]) -> string:
     return out
 ```
 
-There is no `m[key]`: `m.get(key)` gives an `Option`. `{"a": 1}` is a `Map` and `{1, 2}` a `Set`, and the empty ones are `Map.new()` and `Set.new()`. A loop goes in the order in which the keys were first put.
+There is no `m[key]`: `m.get(key)` gives an `Option`. `{"a": 1}` is a `Map` and `{1, 2}` a `Set`, and the empty ones are `Map.new()` and `Set.new()`. A loop goes in the order in which the keys were first put. When one is removed, the last one takes its place.
 
 ### Ownership
 
@@ -377,7 +377,7 @@ With `invariant low in xs and high in xs` as the first line of the loop it passe
 
 | | |
 | --- | --- |
-| `saru check DIR` | proves the package. `--only FUNCTION` proves one function |
+| `saru check DIR` | proves the package with all modules in it. `--only FUNCTION` proves one function |
 | `saru fmt DIR` | gives order and layout. `--check` changes nothing and fails if something is out of place |
 | `saru doc std` | lists the modules of the library, each with what it is for |
 | `saru doc std::fs`, `saru doc Option` | what a module, or a type of the language, offers, each as it is called. Look before you use one: names of Python or Go are often others here |

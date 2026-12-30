@@ -240,9 +240,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if f := c.prog.Fn(name); f != nil {
 		return f
 	}
-	if len(name) > 1000 {
-		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
-	}
+	c.ends(from, t.decl, t.Name, name, args)
 	noCoroutines(c.here, args)
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)

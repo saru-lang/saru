@@ -461,6 +461,121 @@ func (c *checker) takesInto(e *core.Expr, want *core.Type) *core.Expr {
 	return out
 }
 
+// roundByRound makes a list where what is done with an element needs a value ahead of it, as a text
+// with values does, so that no one expression makes the element. The program does it with the loop
+// that somebody would write by hand, whose invariant says what the list has so far:
+//
+//	mut names: List[string] = []
+//	for i in range(n):
+//	    invariant names == [f"k{j}" for j in range(i)]
+//	    names.push(f"k{i}")
+//
+// It gives nil where one expression does.
+func (c *checker) roundByRound(e *core.Expr, want *core.Type) *core.Expr {
+	if e.Kind != core.Each {
+		return nil
+	}
+	n := len(e.Args) - 1
+	if e.Filters() {
+		n--
+	}
+	over, does := e.Args[:n:n], e.Args[n:]
+	if !slices.ContainsFunc(does, mayMake) {
+		return nil
+	}
+	attempt := func(run func()) (bad *core.Diagnostic) {
+		defer core.Catch(&bad)
+		c.shadow(run)
+		return nil
+	}
+	if bad := attempt(func() { c.goesOver(duplicate(e), want, false) }); bad == nil || bad.Code != "nested-call" {
+		return nil
+	}
+	pos, of := e.Pos, want
+	if of == nil || of.Kind != core.Vec {
+		if attempt(func() {
+			t := word64
+			if len(over) == 1 {
+				t = c.look(duplicate(over[0])).Type.Elem
+			}
+			c.declare(pos, e.Name, &binding{typ: t})
+			of = &core.Type{Kind: core.Vec, Elem: c.owning(pos, c.value(duplicate(does[len(does)-1]), nil).Type)}
+		}) != nil {
+			return nil
+		}
+	}
+	c.taken[madeAnew]++
+	name := fmt.Sprint(madeAnew, c.taken[madeAnew])
+	c.declare(pos, name, &binding{typ: of, mut: true})
+	id := c.scope[name].id
+	push := node(core.Method, pos, variableAt(pos, name), does[len(does)-1])
+	push.Name = "push"
+	steps := []*core.Stmt{{Kind: core.Do, Pos: pos, Expr: push}}
+	if e.Filters() {
+		steps = []*core.Stmt{{Kind: core.If, Pos: pos, Expr: does[0], Then: steps}}
+	}
+	// soFar says that the list is what the same would make of a part.
+	soFar := func(part ...*core.Expr) *core.Expr {
+		same := duplicate(e)
+		same.Name += "'"
+		same.Args = append(part, same.Args[n:]...)
+		for _, a := range same.Args[len(part):] {
+			renamed(a, e.Name, same.Name)
+		}
+		return node(core.Eq, pos, variableAt(pos, name), same)
+	}
+	held := append(c.hoisted, &core.Stmt{Kind: core.Let, Pos: pos, Mut: true, Name: id, Type: of, Expr: &core.Expr{Kind: core.ListOf, Pos: pos, Type: of}})
+	c.hoisted = nil
+	var loop *core.Stmt
+	if at := ".at" + name; len(over) == 2 {
+		loop = overNumbers(e, name, steps, soFar)
+	} else {
+		list := over[0]
+		if k := list.Kind; k != core.Var && k != core.Field && k != core.Index {
+			if list = c.lookAs(list, nil); list.Kind != core.Var {
+				list = c.hoist(list)
+			}
+			list = variableAt(pos, list.Name)
+		}
+		loop = &core.Stmt{Kind: core.For, Pos: pos, Expr: list, Arms: []*core.Arm{{Pos: pos, Binds: []string{at, e.Name}}}, Then: steps,
+			Invariants: []*core.Expr{soFar(node(core.SliceOf, pos, duplicate(list), number(pos, 0), variableAt(pos, at)))}}
+	}
+	c.stmt(loop)
+	c.hoisted = append(append(held, c.hoisted...), loop)
+	c.scope[name].mut = false
+	out := &core.Expr{Kind: core.Var, Pos: pos, Name: id, Type: of}
+	c.moves(out)
+	return out
+}
+
+// mayMake says that e has a part that may make a value of its own.
+func mayMake(e *core.Expr) (found bool) {
+	visit(e, func(x *core.Expr) {
+		found = found || x.Kind == core.Format || x.Kind == core.Method || x.Kind == core.Call || x.Kind == core.ListOf || x.Kind == core.Each
+	})
+	return found
+}
+
+// overNumbers gives the loop of roundByRound for a list e over a range, as counted makes it.
+func overNumbers(e *core.Expr, name string, steps []*core.Stmt, soFar func(...*core.Expr) *core.Expr) *core.Stmt {
+	pos, from, end := e.Pos, ".from"+name, ".end"+name
+	v := func(name string) *core.Expr { return variableAt(pos, name) }
+	let := func(name string, e *core.Expr) *core.Stmt {
+		return &core.Stmt{Kind: core.Let, Pos: pos, Name: name, Type: kind(core.I64), Expr: e}
+	}
+	count := indexed(let(e.Name, v(from)))
+	count.Mut = true
+	step := &core.Stmt{Kind: core.Assign, Counts: true, Pos: pos, Place: v(e.Name), Expr: node(core.Add, pos, v(e.Name), number(pos, 1))}
+	loop := &core.Stmt{Kind: core.While, Pos: pos, Expr: node(core.Lt, pos, v(e.Name), v(end)), Then: append(steps, step),
+		Invariants: []*core.Expr{
+			node(core.Le, pos, v(from), v(e.Name)),
+			node(core.Or, pos, node(core.Le, pos, v(e.Name), v(end)), node(core.Eq, pos, v(e.Name), v(from))),
+			soFar(v(from), v(e.Name)),
+		},
+		Decreases: []*core.Expr{node(core.Sub, pos, v(end), v(e.Name))}}
+	return &core.Stmt{Kind: core.Block, Pos: pos, Then: []*core.Stmt{let(from, e.Args[0]), let(end, e.Args[1]), count, loop}}
+}
+
 // madeAnew begins the name of a list that is made in this way.
 const madeAnew = ".new"
 

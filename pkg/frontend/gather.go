@@ -1024,6 +1024,16 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 		return same(run(count, of), w.after(run(sub1(count), of), map[string]*core.Expr{round: sub1(n), list.Name: about}))
 	}
 	set := seq(core.Set, xs, j, x)
+	// replacesLast has the steps for the last round, if that is the one of the element. Both lists
+	// read it at the place j there, so that what is made of it is written the same.
+	replacesLast := func(of ...*core.Expr) *core.Stmt {
+		var steps []*core.Stmt
+		for _, l := range of {
+			through := built(core.Add, e, integer, j, whole(e, 1))
+			steps = append(steps, same(run(through, l), w.after(run(j, l), map[string]*core.Expr{round: j, list.Name: l})), same(run(n, l), run(through, l)))
+		}
+		return &core.Stmt{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Eq, j, sub1(n)), Then: steps}
+	}
 	old, now := map[string]*core.Expr{round: j}, map[string]*core.Expr{round: j, list.Name: set}
 	early := bool2(core.Lt, j, n)
 	within := []*core.Expr{inside, bool2(core.Le, whole(e, 0), j), bool2(core.Lt, j, size)}
@@ -1037,10 +1047,17 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 			bool2(core.Eq, next, built(core.Add, e, integer, was, built(core.Cond, e, integer, early, change, whole(e, 0)))))
 	case w.cond == nil:
 		there := built(core.Set, e, d.Result, was, j, replaced(w.body, now))
-		add(core.Set, []core.Param{k, elem}, within, bool2(core.Eq, next, built(core.Cond, e, d.Result, early, there, was)),
+		ahead := []*core.Stmt{same(next, there)}
+		steps := []*core.Stmt{
 			same(last(set, n), built(core.Cond, e, list.Type.Elem, bool2(core.Eq, j, sub1(n)), x, last(xs, n))),
 			grows(n, set, set), grows(n, xs, xs),
-			&core.Stmt{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, j, sub1(n)), Then: []*core.Stmt{same(next, there)}})
+			{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, j, sub1(n)), Then: ahead},
+		}
+		if claims(w.body) {
+			steps[len(steps)-1].Then = append([]*core.Stmt{grows(n, set, xs)}, ahead...)
+			steps = append(steps, replacesLast(set, xs))
+		}
+		add(core.Set, []core.Param{k, elem}, within, bool2(core.Eq, next, built(core.Cond, e, d.Result, early, there, was)), steps...)
 	default:
 		passed := bool2(core.Or, replaced(w.cond, old), replaced(w.cond, now))
 		add(core.Set, []core.Param{k, elem}, within, bool2(core.Or, bool2(core.Eq, next, was), bool2(core.And, early, passed)),
@@ -1058,6 +1075,15 @@ func (w *writer) property(arg int, list core.Param, alone bool) {
 		bool2(core.Eq, run(count, both), built(join, e, d.Result, run(size, xs), run(n, m))),
 		same(last(both, count), last(m, n)),
 		grows(count, both, m), grows(n, m, m))
+}
+
+// claims says that an element is made of claims joined together, or of what is said of all or some of
+// something. Equals do not take each other's place in these, so a step has to write them the same.
+func claims(body *core.Expr) (found bool) {
+	visit(body, func(x *core.Expr) {
+		found = found || x.Kind == core.All || x.Kind == core.Any || x.Kind == core.And || x.Kind == core.Or
+	})
+	return found
 }
 
 // render writes a checked expression so that no two different ones read the
