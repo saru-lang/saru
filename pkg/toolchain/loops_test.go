@@ -118,6 +118,20 @@ var loops = []struct {
 		}
 		return fmt.Sprint(i)
 	}},
+	// The limit of one part is none of the loop.
+	{"part", "scan", `
+    n = len(s) // 3
+    mut i = 0
+    while i < len(s) and (s[i] >= 'b' or i < n and s[i] == 'a'):
+        decreases len(s) - i
+        i += 1
+    int.appendTo(mut out, i)`, func(s []byte) string {
+		i := 0
+		for i < len(s) && (s[i] >= 'b' || i < len(s)/3 && s[i] == 'a') {
+			i++
+		}
+		return fmt.Sprint(i)
+	}},
 	{"lower", "map", `
     out.push('>')
     for i in range(len(s)):
