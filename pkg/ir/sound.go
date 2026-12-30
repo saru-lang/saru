@@ -11,7 +11,8 @@ var Careful bool
 
 // sound says what is wrong with the code of a function: it uses a value where
 // nothing has made it yet on some way there. That holds for constants too, since
-// one can have a register, which holds something else before.
+// one can have a register, which holds something else before. A Result stands in the block of
+// its call: it is put in its place there, and that is kept for it from its own block on.
 func (f *Func) sound() error {
 	at := map[*Value]int{} // the flag of each value
 	for _, b := range f.Blocks {
@@ -92,6 +93,9 @@ func (f *Func) sound() error {
 				if err := lacks(x, func() string { return fmt.Sprintf("v%d", v.ID) }); err != nil {
 					return err
 				}
+			}
+			if v.Op == Result && !slices.Contains(b.Values, find(v.Args[0])) {
+				return fmt.Errorf("%s, block %d: v%d is a result of v%d, which another block calls", f.Name, b.ID, v.ID, find(v.Args[0]).ID)
 			}
 			now.set(at[v])
 		}

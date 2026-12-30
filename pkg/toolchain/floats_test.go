@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"path/filepath"
@@ -556,5 +557,49 @@ fn f(x: f64) -> int:
 `}).Diagnostics
 	if want := "f64.bits(x) == floaty(Some(x))"; len(ds) != 1 || ds[0].Goal != want {
 		t.Errorf("got %v, want one with the goal %s", ds, want)
+	}
+}
+
+// What computes with floats takes each of them from a register, from the stack or from the program,
+// and a 0.0 is made in a register of its own. No operand may get in the way of another.
+func TestPlacesOfFloats(t *testing.T) {
+	t.Parallel()
+	of := []string{"0.0", "1.5", "near", "held0", "held1"}
+	var steps []string
+	for _, x := range of {
+		for _, y := range of {
+			for _, op := range []string{"+", "-", "*", "/"} {
+				steps = append(steps, x+" "+op+" "+y)
+			}
+			for _, z := range of {
+				steps = append(steps, "f64.fma("+x+", "+y+", "+z+")", x+" if "+y+" < "+z+" else 3.5", "3.5 if "+x+" <= "+y+" else "+z)
+			}
+		}
+	}
+	var code strings.Builder
+	code.WriteString("impl f(xs: List[int]) -> List[int]:\n    mut out: List[int] = []\n")
+	const each = 25
+	for i := 0; i < len(steps); i += each {
+		fmt.Fprintf(&code, "    part%d(xs, mut out)\n", i/each)
+	}
+	code.WriteString("    return out\n")
+	for i := 0; i < len(steps); i += each {
+		fmt.Fprintf(&code, "fn part%d(xs: List[int], mut out: List[int]):\n    near = f64(len(xs)) + 0.25\n", i/each)
+		// More values than there are registers stay until the end, so some of them go to the stack.
+		var held []string
+		for n := range 20 {
+			held = append(held, fmt.Sprintf("held%d", n))
+			fmt.Fprintf(&code, "    held%d = f64(len(xs) + %d) / 4.0\n", n, n)
+		}
+		for _, step := range steps[i:min(i+each, len(steps))] {
+			fmt.Fprintf(&code, "    out.push(f64.bits(%s) >> 20)\n", step)
+		}
+		fmt.Fprintf(&code, "    out.push(f64.bits(%s) >> 20)\n", strings.Join(append(held, "near"), " + "))
+	}
+	exe := filepath.Join(t.TempDir(), "f")
+	for _, without := range [][]string{nil, ir.Passes} {
+		if says, ran := unlike(t, exe, code.String(), []int64{1, 2, 3}, false, native.Options{Target: tested(t), Without: without}); !ran || says != "" {
+			t.Errorf("without %v: %.3000s", without, says)
+		}
 	}
 }
