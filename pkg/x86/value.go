@@ -669,7 +669,7 @@ func (c *compiler) fuse(all vop, d hw, x, y, z arg) {
 		bring(d, x)
 	} else {
 		if y.reg == nothing {
-			y = bring(14, y)
+			y = bring(15, y) // which is free, as z is in memory; a 0.0 in x may be in one of the others
 		}
 		bring(d, x)
 	}
