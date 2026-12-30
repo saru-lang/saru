@@ -79,8 +79,8 @@ func (s *search) alsoAsked(t, u *kernel.Term) {
 }
 
 // sumsUp looks at what a call of the claim gives. If it is a sum or a list made with for, that is
-// what the claim is about. An if in what the last round adds is one of the claim, so each of its
-// cases is shown apart.
+// what the claim is about, and so is one whose length it gives. An if in what the last round adds is
+// one of the claim, so each of its cases is shown apart.
 func (s *search) sumsUp(call, f *kernel.Term) {
 	if call.Op != kernel.OpApp || !s.goal[call.Key()] && !s.close {
 		return
@@ -94,6 +94,12 @@ func (s *search) sumsUp(call, f *kernel.Term) {
 			s.leaveAside(is)
 		}
 		return
+	}
+	if is.Op == kernel.OpLen && s.isRun(is.Args[0]) {
+		if r := s.counting(is.Args[0].Name); r != nil && r.skips {
+			s.asks(is.Args[0])
+			s.measures(is)
+		}
 	}
 	if s.isRun(is) {
 		// A list is one of its own pieces, so it is only taken apart where what it goes through is.
@@ -115,7 +121,7 @@ func (s *search) sumsUp(call, f *kernel.Term) {
 	}
 }
 
-// claimsIfs takes the ifs that a sum has as parts for those of the claim, up to mostLast.
+// claimsIfs takes the ifs that a sum or a joined list has as parts for those of the claim, up to mostLast.
 func (s *search) claimsIfs(sum *kernel.Term, been map[int]bool) {
 	if been[sum.Key()] {
 		return
@@ -125,7 +131,7 @@ func (s *search) claimsIfs(sum *kernel.Term, been map[int]bool) {
 		if x.Op == kernel.OpMul && len(x.Args) == 2 && x.Args[0].Op == kernel.OpNum {
 			x = x.Args[1]
 		}
-		if x.Op == kernel.OpAdd {
+		if x.Op == kernel.OpAdd || x.Op == kernel.OpConcat {
 			s.claimsIfs(x, been)
 		}
 		if x.Op != kernel.OpIte || s.claimed[x.Key()] {
@@ -227,6 +233,56 @@ func (s *search) inTwo(terms []known, try maker) *result {
 	return nil
 }
 
+// cutWithin cuts a part of a list that the claim goes through where the claim cuts that list too, as
+// xs[i:] at i + 1 in f(xs[i:]) == [xs[i]] + f(xs[i + 1:]).
+func (s *search) cutWithin(terms []known, try maker) *result {
+	cuts := s.cutParts()
+	if len(cuts) == 0 {
+		return nil
+	}
+	for _, k := range terms {
+		if s.isRun(k.t) && s.goal[k.t.Key()] {
+			if r := s.throughStart(k, terms, try); r != nil {
+				return r
+			}
+		}
+		if k.t.Op != kernel.OpSlice || !cuts[k.t.Key()] || !s.isRunThrough(k.t, terms) {
+			continue
+		}
+		list, from, to := k.t.Args[0], k.t.Args[1], k.t.Args[2]
+		if places := s.placesOfCuts(terms, cuts, list, list, from, to); len(places) > 0 {
+			if r := s.cutAt(k.t, places, k.gen, try); r != nil {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+// throughStart joins the start of a list, where a sum or a list made with for goes through that and the
+// claim has a part that ends where it does, as in f(xs[:j]) == f(xs[:i]) + f(xs[i:j]).
+func (s *search) throughStart(run known, terms []known, try maker) *result {
+	at, n := s.goesThrough(run.t), run.t.Args[0]
+	list := run.t.Args[at]
+	for _, k := range terms {
+		if k.t.Op != kernel.OpSlice || k.t.Args[0].Key() != list.Key() || !s.cutParts()[k.t.Key()] || !s.isRunThrough(k.t, terms) || !s.agreeOn(k.t.Args[2], n) {
+			continue
+		}
+		first := kernel.Slice(list, kernel.Num(0), k.t.Args[1])
+		if r := try(fmt.Sprintf("start:%d:%d", first.Key(), k.t.Key()), k.gen, &kernel.Step{Rule: kernel.Adjoin, Terms: []*kernel.Term{first, k.t}}); r != nil {
+			return r
+		}
+		args := slices.Clone(run.t.Args)
+		args[at] = kernel.Slice(list, kernel.Num(0), k.t.Args[2])
+		same := kernel.App(run.t.Name, run.t.Sort, args...)
+		s.asks(same)
+		if r := s.collect(same, k.gen); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
 // mostCuts is at how many places a list is cut for the parts of what is made from it.
 const mostCuts = 4
 
@@ -254,32 +310,36 @@ func (s *search) cutAlike(terms []known, try maker) *result {
 			continue
 		}
 		been[list.Key()] = true
-		places := s.placesOfCuts(terms, cuts, made, list)
-		to := kernel.Len(list)
-		for i := len(places) - 1; i >= 0; i-- {
-			first, second := kernel.Slice(list, kernel.Num(0), places[i]), kernel.Slice(list, places[i], to)
-			if r := try(fmt.Sprintf("cut:%d:%d", first.Key(), second.Key()), k.gen, &kernel.Step{Rule: kernel.Adjoin, Terms: []*kernel.Term{first, second}}); r != nil {
-				return r
-			}
-			if i == len(places)-1 {
-				all := kernel.Slice(list, kernel.Num(0), to)
-				if r := try(fmt.Sprintf("%d:%d", kernel.Sliced, all.Key()), k.gen, &kernel.Step{Rule: kernel.Sliced, Terms: []*kernel.Term{all}}); r != nil {
-					return r
-				}
-			}
-			if r := s.oneLong(places[i], to, second, k.gen); r != nil {
-				return r
-			}
-			to = places[i]
+		places := s.placesOfCuts(terms, cuts, made, list, kernel.Num(0), kernel.Len(list))
+		if len(places) == 0 {
+			continue
 		}
-		if len(places) > 0 {
-			s.once(cutUp(list))
-			if r := s.oneLong(kernel.Num(0), to, kernel.Slice(list, kernel.Num(0), to), k.gen); r != nil {
-				return r
-			}
+		all := kernel.Slice(list, kernel.Num(0), kernel.Len(list))
+		if r := try(fmt.Sprintf("%d:%d", kernel.Sliced, all.Key()), k.gen, &kernel.Step{Rule: kernel.Sliced, Terms: []*kernel.Term{all}}); r != nil {
+			return r
 		}
+		if r := s.cutAt(all, places, k.gen, try); r != nil {
+			return r
+		}
+		s.once(cutUp(list))
 	}
 	return nil
+}
+
+// cutAt cuts a part of a list at places, of which the first comes first.
+func (s *search) cutAt(part *kernel.Term, places []*kernel.Term, gen int, try maker) *result {
+	list, from, to := part.Args[0], part.Args[1], part.Args[2]
+	for _, at := range slices.Backward(places) {
+		first, second := kernel.Slice(list, from, at), kernel.Slice(list, at, to)
+		if r := try(fmt.Sprintf("cut:%d:%d", first.Key(), second.Key()), gen, &kernel.Step{Rule: kernel.Adjoin, Terms: []*kernel.Term{first, second}}); r != nil {
+			return r
+		}
+		if r := s.oneLong(at, to, second, gen); r != nil {
+			return r
+		}
+		to = at
+	}
+	return s.oneLong(from, to, kernel.Slice(list, from, to), gen)
 }
 
 // cutUp names that a list was cut at all places where the claim cuts it.
@@ -296,16 +356,16 @@ func (s *search) oneLong(from, to, part *kernel.Term, gen int) *result {
 	return end
 }
 
-// placesOfCuts gives the places at which the claim cuts one of two lists of the same length, from the
-// first to the last, as far as it is known which comes first. The ends are none.
-func (s *search) placesOfCuts(terms []known, cuts map[int]bool, a, b *kernel.Term) (places []*kernel.Term) {
+// placesOfCuts gives the places between two others at which the claim cuts one of two lists of the same
+// length, from the first to the last, as far as it is known which comes first.
+func (s *search) placesOfCuts(terms []known, cuts map[int]bool, a, b, from, to *kernel.Term) (places []*kernel.Term) {
 	for _, k := range terms {
 		if k.t.Op != kernel.OpSlice || !cuts[k.t.Key()] || k.t.Args[0].Key() != a.Key() && k.t.Args[0].Key() != b.Key() {
 			continue
 		}
 	next:
 		for _, x := range k.t.Args[1:] {
-			if len(places) == mostCuts || !s.atMost(kernel.Num(0), x) || !s.atMost(x, kernel.Len(b)) || s.agreeOn(x, kernel.Num(0)) || s.agreeOn(x, kernel.Len(b)) {
+			if len(places) == mostCuts || !s.atMost(from, x) || !s.atMost(x, to) || s.agreeOn(x, from) || s.agreeOn(x, to) {
 				continue
 			}
 			at := 0

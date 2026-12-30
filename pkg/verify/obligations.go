@@ -1160,7 +1160,9 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	}
 }
 
-// steps proves an assert from the steps given with it.
+// steps proves an assert from the steps given with it. One about all values for which a condition
+// holds is that it is not so or the claim is, so the steps know the condition of their value, and
+// show the claim. What is known afterwards is the whole.
 func (g *gen) steps(s *core.Stmt, st *state) {
 	outer := g.ghost
 	g.ghost = true
@@ -1170,10 +1172,13 @@ func (g *gen) steps(s *core.Stmt, st *state) {
 		st.assume(domain...)
 		st.env[goal.Name] = v
 		goal = goal.Args[len(goal.Args)-1]
+		if when, then := goal.When(); when != nil {
+			st.assume(g.meaning(when, st.env))
+			goal = then
+		}
 	}
-	g.block(s.Then, st, func(st *state) {
-		g.prove(st, s.Pos, "the assertion holds", g.meaning(goal, st.env))
-	})
+	claim := g.meaning(goal, st.env) // ahead of the steps, which can change a ghost variable
+	g.block(s.Then, st, func(st *state) { g.prove(st, s.Pos, "the assertion holds", claim) })
 	g.ghost = outer
 }
 

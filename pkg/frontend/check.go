@@ -1436,7 +1436,8 @@ func (c *checker) stmt(s *core.Stmt) {
 }
 
 // steps checks the proof given with an assert. When the assert is about all
-// values of a variable, the steps speak of one of them by its name.
+// values of a variable, the steps speak of one of them by its name, for which
+// the condition behind if holds.
 func (c *checker) steps(s *core.Stmt, name string) {
 	outer := c.proof
 	c.proof = true
@@ -1448,7 +1449,11 @@ func (c *checker) steps(s *core.Stmt, name string) {
 		}
 		c.within(name, t, func(string) {
 			c.scope[name].id = e.Name
-			run("")
+			var known []*fact
+			if when, _ := e.Args[len(e.Args)-1].When(); when != nil {
+				known = factsOf(when, true)
+			}
+			c.knowing(known, func() { run("") })
 		})
 	} else {
 		run("")

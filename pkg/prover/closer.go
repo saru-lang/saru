@@ -308,5 +308,8 @@ func (s *search) further() (added bool, end *result) {
 	if end = s.cutAlike(terms, try); end == nil {
 		end = s.inTwo(terms, try)
 	}
+	if end == nil {
+		end = s.cutWithin(terms, try)
+	}
 	return added, end
 }

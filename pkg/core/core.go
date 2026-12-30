@@ -354,6 +354,15 @@ func (e *Expr) Filters() bool { return e.Index == Filtered }
 // Filtered marks a sum or a list that skips what its condition refuses.
 const Filtered = 1
 
+// When takes a claim of the form not a or b apart into a and b, as all(b for x in xs if a) makes it
+// of each x. It gives nil for any other.
+func (e *Expr) When() (when, then *Expr) {
+	if e.Kind == Or && e.Args[0].Kind == Not {
+		return e.Args[0].Args[0], e.Args[1]
+	}
+	return nil, nil
+}
+
 // Arm is one case of a match. Binds names the variant's fields, "_" for none.
 type Arm struct {
 	// Drawn says that it comes from patterns within patterns, which leave names out.

@@ -114,6 +114,8 @@ type search struct {
 	byPlace bool
 	// summed has the defs for a sum or a list that the claim speaks of.
 	summed map[string]bool
+	// measured has the lists whose length the claim speaks of.
+	measured map[int]bool
 	// partsOf has the parts of lists that the claim speaks of, once somebody asked.
 	partsOf map[int]bool
 	// lastIfs counts the ifs in what last rounds add that the claim is shown in cases for.
