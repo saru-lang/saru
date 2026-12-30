@@ -3,6 +3,7 @@ package frontend
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -360,6 +361,9 @@ func (c *checker) fnOf(t *core.Type, name string) *core.Fn {
 	f := c.fns[full]
 	if e := c.entry(t); f == nil && e != nil {
 		f = c.methodOf(e, name)
+	}
+	if f == nil { // a law that spec.sa promises is one of the type as promises see it
+		f = c.fns[strings.Replace(full, stored, "", 1)]
 	}
 	return c.fn(f, args)
 }

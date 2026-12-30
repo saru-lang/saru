@@ -219,6 +219,53 @@ impl run(x: int) -> int:
 	}
 }
 
+// The same holds where the interface is the type of a value, which is of a type with a struct of its own.
+func TestLawsOfAnInterfaceThatIsAType(t *testing.T) {
+	t.Parallel()
+	const spec = `interface Even:
+    fn get(self) -> int
+
+    law even(self):
+        ensure self.get() % 2 == 0
+
+type Twice(n: int) implements Even:
+    fn get(self) -> int:
+        return self.n * 2
+
+law first(evens: List[Even]):
+    ensure evens[0].get() % 2 == 0
+`
+	const code = `impl Twice:
+    half: int
+    represents Twice(self.half)
+    invariant 0 <= self.half < 1000
+
+    impl get(self) -> int:
+        return self.half * 2
+
+    proof even(self):
+        pass
+
+proof first(evens: List[Even]):
+    evens[0].even()
+`
+	for name, c := range map[string]struct{ spec, code, says string }{
+		"all of them keep it": {spec, code, ""},
+		"those of the struct alone": {strings.Replace(spec, "return self.n * 2", "return self.n", 1),
+			strings.Replace(code, "Twice(self.half)", "Twice(self.half * 2)", 1), "cannot prove that a promise of Twice.even"},
+		"none, as the struct has no value": {strings.Replace(spec, "ensure self.get() % 2 == 0", "ensure self.get() == 0 and self.get() == 1", 1),
+			strings.Replace(code, "0 <= self.half < 1000", "self.half < 0 and self.half > 0", 1), "cannot prove that a promise of Twice.even"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ds := check(t, map[string]string{"spec.sa": c.spec, "a.sa": c.code}).Diagnostics
+			if c.says == "" && len(ds) > 0 || c.says != "" && (len(ds) == 0 || !strings.Contains(ds[0].Message, c.says)) {
+				t.Errorf("got %v and not %q", ds, c.says)
+			}
+		})
+	}
+}
+
 // A type holds values that stand for others without a struct of its own.
 func TestPartsThatStandForOthers(t *testing.T) {
 	t.Parallel()
