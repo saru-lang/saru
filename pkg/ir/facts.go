@@ -100,6 +100,22 @@ func (l *lowering) part(from, to, size *Value) {
 	l.cur.facts = append(l.cur.facts, fact{of: []times{{from, -1}}}, fact{of: []times{{from, 1}, {to, -1}}}, fact{of: []times{{to, 1}, {size, -1}}})
 }
 
+// long says of a length that no list is shorter than nothing, nor longer than memory.
+func long(n *Value) []fact {
+	return []fact{{of: []times{{n, -1}}}, {of: []times{{n, 1}}, off: -1 << 60}}
+}
+
+// only notes that the words of a value are those of a case, whose block is the one at
+// hand.
+func (l *lowering) only(vs []*Value) {
+	if l.cased == nil {
+		l.cased = map[*Value]*Block{}
+	}
+	for _, v := range vs {
+		l.cased[v] = l.cur
+	}
+}
+
 // sum gives a fact as what the values are made of now.
 func (f fact) sum() linear {
 	out := linear{off: f.off}
@@ -148,8 +164,16 @@ func (n *induction) about() map[*Value][]linear {
 			n.facts[v] = append(n.facts[v], f)
 		}
 	}
+	cased := map[*Value]bool{}
+	for v := range n.cased {
+		cased[find(v)] = true
+	}
 	for _, s := range n.lists {
-		note(fact{of: []times{{s[1], -1}}}.sum()) // no list is shorter than nothing
+		if !cased[find(s[1])] {
+			for _, f := range long(s[1]) {
+				note(f.sum())
+			}
+		}
 	}
 	// The blocks that lead to the loop have run to their end when it begins.
 	for y, x := n.head, n.head.idom; x != nil && x != y; y, x = x, x.idom {

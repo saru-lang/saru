@@ -363,7 +363,7 @@ func (c *compiler) Value(v *ir.Value) {
 			}
 			n := c.In(v.Args[0], 16)
 			if len(v.Args) == 1 {
-				c.imm12(kind|sized(0x39400000, v.Size), d, n, int(v.Imm)/v.Size)
+				c.moved(kind|sized(0x39400000, v.Size), d, n, v)
 			} else {
 				c.rrr(kind|indexed(sized(0x38606800, v.Size), v.Shift), d, n, c.In(v.Args[1], 17))
 			}
@@ -378,7 +378,7 @@ func (c *compiler) Value(v *ir.Value) {
 		}
 		n := c.In(v.Args[1], 16)
 		if len(v.Args) == 2 {
-			c.imm12(kind|sized(0x39000000, v.Size), x, n, int(v.Imm)/v.Size)
+			c.moved(kind|sized(0x39000000, v.Size), x, n, v)
 		} else {
 			c.rrr(kind|indexed(sized(0x38206800, v.Size), v.Shift), x, n, c.In(v.Args[2], 17))
 		}
@@ -427,6 +427,16 @@ func (c *compiler) Value(v *ir.Value) {
 	default:
 		panic("no instruction for " + v.String())
 	}
+}
+
+// moved loads or stores x for v, whose address is a register and v.Imm. That can be too large for
+// the instruction where a value has many fields.
+func (c *compiler) moved(op uint32, x, n reg, v *ir.Value) {
+	bytes := int(v.Imm)
+	if bytes/v.Size > 4095 {
+		n = c.near4K(17, n, &bytes)
+	}
+	c.imm12(op, x, n, bytes/v.Size)
 }
 
 // sized turns an instruction that moves a byte into one that moves 1, 2, 4 or

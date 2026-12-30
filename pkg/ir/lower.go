@@ -542,7 +542,16 @@ func (l *lowering) place(e *core.Expr) place {
 		t := e.Args[0].Type.Elem
 		ptr := l.getWord(p, 0)
 		if t.Kind == core.U8 {
-			l.lists = append(l.lists, [2]*Value{ptr, l.getWord(p, 1)})
+			n := l.getWord(p, 1)
+			for of := e.Args[0]; of.Kind == core.Field; of = of.Args[0] {
+				if !l.prog.Type(of.Args[0].Type.Name).Struct {
+					l.only([]*Value{n})
+				}
+			}
+			l.lists = append(l.lists, [2]*Value{ptr, n})
+			if x := l.cased[n]; x != nil {
+				x.facts = append(x.facts, long(n)...)
+			}
 		}
 		return l.behind(p, l.element(ptr, i, t), t)
 	}
@@ -1253,7 +1262,10 @@ func (l *lowering) match(s *core.Stmt) {
 			}
 			f := d.Machine[a.Variant].Fields[k]
 			at := l.field(p, s.Expr.Type, a.Variant, k)
-			l.bind(n, f.Type, l.get(at))
+			vs := l.get(at)
+			if l.bind(n, f.Type, vs); !d.Struct {
+				l.only(vs)
+			}
 			if f.Boxed && s.Move {
 				l.emit(Free, 0, at.base, l.num(l.spread(f.Type).stride))
 			}

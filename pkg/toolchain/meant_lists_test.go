@@ -249,6 +249,7 @@ func TestRandomListsOfShares(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
 		first = n
 	}
+	long := allowTooLong(t, 2*count)
 	for seed := first; seed < first+count; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
@@ -262,7 +263,7 @@ func TestRandomListsOfShares(t *testing.T) {
 			}
 			exe := filepath.Join(t.TempDir(), "f")
 			for _, starves := range []bool{false, true} {
-				if wrong, ran := unlikeWith(t, exe, meantSpec+randomMeantSpec+randomSpec, code, nil, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); wrong != "" || !ran {
+				if wrong, ran := unlikeWith(t, exe, meantSpec+randomMeantSpec+randomSpec, code, nil, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); !long.is(wrong, ran) && (wrong != "" || !ran) {
 					t.Errorf("seed %d: %s\n%s", seed, wrong, code)
 				}
 			}

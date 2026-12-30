@@ -537,6 +537,7 @@ func TestRandomViews(t *testing.T) {
 		first = n
 	}
 	var accepted atomic.Int32
+	long := allowTooLong(t, count)
 	t.Run("seed", func(t *testing.T) {
 		for seed := first; seed < first+count; seed++ {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -572,7 +573,7 @@ impl f(xs: List[int]) -> List[int]:
 				w.WriteString("    return out\n")
 				code := readAll(w.String())
 				wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, make([]int64, r.Intn(4)), false, native.Options{CheckMemory: true, Target: target, Spills: spilled(int64(seed))})
-				if wrong == "step budget exhausted" {
+				if long.is(wrong, ran) {
 					return // its lists double in each round
 				}
 				if ran {
