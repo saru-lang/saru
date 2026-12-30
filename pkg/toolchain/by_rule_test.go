@@ -117,3 +117,22 @@ func TestPlainClaimsThatAreWrong(t *testing.T) {
 		})
 	}
 }
+
+// The steps of an assertion can change a ghost variable that its claim reads. What they show is the
+// claim as it was ahead of them, since that is what is known afterwards.
+func TestStepsDoNotChangeTheirClaim(t *testing.T) {
+	t.Parallel()
+	const begin = "fn f() -> int:\n    ensure result == 1\n    proof:\n        mut seen: int = 0\n"
+	for name, steps := range map[string]string{
+		"plain":  "        assert seen == 1:\n            seen = 1\n",
+		"all":    "        assert all(seen == 1 for x in [1, 2]):\n            seen = 1\n",
+		"if":     "        assert all(seen == x for x in [1] if seen == 0):\n            seen = 1\n",
+		"nested": "        assert seen == 1:\n            assert all(seen == 1 for x in [1]):\n                seen = 1\n",
+		"within": "        if seen == 0:\n            assert seen == 1:\n                seen = 1\n",
+	} {
+		r := check(t, map[string]string{"a.sa": begin + steps + "        assert 0 == 1\n    return 0\n"})
+		if r.OK || len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "unproved" {
+			t.Errorf("%s: %v", name, r.Diagnostics)
+		}
+	}
+}
