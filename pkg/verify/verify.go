@@ -98,6 +98,10 @@ type Options struct {
 	// Credulous takes every question about the head of a loop for true, for a test of what is
 	// done with claims that do not hold.
 	Credulous bool
+	// Alone names the claims to look at by their function, their place and what they say, or is nil
+	// for all, for a test that has a false one. What the others say is taken for known behind them
+	// as ever.
+	Alone func(fn string, at core.Pos, what string) bool
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
 	// about functions with claims that stay open.
 	Wrong func(fn string) string
@@ -154,6 +158,10 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if opt.Only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !o.alone && !Named(o.Fn, opt.Only) })
 		doubts = slices.DeleteFunc(doubts, func(d *doubt) bool { return !Named(d.fn, opt.Only) })
+	}
+	if opt.Alone != nil {
+		doubts = nil
+		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !opt.Alone(o.Fn, o.Pos, o.What) })
 	}
 	if opt.Among != nil {
 		doubts = nil
