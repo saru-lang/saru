@@ -11,18 +11,23 @@ func (b *builder) narrow() {
 		return
 	}
 	half := b.halves()
+	// Who needs the lower half of a value that has no other gets the value itself. This
+	// comes first, so that low counts them among those who need all of it.
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			if v.Op == And && isConst(v.Args[1], lowHalf) && half[v.Args[0]] {
+				v.same = v.Args[0]
+			}
+		}
+	}
+	b.rewrite()
 	b.sweep()
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
 			if v.Op != And || !isConst(v.Args[1], lowHalf) {
 				continue
 			}
-			p := unmasked(v.Args[0])
-			if half[p] {
-				v.same = p
-				continue
-			}
-			p = low(p)
+			p := low(v.Args[0])
 			switch p.Op {
 			case Or, Xor, Add:
 				if y, n := rotated(p, half); y != nil {

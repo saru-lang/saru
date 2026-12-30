@@ -56,6 +56,8 @@ func TestLowerHalvesWithinWholeNumbers(t *testing.T) {
 		"((((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b) & 0xffffffff",
 		"(((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b",
 		"((a << 5) % W & 0xffffffff) + (b >> 9)",
+		"h: u64 = ((a >> 3 & 0xffffffff) ^ (b >> 5 & 0xffffffff)) & 0xffffffff; (h >> 1) + ((h + a) % W & 0xffffffff)",
+		"h: u64 = ((a >> 3 & 0xffffffff) | (b >> 5 & 0xffffffff)) & 0xffffffff; (h >> 1) + (h * a % W & 0xffffffff)",
 	} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Parallel()
