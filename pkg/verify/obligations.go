@@ -1171,9 +1171,8 @@ func (g *gen) steps(s *core.Stmt, st *state) {
 		st.env[goal.Name] = v
 		goal = goal.Args[len(goal.Args)-1]
 	}
-	g.block(s.Then, st, func(st *state) {
-		g.prove(st, s.Pos, "the assertion holds", g.meaning(goal, st.env))
-	})
+	claim := g.meaning(goal, st.env) // ahead of the steps, which can change a ghost variable
+	g.block(s.Then, st, func(st *state) { g.prove(st, s.Pos, "the assertion holds", claim) })
 	g.ghost = outer
 }
 
