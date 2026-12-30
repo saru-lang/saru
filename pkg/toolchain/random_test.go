@@ -83,6 +83,8 @@ func tryRandom(t *testing.T, seed int64, target string) (ran int) {
 		code = limitedProgram(r)
 	} else if seed%10 == 8 {
 		code = rowsProgram(r)
+	} else if seed%10 == 4 {
+		code = casesProgram(r)
 	}
 	if r.Intn(2) == 0 {
 		code = withGhosts(r, code)
