@@ -149,7 +149,7 @@ func (n *induction) about() map[*Value][]linear {
 		}
 	}
 	for _, s := range n.lists {
-		note(fact{of: []times{{s[1], -1}}}.sum()) // no list is shorter than nothing
+		note(fact{of: []times{{s[1], -1}}}.sum())               // no list is shorter than nothing
 		note(fact{of: []times{{s[1], 1}}, off: -1 << 60}.sum()) // nor longer than memory
 	}
 	// The blocks that lead to the loop have run to their end when it begins.
