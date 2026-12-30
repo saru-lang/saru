@@ -2,11 +2,14 @@ package toolchain
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -302,19 +305,144 @@ fn f(mut xs: List[int]) -> int:
     require len(xs) == 2 and all(0 <= x < 9 for x in xs)
 `
 	for code, twice := range map[string]bool{
-		"return 1 if 0 <= next() < 5 else 0":                 true,
-		"return len(names()[1:]) if false else 0":            true,
-		"xs[next()] += 1\n    return 0":                      true,
-		"at = next()\n    xs[at] += 1\n    return 0":         false,
-		"return 1 if 0 <= quiet() < 5 else 0":                false,
-		"xs[quiet()] += 1\n    return 0":                     false,
-		"return next() + next()":                             false,
-		"return 1 if next() == 0 or next() == 1 else next()": false,
+		"return 1 if 0 <= next() < 5 else 0":                                      false,
+		"if 0 <= next() < 5:\n        return 1\n    return 0":                     false,
+		"return 1 if 5 > next() >= 0 else 0":                                      false,
+		"return 1 if 0 <= next() * 2 < next() + 4 else 0":                         false,
+		"return 1 if false and 0 <= next() < 5 else 0":                            true,
+		"while 0 <= next() < 0:\n        decreases 0\n        pass\n    return 0": true,
+		"return len(names()[1:]) if false else 0":                                 true,
+		"xs[next()] += 1\n    return 0":                                           true,
+		"at = next()\n    xs[at] += 1\n    return 0":                              false,
+		"return 1 if 0 <= quiet() < 5 else 0":                                     false,
+		"xs[quiet()] += 1\n    return 0":                                          false,
+		"return next() + next()":                                                  false,
+		"return 1 if next() == 0 or next() == 1 else next()":                      false,
 	} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			r := check(t, map[string]string{"a.sa": start + "    " + code + "\n"})
 			if says := len(r.Diagnostics) > 0 && strings.Contains(r.Diagnostics[0].Message, "would do it twice"); says != twice {
+				t.Errorf("%v", r.Diagnostics)
+			}
+		})
+	}
+}
+
+// The middle of a chain runs once and in its place, whatever it gives.
+func TestMiddleOfAChain(t *testing.T) {
+	t.Parallel()
+	runsEverywhere(t, `fn run(n: int) -> bytes:
+    require n == 7
+    ensure true
+`, `fn name(n: int) -> bytes:
+    ensure len(result) == n % 3
+    return "".clone() if n % 3 == 0 else "b".clone() if n % 3 == 1 else "cc".clone()
+
+fn within(n: int) -> bool:
+    ensure result == (2 <= n % 5 < 4)
+    return 2 <= rest(n) < 4
+
+fn rest(n: int) -> int:
+    ensure result == n % 5
+    return n % 5
+
+impl run(n: int) -> bytes:
+    mut out: bytes = []
+    for i in range(n):
+        out.push('y' if within(i) else 'n')
+        out.push('t' if 1 <= len(name(i)) < 2 else 'f')
+        if 0 < rest(i) <= rest(n) < 5:
+            out.push('+')
+        elif 3 > rest(i) >= rest(i + 1) - 1:
+            out.push('-')
+    return out
+`, "nf-nt+yf+yfntnf-nf+")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.sa"), []byte(`use std::os
+
+fn next(n: int) -> int:
+    _ = os.stdout().write(f"{n} ")
+    return n
+
+fn main(args: List[bytes]) -> int:
+    if 1 <= next(1) <= next(2) < next(3) < 9:
+        return 0 if 4 >= next(4) > 3 else 2
+    return 1
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "chain")
+	if r, err := Build(dir, "main", exe, native.Options{Target: tested(t)}); err != nil || !r.OK {
+		t.Fatal(err, r)
+	}
+	if out, err := output(t, exe); err != nil || out != "1 2 3 4 " {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
+// What a statement only looks at is made ahead of it, and what it tries as well. Nobody expects
+// that of two calls that do something outside of the program, so they stand in lines of their own.
+func TestWhatActsRunsAsItStands(t *testing.T) {
+	t.Parallel()
+	const start = `use std::os
+
+fn next(n: int) -> int:
+    _ = os.stdout().write("next\n")
+    return n
+
+fn names(n: int) -> List[int]:
+    _ = os.stdout().write("names\n")
+    return [n, 2]
+
+fn risky(n: int) -> Option[int]:
+    _ = os.stdout().write("risky\n")
+    return Some(n) if n > 0 else None
+
+fn quiet(n: int) -> List[int]:
+    return [n, 2]
+
+fn both(a: int, xs: view List[int]) -> int:
+    return a if len(xs) > 0 else 0
+
+fn shown(a: int, xs: view List[int]) -> int:
+    _ = os.stdout().write("shown\n")
+    return a if len(xs) > 0 else 0
+
+fn ordered(xs: view List[int], a: int) -> int:
+    return a if len(xs) > 0 else 0
+
+fn f(n: int, mut xs: List[int]) -> Option[int]:
+    require len(xs) == 2
+    ensure result is None or true
+`
+	for code, turned := range map[string]bool{
+		"return Some(next(1) & 1 | len(names(1)))":                                                          true,
+		"return Some(both(next(1), names(1)))":                                                              true,
+		"return Some(next(1) & 1 | try risky(1) & 1)":                                                       true,
+		"xs[next(0) & 1] = next(3)\n    return None":                                                        true,
+		"if next(1) == len(names(1)):\n        return Some(1)\n    return None":                             true,
+		"return Some(len(names(1)) + (next(1) & 1))":                                                        false,
+		"return Some(ordered(names(1), next(1)))":                                                           false,
+		"return Some(shown(1, names(1)))":                                                                   false,
+		"return Some(shown(next(1), names(1)))":                                                             true,
+		"return Some(shown(1, names(next(1))) & 1)":                                                         false,
+		"return Some(next(next(1)) & 1)":                                                                    false,
+		"return Some(len(names(next(1))))":                                                                  false,
+		"return Some(next(1) if next(2) == 2 else next(3))":                                                 false,
+		"return Some(next(1) & 1 | len(quiet(1)))":                                                          false,
+		"return Some(try risky(1) & 1 | next(1) & 1)":                                                       false,
+		"return Some(next(try risky(1)))":                                                                   false,
+		"a = next(1) & 1\n    return Some(a + len(names(1)))":                                               false,
+		"at = next(0) & 1\n    xs[at] = next(3)\n    return None":                                           false,
+		"ys = [next(1), next(2)]\n    return Some(len(ys))":                                                 false,
+		"for x in names(1):\n        _ = next(x)\n    return Some(len(names(1)))":                           false,
+		"match risky(next(1)):\n        case None: return None\n        case Some(x): return Some(next(x))": false,
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"a.sa": start + "    " + code + "\n"})
+			if says := len(r.Diagnostics) > 0 && strings.Contains(r.Diagnostics[0].Message, "though it stands behind it"); says != turned || !turned && len(r.Diagnostics) > 0 {
 				t.Errorf("%v", r.Diagnostics)
 			}
 		})

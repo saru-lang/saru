@@ -215,7 +215,7 @@ fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
 - `x.value` is what `x` has where `x is Some` or `x is Ok`, and `x.why` the reason where `x is Err`.
 - The `else` of a `try` also stands where an `Option` meets a `Result`: `try find(id) else Err(Missing)`.
 - What a statement tries runs before the rest of it, from left to right. So `try` cannot stand where it may not run: on the right of `and` or `or`, in one side of an `if` within a statement but that of `return`, or in the condition of a loop.
-- A call whose list, text or record the statement only looks at runs ahead of the rest as well: `count() + len(readNames())` reads the names first. Calls that do something outside of the program stand in lines of their own where their order matters.
+- A call whose list, text or record the statement only looks at runs ahead of the rest as well. `check` refuses a statement in which two calls that do something outside of the program would so run in another order than they stand, as in `count() + len(readNames())` or `xs[next()] = read()`. Give the first one a name in a line of its own: `n = count()`, and then `n + len(readNames())`.
 - `errors.Other(number)` is a failure of the system that has no name of its own. The number is that of macOS, or for a failure that only Linux has, 1000 more than its number there.
 - `Void` is a type without a value to write: the success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`. `try f(x)` stands alone when `f` gives one.
 
