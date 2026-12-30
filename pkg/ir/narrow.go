@@ -36,7 +36,8 @@ func (b *builder) narrow() {
 			default:
 				continue
 			}
-			v.Op, v.Args, v.Size = p.Op, []*Value{low(p.Args[0]), low(p.Args[1])}, 4
+			// Where p is used in full elsewhere, what it is made of has to stay as it is.
+			v.Op, v.Args, v.Size = p.Op, []*Value{unmasked(p.Args[0]), unmasked(p.Args[1])}, 4
 		}
 	}
 	b.rewrite()
