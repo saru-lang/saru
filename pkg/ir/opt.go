@@ -965,7 +965,8 @@ func (b *builder) combine() {
 				// In half a register there is no shift by 32 places or more.
 				if q.Op == Shl && q.Args[1].Op == Const && (v.Size != 4 || q.Args[1].Imm < 32) {
 					v.Op, v.Args, v.Imm = AddShl, []*Value{p, q.Args[0]}, q.Args[1].Imm
-				} else if q.Op == Mul && q.uses == 1 && p.Op != Const {
+				} else if q.Op == Mul && q.uses == 1 && p.Op != Const && (q.Size == v.Size || v.Size == 4) {
+					// A product modulo 2^32 is no part of a sum that has all of its bits.
 					v.Op, v.Args = MulAdd, []*Value{q.Args[0], q.Args[1], p}
 				}
 				continue
@@ -997,7 +998,7 @@ func (b *builder) combine() {
 // is how code says that its time must not tell which it was, and an instruction
 // that picks keeps to it.
 func either(p, q *Value) (k, x, y *Value) {
-	if p.Op != Mul || q.Op != Mul || p.uses != 1 || q.uses != 1 {
+	if p.Op != Mul || q.Op != Mul || p.Size != 0 || q.Size != 0 || p.uses != 1 || q.uses != 1 {
 		return nil, nil, nil
 	}
 	for _, pair := range [][2]*Value{{p, q}, {q, p}} {

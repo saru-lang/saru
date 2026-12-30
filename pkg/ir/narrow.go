@@ -53,6 +53,9 @@ func (b *builder) narrow() {
 				for i, y := range v.Args {
 					n := y
 					if y.Op == Xor && isConst(y.Args[1], -1) || y.Op == Sub && isConst(y.Args[0], -1) {
+						if y.Size == 4 && !half[v.Args[1-i]] {
+							continue // it drops the upper half of the other too
+						}
 						n = y.Args[len(y.Args)-1]
 						if y.Op == Xor {
 							n = y.Args[0]
@@ -67,7 +70,8 @@ func (b *builder) narrow() {
 			if v.Op == Xor && v.Args[1].Op != Const {
 				for i, y := range v.Args {
 					if y.Op == Ror && y.uses == 1 && v.Args[1-i].Op != Const {
-						if y.Size == 8 || half[v.Args[1-i]] {
+						// The result has as many bits as what is turned.
+						if y.Size == 8 && v.Size == 0 || y.Size != 8 && (v.Size == 4 || half[v.Args[1-i]]) {
 							v.Op, v.Args, v.Imm, v.Size = XorRor, []*Value{v.Args[1-i], y.Args[0]}, y.Imm, y.Size
 						}
 						break
