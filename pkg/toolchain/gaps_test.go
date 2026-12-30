@@ -144,7 +144,8 @@ impl f(s: bytes) -> bytes:
     passed = time.monotonic() - begun
     if passed < 20 * time.millisecond or passed > 10 * time.second:
         out.append("the ticks are wrong")
-    if not 15 * time.millisecond <= time.now() - before <= 10 * time.second:
+    moved = time.now() - before
+    if not 15 * time.millisecond <= moved <= 10 * time.second:
         out.append("the clock is wrong")
     return out
 `
