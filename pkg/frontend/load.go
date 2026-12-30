@@ -1260,7 +1260,8 @@ func (c *checker) layouts() {
 	}
 	// What a value stands for and what it holds in proofs alone counts too: where every value needs
 	// another one, a proof by size shows whatever an interface promises, and proofs take it that some
-	// value keeps that.
+	// value keeps that. Functions promise nothing, so of a type of functions that are kept nobody asks
+	// for the first: others may have it.
 	made := map[*core.TypeDecl]bool{}
 	is := func(t *core.Type) bool { return t.Kind != core.Named || made[c.prog.Type(t.Name)] }
 	some := func(vs []core.Variant) bool {
@@ -1274,8 +1275,8 @@ func (c *checker) layouts() {
 			if made[d] {
 				continue
 			}
-			ok := c.functional(named(d.Name)) || some(d.Machine) && some(d.Logic) && (d.Model == nil || is(d.Model.Type)) // others may have the first function
-			if m := c.mixes[d.Name]; ok && m != nil && len(d.Machine) == 0 && len(m.cases) > 0 {
+			ok := c.functional(named(d.Name)) || some(d.Machine) && some(d.Logic) && (d.Model == nil || is(d.Model.Type))
+			if m := c.mixes[d.Name]; ok && m != nil && m.of.sig == nil && len(d.Machine) == 0 && len(m.cases) > 0 {
 				ok = slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return is(x.t) })
 			}
 			if ok {
