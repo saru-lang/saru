@@ -1,8 +1,8 @@
 package toolchain
 
 import (
-	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -39,33 +39,46 @@ fn halves(x: u64, y: u64, mut out: List[int]):
 
 // What is computed modulo 2^32 stays below that where it becomes a part of something that has all
 // 64 bits: a sum with a product, a choice made of products, and bits that are turned or left out.
+// Each has a program of its own that uses the result once, since what two of them need is joined to
+// neither.
 func TestLowerHalvesWithinWholeNumbers(t *testing.T) {
 	t.Parallel()
-	const whole = " % 0x10000000000000000"
-	var code strings.Builder
-	code.WriteString("impl f(xs: List[int]) -> List[int]:\n    mut out: List[int] = []\n    for n in xs:\n        a: u64 = (n + 7) * 0x9e3779b97f4a7c15" + whole + "\n        b: u64 = (n + 5) * 0xbf58476d1ce4e5b9" + whole + "\n")
-	var parts strings.Builder
 	for i, says := range []string{
-		"((a * b" + whole + ") & 0xffffffff) + (a >> 5)",
-		"(a >> 5) + ((a * b" + whole + ") & 0xffffffff)",
-		"(a >> 5) - ((a * b" + whole + ") & 0xffffffff)",
-		"((a * (n & 1)" + whole + ") & 0xffffffff) + ((b * (1 - (n & 1))" + whole + ") & 0xffffffff)",
-		"b & (((0xffffffffffffffff - a)" + whole + ") & 0xffffffff)",
+		"((a * b % W) & 0xffffffff) + (a >> 5)",
+		"(a >> 5) + ((a * b % W) & 0xffffffff)",
+		"(a >> 5) - ((a * b % W) & 0xffffffff)",
+		"((a * (n & 1) % W) & 0xffffffff) + ((b * (1 - (n & 1)) % W) & 0xffffffff)",
+		"k: u64 = 1 if n > 3 else 0; ((a * k % W) & 0xffffffff) + ((b * (1 - k) % W) & 0xffffffff)",
+		"b & (((0xffffffffffffffff - a) % W) & 0xffffffff)",
 		"b & ((a ^ 0xffffffffffffffff) & 0xffffffff)",
-		"((a >> 3 | (a << 61)" + whole + ") ^ b) & 0xffffffff",
-		"((a ^ (b >> 3 | (b << 61)" + whole + ")) & 0xffffffff) + (a >> 7)",
+		"((a >> 3 | (a << 61) % W) ^ b) & 0xffffffff",
+		"((a ^ (b >> 3 | (b << 61) % W)) & 0xffffffff) + (a >> 7)",
 		"((((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b) & 0xffffffff",
 		"(((a & 0xffffffff) >> 3 | ((a & 0xffffffff) << 29)) & 0xffffffff) ^ b",
-		"((a << 5)" + whole + " & 0xffffffff) + (b >> 9)",
+		"((a << 5) % W & 0xffffffff) + (b >> 9)",
 	} {
-		fmt.Fprintf(&code, "        x%d = part%[1]d(a, b, n)\n        out.push(x%[1]d >> 32)\n        out.push(x%[1]d & 0xffffffff)\n", i)
-		fmt.Fprintf(&parts, "fn part%d(a: u64, b: u64, n: u64) -> u64:\n    return %s\n", i, says)
-	}
-	code.WriteString("    return out\n" + parts.String())
-	exe := filepath.Join(t.TempDir(), "f")
-	for _, spills := range []int{0, 1} {
-		if says, ran := unlike(t, exe, code.String(), []int64{0, 1, 2, 3, 12345, 1 << 40}, false, native.Options{Target: tested(t), Spills: spills}); !ran || says != "" {
-			t.Errorf("spills %d: %s", spills, says)
-		}
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			first, says, isTwo := strings.Cut(says, "; ")
+			if isTwo {
+				first = "    " + first + "\n"
+			} else {
+				first, says = "", first
+			}
+			code := strings.ReplaceAll(`impl f(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    for n in xs:
+        a: u64 = (n + 7) * 0x9e3779b97f4a7c15 % W
+        b: u64 = (n + 5) * 0xbf58476d1ce4e5b9 % W
+        out.push(part(a, b, n) % 1000003)
+    return out
+fn part(a: u64, b: u64, n: u64) -> u64:
+`+first+"    return "+says+"\n", "W", "0x10000000000000000")
+			for _, spills := range []int{0, 1} {
+				if wrong, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, []int64{0, 1, 2, 3, 12345, 1 << 40}, false, native.Options{Target: tested(t), Spills: spills}); !ran || wrong != "" {
+					t.Errorf("%s, spills %d: %s", says, spills, wrong)
+				}
+			}
+		})
 	}
 }
