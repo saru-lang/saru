@@ -1531,7 +1531,7 @@ func (l *layouts) passing(f *core.Fn) passing {
 			}
 		}
 		if big < 0 {
-			unsupported("%s takes more than %d single values", f.Name, Registers)
+			unsupported("%s takes more than %d single values", f.Name, Registers-1) // one is for where a large result goes
 		}
 		p.in[big] = true
 		in -= most - 1
