@@ -268,14 +268,16 @@ func (g *gathered) lift(e *core.Expr, local []string) *core.Expr {
 // deep names what is bound within so many others.
 func deep(n int) string { return fmt.Sprintf("each%d'0", n+1) }
 
-// whole says that e is a variable or a field of one, from outside, or the list of what the
-// elements of one stand for.
+// whole says that e is a variable or a field of one, from outside, or what one stands for: a list in
+// code then takes the same as the one that a promise makes of it.
 func (g *gathered) whole(e *core.Expr, local []string) bool {
 	switch e.Kind {
 	case core.Var:
 		return e.Name != g.bound && !slices.Contains(local, e.Name)
 	case core.Old:
 		return true
+	case core.Model:
+		return g.whole(e.Args[0], local)
 	case core.Field:
 		return len(g.c.prog.Type(e.Args[0].Type.Name).Logic) == 1 && g.whole(e.Args[0], local)
 	case core.Call:

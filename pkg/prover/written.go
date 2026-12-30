@@ -106,6 +106,8 @@ func prepared(said *said, env *kernel.Env, sq kernel.Sequent, names []*kernel.Te
 	s.claimed, s.truths, s.joinedHere = map[int]bool{}, map[int]int{}, map[int]bool{}
 	s.claims(sq.Goal)
 	s.sums(sq.Goal)
+	s.measured = map[int]bool{}
+	s.measures(sq.Goal)
 	s.next, s.givens = len(as), len(as)
 	s.facts, s.later, s.calls = as, said.inParts(as), names
 	return s
@@ -555,7 +557,7 @@ func (s *search) claims(t *kernel.Term) {
 	case kernel.OpIte:
 		s.claims(t.Args[1])
 		s.claims(t.Args[2])
-	case kernel.OpAdd:
+	case kernel.OpAdd, kernel.OpConcat:
 		s.claimsIfs(t, map[int]bool{})
 	}
 }

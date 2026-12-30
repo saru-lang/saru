@@ -113,6 +113,42 @@ func TestPlainClaimsThatAreWrong(t *testing.T) {
 		{"sums.sa", "asserted", "for x in ids)\n    assert all", "for x in ids[1:])\n    assert all"},
 		{"sums.sa", "ofEach", "for row in ahead)", "for row in ahead[1:])"},
 		{"sums.sa", "truths", "range(len(a))", "range(len(a) - 1)"},
+		{"blocks.sa", "halves", "for k in range(len(xs)) if isEven(xs[k]))\n    assert", "for k in range(len(xs)))\n    assert"},
+		{"blocks.sa", "halves", "    assert all(xs[k] // 2 * 2 == xs[k] for k", "    assert all(xs[k] // 2 * 2 != xs[k] for k"},
+		{"blocks.sa", "halves", "        assert isEven(xs[k])\n", "        assert not isEven(xs[k])\n"},
+		{"blocks.sa", "halves", "        assert isEven(xs[k])\n", "        assert isEven(k)\n"},
+		{"blocks.sa", "otherwise", "        assert not isEven(x)\n", "        assert isEven(x)\n"},
+		{"blocks.sa", "otherwise", "    ensure all(x % 2 == 1 for x in xs if not isEven(x))", "    ensure all(x % 2 == 1 for x in xs if isEven(x))"},
+		{"blocks.sa", "ofOneCase", "shape.length > 3 for", "shape.length > 1 for"},
+		{"blocks.sa", "nested", "            assert isEven(x) and len(row) > most", "            assert isEven(x) and len(row) > most + 1"},
+		{"blocks.sa", "nested", "in row if isEven(x)) for row in rows if len(row) > most)\n    assert", "in row) for row in rows if len(row) > most)\n    assert"},
+		{"blocks.sa", "noneOf", "    ensure not any(x % 2 == 1 for x in xs if isEven(x))", "    ensure not any(x % 2 == 1 for x in xs)"},
+		{"blocks.sa", "eitherClaim", "for x in xs if isEven(x)):", "for x in xs if x > 0):"},
+		{"lengths.sa", "sameLength", "    require len(a) == len(b)\n", ""},
+		{"lengths.sa", "sameLength", "range(len(a))", "range(len(a) - 1)"},
+		{"lengths.sa", "sameLength", "range(len(a))", "range(1, len(a))"},
+		{"lengths.sa", "sameLength", "for x in b if x > 0]", "for x in b if x > 1]"},
+		{"lengths.sa", "lengthIsSum", "sum(1 for x in a if x > 0)", "sum(1 for x in a if x >= 0)"},
+		{"lengths.sa", "lengthIsSum", "sum(1 for", "sum(2 for"},
+		{"lengths.sa", "lengthIsSum", "for x in a if x > 0)\n", "for x in a[1:] if x > 0)\n"},
+		{"lengths.sa", "lengthsThroughNames", "[k].isOpen == b[k].isOpen", "[k].team == b[k].team"},
+		{"lengths.sa", "otherElements", "openCount(a)\n", "openCount(a[1:])\n"},
+		{"lengths.sa", "lengthsWithMore", "<= sum(1", "< sum(1"},
+		{"lengths.sa", "lengthsWithMore", "== 1 + 2 *", "== 2 + 2 *"},
+		{"lengths.sa", "lengthOverPlaces", "range(len(a)) if", "range(1, len(a)) if"},
+		{"lengths.sa", "lengthOfMade", "if r.points > 3", "if r.points > 4"},
+		{"parts.sa", "cutsBehind", "xs + ys[i:] +", "xs + ys[i - 1:] +"},
+		{"parts.sa", "cutsBehind", "for z in zs[j:])\n    ensure", "for z in zs[j + 1:])\n    ensure"},
+		{"parts.sa", "cutHead", "[2 * x for x in xs[i + 1:]]", "[2 * x for x in xs[i:]]"},
+		{"parts.sa", "cutHead", "[2 * x for x in xs[i + 1:]]", "[2 * x for x in xs[i + 2:]]"},
+		{"parts.sa", "cutHead", "== xs[i] + sum", "== xs[i + 1] + sum"},
+		{"parts.sa", "cutHead", "(xs[i] > 0 and all", "(xs[i] > 0 or all"},
+		{"parts.sa", "cutHead", "i < len(xs)", "i <= len(xs)"},
+		{"parts.sa", "cutHeadOfSome", "if xs[i] > 2", "if xs[i] > 3"},
+		{"parts.sa", "cutEnd", "xs[i:j - 1]", "xs[i:j]"},
+		{"parts.sa", "cutStart", "xs[i:j]", "xs[i + 1:j]"},
+		{"parts.sa", "cutTwice", "xs[j:k]", "xs[j:k - 1]"},
+		{"parts.sa", "cutTwice", "i <= j <= k", "i <= j and i <= k"},
 	} {
 		t.Run(c.of+strings.ReplaceAll(c.now, "\n", " "), func(t *testing.T) {
 			t.Parallel()
@@ -131,5 +167,88 @@ func TestPlainClaimsThatAreWrong(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A list that code makes is the one that its spec makes, by whatever name, also of a field of a value
+// that stands for another. The names of a proof and those of code are no different.
+func TestListsOfCodeAndSpecAreOne(t *testing.T) {
+	t.Parallel()
+	const spec = `type Queue(items: List[int]):
+    fn new() -> Queue:
+        ensure result == Queue([])
+
+type Order(name: string, waiting: Queue)
+
+fn placesOf(order: Order) -> List[int]:
+    return [n for n in range(len(order.name.bytes))]
+
+fn label(name: string, places: List[int], i: int) -> int:
+    require 0 <= i < len(places)
+    return places[i] % 7 + len(name.bytes) % 7
+
+fn labels(order: Order) -> List[int]:
+    places = placesOf(order)
+    return [label(order.name, places, i) for i in range(len(places))] + [len(places)]
+`
+	const code = `impl Queue:
+    kept: List[int]
+    taken: int
+
+    represents Queue(self.kept[self.taken:])
+    invariant 0 <= self.taken <= len(self.kept)
+
+    impl new() -> Queue:
+        return Queue([], 0)
+
+impl placesOf(order: Order) -> List[int]:
+    return [n for n in range(len(order.name.bytes))]
+
+impl label(name: string, places: List[int], i: int) -> int:
+    return places[i] % 7 + len(name.bytes) % 7
+
+impl labels(order: Order) -> List[int]:
+    found = placesOf(order)
+    mut out = [label(order.name, found, i) for i in range(len(found))]
+    out.push(len(found))
+    proof:
+        assert labels(order) == [label(order.name, found, i) for i in range(len(found))] + [len(found)]
+    return out
+`
+	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	if !r.OK {
+		t.Error(r.Diagnostics)
+	}
+	for _, c := range r.Searched {
+		if c.Function == "labels" {
+			t.Errorf("searched for %v", c)
+		}
+	}
+	for _, now := range []string{"range(len(found) - 1)", "range(1, len(found))"} {
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": strings.Replace(code, "range(len(found))", now, 1)})
+		if r.OK {
+			t.Errorf("%s passes", now)
+		}
+	}
+}
+
+// The steps of an assertion can change a variable of the proof, and what they show is still what was
+// said ahead of them.
+func TestStepsDoNotChangeTheirClaim(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []string{"seen == 1", "all(seen == 1 for x in [1, 2])", "all(seen == x for x in [1] if seen == 0)"} {
+		code := `fn f() -> int:
+    ensure result == 1
+    proof:
+        mut seen: int = 0
+        assert ` + claim + `:
+            seen = 1
+        assert 0 == 1
+    return 0
+`
+		r := check(t, map[string]string{"a.sa": code})
+		if r.OK || len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "unproved" {
+			t.Errorf("%s: %v", claim, r.Diagnostics)
+		}
 	}
 }

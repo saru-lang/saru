@@ -94,6 +94,9 @@ func (s *search) lemmaRound() (bool, *result) {
 			if r := s.inTwo(terms, try); r != nil {
 				return true, r
 			}
+			if r := s.cutWithin(terms, try); r != nil {
+				return true, r
+			}
 		}
 		if r := s.instancesOf(terms, s.each, true, try); r != nil {
 			return true, r
