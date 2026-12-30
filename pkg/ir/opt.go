@@ -36,11 +36,15 @@ func Optimize(f *Func, limits Limits) {
 	b.unroll()
 	b.gather()
 	b.scatter()
+	was := b.meant()
 	b.narrow()
+	b.holds(was, "narrow")
 	b.homes()
+	was = b.meant()
 	b.combine()
 	b.chains()
 	b.carry()
+	b.holds(was, "combine, chains or carry")
 	if limits.Loose {
 		b.plain()
 	}

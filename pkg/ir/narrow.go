@@ -6,43 +6,58 @@ const lowHalf = 1<<32 - 1
 
 // narrow does arithmetic modulo 2^32 in half registers, where the remainder
 // takes no instruction, and finds the rotations among it.
+//
+// It changes a value in place only if nobody needs its upper half. All others
+// stay the numbers that they were, so what halves says of them stays true.
 func (b *builder) narrow() {
 	if b.skips("narrow") {
 		return
 	}
 	half := b.halves()
-	// Who needs the lower half of a value that has no other gets the value itself. This
-	// comes first, so that low counts them among those who need all of it.
-	for _, x := range b.Blocks {
-		for _, v := range x.Values {
-			if v.Op == And && isConst(v.Args[1], lowHalf) && half[v.Args[0]] {
-				v.same = v.Args[0]
+	masks := func(yield func(v *Value) bool) {
+		for _, x := range b.Blocks {
+			for _, v := range x.Values {
+				if v.Op == And && isConst(v.Args[1], lowHalf) && !yield(v) {
+					return
+				}
 			}
+		}
+	}
+	// Who asks for the lower half of a value that has no other needs all of it from here on.
+	for v := range masks {
+		if half[v.Args[0].ID] {
+			v.same = v.Args[0]
 		}
 	}
 	b.rewrite()
 	b.sweep()
+	whole := b.wholes()
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
-			if v.Op != And || !isConst(v.Args[1], lowHalf) {
+			if half[v.ID] = half[v.ID] && whole[v.ID]; whole[v.ID] || v.Size != 0 {
 				continue
 			}
-			p := low(v.Args[0])
-			switch p.Op {
-			case Or, Xor, Add:
-				if y, n := rotated(p, half); y != nil {
-					v.Op, v.Args, v.Imm = Ror, []*Value{y}, n
-					continue
-				}
-				if p.Op != Add && unmasked(p.Args[1]).Op == Const {
-					continue // arm64 takes it for all 64 bits
-				}
-			case Sub, Mul:
-			default:
-				continue
+			if y, n := rotated(v, half); y != nil {
+				v.Op, v.Args, v.Imm, half[v.ID] = Ror, []*Value{y}, n, true
 			}
-			// Where p is used in full elsewhere, what it is made of has to stay as it is.
-			v.Op, v.Args, v.Size = p.Op, []*Value{unmasked(p.Args[0]), unmasked(p.Args[1])}, 4
+		}
+	}
+	for v := range masks {
+		p := unmasked(v.Args[0])
+		switch {
+		case !whole[v.ID] || half[p.ID]:
+			v.same = p
+		case p.Size != 0:
+		case !whole[p.ID]:
+			if p.narrows() {
+				p.Size, half[p.ID], v.same = 4, true, p
+			}
+		default:
+			if y, n := rotated(p, half); y != nil {
+				v.Op, v.Args, v.Imm = Ror, []*Value{y}, n
+			} else if p.narrows() {
+				v.Op, v.Args, v.Imm, v.Size = p.Op, []*Value{unmasked(p.Args[0]), unmasked(p.Args[1])}, p.Imm, 4
+			}
 		}
 	}
 	b.rewrite()
@@ -54,18 +69,20 @@ func (b *builder) narrow() {
 					v.Op, v.Args, v.Imm, v.Size = Ror, []*Value{y}, n, 8
 				}
 			}
+			// Here the upper half of the result may be another one than the instruction says.
+			free := !whole[v.ID] || v.Size == 4
 			if v.Op == And && v.Args[1].Op != Const {
 				for i, y := range v.Args {
 					n := y
 					if y.Op == Xor && isConst(y.Args[1], -1) || y.Op == Sub && isConst(y.Args[0], -1) {
-						if y.Size == 4 && !half[v.Args[1-i]] {
+						if y.Size == 4 && !free && !half[v.Args[1-i].ID] {
 							continue // it drops the upper half of the other too
 						}
 						n = y.Args[len(y.Args)-1]
 						if y.Op == Xor {
 							n = y.Args[0]
 						}
-					} else if n = inverted(y); n == nil || !half[n] || !half[v.Args[1-i]] {
+					} else if n = inverted(y); n == nil || !free && (!half[n.ID] || !half[v.Args[1-i].ID]) {
 						continue
 					}
 					v.Op, v.Args = Without, []*Value{v.Args[1-i], n}
@@ -76,7 +93,7 @@ func (b *builder) narrow() {
 				for i, y := range v.Args {
 					if y.Op == Ror && y.uses == 1 && v.Args[1-i].Op != Const {
 						// The result has as many bits as what is turned.
-						if y.Size == 8 && v.Size == 0 || y.Size != 8 && (v.Size == 4 || half[v.Args[1-i]]) {
+						if y.Size == 8 && v.Size == 0 || y.Size != 8 && (free || half[v.Args[1-i].ID]) {
 							v.Op, v.Args, v.Imm, v.Size = XorRor, []*Value{v.Args[1-i], y.Args[0]}, y.Imm, y.Size
 						}
 						break
@@ -88,34 +105,96 @@ func (b *builder) narrow() {
 	b.sweep()
 }
 
-func unmasked(v *Value) *Value {
-	for v.Op == And && isConst(v.Args[1], lowHalf) {
-		v = v.Args[0]
+// narrows says that processors have v as an operation on half registers. For arm64 a
+// constant of Or and Xor has all 64 bits.
+func (v *Value) narrows() bool {
+	switch v.Op {
+	case Add, Sub, Mul:
+		return true
+	case AddShl:
+		return v.Imm < 32
+	case Or, Xor:
+		return unmasked(v.Args[1]).Op != Const
 	}
-	return v
+	return false
 }
 
-// low drops what changes only the upper half of v.
-func low(v *Value) *Value {
-	v = unmasked(v)
-	switch v.Op {
-	case Add, Sub, Mul, Or, Xor:
-		if v.uses == 1 && v.Size == 0 {
+// wholes finds the values of which someone needs the upper half. Of any other
+// it does not matter what stands there.
+func (b *builder) wholes() []bool {
+	whole := make([]bool, b.ids+1)
+	var todo []*Value
+	need := func(v *Value) {
+		if !whole[v.ID] {
+			whole[v.ID] = true
+			todo = append(todo, v)
+		}
+	}
+	for _, x := range b.Blocks {
+		for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
 			for i, a := range v.Args {
-				v.Args[i] = low(a)
+				if !v.passes(i) && !(v.Op == And && a != v.Args[1] && isBelow(v.Args[1])) && !(v.Op == Store && i == 0 && v.Size <= 4) {
+					need(a)
+				}
 			}
 		}
+		for _, v := range x.Out {
+			need(v)
+		}
+		if x.If != nil {
+			need(x.If)
+		}
+	}
+	for len(todo) > 0 {
+		v := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for i, a := range v.Args {
+			if v.passes(i) && v.Size != 4 {
+				need(a)
+			}
+		}
+	}
+	return whole
+}
+
+// isBelow says that v is a constant below 2^32.
+func isBelow(v *Value) bool { return v.Op == Const && uint64(v.Imm) <= lowHalf }
+
+// passes says that the lower half of v takes no more than the lower half of
+// argument i.
+func (v *Value) passes(i int) bool {
+	switch v.Op {
+	case And:
+		return !isBelow(v.Args[1])
+	case Add, Sub, Mul, Or, Xor, Neg, Without, AddShl, MulAdd, MulSub, Phi:
+		return true
+	case XorRor:
+		return i == 0
+	case Shl:
+		return i == 0 && v.Args[1].Op == Const
+	case Select:
+		return i > 0
+	}
+	return false
+}
+
+func unmasked(v *Value) *Value {
+	for v = find(v); v.Op == And && isConst(v.Args[1], lowHalf); {
+		v = find(v.Args[0])
 	}
 	return v
 }
 
 // rotated recognizes y >> n | y << 32 - n for a y without an upper half.
-func rotated(v *Value, half map[*Value]bool) (y *Value, n int64) {
+func rotated(v *Value, half []bool) (y *Value, n int64) {
+	if v.Op != Or && v.Op != Xor && v.Op != Add {
+		return nil, 0
+	}
 	for i, p := range v.Args {
-		q := v.Args[1-i]
+		p, q := unmasked(p), unmasked(v.Args[1-i])
 		if p.Op == Shr && q.Op == Shl && p.Args[1].Op == Const && q.Args[1].Op == Const &&
-			p.Args[1].Imm+q.Args[1].Imm == 32 && (p.Args[0] == q.Args[0] || unmasked(p.Args[0]) == q.Args[0]) && half[p.Args[0]] {
-			return p.Args[0], p.Args[1].Imm
+			p.Args[1].Imm+q.Args[1].Imm == 32 && unmasked(p.Args[0]) == unmasked(q.Args[0]) && half[find(p.Args[0]).ID] {
+			return find(p.Args[0]), p.Args[1].Imm
 		}
 	}
 	return nil, 0
@@ -146,11 +225,11 @@ func inverted(v *Value) *Value {
 
 // halves finds the values that are below 2^32. It takes all for such that may
 // be until it meets one that is not.
-func (b *builder) halves() map[*Value]bool {
-	half := map[*Value]bool{}
+func (b *builder) halves() []bool {
+	half := make([]bool, b.ids+1)
 	for _, x := range b.Blocks {
 		for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
-			half[v] = !v.State && !v.Float()
+			half[v.ID] = !v.State && !v.Float()
 		}
 	}
 	is := func(v *Value) bool {
@@ -160,33 +239,33 @@ func (b *builder) halves() map[*Value]bool {
 		case Param, Result, Load:
 			return v.Half || v.Op == Load && v.Size <= 4
 		case And:
-			return half[v.Args[0]] || half[v.Args[1]]
+			return half[v.Args[0].ID] || half[v.Args[1].ID]
 		case Or, Xor, Phi:
 			for _, a := range v.Args {
-				if !half[a] {
+				if !half[a.ID] {
 					return false
 				}
 			}
 			return true
 		case Select:
-			return half[v.Args[1]] && half[v.Args[2]]
+			return half[v.Args[1].ID] && half[v.Args[2].ID]
 		case Shr:
-			return half[v.Args[0]] || v.Args[1].Op == Const && v.Args[1].Imm >= 32
+			return half[v.Args[0].ID] || v.Args[1].Op == Const && v.Args[1].Imm >= 32
 		case Ror, XorRor:
 			return v.Size != 8
 		case Without:
-			return half[v.Args[0]]
+			return half[v.Args[0].ID]
 		case Rev:
 			return v.Size <= 4
 		}
-		return v.Size == 4 && v.Op >= Add && v.Op <= Xor || v.Tests()
+		return v.Size == 4 && (v.Op >= Add && v.Op <= Xor || v.Op >= AddShl && v.Op <= MulSub) || v.Tests()
 	}
 	for more := true; more; {
 		more = false
 		for _, x := range b.Blocks {
 			for _, v := range append(x.Phis[:len(x.Phis):len(x.Phis)], x.Values...) {
-				if half[v] && !is(v) {
-					half[v], more = false, true
+				if half[v.ID] && !is(v) {
+					half[v.ID], more = false, true
 				}
 			}
 		}
