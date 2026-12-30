@@ -1258,15 +1258,24 @@ func (c *checker) layouts() {
 	if c.chosen != nil { // a value of an interface may be of a type that was left out
 		return
 	}
-	// What a value stands for and what it holds in proofs alone counts too: where every value needs
-	// another one, a proof by size shows whatever an interface promises, and proofs take it that some
-	// value keeps that. Functions promise nothing, so of a type of functions that are kept nobody asks
-	// for the first: others may have it.
+	made := c.firsts()
+	for _, d := range c.prog.Types {
+		if !made[d] {
+			core.Fail(d.Pos, "type", "%s always contains another one, so there is no first; hold it in an Option, a List or a Map", d.Name)
+		}
+	}
+}
+
+// firsts gives the types of which there can be a first value, that needs no other one of them. What
+// a value stands for and what it holds in proofs alone counts too: where every value needs another
+// one, a proof by size shows whatever an interface promises, and proofs take it that some value
+// keeps that. Functions promise nothing, so of a type of functions that are kept nobody asks for the
+// first: others may have it.
+func (c *checker) firsts() map[*core.TypeDecl]bool {
 	made := map[*core.TypeDecl]bool{}
-	is := func(t *core.Type) bool { return t.Kind != core.Named || made[c.prog.Type(t.Name)] }
 	some := func(vs []core.Variant) bool {
 		return len(vs) == 0 || slices.ContainsFunc(vs, func(v core.Variant) bool {
-			return !slices.ContainsFunc(v.Fields, func(f core.Param) bool { return !is(f.Type) })
+			return !slices.ContainsFunc(v.Fields, func(f core.Param) bool { return !c.isIn(f.Type, made) })
 		})
 	}
 	for again := true; again; {
@@ -1275,20 +1284,21 @@ func (c *checker) layouts() {
 			if made[d] {
 				continue
 			}
-			ok := c.functional(named(d.Name)) || some(d.Machine) && some(d.Logic) && (d.Model == nil || is(d.Model.Type))
-			if m := c.mixes[d.Name]; ok && m != nil && m.of.sig == nil && len(d.Machine) == 0 && len(m.cases) > 0 {
-				ok = slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return is(x.t) })
+			ok := c.functional(named(d.Name)) || some(d.Machine) && some(d.Logic) && (d.Model == nil || c.isIn(d.Model.Type, made))
+			if m := c.mixes[d.Name]; ok && m != nil && m.of.sig == nil && len(m.cases) > 0 {
+				ok = c.hasFirst(m, made)
 			}
 			if ok {
 				made[d], again = true, true
 			}
 		}
 	}
-	for _, d := range c.prog.Types {
-		if !made[d] {
-			core.Fail(d.Pos, "type", "%s always contains another one, so there is no first; hold it in an Option, a List or a Map", d.Name)
-		}
-	}
+	return made
+}
+
+// isIn says whether there can be a first value of a type, as firsts has it.
+func (c *checker) isIn(t *core.Type, made map[*core.TypeDecl]bool) bool {
+	return t.Kind != core.Named || made[c.prog.Type(t.Name)]
 }
 
 // requirements says for which defs their require may count, and lets these come after

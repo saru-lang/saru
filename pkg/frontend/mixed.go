@@ -280,7 +280,7 @@ func (c *checker) findCases() {
 		again = false
 		for i := 0; i < len(c.mixing); i++ {
 			m := c.mixing[i]
-			if m.of.sig == nil && len(m.cases) == 0 && c.possible(m) {
+			if m.of.sig == nil && c.lacks(m) && c.possible(m) {
 				again = true
 			}
 			for _, d := range m.defs {
@@ -317,15 +317,34 @@ func (c *checker) mix() {
 	}
 }
 
-// possible makes sure that some type keeps what an interface promises. Proofs
+// lacks says that nothing shows yet that a value keeps what an interface promises.
+func (c *checker) lacks(m *mixed) bool {
+	if len(m.cases) == 0 {
+		return m.of.asks(func(*core.Expr) bool { return true })
+	}
+	return !c.hasFirst(m, c.firsts())
+}
+
+// hasFirst says whether an interface has a first value among its cases. Where it promises something,
+// one that generic code makes from a value of any type is none, since that code may have no type to
+// run with.
+func (c *checker) hasFirst(m *mixed, made map[*core.TypeDecl]bool) bool {
+	binds := m.of.asks(func(e *core.Expr) bool { return e.Kind != core.Eq || !e.Args[1].Echo })
+	return slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return c.isIn(x.t, made) && !(binds && c.prog.Generic(x.t)) })
+}
+
+// asks says whether an interface has a law, or a promise of a method that counts. One that nobody
+// wrote is an echo, which says that code gives what proofs take the method to give.
+func (of *interfaceDecl) asks(counts func(e *core.Expr) bool) bool {
+	return slices.ContainsFunc(of.defs, func(d *defDecl) bool { return len(d.Checks) > 0 }) ||
+		slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Proof || slices.ContainsFunc(f.Ensures, counts) })
+}
+
+// possible looks for one more type that keeps what an interface promises. Proofs
 // take a value of it to keep that, and they can speak of one where there is
 // none, as of the first of an empty list, so a promise that no type can keep
 // would prove anything.
 func (c *checker) possible(m *mixed) bool {
-	if !slices.ContainsFunc(m.of.defs, func(d *defDecl) bool { return len(d.Checks) > 0 }) &&
-		!slices.ContainsFunc(m.of.fns, func(f *fnDecl) bool { return f.Proof || len(f.Ensures) > 0 }) {
-		return false
-	}
 	for _, name := range slices.Sorted(maps.Keys(c.types)) {
 		e := c.types[name]
 		if e.machine == nil || len(e.params) > 0 {
@@ -335,12 +354,15 @@ func (c *checker) possible(m *mixed) bool {
 		if t == nil {
 			t = c.instance(m.of.pos, e, nil, true)
 		}
-		if of, _ := c.among(m.of.pos, m, t, true); of != nil {
+		were := len(m.cases)
+		if c.among(m.of.pos, m, t, true); len(m.cases) > were {
 			return true
 		}
 	}
-	core.Fail(m.of.pos, "type", "%s is the type of a value, but no type implements it, so nothing shows that what it promises is possible", m.of.name)
-	return false
+	if !slices.ContainsFunc(m.cases, func(x *mixedCase) bool { return !c.prog.Generic(x.t) }) {
+		core.Fail(m.of.pos, "type", "%s is the type of a value, but no type implements it, so nothing shows that what it promises is possible", m.of.name)
+	}
+	return false // each type of it always contains another one, which layouts tells
 }
 
 // method gives the full name of a method of a type, and the type arguments.
