@@ -38,29 +38,42 @@ func TestProposalsPass(t *testing.T) {
 		{"a case of int without int", "fn a(word: bytes) -> bool:\n    match int.parse(word):\n        case Ok(_): return false\n        case Err(why): return why == TooLarge\n", "write int.TooLarge", "fn a(word: bytes) -> bool:\n    match int.parse(word):\n        case Ok(_): return false\n        case Err(why): return why == int.TooLarge\n"},
 		{"a function that several types have", "fn a(word: bytes) -> bool:\n    return parse(word) is Ok\n", "write bool.parse(word) or f64.parse(word) or int.parse(word)", "fn a(word: bytes) -> bool:\n    return int.parse(word) is Ok\n"},
 		{"a proof that says for", "proof a(n: int,\n    m: int) for f:\n    pass\n", "write proof a(n: int, m: int):", "proof a(n: int, m: int):\n    pass\n"},
-		{"views that are copied", `fn a(xs: List[bytes]) -> bytes:
-    return bytes.join([x for x in xs if len(x) > 0], "")
-`, "write views here", `fn a(xs: List[bytes]) -> bytes:
-    AHEAD
-    return bytes.join(views, "")
-`},
 		{"a list where views are wanted", `fn a(xs: List[bytes]) -> bytes:
     return bytes.join([copied(x) for x in xs], "")
 
 fn copied(x: bytes) -> bytes:
     return x.clone()
-`, "write views here", `fn a(xs: List[bytes]) -> bytes:
+`, "copied(x) makes a value that ends with its round", `fn a(xs: List[bytes]) -> bytes:
     AHEAD
-    return bytes.join(views, "")
+    return bytes.join([item for item in items], "")
 
 fn copied(x: bytes) -> bytes:
     return x.clone()
 `},
+		{"a list of values where one of views is wanted", `fn a(xs: List[bytes]) -> List[view bytes]:
+    return xs
+`, "write [item for item in xs]", `fn a(xs: List[bytes]) -> List[view bytes]:
+    return [item for item in xs]
+`},
+		{"a new list of values where one of views is wanted", `fn a(xs: List[bytes]) -> int:
+    kept: List[view bytes] = copies(xs)
+    return len(kept)
+
+fn copies(xs: List[bytes]) -> List[bytes]:
+    return xs.clone()
+`, "write [item for item in items] here", `fn a(xs: List[bytes]) -> int:
+    AHEAD
+    kept: List[view bytes] = [item for item in items]
+    return len(kept)
+
+fn copies(xs: List[bytes]) -> List[bytes]:
+    return xs.clone()
+`},
 		{"join behind a list in code", `fn a(xs: List[bytes]) -> bytes:
     return [x.clone() for x in xs].join("")
-`, `bytes.join(views, "") in code`, `fn a(xs: List[bytes]) -> bytes:
+`, `bytes.join(items, "") in code`, `fn a(xs: List[bytes]) -> bytes:
     AHEAD
-    return bytes.join(views, "")
+    return bytes.join(items, "")
 `},
 		{"join behind a list in a proof", "lemma a(xs: List[bytes]):\n    ensure len([x + \"\\n\" for x in xs].join(\"\")) >= 0\n    pass\n", `write bytes.join([x + "\n" for x in xs], "")`, "lemma a(xs: List[bytes]):\n    ensure len(bytes.join([x + \"\\n\" for x in xs], \"\")) >= 0\n    pass\n"},
 		{"a value in a condition", `use std::os

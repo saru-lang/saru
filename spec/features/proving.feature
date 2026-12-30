@@ -171,3 +171,10 @@ Feature: Proving a package
     Then the calls of the laws are proposed, with names for what variables held before
     And all of these lines are one edit, with which the package passes
     And nothing is proposed where the invariant is wrong or no law shows it
+
+  @proving/parts-of-what-moved
+  Scenario: What a value was is known where match move has taken it apart
+    Given a function that takes a value apart with "match move" and changes a part of it
+    When a proof there speaks of the value
+    Then it is its case with its parts as they were then, without a step that says so
+    And a claim that it has the parts as they are after the change is not proved

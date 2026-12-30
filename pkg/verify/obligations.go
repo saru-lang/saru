@@ -1197,6 +1197,10 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		if is := g.is(t, s.Expr.Type, a.Variant); is.Op != kernel.OpTrue || !strings.HasPrefix(s.Expr.Type.Name, core.Several) {
 			arm.assume(is) // several values are always that, and two ends of a channel are no news
 		}
+		if s.Move && t.Op == kernel.OpVar && !g.thin(s.Expr.Type) && !strings.HasPrefix(core.Root(s.Expr).Name, ".") {
+			// Proofs may speak of what the program has taken apart here by its name.
+			arm.assume(kernel.Eq(t, g.rebuilt(t, a.Variant)))
+		}
 		arm.env = g.bind(a, t, s.Expr.Type, arm.env)
 		if !g.ghost {
 			for i, f := range g.prog.Type(s.Expr.Type.Name).Machine[a.Variant].Fields {
@@ -1207,6 +1211,16 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		}
 		g.block(a.Body, arm, rest)
 	}
+}
+
+// rebuilt makes a value again from its case and its parts.
+func (g *gen) rebuilt(t *kernel.Term, variant int) *kernel.Term {
+	fields := g.env.Data[t.Sort].Variants[variant].Fields
+	parts := make([]*kernel.Term, len(fields))
+	for i, f := range fields {
+		parts[i] = field(t, variant, i, f)
+	}
+	return kernel.Con(t.Sort, variant, parts...)
 }
 
 // round says what follows a round of a loop, and what follows the loop.

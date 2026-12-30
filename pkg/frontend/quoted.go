@@ -416,9 +416,8 @@ func broken(ahead string, pos core.Pos, code, format string, args ...any) {
 	panic(bad)
 }
 
-// wantsViews says how to get a list of views, which is wanted, from a list of values. by is a call
-// that takes it.
-func (c *checker) wantsViews(pos core.Pos, t, want *core.Type, by string) {
+// wantsViews says how to get a list of views, which is wanted, from a list of values.
+func (c *checker) wantsViews(pos core.Pos, t, want *core.Type) {
 	if !t.IsSeq() || !want.IsSeq() || !c.prog.Views(want.Elem) || !core.Same(t.Elem.Logic(), want.Elem.Logic()) {
 		return
 	}
@@ -426,36 +425,43 @@ func (c *checker) wantsViews(pos core.Pos, t, want *core.Type, by string) {
 	if list == "" {
 		return
 	}
-	c.givesViews(pos, "", list, "", want.Elem, by)
+	if aName.MatchString(list) {
+		core.Fail(pos, "type", "expected %s, found %s; write [item for item in %s], which has a view of each", want, t, list)
+	}
+	broken(keeps(list, want.Elem), pos, "type", "expected %s, found %s; write [item for item in items] here, with this line ahead of this one", want, t)
 }
 
 var aName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
 
-// givesViews proposes a loop that collects views of the elements of a list, which only a loop can.
-func (c *checker) givesViews(pos core.Pos, name, list, only string, elem *core.Type, by string) {
-	var out []string
-	if !aName.MatchString(list) {
-		out, list = append(out, "items: List["+strings.TrimPrefix(elem.Shown(), "view ")+"] = "+list), "items"
-	}
-	if name == "" {
-		name = "item"
-	}
-	of := elem.Shown()
-	step, is := "    views.push("+name+")", list+"[:i]"
-	if only != "" {
-		is = "[" + name + " for " + name + " in " + is + " if " + only + "]"
-		step = "    if " + only + ":\n        views.push(" + name + ")"
-	}
-	out = append(out, "mut views: List["+of+"] = []", "for i, "+name+" in "+list+":", "    invariant views == "+is, step)
-	broken(strings.Join(out, "\n"), pos, "type", "only a loop makes a list of views; write %s here, with these lines ahead of this one", cmp.Or(by, "views"))
+// keeps is a line that gives a list the name items, so that views of its elements can stay.
+func keeps(list string, elem *core.Type) string {
+	return "items: List[" + strings.TrimPrefix(elem.Shown(), "view ") + "] = " + list
 }
 
-// holdsViews refuses a list of views that is made with for.
-func (c *checker) holdsViews(e *core.Expr, elem *core.Type) {
-	last := e.Args[len(e.Args)-1]
-	if elem != nil && c.prog.Views(elem) {
-		c.lendsViews(e, &core.Type{Kind: core.Slice, Elem: elem})
+// viewOfEach checks what a list of views made with for has for each element.
+func (c *checker) viewOfEach(e, body *core.Expr, elem *core.Type) (out *core.Expr) {
+	was, ahead := duplicate(body), len(c.hoisted)
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		out = c.value(body, elem)
+	}()
+	if bad == nil && len(c.hoisted) == ahead {
+		return out
 	}
+	each, _, _, _, ok := c.at.mod.madeFrom(e.Pos)
+	if t, wrong := c.attempt(was, true); ok && wrong == nil && !c.prog.Views(t) && (core.Same(t.Logic(), elem.Logic()) || isString(t) && isBytes(elem)) {
+		broken(keeps(c.at.mod.textAt(e.Pos), elem), body.Pos, "type", "%s makes a value that ends with its round, so no view of it can stay; write [item for item in items] here, with this line ahead of this one", each)
+	}
+	if bad != nil {
+		panic(bad)
+	}
+	return out
+}
+
+// holdsViews refuses a list of views that is made with for where nothing says that views are wanted.
+func (c *checker) holdsViews(e *core.Expr) {
+	last := e.Args[len(e.Args)-1]
 	each, names, of, only, ok := c.at.mod.madeFrom(e.Pos)
 	proposed := "[x.clone() for x in xs]"
 	if ok {
@@ -465,19 +471,7 @@ func (c *checker) holdsViews(e *core.Expr, elem *core.Type) {
 		}
 		proposed += "]"
 	}
-	core.Fail(last.Pos, "type", "the new list would hold views; write a copy of each: %s", proposed)
-}
-
-// lendsViews refuses a list that is made with for where views are wanted.
-func (c *checker) lendsViews(e *core.Expr, want *core.Type) {
-	each, names, of, only, ok := c.at.mod.madeFrom(e.Pos)
-	if !ok {
-		return
-	}
-	if (each == names || each == names+".clone()") && !strings.HasPrefix(of, "range") {
-		c.givesViews(e.Pos, names, of, only, want.Elem, "")
-	}
-	c.givesViews(e.Pos, "", c.at.mod.textAt(e.Pos), "", want.Elem, "")
+	core.Fail(last.Pos, "type", "the new list would hold views; write a copy of each: %s, or say that it does, as in x: List[%s] = ...", proposed, last.Type.Shown())
 }
 
 // joinsViews says how code calls a function such as bytes.join on a list of values.
@@ -485,14 +479,9 @@ func (c *checker) joinsViews(e *core.Expr, t *core.Type, word string) {
 	call := cmp.Or(c.at.mod.aheadOf(e.Pos, word), word+"."+e.Name+"(...)")
 	list, name, args, ok := c.at.mod.callAt(e.Pos)
 	m, _ := c.atHomeOf(word, e.Name)
-	if f := c.fns[m.full(e.Name)]; ok && f != nil && f.Params[0].Type.Elem.IsView() && !c.prog.Views(t.Elem) {
-		by := word + "." + name + "(" + strings.Join(append([]string{"views"}, args...), ", ") + ")"
-		var bad *core.Diagnostic
-		func() {
-			defer core.Catch(&bad)
-			c.givesViews(e.Pos, "", list, "", f.Params[0].Type.Elem, by)
-		}()
-		broken(bad.Ahead, e.Pos, "unknown-name", "%s is a function of %s and no method: write %s in promises and proofs, and %s in code, with these lines ahead of this one", e.Name, word, call, by)
+	if f := c.fns[m.full(e.Name)]; ok && f != nil && f.Params[0].Type.Elem.IsView() && !c.prog.Views(t.Elem) && !aName.MatchString(list) {
+		by := word + "." + name + "(" + strings.Join(append([]string{"items"}, args...), ", ") + ")"
+		broken(keeps(list, f.Params[0].Type.Elem), e.Pos, "unknown-name", "%s is a function of %s and no method: write %s in promises and proofs, and %s in code, with this line ahead of this one", e.Name, word, call, by)
 	}
 	core.Fail(e.Pos, "unknown-name", "%s is a function of %s and no method: write %s", e.Name, word, call)
 }

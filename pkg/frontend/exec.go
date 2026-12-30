@@ -584,7 +584,7 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 	if all := c.copiesAll(e, want); all != nil {
 		return all
 	}
-	c.wantsViews(e.Pos, e.Type, want, "")
+	c.wantsViews(e.Pos, e.Type, want)
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil
 }
@@ -1053,10 +1053,10 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 			a = c.hoist(c.value(a, nil))
 			return c.lend(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
-		if a.Kind == core.Each && a.Type == nil && c.prog.Views(want.Elem) {
-			c.lendsViews(a, want)
-		}
 		var as *core.Type
+		if a.Kind == core.Each && c.prog.Views(want.Elem) {
+			as = &core.Type{Kind: core.Vec, Elem: want.Elem}
+		}
 		if isBytes(want) && c.wording(a, true) {
 			if as = ownBytes; !formats(a) {
 				as = want
