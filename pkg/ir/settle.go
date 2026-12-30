@@ -15,6 +15,7 @@ import (
 type settling struct {
 	*lives
 	rings []*ring
+	leads map[string]set // what is there where a Lead goes to
 	wrong string
 }
 
@@ -29,7 +30,7 @@ type ring struct {
 
 // settle says whether the function has the new ends. If not, its text is not to be used.
 func (l *lives) settle() bool {
-	d := &settling{lives: l}
+	d := &settling{lives: l, leads: map[string]set{}}
 	has := l.none()
 	for _, p := range l.fn.Params {
 		if l.ends(p.Name) {
@@ -201,6 +202,17 @@ func (d *settling) stmt(s *core.Stmt, has set) (left set, keep, falls bool) {
 		s.Then, has, falls = d.block(s.Then, has)
 		return has, len(s.Then) > 0, falls
 	case core.If:
+		if s.Leads {
+			yes := d.way(s.Then, d.start[&s.Then], has, s.Pos)
+			in := d.none() // nobody comes to Else
+			if to, some := d.leads[s.Name]; some {
+				in = to
+			}
+			ends := []way{yes, d.way(s.Else, d.start[&s.Else], in, s.Pos)}
+			has, falls = d.meet(ends, s.Pos)
+			s.Then, s.Else = ends[0].body, ends[1].body
+			return has, true, falls
+		}
 		ends := []way{d.way(s.Then, d.start[&s.Then], has, s.Pos), d.way(s.Else, d.start[&s.Else], has, s.Pos)}
 		has, falls = d.meet(ends, s.Pos)
 		s.Then, s.Else = ends[0].body, ends[1].body
@@ -228,6 +240,15 @@ func (d *settling) stmt(s *core.Stmt, has set) (left set, keep, falls bool) {
 		return has, true, falls
 	case core.While:
 		return d.loop(s, has)
+	case core.Lead:
+		gone := has.without(d.led[s.Name])
+		s.Drops = append(d.others(s.Drops), d.names(gone)...)
+		has = has.without(gone)
+		if to, some := d.leads[s.Name]; some {
+			d.same(has, to)
+		}
+		d.leads[s.Name] = has
+		return has, true, false
 	case core.Break, core.Continue:
 		r := d.rings[len(d.rings)-1]
 		to := d.after[r.s]

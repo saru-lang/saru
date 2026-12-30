@@ -16,6 +16,10 @@ import (
 const ownersHead = `type Room(names: List[bytes], n: int, next: List[Shared[Room]]) implements Clone
 type Pair(a: Shared[Room], b: Shared[Room], n: int) implements Clone
 type Tree = Empty | One(a: Shared[Room], n: int) | Two(p: Pair, rooms: List[Shared[Room]]) implements Clone
+type Side = Left | Right | Both(n: int)
+
+fn sideOf(n: int) -> Side:
+    return Left if n % 4 == 0 else Right if n % 4 == 1 else Both(n % 4)
 
 fn text(n: int) -> bytes:
     mut out: bytes = []
@@ -307,7 +311,7 @@ func (o *ownerWriter) ways(bodies ...func()) {
 
 func (o *ownerWriter) statement(in int) {
 	changes := func(v *owned) bool { return v.isMut }
-	switch o.Intn(19) {
+	switch o.Intn(21) {
 	case 0, 1, 2:
 		k := o.kind()
 		o.let(in, k, o.value(k, 0), o.Intn(2) == 0)
@@ -429,6 +433,33 @@ func (o *ownerWriter) statement(in int) {
 		if o.Intn(2) == 0 {
 			o.line(in+1, "out.push(1 if %s.value == %s else 0)", w, x.name)
 		}
+	case 19, 20: // several ways lead to the last case, which is there once if it has a match
+		x := o.name()
+		o.line(in, "match (sideOf(n), sideOf(n // %d)):", 2+o.Intn(3))
+		body := func(most int) func() {
+			return func() {
+				o.block(in+2, 1+o.Intn(most))
+				if o.Intn(5) == 0 {
+					o.finish(in + 2)
+				}
+			}
+		}
+		o.ways(func() {
+			o.line(in+1, "case (Left, Right):")
+			body(2)()
+		}, func() {
+			o.line(in+1, "case (Both(%s), Left):", x)
+			o.line(in+2, "out.push(%s)", x)
+			body(2)()
+		}, func() {
+			o.line(in+1, "case _:")
+			if o.Intn(4) > 0 {
+				o.line(in+2, "match sideOf(n + %d):", o.Intn(3))
+				o.line(in+3, "case Right: out.push(n)")
+				o.line(in+3, "case _: out.push(7)")
+			}
+			body(4)()
+		})
 	case 18:
 		if v := o.any("Pair"); v != nil {
 			w := o.name()

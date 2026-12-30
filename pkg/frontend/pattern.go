@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -262,6 +263,7 @@ type road struct {
 	yes   *road
 	on    string
 	moves bool
+	takes bool // what moves has memory or a drop, which only one of the ways can give up
 	is    *core.Expr
 	of    []choice
 }
@@ -589,7 +591,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 			}
 		}
 	}
-	w := &road{on: on.name, moves: on.moves}
+	w := &road{on: on.name, moves: on.moves, takes: on.moves && c.prog.Owns(on.typ)}
 	for _, v := range order {
 		fields := fieldsOf(v)
 		var here []*row
@@ -701,9 +703,71 @@ func variableAt(pos core.Pos, name string) *core.Expr {
 	return v
 }
 
-// steps writes the plan as statements like s.
-func (w *road) steps(s *core.Stmt) []*core.Stmt {
+// once writes the plan as steps does, but those of a case that several ways come to, and that has
+// no name for anything, are there once if they are many. A match in them would otherwise double
+// with each one around it.
+func (c *checker) once(w *road, s *core.Stmt) []*core.Stmt {
+	comes, plain := map[*core.Arm]int{}, !c.proof && !s.Ghost
+	var walk func(w *road)
+	walk = func(w *road) {
+		if w == nil {
+			return
+		}
+		if w.row != nil {
+			if comes[w.row.arm]++; len(w.row.names) > 0 {
+				comes[w.row.arm] = math.MinInt32
+			}
+			// What a condition needs ahead of it would be given up only behind its case.
+			plain = plain && w.row.arm.Guard == nil
+		}
+		plain = plain && !w.takes
+		walk(w.yes)
+		walk(w.no)
+		for _, ch := range w.of {
+			walk(ch.then)
+		}
+	}
+	walk(w)
+	leads := map[*core.Arm]string{}
+	for _, a := range s.Arms {
+		if n, inner := stepsIn(a.Body); plain && comes[a] > 1 && (inner || (comes[a]-1)*n >= 16) {
+			c.taken[".lead"]++
+			leads[a] = fmt.Sprintf(".lead%d", c.taken[".lead"])
+		}
+	}
+	out := w.steps(s, leads)
+	for _, a := range s.Arms {
+		if name := leads[a]; name != "" {
+			yes := node(core.Truth, a.Pos)
+			yes.Name = "True"
+			out = []*core.Stmt{{Kind: core.If, Leads: true, Name: name, Pos: a.Pos, Expr: yes, Then: out, Else: a.Body}}
+		}
+	}
+	return out
+}
+
+// stepsIn counts statements, and says whether a match is among them.
+func stepsIn(b []*core.Stmt) (n int, match bool) {
+	for _, s := range b {
+		n++
+		match = match || s.Kind == core.Match
+		bodies := [][]*core.Stmt{s.Then, s.Else}
+		for _, a := range s.Arms {
+			bodies = append(bodies, a.Body)
+		}
+		for _, in := range bodies {
+			more, has := stepsIn(in)
+			n, match = n+more, match || has
+		}
+	}
+	return n, match
+}
+
+// steps writes the plan as statements like s. A case that has a name in leads stands elsewhere.
+func (w *road) steps(s *core.Stmt, leads map[*core.Arm]string) []*core.Stmt {
 	switch {
+	case w.row != nil && leads[w.row.arm] != "":
+		return []*core.Stmt{{Kind: core.Lead, Pos: w.row.arm.Pos, Name: leads[w.row.arm]}}
 	case w.row != nil:
 		var out []*core.Stmt
 		for _, n := range w.row.names {
@@ -725,13 +789,13 @@ func (w *road) steps(s *core.Stmt) []*core.Stmt {
 		if len(out) > 0 { // the names are for this case only
 			g = renamedAll(duplicate(g), w.row.names)
 		}
-		return []*core.Stmt{{Kind: core.If, Ghost: s.Ghost, Pos: g.Pos, Expr: duplicate(g), Then: append(out, body...), Else: w.no.steps(s)}}
+		return []*core.Stmt{{Kind: core.If, Ghost: s.Ghost, Pos: g.Pos, Expr: duplicate(g), Then: append(out, body...), Else: w.no.steps(s, leads)}}
 	case w.is != nil:
-		return []*core.Stmt{{Kind: core.If, Ghost: s.Ghost, Pos: w.is.Pos, Expr: w.same(), Then: w.yes.steps(s), Else: w.no.steps(s)}}
+		return []*core.Stmt{{Kind: core.If, Ghost: s.Ghost, Pos: w.is.Pos, Expr: w.same(), Then: w.yes.steps(s, leads), Else: w.no.steps(s, leads)}}
 	}
 	m := &core.Stmt{Kind: core.Match, Ghost: s.Ghost, Move: w.moves, Pos: s.Pos, Expr: variableAt(s.Expr.Pos, w.on)}
 	for _, ch := range w.of {
-		m.Arms = append(m.Arms, &core.Arm{Drawn: true, Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Body: ch.then.steps(s)})
+		m.Arms = append(m.Arms, &core.Arm{Drawn: true, Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Body: ch.then.steps(s, leads)})
 	}
 	return []*core.Stmt{m}
 }
@@ -805,7 +869,7 @@ func (c *checker) unfold(s *core.Stmt) {
 		}
 	}
 	ways := c.waysOf(s.Pos, on, s.Arms, !c.proof)
-	out = append(out, ways.steps(s)...)
+	out = append(out, c.once(ways, s)...)
 	*s = core.Stmt{Kind: core.Block, Ghost: s.Ghost, Pos: s.Pos, Then: c.block(out)}
 }
 

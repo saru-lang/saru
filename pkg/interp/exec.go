@@ -293,6 +293,7 @@ const (
 	onward flow = iota
 	stopped
 	again
+	led // to the Else that has the name in machine.lead
 	returned
 )
 
@@ -323,7 +324,11 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 			if m.run(s.Expr, at).B {
 				branch = s.Then
 			}
-			if r, done := m.block(branch, at); done != onward {
+			r, done := m.block(branch, at)
+			if done == led && s.Leads && m.lead == s.Name {
+				r, done = m.block(s.Else, at)
+			}
+			if done != onward {
 				return r, done
 			}
 		case core.While:
@@ -357,6 +362,9 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 				return &Value{}, returned
 			}
 			return m.run(s.Expr, at), returned
+		case core.Lead:
+			m.lead = s.Name
+			return nil, led
 		case core.Break:
 			return nil, stopped
 		case core.Continue:
