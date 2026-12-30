@@ -36,11 +36,15 @@ func Optimize(f *Func, limits Limits) {
 	b.unroll()
 	b.gather()
 	b.scatter()
+	was := b.meant()
 	b.narrow()
+	b.holds(was, "narrow")
 	b.homes()
+	was = b.meant()
 	b.combine()
 	b.chains()
 	b.carry()
+	b.holds(was, "combine, chains or carry")
 	if limits.Loose {
 		b.plain()
 	}
@@ -979,14 +983,14 @@ func (b *builder) combine() {
 			default:
 				continue
 			}
-			for v.Args[at].Op == Add && v.Args[at].Args[1].Op == Const {
+			for v.Args[at].Op == Add && v.Args[at].Size == 0 && v.Args[at].Args[1].Op == Const {
 				n := v.Imm + v.Args[at].Args[1].Imm
 				if n < 0 || n%int64(v.Size) != 0 || n/int64(v.Size) > 4095 {
 					break
 				}
 				v.Imm, v.Args[at] = n, v.Args[at].Args[0]
 			}
-			if v.Imm != 0 {
+			if v.Imm != 0 || v.Args[at].Size == 4 { // a sum modulo 2^32 is no sum of its parts
 				continue
 			}
 			switch a := v.Args[at]; {

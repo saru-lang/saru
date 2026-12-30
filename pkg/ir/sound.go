@@ -97,6 +97,9 @@ func (f *Func) sound() error {
 			if v.Op == Result && !slices.Contains(b.Values, find(v.Args[0])) {
 				return fmt.Errorf("%s, block %d: v%d is a result of v%d, which another block calls", f.Name, b.ID, v.ID, find(v.Args[0]).ID)
 			}
+			if err := v.halved(); err != nil {
+				return fmt.Errorf("%s, block %d: %w", f.Name, b.ID, err)
+			}
 			now.set(at[v])
 		}
 		if b.If != nil {
@@ -111,6 +114,35 @@ func (f *Func) sound() error {
 		}
 	}
 	return nil
+}
+
+// halved refuses arithmetic modulo 2^32 of a kind that processors compute on 64 bits, whatever Size
+// says, and one that asks for the carry of all 64.
+func (v *Value) halved() error {
+	if v.Size != 4 {
+		return nil
+	}
+	switch v.Op {
+	case Add, Sub, Mul:
+		if !v.Carries {
+			return nil
+		}
+	case Or, Xor:
+		if v.Args[1].Op != Const { // arm64 takes a mask of 64 bits
+			return nil
+		}
+	case AddShl:
+		if v.Imm < 32 {
+			return nil
+		}
+	case MulAdd, MulSub, Ror, XorRor, Rev:
+		return nil
+	default:
+		if v.Op > Xor && v.Op != Shl && v.Op != Shr && v.Op != Asr && v.Op != Neg && v.Op != Without && (v.Op < AddUlt || v.Op > Select) {
+			return nil // Size says how it uses memory
+		}
+	}
+	return fmt.Errorf("v%d (%s) has the size of half a register, and is computed on a whole one", v.ID, v)
 }
 
 type flags []uint64

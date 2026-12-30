@@ -48,6 +48,7 @@ var groupOfTest = map[string]string{
 	"TestFetch":                    "library",
 	"TestMutants":                  "mutants",
 	"TestProductsOfLoopsStaySmall": "language",
+	"TestRandomAnswers":            "slow",
 	"TestRandomClaims":             "slow",
 	"TestRandomPrograms":           "slow",
 	"TestRandomStrings":            "slow",
@@ -57,7 +58,7 @@ var groupOfTest = map[string]string{
 	"TestTimesAndLengthsAreApart":  "language",
 }
 
-var split = []string{"TestRandomPrograms"}
+var split = []string{"TestRandomPrograms", "TestRandomAnswers"}
 
 // Tests that run the same program are in the same part, so that only one part makes it.
 var sameProgram = [][]string{

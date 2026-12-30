@@ -207,9 +207,18 @@ func (c *compiler) Value(v *ir.Value) {
 		}
 		c.Out(v, func(d reg) {
 			n, imm := c.In(v.Args[0], 16), int(v.Args[1].Imm)
-			switch {
-			case n == zr:
+			if n == zr && v.Carries {
+				c.Load(16, 0)
+				n = 16
+			} else if n == zr {
+				// Not every way to load a number has a form for half a register.
+				if v.Size == 4 {
+					imm = int(uint32(imm))
+				}
 				c.Load(d, uint64(imm))
+				return
+			}
+			switch {
 			case imm > 4095:
 				c.emit(0x91400000 | uint32(imm>>12)<<10 | uint32(n)<<5 | uint32(d))
 			case imm < 0:
