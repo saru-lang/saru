@@ -602,6 +602,12 @@ func (v *Value) slow() bool {
 	return v.Op == Div || v.Op == Mod || v.Op == Udiv || v.Op == Umod || v.Op == FDiv || v.Op == FSqrt
 }
 
+// divides says that v may stop the program where nobody has asked whether its divisor is 0.
+// Some processors do that.
+func (v *Value) divides() bool {
+	return (v.Op == Div || v.Op == Mod || v.Op == Udiv || v.Op == Umod) && (v.Args[1].Op != Const || v.Args[1].Imm == 0)
+}
+
 // selects turns a choice between two values that are cheap to compute into an
 // instruction, which costs nothing when the choice is hard to foresee.
 func (b *builder) selects() {
@@ -910,7 +916,7 @@ func (b *builder) hoist() {
 			}
 			certain := !slices.ContainsFunc(leaving, func(y *Block) bool { return !x.dominates(y) })
 			x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool {
-				if v.ordered() || v.Op == Load && !certain || slices.ContainsFunc(v.Args, func(a *Value) bool { return !outside(a) }) {
+				if v.ordered() || (v.Op == Load || v.divides()) && !certain || slices.ContainsFunc(v.Args, func(a *Value) bool { return !outside(a) }) {
 					return false
 				}
 				if v.Op == Load && !outside(v.Mem) {
