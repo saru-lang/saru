@@ -46,7 +46,7 @@ func Optimize(f *Func, limits Limits) {
 	}
 	b.sweep()
 	b.arrange()
-	b.lists = nil
+	b.lists, b.cased = nil, nil
 	if Careful {
 		if err := f.sound(); err != nil {
 			panic(err)

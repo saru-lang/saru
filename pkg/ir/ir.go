@@ -267,7 +267,10 @@ type Func struct {
 
 	// lists has the memory of lists of bytes whose elements the program asks for, each
 	// with the length that it has there: so many bytes are in that memory.
-	lists  [][2]*Value
+	lists [][2]*Value
+	// cased has the words of what a case of a type holds, each with the block that is entered
+	// only in this case. In another one the same word is something else.
+	cased  map[*Value]*Block
 	ids    int
 	blocks int
 	walks  int
