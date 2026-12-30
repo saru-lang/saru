@@ -2,6 +2,7 @@ package ir
 
 import (
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -569,7 +570,42 @@ func (n *induction) limit(v *Value) *Value {
 	}
 	p, q := n.start(v.Args[0]), n.start(v.Args[1])
 	n.cur = n.before
-	return n.op(Add, n.op(Sub, q, p), n.num(truth(v.Op == Le)))
+	more := truth(v.Op == Le)
+	large, small := n.differs(p, q, more)
+	if end := n.span(q, 4); large && end.low >= 0 && end.high <= 1<<60 {
+		// From so far below 0 the loop does not come to the limit anyway.
+		p, large, small = n.emit(Select, 0, n.op(Lt, p, n.num(-farthest)), n.num(-farthest), p), false, false
+	}
+	t := n.op(Add, n.op(Sub, q, p), n.num(more))
+	if !large && !small {
+		return t
+	}
+	// A distance that does not fit is far, or none if q is the smaller one.
+	begins := n.op(v.Op, p, q)
+	if large {
+		t = n.emit(Select, 0, n.op(And, begins, n.op(Le, t, n.num(0))), n.num(farthest), t)
+	}
+	if small {
+		t = n.emit(Select, 0, begins, t, n.num(0))
+	}
+	return t
+}
+
+// farthest is more rounds than any loop comes to, and can be counted on from.
+const farthest = 1 << 62
+
+// differs says whether q - p, and so many more, may be too large for a word, or too small.
+func (n *induction) differs(p, q *Value, more int64) (large, small bool) {
+	x, y := n.span(p, 4), n.span(q, 4)
+	large = y.high >= x.low && uint64(y.high)-uint64(x.low) > uint64(math.MaxInt64-more)
+	if y.low < x.high && uint64(x.high)-uint64(y.low) > 1<<63 {
+		// The loop often runs only because p is no larger than q, or than what comes behind it.
+		c := linear{off: -1}
+		c.add(p, 1)
+		c.add(q, -1)
+		small = !n.atMost0(c)
+	}
+	return large, small
 }
 
 func (n *induction) smaller(x, y *Value) *Value {
@@ -695,6 +731,7 @@ func (n *induction) scan() bool {
 	always, never := constant(255), constant(0)
 	// sure holds the blocks that a round comes to whatever the bytes are.
 	sure := map[*Block]bool{}
+	var asking []*Block // for the limits
 	var goes func(x *Block, certain bool) *Lane
 	goes = func(x *Block, certain bool) *Lane {
 		if seen++; seen > 64 {
@@ -727,11 +764,12 @@ func (n *induction) scan() bool {
 		given := x.If
 		if no == never {
 			var more []*Value
-			if more, given = n.bounds(x.If); given == nil {
-				limits = append(limits, more...)
+			if more, given = n.bounds(x.If); len(more) > 0 {
+				limits, asking = append(limits, more...), append(asking, x)
+			}
+			if given == nil {
 				return yes
 			}
-			limits = append(limits, more...)
 		}
 		c := l.truth(given)
 		if c == nil {
@@ -784,10 +822,26 @@ func (n *induction) scan() bool {
 	for _, p := range n.head.Phis {
 		p.Args[slices.Index(n.head.Preds, n.before)] = n.after(p, skip)
 	}
-	if skip.Shift != Guarded && len(l.checks) == 0 {
+	// A limit that a round can go on without asking for ends the search, but not the loop.
+	ends := !slices.ContainsFunc(asking, n.around)
+	if ends && skip.Shift != Guarded && len(l.checks) == 0 {
 		n.once()
 	}
 	return true
+}
+
+// around says that a round can go on to the next without coming to x.
+func (n *induction) around(x *Block) bool {
+	seen := map[*Block]bool{x: true}
+	var goes func(y *Block) bool
+	goes = func(y *Block) bool {
+		if seen[y] || !n.blocks[y] {
+			return false
+		}
+		seen[y] = true
+		return slices.ContainsFunc(y.Succs, func(z *Block) bool { return z == n.head || goes(z) })
+	}
+	return goes(n.head)
 }
 
 // beside says that two loads read bytes so near to each other that the sixteen

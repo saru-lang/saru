@@ -14,6 +14,7 @@ import (
 const drawing = `
 use std::gpu
 use std::image
+use std::internal::objc
 use std::time
 use std::window
 
@@ -123,6 +124,8 @@ fn aside() -> Result[Void, gpu.Problem]:
 
 impl main(n: int) -> bytes:
     mut out: bytes = []
+    if n == 1:
+        stayUnseen()
     r = draws(mut out)
     lines(mut out, r)
     other = spawn aside()
@@ -133,7 +136,7 @@ impl main(n: int) -> bytes:
         case Err(_):
             out.append("failed")
     return out
-`
+` + unseen
 
 // A canvas has the triangles that were drawn, a shader that is wrong says why, and
 // a window takes several frames.
@@ -157,7 +160,7 @@ func TestGraphics(t *testing.T) {
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, exe, "1")
+	out, err := output(t, exe, showsWindows())
 	if strings.HasPrefix(out, "no gpu") {
 		t.Skip("this computer has no graphics processor")
 	}
