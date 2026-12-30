@@ -307,10 +307,14 @@ func (c *compiler) Value(v *ir.Value) {
 				t = rcx
 			}
 			c.turn(t, c.operand(v.Args[1], rcx), v)
+			w := flags(0) // as arm64 does, which drops the upper half of both
+			if v.Size == 8 {
+				w = wide
+			}
 			if t == d {
-				c.op(wide, xor, d, x)
+				c.op(w, xor, d, x)
 			} else {
-				c.op(wide, xor, d, in(t))
+				c.op(w, xor, d, in(t))
 			}
 		})
 	case ir.Without:
