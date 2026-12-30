@@ -97,6 +97,22 @@ func TestPlainClaimsThatAreWrong(t *testing.T) {
 		{"puts.sa", "vacatedLockers", " and station.taken[at].value.locker != id", ""},
 		{"puts.sa", "vacatedParcels", " and held(station.taken)[at] != id", ""},
 		{"more.sa", "rowsOfRows", " and all(0 <= cell < most for cell in more)", ""},
+		{"sums.sa", "fieldOfEqual", "    require len(ids) == len(t)\n", "    require len(ids) >= len(t)\n"},
+		{"sums.sa", "fieldOfEqual", "[k].tally == tallyOf(ms, ids[k])", "[k].tally.conceded == tallyOf(ms, ids[k]).conceded"},
+		{"sums.sa", "throughMade", "range(len(t))", "range(len(t) - 1)"},
+		{"sums.sa", "throughMade", "range(len(t))", "range(1, len(t))"},
+		{"sums.sa", "throughMadeByRow", "for x in [r.team for r in t]", "for x in [r.team + 1 for r in t]"},
+		{"sums.sa", "throughNamed", "x in idsOf(t)", "x in idsOf(t)[1:]"},
+		{"sums.sa", "twoTables", "    require len(a) == len(b)\n", ""},
+		{"sums.sa", "twoTables", "[k].tally == b[k].tally", "[k].tally.conceded == b[k].tally.conceded"},
+		{"sums.sa", "twoTables", "<= scoredBy(b)", "< scoredBy(b)"},
+		{"sums.sa", "twoLists", "    require len(a) == len(b)\n", ""},
+		{"sums.sa", "twoLists", "[k].tally == b[k].tally", "[k].tally.conceded == b[k].tally.conceded"},
+		{"sums.sa", "onlySome", " and a[k].isOpen == b[k].isOpen", ""},
+		{"sums.sa", "withMore", "sum(2 *", "sum(3 *"},
+		{"sums.sa", "asserted", "for x in ids)\n    assert all", "for x in ids[1:])\n    assert all"},
+		{"sums.sa", "ofEach", "for row in ahead)", "for row in ahead[1:])"},
+		{"sums.sa", "truths", "range(len(a))", "range(len(a) - 1)"},
 	} {
 		t.Run(c.of+strings.ReplaceAll(c.now, "\n", " "), func(t *testing.T) {
 			t.Parallel()

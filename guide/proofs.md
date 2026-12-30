@@ -39,7 +39,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
 - What has no variables in it is computed: `assert 14 ^ 13 == 3` needs no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known.
 - A function that calls itself is otherwise unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
-- Two sums, or two lists made with `for`, that go over equally many elements are found equal if what they do with each is. Where the elements agree only by a step of their own, assert that for all of them first.
+- Two sums, or two lists made with `for`, that go over equally many elements are equal by rule 9 below. Where the elements agree only by a step of their own, assert that for all of them first, as `assert all(rows[k].tally == counted(names[k]) for k in range(len(rows))):` ahead of a claim about `sum(row.tally.points for row in rows)`.
 - What maps and sets do is known without a step: what `put` left for a key, that no other key changed, and that what was removed is gone. In a `law` or a `lemma` a `Map` can be any list of entries, so say `require Map.isUnique(m)` where it matters that each key is there once. `Map.areSame(a, b)` compares the entries without their order. In a map that was written with keys that are no literals, `Map.found(m, 0)` says where the first one is.
 
 ## Steps that always pass
@@ -54,7 +54,7 @@ lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
 6. **Induction** by a call of the lemma itself for something smaller, below `decreases`.
 7. **For all**, proved for any one with a block below `assert all(…):`. A known `all(…)` holds for each term that the claim or a known fact names, and `any(…)` is shown by one that they name, and for each number of a range of at most 16 whose ends are known, also where a variable is one of these.
 8. **Lists** are equal if they are joined from the same pieces, as `(a + b)[1:]` and `a[1:] + b`, where it is known in which piece each cut is, or if the same places are replaced, in any order.
-9. **What goes through a list** goes through its pieces: `sum`, `all`, `any`, `[f(x) for x in xs if p(x)]`, and a function that returns one of these. So for `xs + [x]`, `a + b`, `xs[:k + 1]` and `xs[1:]` it is what the pieces give, joined, and for `set(xs, i, x)` a sum, or a list without `if`, changes by that element. An element is found in the piece where it then stands, so what is in `xs` and is not `xs[i]` is in `xs[:i] + xs[i + 1:]`, and what holds for all of the one holds for all of the other. The same goes for a list that a function cuts and joins, as `sorted.put(xs, k, v)` and `sorted.remove(xs, k)` do, also as a field of a record that another function gives.
+9. **What goes through a list** goes through its pieces: `sum`, `all`, `any`, `[f(x) for x in xs if p(x)]`, and a function that returns one of these. So for `xs + [x]`, `a + b`, `xs[:k + 1]` and `xs[1:]` it is what the pieces give, joined, and for `set(xs, i, x)` a sum, or a list without `if`, changes by that element. An element is found in the piece where it then stands, so what is in `xs` and is not `xs[i]` is in `xs[:i] + xs[i + 1:]`, and what holds for all of the one holds for all of the other. The same goes for a list that a function cuts and joins, as `sorted.put(xs, k, v)` and `sorted.remove(xs, k)` do, also as a field of a record that another function gives. Two sums, or two lists made with `for`, that go over equally many elements are equal where what each takes of its elements is known to be: the elements themselves, a value in them or a field of it, also where one of the lists was made with `for` itself.
 10. **What has no variables is computed**, also where the values of its variables are known. Of `f64` that is comparing, `-x`, `f64(n)` and `f64.trunc(x)`, and no other arithmetic.
 
 ```python spec.sa
@@ -141,6 +141,12 @@ lemma oneMore(xs: List[int], x: int):
 lemma firstAndRest(xs: List[int]):
     require len(xs) > 0
     ensure added(xs) == xs[0] + added(xs[1:])
+    pass
+
+lemma sameForEach(shapes: List[Shape], lengths: List[int]):
+    require len(shapes) == len(lengths)
+    require all(shapes[k] == Line(lengths[k]) for k in range(len(shapes)))
+    ensure sum(sides(shape) for shape in shapes) == sum(sides(Line(length)) for length in lengths)
     pass
 
 lemma oneReplaced(xs: List[int], i: int, x: int):

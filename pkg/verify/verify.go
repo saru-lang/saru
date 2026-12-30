@@ -73,6 +73,8 @@ type Cost struct {
 type Options struct {
 	// Proofs is the directory where proofs are kept for all packages.
 	Proofs string
+	// Home is the directory of the program, or "" if nobody says.
+	Home string
 	// Std says that the program is itself a module of the standard library.
 	Std bool
 	// Only names a function whose claims alone are proved.

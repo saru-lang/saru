@@ -1,6 +1,8 @@
 package toolchain
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -683,11 +685,20 @@ fn total(xs: List[int]) -> int:
         return 0
     return xs[0] + total(xs[1:])
 `
-	r := check(t, map[string]string{"spec.sa": "", "a.sa": code})
+	dir := write(t, map[string]string{"spec.sa": "", "a.sa": code})
+	r, err := Check(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !r.OK || len(r.Searched) != 1 || r.Searched[0].Steps == 0 {
 		t.Fatalf("%v %v", r.Diagnostics, r.Searched)
 	}
-	r = check(t, map[string]string{"spec.sa": "", "a.sa": strings.Replace(code, "== 2", ">= 2", 1)})
+	if err := os.WriteFile(filepath.Join(dir, "a.sa"), []byte(strings.Replace(code, "== 2", ">= 2", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Check(dir); err != nil {
+		t.Fatal(err)
+	}
 	if len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Note, "a search found a proof of this before") || !strings.Contains(r.Diagnostics[0].Note, "len(xs) == 0") {
 		t.Errorf("%+v", r.Diagnostics)
 	}

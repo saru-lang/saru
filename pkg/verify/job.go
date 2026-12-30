@@ -626,7 +626,10 @@ func (j *job) end(tooMuch bool) error {
 				f.Note = j.loops.nearest(c.Pos)
 			}
 		}
-		if says := j.foundBefore(c.Obligation, f.Goal); says != "" {
+		if says := c.whichPlace(); says != "" && f.Measure == "" && !j.opt.Quick {
+			f.Note = says
+		}
+		if says := j.foundBefore(c); says != "" {
 			f.Note = says
 		}
 		if f.Note == "" && !j.opt.Quick {
@@ -731,10 +734,10 @@ func (c *claim) wentInto() string {
 			if !leadsOn {
 				continue
 			}
-			name, _, _ = strings.Cut(name, "[")
-			if name == "" || strings.ContainsAny(name, "' ") {
-				continue // the compiler made it
+			if !IsWritten(name) {
+				continue
 			}
+			name = Plain(name)
 			if often[name] += n; often[name] == n {
 				names = append(names, name)
 			}
