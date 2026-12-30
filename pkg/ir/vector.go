@@ -727,11 +727,9 @@ func (n *induction) scan() bool {
 	always, never := constant(255), constant(0)
 	// sure holds the blocks that a round comes to whatever the bytes are.
 	sure := map[*Block]bool{}
-	// A limit that only some rounds ask for ends the search, but not the loop.
-	ends := true
+	var asking []*Block // for the limits
 	var goes func(x *Block, certain bool) *Lane
 	goes = func(x *Block, certain bool) *Lane {
-		asked := certain // whatever the bytes are
 		if seen++; seen > 64 {
 			bad = true
 		}
@@ -762,8 +760,9 @@ func (n *induction) scan() bool {
 		given := x.If
 		if no == never {
 			var more []*Value
-			more, given = n.bounds(x.If)
-			limits, ends = append(limits, more...), ends && (asked || len(more) == 0)
+			if more, given = n.bounds(x.If); len(more) > 0 {
+				limits, asking = append(limits, more...), append(asking, x)
+			}
 			if given == nil {
 				return yes
 			}
@@ -819,10 +818,26 @@ func (n *induction) scan() bool {
 	for _, p := range n.head.Phis {
 		p.Args[slices.Index(n.head.Preds, n.before)] = n.after(p, skip)
 	}
+	// A limit that a round can go on without asking for ends the search, but not the loop.
+	ends := !slices.ContainsFunc(asking, n.around)
 	if ends && skip.Shift != Guarded && len(l.checks) == 0 {
 		n.once()
 	}
 	return true
+}
+
+// around says that a round can go on to the next without coming to x.
+func (n *induction) around(x *Block) bool {
+	seen := map[*Block]bool{x: true}
+	var goes func(y *Block) bool
+	goes = func(y *Block) bool {
+		if seen[y] || !n.blocks[y] {
+			return false
+		}
+		seen[y] = true
+		return slices.ContainsFunc(y.Succs, func(z *Block) bool { return z == n.head || goes(z) })
+	}
+	return goes(n.head)
 }
 
 // beside says that two loads read bytes so near to each other that the sixteen
