@@ -149,13 +149,46 @@ func (a *asm) paired(w uint32) bool {
 	a.code[last] = pair | at<<15 | high&31<<10 | base<<5 | low&31
 	return true
 }
-func (a *asm) Addi(d, n reg, imm int) { a.imm12(0x91000000, d, n, imm) }
+func (a *asm) Addi(d, n reg, imm int) { a.imm12(0x91000000, d, a.near4K(d, n, &imm), imm) }
 func (a *asm) Subi(d, n reg, imm int) { a.imm12(0xD1000000, d, n, imm) }
 func (a *asm) Cmpi(n reg, imm int)    { a.imm12(0xF1000000, zr, n, imm) }
 
-// Ldr and Str take registers of either kind.
-func (a *asm) Ldr(t, n reg, slot int) { a.imm12(either(0xF9400000, t), t, n, slot) }
-func (a *asm) Str(t, n reg, slot int) { a.imm12(either(0xF9000000, t), t, n, slot) }
+// Ldr and Str take registers of either kind. A slot of a very large frame takes one more
+// instruction, for which Ldr has the register itself, and otherwise x15 is free wherever
+// a value goes to a slot or comes from one.
+func (a *asm) Ldr(t, n reg, slot int) {
+	by := t
+	if t.Float() {
+		by = 15
+	}
+	a.slot(0xF9400000, t, n, by, slot)
+}
+func (a *asm) Str(t, n reg, slot int) { a.slot(0xF9000000, t, n, 15, slot) }
+
+func (a *asm) slot(op uint32, t, n, by reg, slot int) {
+	if bytes := 8 * slot; slot > 4095 {
+		if t == by && op == 0xF9000000 {
+			panic("a register is overwritten before it is stored")
+		}
+		n = a.near4K(by, n, &bytes)
+		slot = bytes / 8
+	}
+	a.imm12(either(op, t), t, n, slot)
+}
+
+// near4K gives a register that is less than 4096 bytes ahead of n + bytes, which is n if that
+// is so near, and leaves in bytes how many are left.
+func (a *asm) near4K(by, n reg, bytes *int) reg {
+	if *bytes < 4096 {
+		return n
+	}
+	if *bytes >= 1<<24 {
+		panic("a place is too far away")
+	}
+	a.emit(0x91400000 | uint32(*bytes>>12)<<10 | field(n)<<5 | field(by))
+	*bytes &= 4095
+	return by
+}
 
 func either(op uint32, r reg) uint32 {
 	if r.Float() {
