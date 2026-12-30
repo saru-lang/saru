@@ -416,7 +416,7 @@ func (l *lowering) join(record *Value, t *core.Type, drops bool) []*Value {
 			l.jump(well)
 		}
 		l.begin(well)
-		size = l.op(And, l.emit(Result, 0, call), l.num(^marksSize))
+		size = l.op(And, size, l.num(^marksSize))
 	}
 	out := l.taken(record, t, call)
 	l.emit(Free, 0, record, size)
