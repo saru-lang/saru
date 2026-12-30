@@ -109,6 +109,7 @@ func TestRandomTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	long := allowTooLong(t, count/parts)
 	for i := of; i < count; i += parts {
 		seed := first + i
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
@@ -124,7 +125,7 @@ func TestRandomTypes(t *testing.T) {
 			wrong, tooMuch := make(chan string, 1), false
 			go func() {
 				says, ran := unlikeWith(t, filepath.Join(t.TempDir(), "f"), spec+randomSpec, code, nil, false, native.Options{CheckMemory: true, Target: target, Without: without, Spills: spilled(int64(seed))})
-				if tooMuch = !ran && strings.Contains(says, "budget exhausted"); tooMuch {
+				if tooMuch = long.is(says, ran); tooMuch {
 					says = ""
 				}
 				wrong <- says

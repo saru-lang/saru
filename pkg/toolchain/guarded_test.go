@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/arm64"
@@ -483,6 +484,30 @@ func unlikeWith(t *testing.T, exe, spec, code string, xs []int64, tries bool, op
 		return fmt.Sprintf("got %q, %v and not %q", out, err, want), true
 	}
 	return "", true
+}
+
+// leftOut counts the random programs that take more steps than the interpreter does, of which
+// nothing is compared.
+type leftOut struct{ atomic.Int32 }
+
+// allowTooLong lets a few of so many programs be that, and the test fails if there are more.
+func allowTooLong(t *testing.T, count int) *leftOut {
+	out := &leftOut{}
+	t.Cleanup(func() {
+		if n := int(out.Load()); n > 2+count/10 {
+			t.Errorf("%d of %d programs are too long for the interpreter, so the test says little", n, count)
+		}
+	})
+	return out
+}
+
+// is takes what unlike gives.
+func (l *leftOut) is(wrong string, ran bool) bool {
+	if ran || wrong != "step budget exhausted" {
+		return false
+	}
+	l.Add(1)
+	return true
 }
 
 func failRandom(t *testing.T, seed int64) {

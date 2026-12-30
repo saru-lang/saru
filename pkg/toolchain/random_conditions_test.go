@@ -248,7 +248,7 @@ func TestRandomConditions(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
 		first = n
 	}
-	target := tested(t)
+	target, long := tested(t), allowTooLong(t, count)
 	for i := range count {
 		seed := int64(first + i)
 		t.Run(strconv.FormatInt(seed, 10), func(t *testing.T) {
@@ -262,7 +262,7 @@ func TestRandomConditions(t *testing.T) {
 				}
 			}
 			says, ran := unlike(t, filepath.Join(t.TempDir(), "f"), code, []int64{1, 2, 3}, false, native.Options{Target: target, Without: without, Spills: spilled(seed)})
-			if !ran || says != "" {
+			if !long.is(says, ran) && (!ran || says != "") {
 				t.Errorf("without %v: %s\n%s", without, says, code)
 			}
 		})

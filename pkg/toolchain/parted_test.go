@@ -566,6 +566,7 @@ func TestRandomPartsOfRecords(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
 		first = n
 	}
+	long := allowTooLong(t, 2*count)
 	for seed := first; seed < first+count; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
@@ -591,7 +592,7 @@ func TestRandomPartsOfRecords(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "f")
 			code := readAll(p.String())
 			for _, starves := range []bool{false, true} {
-				if wrong, ran := unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); wrong != "" || !ran {
+				if wrong, ran := unlike(t, exe, code, xs, starves, native.Options{CheckMemory: true, Target: target, Starve: starves, Without: without, Spills: spilled(int64(seed))}); !long.is(wrong, ran) && (wrong != "" || !ran) {
 					t.Errorf("seed %d, starves %v, without %v: %s\nf(%v)\n%s", seed, starves, without, wrong, xs, code)
 				}
 			}
