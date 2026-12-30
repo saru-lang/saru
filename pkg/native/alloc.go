@@ -215,10 +215,11 @@ func passes(v *ir.Value) bool {
 	return false
 }
 
-// Small says that a copy or comparison is done in place.
+// Small says that a copy or comparison is done in place. Where no way leads, the number of bytes
+// can be known to be below 0, as that of xs[3:] behind a question whether an empty xs has 3 elements.
 func Small(v *ir.Value) bool {
 	n := v.Args[2]
-	return n.Op == ir.Const && n.Imm <= 16
+	return n.Op == ir.Const && n.Imm >= 0 && n.Imm <= 16
 }
 
 func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Traits) *allocation {
